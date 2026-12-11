@@ -1,0 +1,319 @@
+import { SettingsDrawerForm } from "../overlays.slint";
+import { SettingSelect } from "../setting-select.slint";
+import { QuietButton, JellySegment, JellyToggle, SettingCard, SettingInput } from "../components.slint";
+import { FieldList, FieldCard } from "../fields.slint";
+import { Settings } from "../settings.slint";
+import { Theme } from "../theme.slint";
+
+export component MailPage inherits VerticalLayout {
+    spacing: Theme.section-gap;
+    FieldList { start: Settings.section-offsets[2] + 1; }
+
+    FieldCard {
+        HorizontalLayout {
+            height: 44px;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 10px;
+            Text {
+                text: "已关联账户";
+                color: Theme.text-secondary;
+                font-size: 12.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "刷新账户";
+                    width: self.min-width;
+                    height: 28px;
+                    enabled: !Settings.mail-busy;
+                    activated => { Settings.refresh-mail(); }
+                }
+            }
+        }
+        if Settings.mail-accounts.length == 0: VerticalLayout {
+            Rectangle {
+                height: 1px;
+                background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+            }
+            HorizontalLayout {
+                padding: Theme.row-inset;
+                Text {
+                    text: "还没有关联邮箱账户，点击右上角「+ 关联邮箱」后即可用于收件箱预览与后台验证码监控。";
+                    color: Theme.text-secondary;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        for account[index] in Settings.mail-accounts: VerticalLayout {
+            Rectangle {
+                height: 1px;
+                background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+            }
+            HorizontalLayout {
+                min-height: 54px;
+                padding-left: Theme.row-inset;
+                padding-right: Theme.row-inset;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: account.address;
+                        color: account.enabled ? Theme.text-primary : Theme.text-secondary;
+                        font-size: 13px;
+                        font-weight: 500;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: account.provider + (account.enabled ? " · 监控中" : " · 已暂停") + (account.use-proxy ? " · 系统代理" : " · 直连");
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+                }
+                if account.supports-proxy && account.removable: VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: account.use-proxy ? "系统代理" : "直连";
+                        width: self.min-width;
+                        height: 28px;
+                        emphasized: account.use-proxy;
+                        enabled: !Settings.mail-busy;
+                        activated => { Settings.toggle-mail-proxy(index, !account.use-proxy); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "测试";
+                        width: self.min-width;
+                        height: 28px;
+                        enabled: !Settings.mail-busy;
+                        activated => { Settings.test-mail(index); }
+                    }
+                }
+                if account.removable && !Settings.mail-busy: JellyToggle {
+                    checked: account.enabled; label: "监控 " + account.address;
+                    changed(on) => { Settings.toggle-mail-enabled(index, on); }
+                }
+                if account.removable: VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "取消关联";
+                        danger: true;
+                        width: self.min-width;
+                        height: 28px;
+                        enabled: !Settings.mail-busy;
+                        activated => { Settings.confirm("mail-remove", "解除邮箱关联", "确定解除「" + account.address + "」的关联？", index); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component MailConnectionForm inherits SettingsDrawerForm {
+    submit-label: Settings.mail-busy ? "正在验证…" : root.provider == 6 ? "在浏览器关联 Gmail" : "测试并关联邮箱";
+    submit-enabled: !Settings.mail-busy && (root.provider == 6
+        ? Settings.gmail-configured : root.address-value != "" && root.secret-value != "");
+    property <int> method;
+    property <bool> show-guide;
+    property <string> address-value;
+    property <string> secret-value;
+    submitted => {
+        if root.provider == 6 {
+            Settings.connect-mail(6, "", "", "", "993", root.use-proxy);
+        } else {
+            Settings.connect-mail(root.provider, root.address-value, root.secret-value,
+                root.provider == 7 ? root.custom-host-value : "",
+                root.provider == 7 ? root.custom-port-value : "993", root.use-proxy);
+            root.secret-value = "";
+        }
+    }
+    // 0=QQ, 1=163, 2=126, 3=腾讯企业邮, 4=iCloud, 5=Gmail(IMAP), 6=Gmail(OAuth), 7=自定义IMAP
+    property <int> provider: 0;
+    property <bool> use-proxy: false;
+    property <string> custom-host-value: "";
+    property <string> custom-port-value: "993";
+
+    pure function guide-text(p: int) -> string {
+        if (p == 0) {
+            return "QQ 邮箱：网页端「设置 → 账号 → POP3/IMAP/SMTP」开启 IMAP 服务，生成 16 位客户端授权码。";
+        }
+        if (p == 1) {
+            return "163 邮箱：网页端「设置 → POP3/SMTP/IMAP」开启 IMAP 服务，新增客户端授权密码（内置网易 ID 握手）。";
+        }
+        if (p == 2) {
+            return "126 邮箱：网页端「设置 → POP3/SMTP/IMAP」开启 IMAP 服务，新增客户端授权密码（内置网易 ID 握手）。";
+        }
+        if (p == 3) {
+            return "腾讯企业邮：网页端「设置 → 客户端设置」开启安全登录，生成客户端专用密码。";
+        }
+        if (p == 4) {
+            return "iCloud 邮箱：登录 account.apple.com「登录与安全性 → App 专用密码」生成专用密码。";
+        }
+        if (p == 5) {
+            return "Gmail (IMAP)：开启 Google 两步验证并生成 16 位应用专用密码；国内网络请开启「使用系统代理」。";
+        }
+        if (p == 6) {
+            return "Gmail (OAuth)：先点击下方按钮导入 Google Cloud 桌面客户端 JSON，再在浏览器完成只读授权。";
+        }
+        return "自定义 IMAP：填写隐式 TLS 服务器域名（默认 993 端口，不支持明文 143 端口）；暂不支持微软 Outlook 密码登录。";
+    }
+
+    JellySegment {
+        inline-control: true;
+        selected: root.method;
+        options: [
+            { label: "标准 IMAP", enabled: !Settings.mail-busy },
+            { label: "自定义 IMAP", enabled: !Settings.mail-busy },
+            { label: "Gmail OAuth", enabled: !Settings.mail-busy }
+        ];
+        changed(index) => {
+            root.method = index;
+            root.provider = index == 0 ? 0 : index == 1 ? 7 : 6;
+            root.secret-value = "";
+            root.use-proxy = index == 2;
+        }
+    }
+    if root.method == 0: VerticalLayout {
+        spacing: 8px;
+        Text { text: "邮箱平台"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+        SettingSelect {
+            label: "邮箱平台";
+            placeholder: "QQ 邮箱";
+            model: [
+                { label: "QQ 邮箱", value: 0 },
+                { label: "163 邮箱", value: 1 },
+                { label: "126 邮箱", value: 2 },
+                { label: "腾讯企业邮", value: 3 },
+                { label: "iCloud", value: 4 },
+                { label: "Gmail IMAP", value: 5 }
+            ];
+            enabled: !Settings.mail-busy;
+            selected(index) => {
+                root.provider = index;
+                root.secret-value = "";
+                root.use-proxy = index == 5;
+            }
+        }
+    }
+    if root.method == 0: HorizontalLayout {
+        QuietButton { label: root.show-guide ? "收起帮助" : "连接帮助"; ghost: true; width: self.min-width; activated => { root.show-guide = !root.show-guide; } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if root.method != 0 || root.show-guide: HorizontalLayout {
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.guide-text(root.provider);
+            color: Theme.text-secondary;
+            font-size: 12px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+        if root.provider != 7: QuietButton {
+            label: "打开官网";
+            enabled: !Settings.mail-busy;
+            activated => { Settings.open-mail-help(root.provider); }
+        }
+    }
+
+    // Custom IMAP host & port
+    if root.provider == 7: HorizontalLayout {
+        spacing: 8px;
+        SettingInput {
+            placeholder-text: "IMAP 服务器域名（如 imap.example.com）";
+            input-label: "IMAP 服务器域名";
+            text <=> root.custom-host-value;
+            enabled: !Settings.mail-busy;
+        }
+        SettingInput {
+            placeholder-text: "端口（默认 993）";
+            input-label: "端口";
+            text <=> root.custom-port-value;
+            enabled: !Settings.mail-busy;
+        }
+    }
+
+    // Standard IMAP credentials form
+    if root.provider != 6: VerticalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            spacing: 8px;
+            Text { text: "邮箱地址"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+            SettingInput {
+                text <=> root.address-value;
+                placeholder-text: "name@example.com";
+                input-label: "邮箱地址";
+                enabled: !Settings.mail-busy;
+            }
+            Text { text: "客户端授权码"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+            SettingInput {
+                text <=> root.secret-value;
+                placeholder-text: "请输入授权码";
+                input-label: "客户端授权码";
+                input-type: password;
+                enabled: !Settings.mail-busy;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            if root.provider == 4 || root.provider == 5 || root.provider == 7: QuietButton {
+                label: root.use-proxy ? "✓ 使用 Windows 系统代理" : "直连（点击切换系统代理）";
+                emphasized: root.use-proxy;
+                enabled: !Settings.mail-busy;
+                activated => { root.use-proxy = !root.use-proxy; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+
+    // Gmail OAuth form
+    if root.provider == 6: VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            oauth-file := SettingInput {
+                placeholder-text: "Google OAuth 桌面客户端 JSON 路径";
+                input-label: "Google OAuth 桌面客户端 JSON 路径";
+                enabled: !Settings.mail-busy;
+            }
+            QuietButton {
+                label: "浏览文件…";
+                enabled: !Settings.mail-busy;
+                activated => { Settings.browse-gmail-json(); }
+            }
+            QuietButton {
+                label: "导入路径";
+                enabled: !Settings.mail-busy;
+                activated => { Settings.import-gmail(oauth-file.text); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            QuietButton {
+                label: root.use-proxy ? "✓ 使用 Windows 系统代理" : "直连（点击切换系统代理）";
+                emphasized: root.use-proxy;
+                enabled: !Settings.mail-busy;
+                activated => { root.use-proxy = !root.use-proxy; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+
+    if Settings.mail-status != "": Text {
+        text: Settings.mail-status;
+        color: Theme.text-secondary;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+}

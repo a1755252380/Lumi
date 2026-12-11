@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="512" height="512">
+  <defs>
+    <linearGradient id="app-bg" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#E5F5FF"/>
+      <stop offset="58%" stop-color="#B9E2FF"/>
+      <stop offset="100%" stop-color="#95CEFA"/>
+    </linearGradient>
+    <radialGradient id="app-topglow" cx="0.35" cy="0.12" r="0.65">
+      <stop offset="0%" stop-color="rgba(255,255,255,0.72)"/>
+      <stop offset="100%" stop-color="rgba(255,255,255,0)"/>
+    </radialGradient>
+    <radialGradient id="app-cat" cx="0.38" cy="0.28" r="0.72">
+      <stop offset="0%" stop-color="#1E3A5F"/>
+      <stop offset="100%" stop-color="#102542"/>
+    </radialGradient>
+    <linearGradient id="app-bar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1B3557"/>
+      <stop offset="100%" stop-color="#0F223B"/>
+    </linearGradient>
+    <filter id="app-sh" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="7" stdDeviation="6" flood-color="#0E2240" flood-opacity="0.22"/>
+    </filter>
+    <filter id="app-pawsh" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="3" stdDeviation="2.5" flood-color="#050C1A" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#app-bg)"/>
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#app-topglow)"/>
+  <rect x="11.5" y="11.5" width="233" height="233" rx="52.5" fill="none" stroke="rgba(255,255,255,0.88)" stroke-width="3"/>
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="none" stroke="rgba(15,35,68,0.12)" stroke-width="1.5"/>
+
+  <g filter="url(#app-sh)">
+    <path d="M74 114 C68 82, 76 62, 92 64 C104 65, 114 78, 120 92 Z" fill="url(#app-cat)"/>
+    <path d="M182 114 C188 82, 180 62, 164 64 C152 65, 142 78, 136 92 Z" fill="url(#app-cat)"/>
+    <path d="M84 96 C82 82, 86 75, 93 76 C98 77, 103 84, 106 92 Z" fill="rgba(255,255,255,0.10)"/>
+    <path d="M172 96 C174 82, 170 75, 163 76 C158 77, 153 84, 150 92 Z" fill="rgba(255,255,255,0.10)"/>
+    <rect x="64" y="84" width="128" height="94" rx="47" fill="url(#app-cat)"/>
+    <ellipse cx="116" cy="100" rx="34" ry="11" fill="rgba(255,255,255,0.14)"/>
+  </g>
+
+  <ellipse cx="105" cy="134" rx="13.5" ry="14.5" fill="#FFFFFF"/>
+  <ellipse cx="151" cy="134" rx="13.5" ry="14.5" fill="#FFFFFF"/>
+  <circle cx="109.5" cy="134.5" r="7.5" fill="#0F223B"/>
+  <circle cx="155.5" cy="134.5" r="7.5" fill="#0F223B"/>
+  <circle cx="106.5" cy="130.5" r="3" fill="#FFFFFF"/>
+  <circle cx="152.5" cy="130.5" r="3" fill="#FFFFFF"/>
+  <ellipse cx="128" cy="143" rx="4.5" ry="3.2" fill="#FDE6C4"/>
+
+  <g filter="url(#app-sh)">
+    <rect x="42" y="160" width="172" height="36" rx="18" fill="url(#app-bar)"/>
+    <rect x="43.5" y="161.5" width="169" height="33" rx="16.5" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2"/>
+    <circle cx="192" cy="178" r="6.5" fill="#F59E0B"/>
+    <circle cx="190.2" cy="176.2" r="2.2" fill="rgba(255,255,255,0.65)"/>
+  </g>
+
+  <g filter="url(#app-pawsh)">
+    <rect x="78" y="150" width="28" height="24" rx="12" fill="url(#app-cat)"/>
+    <ellipse cx="89" cy="156" rx="7" ry="3.5" fill="rgba(255,255,255,0.16)"/>
+    <rect x="150" y="150" width="28" height="24" rx="12" fill="url(#app-cat)"/>
+    <ellipse cx="161" cy="156" rx="7" ry="3.5" fill="rgba(255,255,255,0.16)"/>
+  </g>
+</svg>

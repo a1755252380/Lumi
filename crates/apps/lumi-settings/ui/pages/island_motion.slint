@@ -1,0 +1,261 @@
+import { FieldCard, FieldRow, FieldList } from "../fields.slint";
+import { JellySegment, QuietButton, SettingCard, LiveStage, MockDesktopWindow } from "../components.slint";
+import { IslandSlotPosition, Settings } from "../settings.slint";
+import { Theme } from "../theme.slint";
+
+component IslandStage inherits LiveStage {
+    height: Theme.island-stage-height;
+    MockDesktopWindow {
+        visible: Settings.island-preview-window;
+        x: (parent.width - self.width) / 2;
+        y: 24px;
+        width: min(540px, parent.width - 42px);
+        height: max(0px, parent.height - 48px);
+        label: "模拟前台窗口";
+    }
+    viewport := Rectangle {
+        width: min(parent.width, parent.height * 720 / 300);
+        height: parent.height;
+        x: (parent.width - self.width) / 2;
+        y: 0px;
+        Image {
+            source: Settings.island-preview-image;
+            width: parent.width;
+            height: parent.height;
+            image-fit: contain;
+        }
+        TouchArea {
+            property <float> u: self.mouse-x / max(1px, self.width);
+            property <float> v: self.mouse-y / max(1px, self.height);
+            moved => { Settings.island-preview-input("move", self.u, self.v); }
+            changed has-hover => {
+                Settings.island-preview-input(self.has-hover ? "move" : "leave", self.u, self.v);
+            }
+            clicked => { Settings.island-preview-input("click", self.u, self.v); }
+            scroll-event(event) => {
+                if Settings.page == 1 && Settings.island-preview-open {
+                    Settings.island-preview-input(event.delta-y > 0px ? "wheel-up" : "wheel-down", self.u, self.v);
+                    return accept;
+                }
+                return reject;
+            }
+        }
+    }
+    if Settings.island-preview-error != "": Text {
+        width: parent.width;
+        height: parent.height;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: Theme.text-secondary;
+        text: Settings.island-preview-error;
+    }
+}
+
+export component IslandSimulation inherits IslandStage {
+    Rectangle {
+        x: 12px; y: parent.height - self.height - 10px;
+        width: hint.preferred-width + 16px;
+        height: 24px; border-radius: 12px; background: #090A13A0;
+        hint := Text {
+            text: "实时模拟画布 · 点击灵动岛切换形态";
+            width: parent.width; height: parent.height;
+            color: #F3F4F6; font-size: 11px;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+    HorizontalLayout {
+        x: parent.width - self.width - 12px;
+        y: parent.height - self.height - 10px;
+        width: self.preferred-width;
+        height: 24px;
+        spacing: 6px;
+        QuietButton {
+            label: Settings.island-preview-open ? "收起" : "展开";
+            min-width: 42px;
+            activated => { Settings.island-preview-input("toggle", 0, 0); }
+        }
+        QuietButton {
+            label: "轻量提示";
+            min-width: 72px;
+            activated => { Settings.island-preview-input("toast", 0, 0); }
+        }
+        QuietButton {
+            label: "模拟避让";
+            min-width: 72px;
+            emphasized: Settings.island-preview-window;
+            activated => { Settings.island-preview-input("window", 0, 0); }
+        }
+    }
+}
+
+export component IslandMotionPage inherits VerticalLayout {
+    spacing: Theme.section-gap;
+    private property <bool> click-to-expand: Settings.fields[4].value == 0;
+    private property <bool> show-squeeze-controls: root.click-to-expand && Settings.fields[6].on;
+
+    FieldCard {
+        for row in 4: FieldRow { index: row; divided: row > 0; }
+    }
+    FieldCard {
+        FieldRow { index: 4; divided: false; }
+        FieldRow { index: 5; }
+        if root.click-to-expand: FieldRow { index: 6; }
+        if root.show-squeeze-controls: FieldRow { index: 7; dropdown: true; }
+        if root.show-squeeze-controls: FieldRow { index: 8; }
+    }
+    FieldCard {
+        FieldRow { index: 9; label: "出场动画（点击预览）"; divided: false; }
+    }
+}
+
+component SlotOrder inherits FieldCard {
+    in property <string> heading;
+    in property <[IslandSlotPosition]> slots;
+    in property <int> track;
+    in property <bool> can-add;
+    HorizontalLayout {
+        height: 44px;
+        padding-left: Theme.row-inset;
+        padding-right: Theme.row-inset;
+        spacing: 12px;
+        Text {
+            text: root.heading;
+            color: Theme.text-secondary;
+            font-size: 12.5px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            QuietButton {
+                label: "+ 空插槽";
+                width: self.min-width;
+                height: 28px;
+                enabled: root.can-add;
+                activated => { Settings.edit-island-slot(root.track, 0, 2); }
+            }
+        }
+    }
+    for slot[index] in root.slots: VerticalLayout {
+        Rectangle {
+            height: 1px;
+            background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+        }
+        HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 10px;
+            Text {
+                width: 18px;
+                text: "\{index + 1}";
+                color: Theme.text-muted;
+                font-family: "Cascadia Mono";
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+            if slot.empty: Rectangle {
+                width: 14px; height: 10px; border-radius: 5px;
+                border-width: 1px; border-color: Theme.border-strong; background: Theme.bg-control;
+                y: (parent.height - self.height) / 2;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: slot.label;
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 500;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "↑";
+                    ghost: true;
+                    width: 28px;
+                    height: 28px;
+                    enabled: index > 0;
+                    activated => { Settings.edit-island-slot(root.track, index, -1); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "↓";
+                    ghost: true;
+                    width: 28px;
+                    height: 28px;
+                    enabled: index + 1 < root.slots.length;
+                    activated => { Settings.edit-island-slot(root.track, index, 1); }
+                }
+            }
+            if slot.empty: VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "移除";
+                    danger: true;
+                    width: self.min-width;
+                    height: 28px;
+                    activated => { Settings.edit-island-slot(root.track, index, 0); }
+                }
+            }
+        }
+    }
+}
+
+export component IslandSlotsSection inherits VerticalLayout {
+    spacing: Theme.section-gap;
+    in-out property <int> mode: 0;
+    FieldCard {
+        HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 12px;
+            Text {
+                text: "编辑插槽模式";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 500;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                JellySegment {
+                    inline-control: true;
+                    width: 168px;
+                    selected: root.mode;
+                    options: [
+                        { label: "展开态", enabled: true, selected: root.mode == 0 },
+                        { label: "静默态", enabled: true, selected: root.mode == 1 }
+                    ];
+                    changed(index) => {
+                        root.mode = index;
+                        Settings.island-preview-input(index == 0 ? "slots-expanded" : "slots-idle", 0, 0);
+                    }
+                }
+            }
+        }
+    }
+    if root.mode == 0: SlotOrder {
+        heading: "展开态插槽（上下调整显示顺序）";
+        slots: Settings.expanded-slots;
+        can-add: Settings.can-add-expanded-slot;
+    }
+    if root.mode == 1: FieldList { start: Settings.standby-field-start; }
+    if root.mode == 1: SlotOrder {
+        heading: "静默态左侧插槽顺序";
+        track: 1;
+        slots: Settings.left-slots;
+        can-add: self.slots.length < 6;
+    }
+    if root.mode == 1: SlotOrder {
+        heading: "静默态右侧插槽顺序";
+        track: 2;
+        slots: Settings.right-slots;
+        can-add: self.slots.length < 6;
+    }
+}

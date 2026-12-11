@@ -1,0 +1,11 @@
+[package]
+name = "lumi-weather"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+lumi-core = { path = "../../foundation/lumi-core" }
+chrono = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows = { workspace = true, features = ["Win32_Networking_WinHttp"] }

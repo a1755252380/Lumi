@@ -1,0 +1,13 @@
+[package]
+name = "lumi-taskbar"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+lumi-core = { path = "../../foundation/lumi-core" }
+windows = { workspace = true, features = [
+    "Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_Memory", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_SystemInformation",
+    "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+windows-core.workspace = true

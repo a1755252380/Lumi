@@ -1,0 +1,16 @@
+[package]
+name = "lumi-mail"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+lumi-core = { path = "../../foundation/lumi-core" }
+base64 = "0.22"
+getrandom = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+url = "2"
+schannel = "=0.1.29"
+windows = { workspace = true, features = ["Win32_Globalization", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry"] }

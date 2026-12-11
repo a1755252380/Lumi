@@ -1,0 +1,42 @@
+import { FieldList, FieldCard } from "../fields.slint";
+import { SettingCard, JellyToggle } from "../components.slint";
+import { Settings, DeviceRow } from "../settings.slint";
+import { Theme } from "../theme.slint";
+
+component EndpointList inherits FieldCard {
+    in property <bool> output;
+    in property <[DeviceRow]> devices;
+    HorizontalLayout {
+        padding-left: Theme.row-inset;
+        height: 37px;
+        Text {
+        text: root.output ? "播放设备" : "录制设备";
+        color: Theme.text-secondary;
+        font-size: 13px;
+        font-weight: 600;
+        vertical-alignment: center;
+        }
+    }
+    if devices.length == 0: SettingCard {
+        heading: "暂无可用设备";
+        description: "连接设备后会自动更新列表。";
+    }
+    for device[index] in devices: VerticalLayout {
+        Rectangle { height: 1px; background: Theme.border-subtle; }
+        HorizontalLayout {
+            height: Theme.row-height; padding-left: Theme.row-inset; padding-right: Theme.row-inset;
+            Text { text: device.name; color: Theme.text-primary; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            JellyToggle { checked: device.shown; label: device.name; changed(shown) => { Settings.change-device(root.output, index, shown); } }
+        }
+    }
+}
+
+export component AudioPage inherits VerticalLayout {
+    spacing: Theme.section-gap;
+    FieldList {}
+    HorizontalLayout {
+        spacing: 16px;
+        EndpointList { devices: Settings.outputs; output: true; }
+        EndpointList { devices: Settings.inputs; output: false; }
+    }
+}

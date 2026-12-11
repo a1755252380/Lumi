@@ -1,0 +1,61 @@
+import { FieldCard, FieldRow } from "../fields.slint";
+import { VisualCard } from "../components.slint";
+import { Settings } from "../settings.slint";
+import { Theme } from "../theme.slint";
+
+export component IslandLookPage inherits VerticalLayout {
+    spacing: Theme.section-gap;
+    FieldCard {
+        FieldRow { index: 0; divided: false; }
+        FieldRow { index: 2; segment-width: 166px; }
+        FieldRow { index: 1; segment-width: 144px; }
+    }
+    FieldCard {
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: 12px;
+            Text { text: "停靠位置"; color: Theme.text-secondary; font-size: 12.5px; font-weight: 600; }
+            HorizontalLayout {
+                spacing: 12px;
+                for option[index] in Settings.fields[3].options: VisualCard {
+                    horizontal-stretch: 1;
+                    height: 74px;
+                    label: option.label;
+                    active: Settings.fields[3].value == index;
+                    enabled: option.enabled;
+                    activated => { Settings.edit(3, index); }
+                    Rectangle {
+                        width: 48px; height: 32px; y: 11px;
+                        x: (parent.width - self.width) / 2;
+                        border-radius: 6px;
+                        background: Theme.bg-control;
+                        Rectangle {
+                            width: index < 2 ? 18px : 4px;
+                            height: index < 2 ? 4px : 14px;
+                            x: index == 2 ? 3px : index == 3 ? parent.width - self.width - 3px : (parent.width - self.width) / 2;
+                            y: index == 0 ? 3px : index == 1 ? parent.height - self.height - 3px : (parent.height - self.height) / 2;
+                            border-radius: 2px;
+                            background: Theme.accent-primary;
+                        }
+                    }
+                    Text {
+                        text: option.label;
+                        color: Settings.fields[3].value == index ? Theme.accent-text : Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: Settings.fields[3].value == index ? 600 : 500;
+                        width: parent.width; horizontal-alignment: center; y: 50px;
+                    }
+                }
+            }
+        }
+        if Settings.island-edge == "top": FieldRow { index: 4; label: "顶部刘海造型"; as-switch: true; divided: false; }
+    }
+    FieldCard {
+        FieldRow { index: 5; divided: false; segment-width: 188px; }
+        if Settings.fields[5].value == 3: FieldRow { index: 6; }
+        if Settings.fields[5].value == 3: FieldRow { index: 7; }
+    }
+    FieldCard {
+        for offset in 4: FieldRow { index: offset + 8; divided: offset > 0; }
+    }
+}

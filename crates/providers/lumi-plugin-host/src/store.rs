@@ -1,0 +1,1129 @@
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Component, Path, PathBuf},
+    time::Duration,
+};
+
+use lumi_sdk::{Manifest, PluginKind, invalid, valid_id};
+use flate2::read::DeflateDecoder;
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::dev_config::{MAX_MANIFEST_BYTES, random_suffix};
+
+pub const DEFAULT_PRIMARY_REGISTRY: &str = "https://plugins.lumi.dev/plugins/registry.json";
+pub const DEFAULT_FALLBACK_REGISTRY: &str =
+    "https://github.com/Lumi/Lumi/releases/latest/download/registry.json";
+
+const MAX_REGISTRY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PACKAGE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_EXTRACTED_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_ZIP_ENTRIES: usize = 256;
+
+fn default_registry_version() -> u32 {
+    1
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct RegistryIndex {
+    #[serde(default = "default_registry_version")]
+    pub registry_version: u32,
+    #[serde(default)]
+    pub plugins: Vec<RegistryPlugin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RegistryPlugin {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub kind: String,
+    #[serde(default)]
+    pub min_host_version: String,
+    #[serde(default)]
+    pub description: String,
+    pub download_url: String,
+    #[serde(default)]
+    pub fallback_url: String,
+    pub sha256: String,
+}
+
+#[derive(Deserialize)]
+struct RegistrySourcesConfig {
+    #[serde(default)]
+    urls: Vec<String>,
+}
+
+pub fn registry_sources(root: &Path, override_source: Option<&str>) -> Vec<String> {
+    let mut sources = Vec::new();
+    if let Some(url) = override_source.map(str::trim).filter(|s| !s.is_empty()) {
+        sources.push(url.to_owned());
+    }
+    if let Ok(env_url) = std::env::var("LUMI_PLUGIN_REGISTRY") {
+        let trimmed = env_url.trim();
+        if !trimmed.is_empty() {
+            sources.push(trimmed.to_owned());
+        }
+    }
+    if let Ok(bytes) = fs::read(root.join("plugin_registry.json"))
+        && let Ok(cfg) = serde_json::from_slice::<RegistrySourcesConfig>(&bytes)
+    {
+        for url in cfg.urls {
+            let trimmed = url.trim();
+            if !trimmed.is_empty() {
+                sources.push(trimmed.to_owned());
+            }
+        }
+    }
+    if sources.is_empty() {
+        if let Some(local) = discover_local_registry() {
+            sources.push(local.to_string_lossy().into_owned());
+        }
+        sources.push(DEFAULT_PRIMARY_REGISTRY.to_owned());
+        sources.push(DEFAULT_FALLBACK_REGISTRY.to_owned());
+    }
+    sources
+}
+
+fn discover_local_registry() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors().skip(1).take(5) {
+            let candidate = ancestor.join("dist").join("plugins").join("registry.json");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let candidate = cwd.join("dist").join("plugins").join("registry.json");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn fetch_registry(sources: &[String]) -> io::Result<RegistryIndex> {
+    let mut last_error = None;
+    for source in sources {
+        if let Some(path) = local_path_from_source(source)
+            && path.is_dir()
+        {
+            match scan_local_directory(&path) {
+                Ok(index) => return Ok(index),
+                Err(err) => {
+                    last_error = Some(io::Error::new(
+                        err.kind(),
+                        format!("{source}: {err}"),
+                    ));
+                    continue;
+                }
+            }
+        }
+        match fetch_bytes(source, MAX_REGISTRY_BYTES) {
+            Ok(bytes) => match serde_json::from_slice::<RegistryIndex>(&bytes) {
+                Ok(index) => {
+                    validate_registry(&index)?;
+                    return Ok(index);
+                }
+                Err(err) => {
+                    last_error = Some(invalid(format!("{source}: invalid registry JSON: {err}")));
+                }
+            },
+            Err(err) => {
+                last_error = Some(io::Error::new(
+                    err.kind(),
+                    format!("{source}: {err}"),
+                ));
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| invalid("no plugin registry sources configured")))
+}
+
+fn validate_registry(index: &RegistryIndex) -> io::Result<()> {
+    if index.registry_version != 1 {
+        return Err(invalid("unsupported registry_version"));
+    }
+    for plugin in &index.plugins {
+        if !valid_id(&plugin.id) {
+            return Err(invalid(format!("invalid plugin id in registry: {}", plugin.id)));
+        }
+        if plugin.version.trim().is_empty() || !is_valid_sha256(&plugin.sha256) {
+            return Err(invalid(format!(
+                "invalid version or sha256 for plugin {}",
+                plugin.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn is_valid_sha256(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn local_path_from_source(source: &str) -> Option<PathBuf> {
+    let trimmed = source.trim();
+    let unquoted = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(trimmed)
+        .trim();
+    if let Some(rest) = unquoted.strip_prefix("file:///") {
+        let decoded = rest.replace("%20", " ");
+        return Some(PathBuf::from(decoded.replace('/', "\\")));
+    }
+    if let Some(rest) = unquoted.strip_prefix("file://") {
+        let decoded = rest.replace("%20", " ");
+        return Some(PathBuf::from(decoded.replace('/', "\\")));
+    }
+    if unquoted.starts_with("http://") || unquoted.starts_with("https://") {
+        return None;
+    }
+    Some(PathBuf::from(unquoted))
+}
+
+fn kind_label(kind: PluginKind) -> &'static str {
+    match kind {
+        PluginKind::Data => "data",
+        PluginKind::Window => "window",
+        PluginKind::Sidecar => "sidecar",
+    }
+}
+
+fn is_newer_semver(candidate: &str, current: &str) -> bool {
+    match (Version::parse(candidate), Version::parse(current)) {
+        (Ok(a), Ok(b)) => a > b,
+        _ => candidate > current,
+    }
+}
+
+fn merge_detected_plugin(plugins: &mut BTreeMap<String, RegistryPlugin>, candidate: RegistryPlugin) {
+    match plugins.get(&candidate.id) {
+        None => {
+            plugins.insert(candidate.id.clone(), candidate);
+        }
+        Some(existing) => {
+            let prefer_candidate = is_newer_semver(&candidate.version, &existing.version)
+                || (candidate.version == existing.version
+                    && existing.download_url.is_empty()
+                    && !candidate.download_url.is_empty());
+            if prefer_candidate {
+                plugins.insert(candidate.id.clone(), candidate);
+            }
+        }
+    }
+}
+
+/// 扫描本地目录以检测插件版本：依次支持目录内的 `registry.json`、`*.zip` 插件包，
+/// 以及解压态插件目录（根目录或一级子目录中的 `manifest.json`）。
+fn scan_local_directory(dir: &Path) -> io::Result<RegistryIndex> {
+    let mut plugins = BTreeMap::new();
+
+    let registry_path = dir.join("registry.json");
+    if registry_path.is_file() {
+        let mut bytes = Vec::new();
+        File::open(&registry_path)?
+            .take((MAX_REGISTRY_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() <= MAX_REGISTRY_BYTES
+            && let Ok(index) = serde_json::from_slice::<RegistryIndex>(&bytes)
+            && validate_registry(&index).is_ok()
+        {
+            for mut plugin in index.plugins {
+                resolve_sibling_package(dir, &mut plugin);
+                merge_detected_plugin(&mut plugins, plugin);
+            }
+        }
+    }
+
+    if dir.join("manifest.json").is_file()
+        && let Ok(plugin) = inspect_manifest_dir(dir, dir)
+    {
+        merge_detected_plugin(&mut plugins, plugin);
+    }
+
+    for entry in fs::read_dir(dir)?.flatten().take(128) {
+        let path = entry.path();
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(OsStr::to_str)
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            if let Ok(plugin) = inspect_zip_package(&path) {
+                merge_detected_plugin(&mut plugins, plugin);
+            }
+        } else if path.is_dir() && path.join("manifest.json").is_file() {
+            if let Ok(plugin) = inspect_manifest_dir(dir, &path) {
+                merge_detected_plugin(&mut plugins, plugin);
+            }
+        }
+    }
+
+    if plugins.is_empty() {
+        return Err(invalid("目录中未检测到有效插件包（.zip）、registry.json 或 manifest.json"));
+    }
+
+    Ok(RegistryIndex {
+        registry_version: 1,
+        plugins: plugins.into_values().collect(),
+    })
+}
+
+/// 若 `registry.json` 所在目录中存在对应的本地 `.zip` 包，则优先将其解析为本地路径以支持离线安装。
+fn resolve_sibling_package(dir: &Path, plugin: &mut RegistryPlugin) {
+    let raw = plugin.download_url.trim();
+    if raw.is_empty() {
+        return;
+    }
+    if !raw.starts_with("http://") && !raw.starts_with("https://") && !raw.starts_with("file://") {
+        let path = Path::new(raw);
+        if !path.is_absolute() {
+            let joined = dir.join(path);
+            if joined.is_file() {
+                plugin.download_url = joined.to_string_lossy().into_owned();
+                return;
+            }
+        }
+    }
+    if let Some(file_name) = raw.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()) {
+        let sibling = dir.join(file_name);
+        if sibling.is_file() {
+            if plugin.fallback_url.is_empty() && (raw.starts_with("http://") || raw.starts_with("https://")) {
+                plugin.fallback_url = raw.to_owned();
+            }
+            plugin.download_url = sibling.to_string_lossy().into_owned();
+        }
+    }
+}
+
+fn inspect_zip_package(zip_path: &Path) -> io::Result<RegistryPlugin> {
+    let mut bytes = Vec::new();
+    File::open(zip_path)?
+        .take(MAX_PACKAGE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_PACKAGE_BYTES {
+        return Err(invalid("plugin package exceeds size limit"));
+    }
+    let manifest = read_zip_manifest(&bytes)?;
+    manifest.validate()?;
+    let file_name = zip_path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("plugin.zip");
+    Ok(RegistryPlugin {
+        id: manifest.id,
+        name: manifest.name,
+        version: manifest.version,
+        kind: kind_label(manifest.kind).to_owned(),
+        min_host_version: String::new(),
+        description: format!("本地插件包：{file_name}"),
+        download_url: zip_path.to_string_lossy().into_owned(),
+        fallback_url: String::new(),
+        sha256: sha256_hex(&bytes),
+    })
+}
+
+fn inspect_manifest_dir(root: &Path, plugin_dir: &Path) -> io::Result<RegistryPlugin> {
+    let mut bytes = Vec::new();
+    File::open(plugin_dir.join("manifest.json"))?
+        .take((MAX_MANIFEST_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(invalid("manifest exceeds size limit"));
+    }
+    let manifest: Manifest = serde_json::from_slice(&bytes)?;
+    manifest.validate()?;
+    let label = plugin_dir
+        .strip_prefix(root)
+        .ok()
+        .filter(|rel| !rel.as_os_str().is_empty())
+        .map(|rel| rel.to_string_lossy().into_owned())
+        .unwrap_or_else(|| {
+            plugin_dir
+                .file_name()
+                .and_then(OsStr::to_str)
+                .unwrap_or("plugin")
+                .to_owned()
+        });
+    Ok(RegistryPlugin {
+        id: manifest.id,
+        name: manifest.name,
+        version: manifest.version,
+        kind: kind_label(manifest.kind).to_owned(),
+        min_host_version: String::new(),
+        description: format!("本地目录：{label}（仅版本检测）"),
+        download_url: String::new(),
+        fallback_url: String::new(),
+        sha256: "0".repeat(64),
+    })
+}
+
+/// 仅从 ZIP 中央目录读取根目录的 `manifest.json`，无需解压到磁盘。
+fn read_zip_manifest(data: &[u8]) -> io::Result<Manifest> {
+    let eocd_pos = find_eocd(data).ok_or_else(|| invalid("invalid zip archive (missing EOCD)"))?;
+    if eocd_pos + 22 > data.len() {
+        return Err(invalid("truncated zip EOCD"));
+    }
+    let entry_count = u16::from_le_bytes([data[eocd_pos + 10], data[eocd_pos + 11]]) as usize;
+    if entry_count == 0 || entry_count > MAX_ZIP_ENTRIES {
+        return Err(invalid("zip archive entry count out of bounds"));
+    }
+    let cd_size = u32::from_le_bytes(data[eocd_pos + 12..eocd_pos + 16].try_into().unwrap()) as usize;
+    let cd_offset = u32::from_le_bytes(data[eocd_pos + 16..eocd_pos + 20].try_into().unwrap()) as usize;
+    if cd_offset.checked_add(cd_size).is_none_or(|end| end > data.len()) {
+        return Err(invalid("zip central directory out of bounds"));
+    }
+
+    let mut pos = cd_offset;
+    let cd_end = cd_offset + cd_size;
+    for _ in 0..entry_count {
+        if pos + 46 > cd_end || &data[pos..pos + 4] != b"PK\x01\x02" {
+            return Err(invalid("invalid zip central directory header"));
+        }
+        let method = u16::from_le_bytes([data[pos + 10], data[pos + 11]]);
+        let comp_size = u32::from_le_bytes(data[pos + 20..pos + 24].try_into().unwrap()) as usize;
+        let name_len = u16::from_le_bytes([data[pos + 28], data[pos + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([data[pos + 30], data[pos + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([data[pos + 32], data[pos + 33]]) as usize;
+        let local_offset = u32::from_le_bytes(data[pos + 42..pos + 46].try_into().unwrap()) as usize;
+
+        let name_start = pos + 46;
+        let name_end = name_start + name_len;
+        if name_end + extra_len + comment_len > cd_end {
+            return Err(invalid("truncated zip central directory entry"));
+        }
+        let raw_name = std::str::from_utf8(&data[name_start..name_end])
+            .map_err(|_| invalid("non-UTF-8 filename in zip archive"))?;
+        pos = name_end + extra_len + comment_len;
+
+        if raw_name.ends_with('/') || raw_name.ends_with('\\') {
+            continue;
+        }
+        if sanitize_zip_path(raw_name)? != Path::new("manifest.json") {
+            continue;
+        }
+        if local_offset + 30 > data.len() || &data[local_offset..local_offset + 4] != b"PK\x03\x04" {
+            return Err(invalid("invalid zip local file header"));
+        }
+        let lh_name_len = u16::from_le_bytes([data[local_offset + 26], data[local_offset + 27]]) as usize;
+        let lh_extra_len = u16::from_le_bytes([data[local_offset + 28], data[local_offset + 29]]) as usize;
+        let data_start = local_offset + 30 + lh_name_len + lh_extra_len;
+        let data_end = data_start
+            .checked_add(comp_size)
+            .ok_or_else(|| invalid("zip entry size overflow"))?;
+        if data_end > data.len() {
+            return Err(invalid("zip entry data out of bounds"));
+        }
+        let compressed = &data[data_start..data_end];
+        let mut manifest_bytes = Vec::new();
+        match method {
+            0 => {
+                if compressed.len() > MAX_MANIFEST_BYTES {
+                    return Err(invalid("manifest exceeds size limit"));
+                }
+                manifest_bytes.extend_from_slice(compressed);
+            }
+            8 => {
+                let mut decoder = DeflateDecoder::new(compressed);
+                decoder
+                    .by_ref()
+                    .take((MAX_MANIFEST_BYTES + 1) as u64)
+                    .read_to_end(&mut manifest_bytes)?;
+                if manifest_bytes.len() > MAX_MANIFEST_BYTES {
+                    return Err(invalid("manifest exceeds size limit"));
+                }
+            }
+            _ => return Err(invalid(format!("unsupported zip compression method {method}"))),
+        }
+        return serde_json::from_slice(&manifest_bytes).map_err(io::Error::from);
+    }
+    Err(invalid("plugin package is missing manifest.json at archive root"))
+}
+
+fn fetch_bytes(source: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+    if let Some(path) = local_path_from_source(source) {
+        let file = File::open(&path)?;
+        let mut bytes = Vec::new();
+        file.take((max_bytes + 1) as u64).read_to_end(&mut bytes)?;
+        if bytes.len() > max_bytes {
+            return Err(invalid("downloaded file exceeds size limit"));
+        }
+        return Ok(bytes);
+    }
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .user_agent("Lumi-PluginHost/0.1")
+        .build()
+        .map_err(io::Error::other)?;
+    let response = client
+        .get(source)
+        .send()
+        .map_err(io::Error::other)?
+        .error_for_status()
+        .map_err(io::Error::other)?;
+    let mut bytes = Vec::new();
+    response
+        .take((max_bytes + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(invalid("downloaded file exceeds size limit"));
+    }
+    Ok(bytes)
+}
+
+/// Downloads the plugin package into `<root>/temp/` with fallback URL support and verifies SHA-256.
+pub fn download_and_verify(root: &Path, plugin: &RegistryPlugin) -> io::Result<PathBuf> {
+    if !valid_id(&plugin.id) || !is_valid_sha256(&plugin.sha256) {
+        return Err(invalid("invalid plugin metadata or sha256"));
+    }
+    if plugin.download_url.trim().is_empty() {
+        return Err(invalid(
+            "该本地目录仅检测到插件版本信息（manifest.json），未包含可安装的 .zip 插件包",
+        ));
+    }
+    let temp_dir = root.join("temp");
+    fs::create_dir_all(&temp_dir)?;
+    let zip_path = temp_dir.join(format!("{}-{}.zip", plugin.id, random_suffix()?));
+
+    let mut urls = vec![plugin.download_url.as_str()];
+    if !plugin.fallback_url.trim().is_empty() && plugin.fallback_url != plugin.download_url {
+        urls.push(plugin.fallback_url.as_str());
+    }
+
+    let mut last_err = None;
+    let mut downloaded = None;
+    for url in urls {
+        match fetch_bytes(url, MAX_PACKAGE_BYTES) {
+            Ok(bytes) => {
+                downloaded = Some(bytes);
+                break;
+            }
+            Err(err) => last_err = Some(err),
+        }
+    }
+    let bytes = downloaded
+        .ok_or_else(|| last_err.unwrap_or_else(|| invalid("failed to download plugin package")))?;
+
+    let actual_sha = sha256_hex(&bytes);
+    if !actual_sha.eq_ignore_ascii_case(&plugin.sha256) {
+        return Err(invalid(format!(
+            "SHA-256 校验失败：期望 {}，实际 {}",
+            plugin.sha256, actual_sha
+        )));
+    }
+
+    let mut file = File::create(&zip_path)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    Ok(zip_path)
+}
+
+/// Extracts a flat plugin `.zip` into `<root>/plugins/<id>.new/`, rejecting unsafe paths & `config.json`,
+/// and validates `manifest.json` + entrypoint executable.
+pub fn stage_package(root: &Path, id: &str, zip_path: &Path) -> io::Result<PathBuf> {
+    if !valid_id(id) {
+        return Err(invalid("invalid plugin ID"));
+    }
+    let plugins_dir = root.join("plugins");
+    fs::create_dir_all(&plugins_dir)?;
+    let staging = plugins_dir.join(format!("{id}.new"));
+    if staging.exists() {
+        fs::remove_dir_all(&staging)?;
+    }
+    unpack_package(&staging, Some(id), zip_path)?;
+    Ok(staging)
+}
+
+pub(crate) fn stage_local_package(root: &Path, zip_path: &Path) -> io::Result<(String, PathBuf)> {
+    if !zip_path.is_absolute() {
+        return Err(invalid("local plugin package requires an absolute path"));
+    }
+    let staging = root.join("plugins").join(format!(".local-{}.new", random_suffix()?));
+    let id = unpack_package(&staging, None, zip_path)?;
+    Ok((id, staging))
+}
+
+fn unpack_package(staging: &Path, expected_id: Option<&str>, zip_path: &Path) -> io::Result<String> {
+    fs::create_dir_all(staging)?;
+    let result = (|| {
+        let mut zip_bytes = Vec::new();
+        File::open(zip_path)?.take(MAX_PACKAGE_BYTES as u64 + 1).read_to_end(&mut zip_bytes)?;
+        if zip_bytes.len() > MAX_PACKAGE_BYTES {
+            return Err(invalid("plugin package exceeds size limit"));
+        }
+        extract_zip_safe(&zip_bytes, staging)?;
+        let manifest_path = staging.join("manifest.json");
+        let manifest_bytes = fs::read(&manifest_path)
+            .map_err(|_| invalid("plugin package is missing manifest.json at archive root"))?;
+        let manifest: Manifest = serde_json::from_slice(&manifest_bytes)?;
+        manifest.validate()?;
+        if let Some(id) = expected_id.filter(|id| *id != manifest.id) {
+            return Err(invalid(format!(
+                "manifest id '{}' does not match requested '{}'",
+                manifest.id, id
+            )));
+        }
+        let expected_exe = format!("plugin-{}.exe", manifest.id);
+        if manifest.entry.file_name() != Some(OsStr::new(&expected_exe)) {
+            return Err(invalid("manifest entry must be plugin-<id>.exe"));
+        }
+        let entry_path = staging.join(&manifest.entry);
+        if !entry_path.is_file() {
+            return Err(invalid(format!(
+                "plugin package is missing executable {}",
+                manifest.entry.display()
+            )));
+        }
+        Ok(manifest.id)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(staging);
+    }
+    result
+}
+
+/// Atomically installs or updates `<root>/plugins/<id>` from `staging` (`<id>.new`),
+/// preserving existing `config.json`, calling `verify_after_swap`, and automatically rolling back
+/// from `<id>.bak` on any failure.
+pub fn atomic_swap<F>(
+    root: &Path,
+    id: &str,
+    staging: &Path,
+    verify_after_swap: F,
+) -> io::Result<()>
+where
+    F: FnOnce() -> io::Result<()>,
+{
+    let plugins_dir = root.join("plugins");
+    let live = plugins_dir.join(id);
+    let backup = plugins_dir.join(format!("{id}.bak"));
+
+    // Preserve user config.json if updating an existing installation.
+    let existing_config = live.join("config.json");
+    if existing_config.is_file() {
+        fs::copy(&existing_config, staging.join("config.json"))?;
+    }
+
+    if backup.exists() {
+        let _ = fs::remove_dir_all(&backup);
+    }
+
+    let had_live = live.exists();
+    if had_live {
+        fs::rename(&live, &backup)?;
+    }
+
+    if let Err(swap_err) = fs::rename(staging, &live) {
+        if had_live && backup.exists() {
+            let _ = fs::rename(&backup, &live);
+        }
+        let _ = fs::remove_dir_all(staging);
+        return Err(swap_err);
+    }
+
+    if let Err(verify_err) = verify_after_swap() {
+        let _ = fs::remove_dir_all(&live);
+        if had_live && backup.exists() {
+            let _ = fs::rename(&backup, &live);
+        }
+        let _ = fs::remove_dir_all(staging);
+        return Err(verify_err);
+    }
+
+    if backup.exists() {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    Ok(())
+}
+
+pub fn uninstall_plugin_dir(root: &Path, id: &str) -> io::Result<()> {
+    if !valid_id(id) {
+        return Err(invalid("invalid plugin ID"));
+    }
+    let live = root.join("plugins").join(id);
+    if !live.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("plugin '{id}' is not installed"),
+        ));
+    }
+    fs::remove_dir_all(&live)
+}
+
+/// Pure-Rust safe ZIP extractor supporting Stored (0) and Deflate (8) entries,
+/// using the Central Directory to prevent zip-slip, absolute paths, symlinks, and zip bombs.
+fn extract_zip_safe(data: &[u8], dest: &Path) -> io::Result<()> {
+    let eocd_pos = find_eocd(data).ok_or_else(|| invalid("invalid zip archive (missing EOCD)"))?;
+    if eocd_pos + 22 > data.len() {
+        return Err(invalid("truncated zip EOCD"));
+    }
+    let entry_count = u16::from_le_bytes([data[eocd_pos + 10], data[eocd_pos + 11]]) as usize;
+    if entry_count == 0 || entry_count > MAX_ZIP_ENTRIES {
+        return Err(invalid("zip archive entry count out of bounds"));
+    }
+    let cd_size = u32::from_le_bytes(data[eocd_pos + 12..eocd_pos + 16].try_into().unwrap()) as usize;
+    let cd_offset = u32::from_le_bytes(data[eocd_pos + 16..eocd_pos + 20].try_into().unwrap()) as usize;
+    if cd_offset.checked_add(cd_size).is_none_or(|end| end > data.len()) {
+        return Err(invalid("zip central directory out of bounds"));
+    }
+
+    let mut pos = cd_offset;
+    let cd_end = cd_offset + cd_size;
+    let mut total_written = 0u64;
+
+    for _ in 0..entry_count {
+        if pos + 46 > cd_end || &data[pos..pos + 4] != b"PK\x01\x02" {
+            return Err(invalid("invalid zip central directory header"));
+        }
+        let method = u16::from_le_bytes([data[pos + 10], data[pos + 11]]);
+        let comp_size = u32::from_le_bytes(data[pos + 20..pos + 24].try_into().unwrap()) as usize;
+        let uncomp_size = u32::from_le_bytes(data[pos + 24..pos + 28].try_into().unwrap()) as u64;
+        let name_len = u16::from_le_bytes([data[pos + 28], data[pos + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([data[pos + 30], data[pos + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([data[pos + 32], data[pos + 33]]) as usize;
+        let local_offset = u32::from_le_bytes(data[pos + 42..pos + 46].try_into().unwrap()) as usize;
+
+        let name_start = pos + 46;
+        let name_end = name_start + name_len;
+        if name_end + extra_len + comment_len > cd_end {
+            return Err(invalid("truncated zip central directory entry"));
+        }
+        let raw_name = std::str::from_utf8(&data[name_start..name_end])
+            .map_err(|_| invalid("non-UTF-8 filename in zip archive"))?;
+        pos = name_end + extra_len + comment_len;
+
+        let is_dir = raw_name.ends_with('/') || raw_name.ends_with('\\');
+        let rel = sanitize_zip_path(raw_name)?;
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        // Never allow an archive to overwrite user config.json.
+        if rel == Path::new("config.json") {
+            continue;
+        }
+
+        let out_path = dest.join(&rel);
+        if is_dir {
+            fs::create_dir_all(&out_path)?;
+            continue;
+        }
+
+        if local_offset + 30 > data.len() || &data[local_offset..local_offset + 4] != b"PK\x03\x04" {
+            return Err(invalid("invalid zip local file header"));
+        }
+        let lh_name_len = u16::from_le_bytes([data[local_offset + 26], data[local_offset + 27]]) as usize;
+        let lh_extra_len = u16::from_le_bytes([data[local_offset + 28], data[local_offset + 29]]) as usize;
+        let data_start = local_offset + 30 + lh_name_len + lh_extra_len;
+        let data_end = data_start
+            .checked_add(comp_size)
+            .ok_or_else(|| invalid("zip entry size overflow"))?;
+        if data_end > data.len() {
+            return Err(invalid("zip entry data out of bounds"));
+        }
+        let compressed = &data[data_start..data_end];
+
+        total_written = total_written
+            .checked_add(uncomp_size)
+            .ok_or_else(|| invalid("zip extracted size overflow"))?;
+        if total_written > MAX_EXTRACTED_BYTES {
+            return Err(invalid("zip extracted size exceeds safety limit"));
+        }
+
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut out_file = File::create(&out_path)?;
+        match method {
+            0 => {
+                out_file.write_all(compressed)?;
+            }
+            8 => {
+                let mut decoder = DeflateDecoder::new(compressed);
+                let mut limited = decoder.by_ref().take(MAX_EXTRACTED_BYTES + 1);
+                let copied = io::copy(&mut limited, &mut out_file)?;
+                if copied > MAX_EXTRACTED_BYTES {
+                    return Err(invalid("zip entry decompressed size exceeds safety limit"));
+                }
+            }
+            _ => return Err(invalid(format!("unsupported zip compression method {method}"))),
+        }
+        out_file.sync_all()?;
+    }
+
+    Ok(())
+}
+
+fn find_eocd(data: &[u8]) -> Option<usize> {
+    if data.len() < 22 {
+        return None;
+    }
+    let min_start = data.len().saturating_sub(22 + 65_535);
+    for i in (min_start..=data.len() - 22).rev() {
+        if &data[i..i + 4] == b"PK\x05\x06" {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn sanitize_zip_path(raw: &str) -> io::Result<PathBuf> {
+    if raw.contains('\0') || raw.starts_with('/') || raw.starts_with('\\') {
+        return Err(invalid("unsafe path in zip archive"));
+    }
+    let normalized = raw.replace('\\', "/");
+    let mut clean = PathBuf::new();
+    for component in Path::new(&normalized).components() {
+        match component {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            _ => return Err(invalid("path traversal detected in zip archive")),
+        }
+    }
+    Ok(clean)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn build_stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, content) in files {
+            let offset = out.len() as u32;
+            let name_bytes = name.as_bytes();
+            let size = content.len() as u32;
+            // Local file header
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&20u16.to_le_bytes()); // version
+            out.extend_from_slice(&0u16.to_le_bytes()); // flags
+            out.extend_from_slice(&0u16.to_le_bytes()); // method = stored
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+            out.extend_from_slice(&0u32.to_le_bytes()); // crc (not checked by stored reader)
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(content);
+
+            // Central directory header
+            central.extend_from_slice(b"PK\x01\x02");
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        out.extend_from_slice(&central);
+        // EOCD
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn sample_manifest(id: &str, version: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "manifest_version": 1,
+            "id": id,
+            "name": "Demo",
+            "version": version,
+            "kind": "data",
+            "entry": format!("plugin-{id}.exe"),
+            "protocol": { "min": 1, "max": 1 }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn bundled_salary_upgrades_without_resetting_config_or_reinstalling_after_removal() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("user");
+        let bundle = temp.path().join("bundled-plugins");
+        let active = temp.path().join("config.toml");
+        let live = root.join("plugins/salary");
+        fs::create_dir_all(&live).unwrap();
+        fs::create_dir(&bundle).unwrap();
+        fs::write(&active, "[salary]\nmonthly_pay = 10000\n").unwrap();
+        let saved = br#"{"schema_version":1,"revision":5,"values":{"enabled":true,"monthly_pay":12000}}"#;
+        fs::write(live.join("manifest.json"), sample_manifest("salary", "0.1.0")).unwrap();
+        fs::write(live.join("plugin-salary.exe"), b"old").unwrap();
+        fs::write(live.join("config.json"), saved).unwrap();
+        let pack = |version| {
+            let manifest = sample_manifest("salary", version);
+            fs::write(bundle.join("salary.manifest.json"), &manifest).unwrap();
+            fs::write(bundle.join("salary.zip"), build_stored_zip(&[
+                ("manifest.json", &manifest),
+                ("plugin-salary.exe", b"bundled"),
+            ])).unwrap();
+        };
+        let apply = || crate::bundled::install_or_upgrade_salary(&root, &bundle, &active).unwrap();
+
+        pack("0.1.1");
+        apply();
+        assert_eq!(fs::read(live.join("plugin-salary.exe")).unwrap(), b"bundled");
+        assert_eq!(fs::read(live.join("config.json")).unwrap(), saved);
+        pack("0.1.0");
+        apply();
+        let current: Manifest = serde_json::from_slice(&fs::read(live.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(current.version, "0.1.1");
+
+        uninstall_plugin_dir(&root, "salary").unwrap();
+        apply();
+        assert!(!live.exists());
+    }
+
+    #[test]
+    fn bundled_plugin_installs_once_and_preserves_existing_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("user");
+        let bundle = temp.path().join("bundled-plugins");
+        fs::create_dir(&bundle).unwrap();
+        let active = temp.path().join("config.toml");
+        fs::write(&active, "[weather]\ncity = 'Shanghai'\n").unwrap();
+        let package = bundle.join("weather.zip");
+        let pack = |version| {
+            fs::write(&package, build_stored_zip(&[
+                ("manifest.json", &sample_manifest("weather", version)),
+                ("plugin-weather.exe", b"MZ"),
+            ])).unwrap();
+        };
+
+        pack("0.1.0");
+        crate::bundled::install(&root, &bundle, &active, "weather").unwrap();
+        let installed = || crate::dev_config::load_installed_candidates(&root).unwrap();
+        let entries = installed();
+        let weather = &entries["weather"];
+        assert_eq!(weather.manifest.version, "0.1.0");
+        assert_eq!(weather.config().unwrap().values["city"], "Shanghai");
+
+        pack("0.2.0");
+        crate::bundled::install(&root, &bundle, &active, "weather").unwrap();
+        assert_eq!(installed()["weather"].manifest.version, "0.1.0");
+
+        assert_eq!(installed()["weather"].config().unwrap().values["city"], "Shanghai");
+    }
+
+    #[test]
+    fn rejects_install_when_sha256_mismatches() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let zip_bytes = build_stored_zip(&[
+            ("manifest.json", &sample_manifest("demo", "0.1.0")),
+            ("plugin-demo.exe", b"MZ-v1"),
+        ]);
+        let zip_file = root.join("demo-v0.1.0.zip");
+        fs::write(&zip_file, &zip_bytes).unwrap();
+
+        let entry = RegistryPlugin {
+            id: "demo".into(),
+            name: "Demo".into(),
+            version: "0.1.0".into(),
+            kind: "data".into(),
+            min_host_version: "0.1.0".into(),
+            description: String::new(),
+            download_url: zip_file.to_string_lossy().into_owned(),
+            fallback_url: String::new(),
+            sha256: "0".repeat(64),
+        };
+        let err = download_and_verify(root, &entry).unwrap_err();
+        assert!(err.to_string().contains("SHA-256"));
+    }
+
+    #[test]
+    fn update_preserves_existing_config_json() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let live = root.join("plugins/demo");
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join("manifest.json"), sample_manifest("demo", "0.1.0")).unwrap();
+        fs::write(live.join("plugin-demo.exe"), b"MZ-v1").unwrap();
+        fs::write(live.join("config.json"), r#"{"schema_version":1,"revision":3,"values":{"city":"Shanghai"}}"#).unwrap();
+
+        let v2_zip_bytes = build_stored_zip(&[
+            ("manifest.json", &sample_manifest("demo", "0.2.0")),
+            ("plugin-demo.exe", b"MZ-v2"),
+            ("config.json", b"SHOULD_BE_IGNORED"),
+        ]);
+        let v2_zip = root.join("demo-v0.2.0.zip");
+        fs::write(&v2_zip, &v2_zip_bytes).unwrap();
+        let entry = RegistryPlugin {
+            id: "demo".into(),
+            name: "Demo".into(),
+            version: "0.2.0".into(),
+            kind: "data".into(),
+            min_host_version: "0.1.0".into(),
+            description: String::new(),
+            download_url: v2_zip.to_string_lossy().into_owned(),
+            fallback_url: String::new(),
+            sha256: sha256_hex(&v2_zip_bytes),
+        };
+
+        let verified = download_and_verify(root, &entry).unwrap();
+        let staging = stage_package(root, "demo", &verified).unwrap();
+        atomic_swap(root, "demo", &staging, || Ok(())).unwrap();
+
+        assert_eq!(fs::read(live.join("plugin-demo.exe")).unwrap(), b"MZ-v2");
+        let preserved = fs::read_to_string(live.join("config.json")).unwrap();
+        assert!(preserved.contains("Shanghai"));
+        assert!(!root.join("plugins/demo.bak").exists());
+    }
+
+    #[test]
+    fn local_package_uses_the_validated_manifest_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("renamed-download.zip");
+        fs::write(&archive, build_stored_zip(&[
+            ("manifest.json", &sample_manifest("demo", "0.1.0")),
+            ("plugin-demo.exe", b"MZ-v1"),
+        ])).unwrap();
+        let (id, staging) = stage_local_package(temp.path(), &archive).unwrap();
+        assert_eq!(id, "demo");
+        atomic_swap(temp.path(), &id, &staging, || Ok(())).unwrap();
+        assert_eq!(fs::read(temp.path().join("plugins/demo/plugin-demo.exe")).unwrap(), b"MZ-v1");
+        assert!(archive.is_file());
+    }
+
+    #[test]
+    fn rollback_restores_previous_version_when_restart_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let live = root.join("plugins/demo");
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join("manifest.json"), sample_manifest("demo", "0.1.0")).unwrap();
+        fs::write(live.join("plugin-demo.exe"), b"MZ-v1").unwrap();
+        fs::write(live.join("config.json"), r#"{"keep":true}"#).unwrap();
+
+        let v2_zip_bytes = build_stored_zip(&[
+            ("manifest.json", &sample_manifest("demo", "0.2.0")),
+            ("plugin-demo.exe", b"MZ-v2-broken"),
+        ]);
+        let v2_zip = root.join("demo-v0.2.0.zip");
+        fs::write(&v2_zip, &v2_zip_bytes).unwrap();
+        let staging = stage_package(root, "demo", &v2_zip).unwrap();
+
+        let err = atomic_swap(root, "demo", &staging, || {
+            Err(io::Error::other("simulated startup failure"))
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("simulated startup failure"));
+        assert_eq!(fs::read(live.join("plugin-demo.exe")).unwrap(), b"MZ-v1");
+        assert_eq!(fs::read_to_string(live.join("config.json")).unwrap(), r#"{"keep":true}"#);
+        assert!(!root.join("plugins/demo.bak").exists());
+        assert!(!root.join("plugins/demo.new").exists());
+    }
+
+    #[test]
+    fn fetches_local_registry_with_fallback_when_primary_is_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing-registry.json");
+        let fallback = temp.path().join("registry.json");
+        let zip_bytes = b"dummy-zip";
+        fs::write(
+            &fallback,
+            serde_json::to_vec(&json!({
+                "registry_version": 1,
+                "plugins": [{
+                    "id": "weather",
+                    "name": "天气",
+                    "version": "0.1.0",
+                    "kind": "data",
+                    "min_host_version": "0.1.0",
+                    "description": "Weather",
+                    "download_url": "file:///C:/dummy.zip",
+                    "fallback_url": "",
+                    "sha256": sha256_hex(zip_bytes)
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let index = fetch_registry(&[
+            missing.to_string_lossy().into_owned(),
+            format!("file:///{}", fallback.to_string_lossy().replace('\\', "/")),
+        ])
+        .unwrap();
+        assert_eq!(index.plugins.len(), 1);
+        assert_eq!(index.plugins[0].id, "weather");
+    }
+
+    #[test]
+    fn scans_local_directory_for_zips_and_unpacked_manifests_keeping_highest_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+
+        let salary_v1 = build_stored_zip(&[
+            ("manifest.json", &sample_manifest("salary", "0.1.0")),
+            ("plugin-salary.exe", b"MZ-v1"),
+        ]);
+        let salary_v2 = build_stored_zip(&[
+            ("manifest.json", &sample_manifest("salary", "0.2.1")),
+            ("plugin-salary.exe", b"MZ-v2"),
+        ]);
+        fs::write(dir.join("plugin-salary-0.1.0.zip"), &salary_v1).unwrap();
+        fs::write(dir.join("plugin-salary-0.2.1.zip"), &salary_v2).unwrap();
+
+        let notify_dir = dir.join("plugin-notify");
+        fs::create_dir_all(&notify_dir).unwrap();
+        fs::write(
+            notify_dir.join("manifest.json"),
+            sample_manifest("notify", "0.3.0"),
+        )
+        .unwrap();
+
+        let quoted = format!("\"{}\"", dir.display());
+        let index = fetch_registry(&[quoted]).unwrap();
+        assert_eq!(index.plugins.len(), 2);
+
+        let salary = index.plugins.iter().find(|p| p.id == "salary").unwrap();
+        assert_eq!(salary.version, "0.2.1");
+        assert_eq!(salary.sha256, sha256_hex(&salary_v2));
+        assert!(salary.download_url.ends_with("plugin-salary-0.2.1.zip"));
+
+        let notify = index.plugins.iter().find(|p| p.id == "notify").unwrap();
+        assert_eq!(notify.version, "0.3.0");
+        assert!(notify.download_url.is_empty());
+    }
+}

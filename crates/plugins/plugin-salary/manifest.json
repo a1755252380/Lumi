@@ -1,0 +1,169 @@
+{
+  "manifest_version": 1,
+  "id": "salary",
+  "name": "实时工资",
+  "version": "0.1.7",
+  "kind": "data",
+  "entry": "plugin-salary.exe",
+  "protocol": {
+    "min": 1,
+    "max": 1
+  },
+  "slots": [
+    {
+      "id": "summary",
+      "mode": "grid",
+      "group": "salary",
+      "priority": 18,
+      "template": "metric",
+      "action": "refresh"
+    }
+  ],
+  "settings_schema": [
+    {
+      "key": "enabled",
+      "label": "启用实时工资",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "key": "monthly_pay",
+      "label": "月薪（元）",
+      "type": "number",
+      "default": 0,
+      "min": 0,
+      "max": 100000000
+    },
+    {
+      "key": "display_mode",
+      "label": "展示口径（daily=今日 / monthly=本月累计）",
+      "type": "enum",
+      "default": "daily",
+      "options": [
+        "daily",
+        "monthly"
+      ]
+    },
+    {
+      "key": "monthly_auto_paid_days",
+      "label": "按当月实际工作日自动更新计薪天数",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "paid_days",
+      "label": "固定每月计薪天数（关闭自动更新时生效）",
+      "type": "number",
+      "default": 21.75,
+      "min": 1,
+      "max": 31
+    },
+    {
+      "key": "work_minutes",
+      "label": "每日工时（分钟）",
+      "type": "integer",
+      "default": 480,
+      "min": 1,
+      "max": 1440
+    },
+    {
+      "key": "start_minute",
+      "label": "上班时间（当日分钟数，如 540 = 09:00）",
+      "type": "integer",
+      "default": 540,
+      "min": 0,
+      "max": 1439
+    },
+    {
+      "key": "unit",
+      "label": "计薪粒度",
+      "type": "enum",
+      "default": "second",
+      "options": [
+        "second",
+        "minute"
+      ]
+    },
+    {
+      "key": "show_compact",
+      "label": "收起态显示实时工资",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "key": "circuit_breaker_enabled",
+      "label": "启用下班熔断（仅在上班及缓冲期显示）",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "circuit_breaker_grace_minutes",
+      "label": "下班后熔断延迟（分钟）",
+      "type": "integer",
+      "default": 60,
+      "min": 0,
+      "max": 720
+    },
+    {
+      "key": "overtime_hours",
+      "label": "加班时长（小时，0 表示不加班）",
+      "type": "slider",
+      "default": 0,
+      "min": 0,
+      "max": 12,
+      "step": 0.5
+    },
+    {
+      "key": "overtime_pay_mode",
+      "label": "加班结算（multiplier=倍数时薪 / base_salary=原固定工资）",
+      "type": "enum",
+      "default": "multiplier",
+      "options": [
+        "multiplier",
+        "base_salary"
+      ]
+    },
+    {
+      "key": "overtime_multiplier",
+      "label": "加班时薪倍数（1.0 为原时薪，1.5/2.0/3.0 为倍数）",
+      "type": "slider",
+      "default": 1.5,
+      "min": 1,
+      "max": 5,
+      "step": 0.5
+    },
+    {
+      "key": "skip_weekends",
+      "label": "自动避开周末（周六、周日）",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "skip_statutory_holidays",
+      "label": "自动避开内置固定法定节假日",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "holiday_dates",
+      "label": "自定义节假日/调休假（逗号分隔，支持 YYYY-MM-DD、MM-DD 或 .. 区间）",
+      "type": "text",
+      "default": "",
+      "max_length": 1024
+    },
+    {
+      "key": "workday_overrides",
+      "label": "强制上班/调休补班日期（格式同上，优先级最高）",
+      "type": "text",
+      "default": "",
+      "max_length": 1024
+    },
+    {
+      "key": "holiday_message",
+      "label": "节假日提示文案",
+      "type": "text",
+      "default": "放假充电中",
+      "max_length": 64
+    }
+  ]
+}

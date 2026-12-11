@@ -1,0 +1,2069 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+pub type ConfigResult<T> = Result<T, Box<dyn Error>>;
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppConfig {
+    pub general: General,
+    pub taskbar: Taskbar,
+    pub island: Island,
+    pub dock: Dock,
+    pub visualizer: Visualizer,
+    pub audio: Audio,
+    pub devices: Devices,
+    pub mail: Mail,
+    pub quota: Quota,
+    pub weather: Weather,
+    pub recent_files: RecentFiles,
+    pub clipboard: Clipboard,
+    pub plugins: Plugins,
+    pub wallpaper: Wallpaper,
+    pub salary: Salary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SalaryUnit {
+    #[default]
+    Second,
+    Minute,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Salary {
+    pub monthly_pay: f64,
+    pub paid_days: f64,
+    pub work_minutes: u32,
+    pub start_minute: u32,
+    pub unit: SalaryUnit,
+    pub show_compact: bool,
+}
+
+impl Default for Salary {
+    fn default() -> Self {
+        Self {
+            monthly_pay: 0.0,
+            paid_days: 21.75,
+            work_minutes: 480,
+            start_minute: 540,
+            unit: SalaryUnit::Second,
+            show_compact: false,
+        }
+    }
+}
+
+impl Salary {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !(0.0..=100_000_000.0).contains(&self.monthly_pay) {
+            return Err("月薪须在 0 至 100,000,000 元之间");
+        }
+        if !(1.0..=31.0).contains(&self.paid_days) {
+            return Err("计薪天数须在 1 至 31 天之间");
+        }
+        if !(1..=1440).contains(&self.work_minutes) {
+            return Err("每日工时须在 1 至 1440 分钟之间");
+        }
+        if self.start_minute >= 1440 {
+            return Err("上班时间须在 00:00 至 23:59 之间");
+        }
+        Ok(())
+    }
+
+    pub fn start_label(self) -> String {
+        format!("{:02}:{:02}", self.start_minute / 60, self.start_minute % 60)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct General {
+    pub settings_theme: String,
+    pub settings_accent: String,
+    pub settings_animations: bool,
+    pub autostart: bool,
+    pub exclude_from_capture: bool,
+    pub oled_pixel_shift: bool,
+    pub game_mode_suspend: bool,
+}
+impl Default for General {
+    fn default() -> Self {
+        Self {
+            settings_theme: "system".into(),
+            settings_accent: "violet".into(),
+            settings_animations: true,
+            autostart: false,
+            exclude_from_capture: false,
+            oled_pixel_shift: false,
+            game_mode_suspend: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Taskbar {
+    pub enabled: bool,
+    pub use_win11_tap: bool,
+    pub desktop_mode: String,
+    pub maximized_mode: String,
+}
+impl Default for Taskbar {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            use_win11_tap: true,
+            desktop_mode: "clear".into(),
+            maximized_mode: "acrylic".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Island {
+    pub enabled: bool,
+    pub show_idle: bool,
+    pub theme_mode: String,
+    pub monitor: String,
+    pub edge: String,
+    pub style: String,
+    pub expanded_size: IslandExpandedSize,
+    pub custom_expanded_size: [u32; 2],
+    pub app_open_policy: String,
+    pub auto_avoidance: bool,
+    pub squeeze_enabled: bool,
+    pub squeeze_style: String,
+    pub squeeze_thickness: u32,
+    pub entrance_animation: String,
+    pub robot_gestures: bool,
+    pub hover_dwell_ms: u32,
+    pub expand_duration_ms: u32,
+    pub leave_grace_ms: u32,
+    pub toast_duration_ms: u32,
+    pub show_lyrics: bool,
+    pub show_system_indicators: bool,
+    pub show_overview_tab: bool,
+    pub show_quota_tab: bool,
+    pub show_device_tab: bool,
+    pub show_standby_devices: bool,
+    pub expanded_slots: Vec<IslandPanelSlot>,
+    #[serde(deserialize_with = "deserialize_standby_icons")]
+    pub standby_icons: [Vec<StandbyIcon>; 2],
+    pub robot_expressions: bool,
+    pub robot_companionship: bool,
+    pub robot_companion_style: String,
+    pub robot_face_motion: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IslandPanelSlot {
+    Companion,
+    Media,
+    Weather,
+    Quota,
+    Devices,
+    Workspace,
+    Mail,
+    Extensions,
+    Empty,
+}
+
+impl IslandPanelSlot {
+    pub const DEFAULT_ORDER: [Self; 8] = [
+        Self::Companion, Self::Media, Self::Weather, Self::Quota, Self::Devices, Self::Workspace,
+        Self::Mail, Self::Extensions,
+    ];
+    pub const MAX_EMPTY: usize = 2;
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Companion => "搭子",
+            Self::Media => "音乐",
+            Self::Weather => "天气",
+            Self::Quota => "额度",
+            Self::Devices => "设备音频",
+            Self::Workspace => "置物",
+            Self::Mail => "邮箱",
+            Self::Extensions => "扩展",
+            Self::Empty => "空插槽",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RobotCompanionStyle {
+    Quiet,
+    Balanced,
+    Playful,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IslandExpandedSize {
+    #[default]
+    Standard,
+    Large,
+    ExtraLarge,
+    Custom,
+}
+
+impl Island {
+    pub fn foreground_squeeze_enabled(&self) -> bool {
+        self.app_open_policy == "click_only" && self.squeeze_enabled
+    }
+
+    pub const STANDARD_EXPANDED_SIZE: [u32; 2] = [512, 236];
+    pub const MAX_EXPANDED_SIZE: [u32; 2] = [960, 480];
+
+    pub fn expanded_slot_order(&self) -> Vec<IslandPanelSlot> {
+        use IslandPanelSlot::Empty;
+        let mut slots = Vec::with_capacity(IslandPanelSlot::DEFAULT_ORDER.len() + IslandPanelSlot::MAX_EMPTY);
+        let mut empty = 0;
+        for slot in self.expanded_slots.iter().copied().chain(IslandPanelSlot::DEFAULT_ORDER) {
+            if slot == Empty {
+                if empty < IslandPanelSlot::MAX_EMPTY {
+                    slots.push(slot);
+                    empty += 1;
+                }
+            } else if !slots.contains(&slot) {
+                slots.push(slot);
+            }
+        }
+        slots
+    }
+
+    pub fn expanded_dimensions(&self) -> [u32; 2] {
+        match self.expanded_size {
+            IslandExpandedSize::Standard => Self::STANDARD_EXPANDED_SIZE,
+            IslandExpandedSize::Large => [640, 300],
+            IslandExpandedSize::ExtraLarge => [768, 360],
+            IslandExpandedSize::Custom => self.custom_expanded_size,
+        }
+    }
+
+    pub fn companion_style(&self) -> RobotCompanionStyle {
+        match self.robot_companion_style.as_str() {
+            "quiet" => RobotCompanionStyle::Quiet,
+            "balanced" => RobotCompanionStyle::Balanced,
+            _ => RobotCompanionStyle::Playful,
+        }
+    }
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StandbyIcon {
+    #[default]
+    AutoDevice,
+    Hidden,
+    Empty,
+    Quota,
+    Device { id: String, name: String },
+}
+
+impl StandbyIcon {
+    pub fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Device { id, .. }, Self::Device { id: other_id, .. }) => id == other_id,
+            _ => self == other,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StandbySlotCompat {
+    Single(StandbyIcon),
+    Many(Vec<StandbyIcon>),
+}
+
+fn deserialize_standby_icons<'de, D>(deserializer: D) -> Result<[Vec<StandbyIcon>; 2], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = <[StandbySlotCompat; 2]>::deserialize(deserializer)?;
+    Ok(raw.map(|entry| match entry {
+        StandbySlotCompat::Single(StandbyIcon::Hidden) => Vec::new(),
+        StandbySlotCompat::Single(icon) => vec![icon],
+        StandbySlotCompat::Many(icons) => icons
+            .into_iter()
+            .filter(|icon| !matches!(icon, StandbyIcon::Hidden))
+            .collect(),
+    }))
+}
+
+impl Default for Island {
+    fn default() -> Self {
+        Self {
+            show_overview_tab: true,
+            show_quota_tab: true,
+            show_device_tab: true,
+            show_standby_devices: true,
+            expanded_slots: IslandPanelSlot::DEFAULT_ORDER.to_vec(),
+            standby_icons: [vec![StandbyIcon::AutoDevice], vec![StandbyIcon::AutoDevice]],
+            robot_expressions: true,
+            robot_companionship: true,
+            robot_companion_style: "playful".into(),
+            robot_face_motion: true,
+            enabled: true,
+            show_idle: true,
+            theme_mode: "auto".into(),
+            monitor: "primary".into(),
+            edge: "top".into(),
+            style: "notch".into(),
+            expanded_size: IslandExpandedSize::Standard,
+            custom_expanded_size: Self::STANDARD_EXPANDED_SIZE,
+            app_open_policy: "click_only".into(),
+            auto_avoidance: true,
+            squeeze_enabled: true,
+            squeeze_style: "auto".into(),
+            squeeze_thickness: 10,
+            entrance_animation: "robot_pull".into(),
+            robot_gestures: true,
+            hover_dwell_ms: 100,
+            expand_duration_ms: 260,
+            leave_grace_ms: 260,
+            toast_duration_ms: 2500,
+            show_lyrics: true,
+            show_system_indicators: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpectrumSizeMode {
+    #[default]
+    Standard,
+    #[serde(alias = "half_screen")]
+    HalfWidth,
+    #[serde(alias = "full_screen")]
+    FullWidth,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Visualizer {
+    pub enabled: bool,
+    pub mount: String,
+    pub style: String,
+    pub palette: String,
+    pub anchor: String,
+    pub size_mode: SpectrumSizeMode,
+    pub height_px: f32,
+    pub sensitivity: f32,
+    pub edge_feather_ratio: f32,
+    pub opacity: f32,
+    pub idle_breathing: bool,
+    pub bar_count: u32,
+    pub sync_album_color: bool,
+    /// Top-left DIPs relative to the selected monitor work area.
+    pub position: Option<[f32; 2]>,
+    /// Manually set width and height in DIPs.
+    pub size: Option<[f32; 2]>,
+    pub drag_unlocked: bool,
+    pub color_rgb: Option<[u8; 3]>,
+}
+impl Visualizer {
+    pub fn is_floating(&self) -> bool {
+        self.anchor == "floating"
+    }
+
+    pub fn can_edit_layout(&self) -> bool {
+        self.size_mode == SpectrumSizeMode::Standard
+            && self.is_floating()
+            && self.drag_unlocked
+            && self.mount != "embedded_only"
+    }
+
+    pub fn is_borderless(&self) -> bool {
+        matches!(self.style.as_str(), "minimal_bars" | "breathing_halo" | "aurora_tide" | "dune_particles" | "twin_ribbons")
+    }
+}
+
+pub const MAX_SPECTRUM_BARS: u32 = 256;
+
+impl Default for Visualizer {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mount: "desktop_workerw".into(),
+            style: "bars".into(),
+            palette: "auto".into(),
+            anchor: "floating".into(),
+            size_mode: SpectrumSizeMode::Standard,
+            height_px: 190.0,
+            sensitivity: 1.25,
+            edge_feather_ratio: 0.14,
+            opacity: 0.92,
+            idle_breathing: true,
+            bar_count: 48,
+            sync_album_color: true,
+            position: None,
+            size: None,
+            drag_unlocked: false,
+            color_rgb: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Audio {
+    pub hotkey_cycle_output: String,
+    pub hotkey_cycle_input: String,
+    pub hidden_devices: Vec<String>,
+    pub aliases: BTreeMap<String, AudioAlias>,
+}
+impl Default for Audio {
+    fn default() -> Self {
+        Self {
+            hotkey_cycle_output: "Alt+1".into(),
+            hotkey_cycle_input: "Alt+2".into(),
+            hidden_devices: vec!["NVIDIA High Definition Audio".into()],
+            aliases: Default::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Devices {
+    pub enabled: bool,
+    pub poll_interval_secs: u32,
+    pub low_battery_threshold: u32,
+    pub show_offline_devices: bool,
+    pub show_earbuds_detail: bool,
+}
+impl Default for Devices {
+    fn default() -> Self {
+        Self {
+            show_offline_devices: true,
+            show_earbuds_detail: true,
+            enabled: true,
+            poll_interval_secs: 240,
+            low_battery_threshold: 20,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Mail {
+    pub enabled: bool,
+    pub otp_only_notify: bool,
+    pub otp_auto_hide_secs: u32,
+    pub poll_interval_secs: u32,
+    pub sync_actions: bool,
+    pub accounts: Vec<MailAccount>,
+}
+impl Default for Mail {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            otp_only_notify: true,
+            otp_auto_hide_secs: 60,
+            poll_interval_secs: 60,
+            sync_actions: false,
+            accounts: Default::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Quota {
+    pub enabled: bool,
+    pub poll_interval_secs: u32,
+    pub providers: Vec<QuotaSource>,
+    pub show_remaining: bool,
+    pub auto_local_claude: bool,
+    pub auto_local_codex: bool,
+    pub auto_local_gemini: bool,
+    pub auto_local_antigravity: bool,
+}
+impl Default for Quota {
+    fn default() -> Self {
+        Self {
+            show_remaining: true,
+            auto_local_claude: false,
+            auto_local_codex: false,
+            auto_local_gemini: false,
+            auto_local_antigravity: false,
+            enabled: false,
+            poll_interval_secs: 300,
+            providers: Default::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Weather {
+    pub enabled: bool,
+    pub show_in_island: bool,
+    pub city: String,
+    pub city_admin1: String,
+    pub city_country: String,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub timezone: String,
+    pub location_mode: String,
+    pub refresh_interval_mins: u32,
+    pub enable_aqi: bool,
+    pub temp_unit: String,
+    pub wind_unit: String,
+}
+
+impl Weather {
+    pub fn uses_fahrenheit(&self) -> bool {
+        self.temp_unit.eq_ignore_ascii_case("fahrenheit")
+    }
+
+    pub fn uses_kmh(&self) -> bool {
+        self.wind_unit.eq_ignore_ascii_case("kmh")
+    }
+
+    pub fn is_auto_ip(&self) -> bool {
+        self.location_mode.eq_ignore_ascii_case("auto_ip")
+    }
+
+    pub fn region_label(&self) -> String {
+        let mut parts = Vec::with_capacity(2);
+        let admin1 = self.city_admin1.trim();
+        if !admin1.is_empty() {
+            parts.push(admin1);
+        }
+        let country = self.city_country.trim();
+        if !country.is_empty() {
+            parts.push(country);
+        }
+        parts.join(" · ")
+    }
+}
+
+impl Default for Weather {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            show_in_island: true,
+            city: "深圳".into(),
+            city_admin1: "广东省".into(),
+            city_country: "中国".into(),
+            latitude: Some(22.5431),
+            longitude: Some(114.0579),
+            timezone: "Asia/Shanghai".into(),
+            location_mode: "manual".into(),
+            refresh_interval_mins: 30,
+            enable_aqi: true,
+            temp_unit: "celsius".into(),
+            wind_unit: "beaufort".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Clipboard {
+    pub enabled: bool,
+}
+
+impl Default for Clipboard {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RecentFiles {
+    pub enabled: bool,
+    pub max_items: u32,
+}
+
+impl Default for RecentFiles {
+    fn default() -> Self {
+        Self { enabled: true, max_items: 6 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Plugins {
+    pub enabled: bool,
+    pub pipe_server: bool,
+    pub disabled_packs: Vec<String>,
+    pub theme_pack: Option<String>,
+    pub native_enabled: bool,
+    pub native_library: Option<PathBuf>,
+    pub wnp_enabled: bool,
+    pub wnp_port: u16,
+}
+impl Default for Plugins {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            pipe_server: true,
+            disabled_packs: Vec::new(),
+            theme_pack: None,
+            native_enabled: false,
+            native_library: None,
+            wnp_enabled: true,
+            wnp_port: 8974,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Wallpaper {
+    pub enabled: bool,
+    pub we_workshop_dir: Option<PathBuf>,
+    pub native_dir: Option<PathBuf>,
+    pub auto_mute_on_music: bool,
+    pub auto_theme_from_wallpaper: bool,
+    pub theme_override: Option<bool>,
+    pub last_wallpaper_id: Option<String>,
+}
+impl Default for Wallpaper {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            we_workshop_dir: None,
+            native_dir: None,
+            auto_mute_on_music: true,
+            auto_theme_from_wallpaper: true,
+            theme_override: None,
+            last_wallpaper_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AudioAlias {
+    pub label: String,
+    pub icon: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MailAccount {
+    pub label: String,
+    pub username: String,
+    pub host: String,
+    pub port: u16,
+    pub credential: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub use_proxy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuotaSource {
+    pub provider: String,
+    pub account_label: String,
+    pub endpoint: Option<String>,
+    pub credential: Option<String>,
+    pub accent_rgb: Option<[u8; 3]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Dock {
+    pub enabled: bool,
+    #[serde(default)]
+    pub bar_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bars: Vec<DockBarConfig>,
+}
+
+impl Default for Dock {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bar_ids: vec!["main".into()],
+            bars: vec![DockBarConfig {
+                hide_mode: DockHideMode::AutoHide,
+                edge_hint: true,
+                containers: vec![DockContainerConfig {
+                    material: DockMaterial::ModularPills,
+                    glass: 0.7,
+                    spacing: 6.0,
+                    border: 1.0,
+                    reflection: false,
+                    items: vec![
+                        DockItemConfig::App {
+                            target: "explorer.exe".into(),
+                            label: "文件资源管理器".into(),
+                        },
+                        DockItemConfig::App {
+                            target: "shell:MyComputerFolder".into(),
+                            label: "我的电脑".into(),
+                        },
+                        DockItemConfig::App {
+                            target: "shell:RecycleBinFolder".into(),
+                            label: "回收站".into(),
+                        },
+                    ],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DockBarConfig {
+    pub id: String,
+    pub monitor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edge_hint: bool,
+    pub edge_hint_style: DockEdgeHintStyle,
+    pub edge: DockEdge,
+    /// Normalized alignment along the docked edge: 0.0 (top/left) ..= 1.0 (bottom/right).
+    #[serde(default = "default_half")]
+    pub edge_align: f32,
+    pub hide_mode: DockHideMode,
+    pub auto_hide_speed: DockAutoHideSpeed,
+    #[serde(default = "default_true")]
+    pub hide_on_maximized: bool,
+    #[serde(default)]
+    pub show_labels: bool,
+    /// Floating top-left coordinates relative to the monitor, in DIPs.
+    /// `None` centers the floating dock on the monitor work area.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[f32; 2]>,
+    pub offset: f32,
+    pub icon_size: f32,
+    pub magnification: f32,
+    pub containers: Vec<DockContainerConfig>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockAutoHideSpeed {
+    UltraFast,
+    #[default]
+    VeryFast,
+    Fast,
+    Normal,
+    Slow,
+}
+
+impl Default for DockBarConfig {
+    fn default() -> Self {
+        Self {
+            id: "main".into(),
+            monitor: "primary".into(),
+            monitor_device_id: None,
+            edge_hint: true,
+            edge_hint_style: DockEdgeHintStyle::default(),
+            edge: DockEdge::Floating,
+            edge_align: 0.5,
+            hide_mode: DockHideMode::AlwaysVisible,
+            auto_hide_speed: DockAutoHideSpeed::default(),
+            hide_on_maximized: true,
+            show_labels: false,
+            position: None,
+            offset: 8.0,
+            icon_size: 40.0,
+            magnification: 1.45,
+            containers: vec![DockContainerConfig::default()],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockMaterial {
+    Transparent,
+    AppleGlass,
+    #[default]
+    ModularPills,
+    #[serde(alias = "floating_shelf")]
+    FrostedIsland,
+    PrismGlass,
+    AmbientAura,
+    MultiGrid,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockEdgeHintStyle {
+    #[default]
+    Pill,
+    Glow,
+    Notch,
+    Dots,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DockContainerConfig {
+    pub id: String,
+    #[serde(default)]
+    pub material: DockMaterial,
+    pub opacity: f32,
+    /// Blend strength of the glass tint over the theme surface, from 0 to 1.
+    pub glass: f32,
+    pub corner_radius: f32,
+    pub border: f32,
+    pub spacing: f32,
+    #[serde(default = "default_true")]
+    pub reflection: bool,
+    #[serde(default)]
+    pub slot_count: Option<u32>,
+    #[serde(default)]
+    pub columns: Option<u32>,
+    #[serde(default = "default_one")]
+    pub rows: u32,
+    pub tint_rgb: Option<[u8; 3]>,
+    pub border_rgb: Option<[u8; 3]>,
+    pub ink_rgb: Option<[u8; 3]>,
+    pub items: Vec<DockItemConfig>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_half() -> f32 {
+    0.5
+}
+
+fn default_one() -> u32 {
+    1
+}
+
+impl Default for DockContainerConfig {
+    fn default() -> Self {
+        Self {
+            id: "apps".into(),
+            material: DockMaterial::ModularPills,
+            opacity: 0.0,
+            glass: 0.7,
+            corner_radius: 22.0,
+            border: 1.0,
+            spacing: 8.0,
+            reflection: true,
+            slot_count: None,
+            columns: None,
+            rows: default_one(),
+            tint_rgb: None,
+            border_rgb: None,
+            ink_rgb: None,
+            items: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DockItemConfig {
+    App {
+        target: String,
+        #[serde(default)]
+        label: String,
+    },
+    Widget {
+        kind: DockWidgetKind,
+        #[serde(default)]
+        path: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockWidgetKind {
+    MiniAudio,
+    MiniSpectrum,
+    FolderStack,
+    SystemPerf,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockHideMode {
+    #[default]
+    #[serde(alias = "appbar")]
+    AlwaysVisible,
+    AutoHide,
+    AlwaysHide,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockEdge {
+    #[default]
+    Bottom,
+    Top,
+    Left,
+    Right,
+    Floating,
+}
+
+impl Dock {
+    fn validate(&self) -> ConfigResult<()> {
+        use std::collections::HashSet;
+
+        let mut ids = HashSet::new();
+        if self
+            .bar_ids
+            .iter()
+            .any(|id| id.trim().is_empty() || !ids.insert(id))
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid dock bar_ids").into());
+        }
+        Self::validate_bars(&self.bars)
+    }
+
+    fn validate_bars(bars: &[DockBarConfig]) -> ConfigResult<()> {
+        use std::collections::HashSet;
+
+        let invalid = |field: &str| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("invalid dock {field}"))
+        };
+        let mut ids = HashSet::new();
+        for bar in bars {
+            if bar.id.trim().is_empty() || !ids.insert(&bar.id) || bar.monitor.trim().is_empty() {
+                return Err(invalid("bar id or monitor").into());
+            }
+            if bar.monitor_device_id.as_deref().is_some_and(|id| id.trim().is_empty()) {
+                return Err(invalid("bar monitor_device_id").into());
+            }
+            if !(24.0..=80.0).contains(&bar.icon_size)
+                || !(1.0..=2.0).contains(&bar.magnification)
+                || !(0.0..=96.0).contains(&bar.offset)
+                || !(0.0..=1.0).contains(&bar.edge_align)
+                || bar.position.is_some_and(|position| {
+                    position
+                        .iter()
+                        .any(|coord| !(-16384.0..=16384.0).contains(coord))
+                })
+            {
+                return Err(invalid("bar geometry or hide mode").into());
+            }
+            let mut containers = HashSet::new();
+            for container in &bar.containers {
+                if container.id.trim().is_empty()
+                    || !containers.insert(&container.id)
+                    || !(0.0..=1.0).contains(&container.opacity)
+                    || !(0.0..=1.0).contains(&container.glass)
+                    || !(0.0..=48.0).contains(&container.corner_radius)
+                    || !(0.0..=4.0).contains(&container.border)
+                    || !(0.0..=32.0).contains(&container.spacing)
+                    || !(1..=12).contains(&container.rows)
+                    || container
+                        .columns
+                        .is_some_and(|cols| !(1..=24).contains(&cols))
+                    || container
+                        .slot_count
+                        .is_some_and(|slots| !(1..=24).contains(&slots))
+                {
+                    return Err(invalid("container id or appearance").into());
+                }
+                for item in &container.items {
+                    match item {
+                        DockItemConfig::App { target, .. } if target.trim().is_empty() => {
+                            return Err(invalid("app target").into());
+                        }
+                        DockItemConfig::Widget {
+                            kind: DockWidgetKind::FolderStack,
+                            path: Some(path),
+                        } if path.trim().is_empty() => {
+                            return Err(invalid("folder stack path").into());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns whether a new pin was added. The caller persists it through AppConfig.
+    pub fn pin(&mut self, bar: &str, container: &str, target: String) -> bool {
+        self.bars
+            .iter_mut()
+            .find(|entry| entry.id == bar)
+            .and_then(|bar| {
+                bar.containers
+                    .iter_mut()
+                    .find(|entry| entry.id == container)
+            })
+            .is_some_and(|container| container.pin(target))
+    }
+}
+
+impl DockContainerConfig {
+    pub fn pin(&mut self, target: String) -> bool {
+        self.pin_with_label(target, String::new())
+    }
+
+    pub fn pin_with_label(&mut self, target: String, label: String) -> bool {
+        if target.trim().is_empty() || self.items.iter().any(|item| matches!(item,
+            DockItemConfig::App { target: existing, .. } if existing.eq_ignore_ascii_case(&target)
+        )) {
+            return false;
+        }
+        self.items.push(DockItemConfig::App { target, label });
+        true
+    }
+}
+
+impl AppConfig {
+    pub fn data_dir() -> PathBuf {
+        if let Some(root) = std::env::var_os("LUMI_DATA_DIR").filter(|value| !value.is_empty())
+        {
+            return PathBuf::from(root);
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(exe_dir) = exe.parent()
+        {
+            if let Some(project_root) = Self::find_project_root(exe_dir) {
+                return project_root.join("config");
+            }
+            return exe_dir.join("config");
+        }
+        PathBuf::from(".").join("config")
+    }
+
+    fn find_project_root(start: &Path) -> Option<PathBuf> {
+        let mut current = Some(start);
+        for _ in 0..5 {
+            let dir = current?;
+            if dir.join("Cargo.toml").is_file() {
+                return Some(dir.to_path_buf());
+            }
+            current = dir.parent();
+        }
+        None
+    }
+
+    pub fn path() -> io::Result<PathBuf> {
+        Ok(Self::data_dir().join("config.toml"))
+    }
+
+    pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_WRITE: AtomicU64 = AtomicU64::new(0);
+        let (temp, mut file) = loop {
+            let sequence = NEXT_WRITE.fetch_add(1, Ordering::Relaxed);
+            let temp = path.with_extension(format!("tmp-{}-{sequence}", std::process::id()));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+            {
+                Ok(file) => break (temp, file),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        };
+        let written = file.write_all(data).and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(error) = written.and_then(|()| fs::rename(&temp, path)) {
+            let _ = fs::remove_file(temp);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn initialize(path: &Path) -> ConfigResult<Self> {
+        match Self::load(path) {
+            Err(error)
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+            {
+                let config = Self::default();
+                fs::create_dir_all(
+                    path.parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or(Path::new(".")),
+                )?;
+                let contents = toml::to_string_pretty(&config)?;
+                match fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(path)
+                {
+                    Ok(mut file) => file.write_all(contents.as_bytes())?,
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        return Self::load(path);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                config.save(path)?;
+                Ok(config)
+            }
+            result => result,
+        }
+    }
+
+    pub fn dock_bar_path(config_path: &Path, bar_id: &str) -> PathBuf {
+        // Escape bytes outside the portable filename alphabet. Encoding uppercase
+        // and '%' also keeps IDs distinct on case-insensitive filesystems.
+        use std::fmt::Write as _;
+
+        let reserved = matches!(
+            bar_id,
+            "con"
+                | "prn"
+                | "aux"
+                | "nul"
+                | "com1"
+                | "com2"
+                | "com3"
+                | "com4"
+                | "com5"
+                | "com6"
+                | "com7"
+                | "com8"
+                | "com9"
+                | "lpt1"
+                | "lpt2"
+                | "lpt3"
+                | "lpt4"
+                | "lpt5"
+                | "lpt6"
+                | "lpt7"
+                | "lpt8"
+                | "lpt9"
+        );
+        let mut stem = String::new();
+        for (index, byte) in bar_id.bytes().enumerate() {
+            if (byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
+                && !(reserved && index == 0)
+            {
+                stem.push(char::from(byte));
+            } else {
+                write!(stem, "%{byte:02x}").unwrap();
+            }
+        }
+        config_path
+            .with_file_name("docks")
+            .join(format!("{stem}.toml"))
+    }
+
+    pub fn save_dock_bar(config_path: &Path, bar: &DockBarConfig) -> ConfigResult<()> {
+        Dock::validate_bars(std::slice::from_ref(bar))?;
+        let contents = toml::to_string_pretty(bar)?;
+        Self::atomic_write(
+            &Self::dock_bar_path(config_path, &bar.id),
+            contents.as_bytes(),
+        )?;
+        Ok(())
+    }
+
+    fn sync_dock_ids(&mut self) {
+        let ids: Vec<_> = self.dock.bars.iter().map(|bar| &bar.id).collect();
+        let mut present = ids.iter();
+        for id in &mut self.dock.bar_ids {
+            // Keep entries for missing files in their list positions.
+            if ids.contains(&&*id) {
+                id.clone_from(present.next().unwrap());
+            }
+        }
+        self.dock.bar_ids.extend(present.map(|id| (*id).clone()));
+    }
+
+    fn save_dock_index(&self, path: &Path) -> ConfigResult<()> {
+        let mut index = self.clone();
+        index.sync_dock_ids();
+        index.dock.bars.clear();
+        let contents = toml::to_string_pretty(&index)?;
+        Self::atomic_write(path, contents.as_bytes())?;
+        Ok(())
+    }
+
+    // An add or delete can be the first write after reading a legacy file.
+    fn migrate_inline_docks(&self, path: &Path) -> ConfigResult<()> {
+        for bar in &self.dock.bars {
+            if !Self::dock_bar_path(path, &bar.id).try_exists()? {
+                Self::save_dock_bar(path, bar)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn add_dock_bar(&mut self, config_path: &Path) -> ConfigResult<String> {
+        let mut number = 2;
+        let id = loop {
+            let id = format!("dock-{number}");
+            if !self.dock.bar_ids.contains(&id)
+                && !self.dock.bars.iter().any(|bar| bar.id == id)
+                && !Self::dock_bar_path(config_path, &id).try_exists()?
+            {
+                break id;
+            }
+            number += 1;
+        };
+        let bar = DockBarConfig {
+            id: id.clone(),
+            edge: DockEdge::Floating,
+            position: None,
+            ..Default::default()
+        };
+        self.migrate_inline_docks(config_path)?;
+        Self::save_dock_bar(config_path, &bar)?;
+        let mut next = self.clone();
+        next.dock.bar_ids.push(id.clone());
+        next.dock.bars.push(bar);
+        if let Err(error) = next.save_dock_index(config_path) {
+            let _ = fs::remove_file(Self::dock_bar_path(config_path, &id));
+            return Err(error);
+        }
+        next.sync_dock_ids();
+        self.dock = next.dock;
+        Ok(id)
+    }
+
+    /// Deletes all existing dock bar files and resets `self.dock` to `Dock::default()`.
+    pub fn reset_all_docks(&mut self, config_path: &Path) -> ConfigResult<()> {
+        let docks_dir = config_path.with_file_name("docks");
+        if docks_dir.is_dir() {
+            for entry in fs::read_dir(&docks_dir)? {
+                let path = entry?.path();
+                if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("toml")) {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        let mut next = self.clone();
+        next.dock = Dock::default();
+        for bar in &next.dock.bars {
+            Self::save_dock_bar(config_path, bar)?;
+        }
+        next.save_dock_index(config_path)?;
+        next.sync_dock_ids();
+        self.dock = next.dock;
+        Ok(())
+    }
+
+    pub fn delete_dock_bar(&mut self, config_path: &Path, bar_id: &str) -> ConfigResult<bool> {
+        let mut next = self.clone();
+        next.dock.bar_ids.retain(|id| id != bar_id);
+        next.dock.bars.retain(|bar| bar.id != bar_id);
+        let file = Self::dock_bar_path(config_path, bar_id);
+        let deleted = match fs::read(&file) {
+            Ok(contents) => Some(contents),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        if next.dock == self.dock && deleted.is_none() {
+            return Ok(false);
+        }
+        next.migrate_inline_docks(config_path)?;
+        if deleted.is_some() {
+            fs::remove_file(&file)?;
+        }
+        if let Err(error) = next.save_dock_index(config_path) {
+            if let Some(contents) = deleted {
+                Self::atomic_write(&file, &contents)?;
+            }
+            return Err(error);
+        }
+        next.sync_dock_ids();
+        self.dock = next.dock;
+        Ok(true)
+    }
+
+    pub fn save(&self, path: &Path) -> ConfigResult<()> {
+        self.salary.validate()?;
+        self.dock.validate()?;
+        for bar in &self.dock.bars {
+            let existing = fs::read_to_string(Self::dock_bar_path(path, &bar.id));
+            let unchanged = match existing {
+                Ok(contents) => {
+                    toml::from_str::<DockBarConfig>(&contents).is_ok_and(|current| &current == bar)
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error.into()),
+            };
+            if !unchanged {
+                Self::save_dock_bar(path, bar)?;
+            }
+        }
+        self.save_dock_index(path)
+    }
+
+    pub fn load(path: &Path) -> ConfigResult<Self> {
+        let mut config = Self::parse(&fs::read_to_string(path)?)?;
+        let legacy = std::mem::take(&mut config.dock.bars);
+        if config.dock.bar_ids.is_empty() {
+            config.dock.bar_ids = legacy.iter().map(|bar| bar.id.clone()).collect();
+        }
+        for id in &config.dock.bar_ids {
+            let bar_path = Self::dock_bar_path(path, id);
+            match fs::read_to_string(&bar_path) {
+                Ok(contents) => {
+                    let bar: DockBarConfig = toml::from_str(&contents)?;
+                    if &bar.id != id {
+                        return Err(
+                            format!("Dock bar id does not match {}", bar_path.display()).into()
+                        );
+                    }
+                    config.dock.bars.push(bar);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if let Some(bar) = legacy.iter().find(|bar| &bar.id == id) {
+                        config.dock.bars.push(bar.clone());
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        config.dock.validate()?;
+        Ok(config)
+    }
+
+    pub fn parse(contents: &str) -> ConfigResult<Self> {
+        let mut document: toml::Table = toml::from_str(contents)?;
+        // Keep configurations from before the desktop module was removed loadable.
+        document.remove("pet");
+        document.remove("salary_plugin_migrated");
+        let inherit_default_bar = document.get("dock").and_then(toml::Value::as_table)
+            .is_some_and(|dock| !dock.contains_key("bars") && !dock.contains_key("bar_ids"));
+        let mut config: Self = document.try_into()?;
+        config.salary.validate()?;
+        for (axis, value) in config.island.custom_expanded_size.into_iter().enumerate() {
+            let bounds = Island::STANDARD_EXPANDED_SIZE[axis]..=Island::MAX_EXPANDED_SIZE[axis];
+            if !bounds.contains(&value) {
+                return Err(format!("Invalid value for island.custom_expanded_size: expected {bounds:?}").into());
+            }
+        }
+        config.weather.refresh_interval_mins = config.weather.refresh_interval_mins.clamp(10, 180);
+        if inherit_default_bar && config.dock.bars.is_empty() && config.dock.bar_ids.is_empty() {
+            config.dock.bars = Dock::default().bars;
+        }
+        if config.visualizer.style == "mirrored_wave" {
+            config.visualizer.style = "bars".into();
+        }
+        if config.visualizer.position.is_some_and(|position| {
+            position
+                .into_iter()
+                .any(|coordinate| !coordinate.is_finite())
+        }) {
+            return Err("Invalid value for visualizer.position".into());
+        }
+        if config.visualizer.size.is_some_and(|size| {
+            size.into_iter().any(|dimension| !dimension.is_finite() || dimension <= 0.0)
+        }) {
+            return Err("Invalid value for visualizer.size".into());
+        }
+        config.dock.validate()?;
+        for (field, value, bounds) in [
+            ("hover_dwell_ms", config.island.hover_dwell_ms, 0..=2000),
+            (
+                "expand_duration_ms",
+                config.island.expand_duration_ms,
+                80..=1000,
+            ),
+            ("leave_grace_ms", config.island.leave_grace_ms, 0..=2000),
+            ("squeeze_thickness", config.island.squeeze_thickness, 6..=14),
+            (
+                "toast_duration_ms",
+                config.island.toast_duration_ms,
+                500..=10000,
+            ),
+        ] {
+            if !bounds.contains(&value) {
+                return Err(
+                    format!("Invalid value for island.{field}: expected {bounds:?}").into(),
+                );
+            }
+        }
+        for (field, value, choices) in [
+            (
+                "taskbar.desktop_mode",
+                &config.taskbar.desktop_mode,
+                &["clear", "blur", "acrylic", "normal"][..],
+            ),
+            (
+                "taskbar.maximized_mode",
+                &config.taskbar.maximized_mode,
+                &["clear", "blur", "acrylic", "normal"],
+            ),
+            (
+                "island.edge",
+                &config.island.edge,
+                &["top", "bottom", "left", "right"],
+            ),
+            ("island.style", &config.island.style, &["pill", "notch"]),
+            ("island.squeeze_style", &config.island.squeeze_style, &["auto", "peek", "struggle", "push", "pout"]),
+            ("island.entrance_animation", &config.island.entrance_animation,
+                &["robot_pull", "peek_slide", "liquid_drop", "spring_pop", "cyber_scan", "portal_warp", "off"]),
+            ("island.theme_mode", &config.island.theme_mode, &["auto", "dark", "light"]),
+            (
+                "island.app_open_policy",
+                &config.island.app_open_policy,
+                &["click_only", "demote", "hide"],
+            ),
+            (
+                "visualizer.mount",
+                &config.visualizer.mount,
+                &["desktop_workerw", "floating", "embedded_only"],
+            ),
+            (
+                "visualizer.style",
+                &config.visualizer.style,
+                &[
+                    "bars",
+                    "neon_glow",
+                    "led_matrix",
+                    "aurora_wave",
+                    "floating_bars",
+                    "neon_bars",
+                    "wave",
+                    "minimal_bars",
+                    "breathing_halo",
+                    "aurora_tide",
+                    "dune_particles",
+                    "twin_ribbons",
+                    "mirror_bars",
+                    "mirror_dots",
+                    "mirror_ribbon",
+                ],
+            ),
+            (
+                "general.settings_theme",
+                &config.general.settings_theme,
+                &["system", "light", "dark"],
+            ),
+            (
+                "general.settings_accent",
+                &config.general.settings_accent,
+                &["violet", "blue", "green", "amber"],
+            ),
+            (
+                "visualizer.palette",
+                &config.visualizer.palette,
+                &["auto", "ice_aurora", "warm_twilight", "mint_breeze", "violet_mist"],
+            ),
+            (
+                "visualizer.anchor",
+                &config.visualizer.anchor,
+                &["floating", "above_taskbar", "screen_bottom"],
+            ),
+        ] {
+            if !choices.contains(&value.as_str()) {
+                return Err(format!("Invalid value for {field}").into());
+            }
+        }
+        let visualizer = &config.visualizer;
+        if !(60.0..=360.0).contains(&visualizer.height_px)
+            || !(0.5..=2.5).contains(&visualizer.sensitivity)
+            || !(0.0..=0.4).contains(&visualizer.edge_feather_ratio)
+            || !(0.2..=1.0).contains(&visualizer.opacity)
+        {
+            return Err("Invalid borderless visualizer settings".into());
+        }
+        if !(1..=MAX_SPECTRUM_BARS).contains(&config.visualizer.bar_count)
+            || config.devices.low_battery_threshold > 100
+            || config.devices.poll_interval_secs == 0
+            || config.quota.poll_interval_secs == 0
+            || config.mail.otp_auto_hide_secs == 0
+        {
+            return Err("Invalid bar count, threshold, or interval".into());
+        }
+        Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn island_slot_arrangement_persists_and_old_configs_keep_the_default_order() {
+        let previous: AppConfig = toml::from_str("[island]\nshow_quota_tab = false").unwrap();
+        assert_eq!(previous.island.expanded_slot_order(), IslandPanelSlot::DEFAULT_ORDER);
+
+        let mut config = Island::default();
+        config.expanded_slots = vec![IslandPanelSlot::Mail, IslandPanelSlot::Empty];
+        config.standby_icons = [vec![StandbyIcon::Empty, StandbyIcon::Quota], vec![]];
+        let restored: Island = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(restored.expanded_slots, config.expanded_slots);
+        assert_eq!(restored.standby_icons, config.standby_icons);
+    }
+
+    #[test]
+    fn foreground_squeeze_is_independent_of_avoidance_and_requires_click_mode() {
+        let mut config = AppConfig::parse("[island]\nauto_avoidance = false").unwrap();
+        assert!(config.island.foreground_squeeze_enabled());
+        config.island.squeeze_enabled = false;
+        assert!(!config.island.foreground_squeeze_enabled());
+
+        let encoded = toml::to_string(&config).unwrap();
+        let decoded = AppConfig::parse(&encoded).unwrap();
+        assert!(!decoded.island.squeeze_enabled);
+        config.island.squeeze_enabled = true;
+        for policy in ["demote", "hide"] {
+            config.island.app_open_policy = policy.into();
+            assert!(!config.island.foreground_squeeze_enabled());
+        }
+    }
+
+    #[test]
+    fn round_trip_and_partial_defaults() {
+        let config = AppConfig::default();
+        assert_eq!(
+            AppConfig::parse(&toml::to_string_pretty(&config).unwrap()).unwrap(),
+            config
+        );
+        let partial = AppConfig::parse("[general]\nexclude_from_capture = true").unwrap();
+        assert!(partial.general.exclude_from_capture);
+        assert_eq!(partial.audio, config.audio);
+        let legacy = AppConfig::parse("[island]\nstyle = 'pill'").unwrap();
+        assert_eq!(legacy.island.style, "pill");
+        assert_eq!(legacy.island.app_open_policy, "click_only");
+        assert!(legacy.island.auto_avoidance);
+        let disabled = AppConfig::parse("[island]\nauto_avoidance = false").unwrap();
+        let serialized = toml::to_string_pretty(&disabled).unwrap();
+        assert!(!AppConfig::parse(&serialized).unwrap().island.auto_avoidance);
+        assert_eq!(legacy.island.hover_dwell_ms, 100);
+        assert_eq!(
+            legacy.island.standby_icons,
+            [vec![StandbyIcon::AutoDevice], vec![StandbyIcon::AutoDevice]]
+        );
+
+        let legacy_slots = AppConfig::parse(
+            "[[island.standby_icons]]\nkind = 'quota'\n[[island.standby_icons]]\nkind = 'hidden'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            legacy_slots.island.standby_icons,
+            [vec![StandbyIcon::Quota], Vec::new()]
+        );
+
+        let mut custom = config;
+        custom.island.standby_icons = [
+            vec![
+                StandbyIcon::Quota,
+                StandbyIcon::Device { id: "mouse-id".into(), name: "鼠标".into() },
+            ],
+            Vec::new(),
+        ];
+        let serialized = toml::to_string_pretty(&custom).unwrap();
+        assert_eq!(AppConfig::parse(&serialized).unwrap(), custom);
+    }
+
+    #[test]
+    fn visualizer_loads_legacy_and_current_styles() {
+        let legacy = AppConfig::parse("[visualizer]\nstyle = \"mirrored_wave\"").unwrap();
+        assert_eq!(legacy.visualizer, Visualizer::default());
+        for style in [
+            "bars",
+            "neon_glow",
+            "neon_bars",
+            "led_matrix",
+            "aurora_wave",
+            "wave",
+            "floating_bars",
+            "mirror_bars",
+            "mirror_dots",
+            "mirror_ribbon",
+        ] {
+            let input = format!(
+                "[visualizer]\nstyle = \"{style}\"\nposition = [30.5, 10.0]\ndrag_unlocked = true\ncolor_rgb = [120, 190, 255]"
+            );
+            let config = AppConfig::parse(&input).unwrap();
+            assert_eq!(config.visualizer.style, style);
+            assert_eq!(config.visualizer.position, Some([30.5, 10.0]));
+            assert!(config.visualizer.drag_unlocked);
+            assert_eq!(config.visualizer.color_rgb, Some([120, 190, 255]));
+            assert_eq!(
+                AppConfig::parse(&toml::to_string_pretty(&config).unwrap()).unwrap(),
+                config
+            );
+        }
+        assert!(AppConfig::parse("[visualizer]\nstyle = \"invalid\"").is_err());
+        assert!(AppConfig::parse("[visualizer]\nposition = [nan, 0.0]").is_err());
+        let custom = AppConfig::parse("[visualizer]\nsize = [540.0, 96.0]").unwrap();
+        assert_eq!(custom.visualizer.size, Some([540.0, 96.0]));
+        assert_eq!(AppConfig::parse(&toml::to_string_pretty(&custom).unwrap()).unwrap(), custom);
+        assert!(AppConfig::parse("[visualizer]\nsize = [0.0, 96.0]").is_err());
+    }
+
+    #[test]
+    fn borderless_visualizer_round_trips_and_validates_options() {
+        let defaults = AppConfig::parse("[visualizer]\nstyle = 'wave'").unwrap().visualizer;
+        assert_eq!(defaults.palette, "auto");
+        assert_eq!(defaults.anchor, "floating");
+        assert_eq!(defaults.height_px, 190.0);
+        assert_eq!(defaults.sensitivity, 1.25);
+        assert_eq!(defaults.edge_feather_ratio, 0.14);
+        assert_eq!(defaults.opacity, 0.92);
+        assert!(defaults.idle_breathing);
+
+        for style in ["minimal_bars", "breathing_halo", "aurora_tide", "dune_particles", "twin_ribbons"] {
+            let input = format!(
+                "[visualizer]\nstyle = '{style}'\npalette = 'violet_mist'\nanchor = 'screen_bottom'\nheight_px = 360.0\nsensitivity = 0.5\nedge_feather_ratio = 0.0\nopacity = 0.2\nidle_breathing = false"
+            );
+            let config = AppConfig::parse(&input).unwrap();
+            assert!(config.visualizer.is_borderless());
+            assert!(!config.visualizer.idle_breathing);
+            assert_eq!(AppConfig::parse(&toml::to_string_pretty(&config).unwrap()).unwrap(), config);
+        }
+        for invalid in [
+            "palette = 'unknown'", "anchor = 'top'", "height_px = 59.0",
+            "sensitivity = 2.51", "edge_feather_ratio = 0.41", "opacity = nan",
+        ] {
+            assert!(AppConfig::parse(&format!("[visualizer]\n{invalid}")).is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_general_uses_system_settings_theme() {
+        let config = AppConfig::parse("[general]\nautostart = true").unwrap();
+        assert!(config.general.autostart);
+        assert_eq!(config.general.settings_theme, "system");
+        assert_eq!(config.general.settings_accent, "violet");
+        assert!(config.general.settings_animations);
+        let appearance = AppConfig::parse("[general]\nsettings_accent = 'green'\nsettings_animations = false").unwrap();
+        assert_eq!(appearance.general.settings_accent, "green");
+        assert!(!appearance.general.settings_animations);
+        assert!(AppConfig::parse("[general]\nsettings_accent = 'other'").is_err());
+        for mode in ["system", "light", "dark"] {
+            let config = AppConfig::parse(&format!("[general]\nsettings_theme = '{mode}'")).unwrap();
+            assert_eq!(config.general.settings_theme, mode);
+        }
+        assert!(AppConfig::parse("[general]\nsettings_theme = 'other'").is_err());
+    }
+
+    #[test]
+    fn retired_desktop_module_is_ignored_in_older_configurations() {
+        let legacy = "[pet]\nenabled = true\npack = 'pixel_cat'\n[devices]\nenabled = false";
+        let config = AppConfig::parse(legacy).unwrap();
+        assert!(!config.devices.enabled);
+        assert!(!toml::to_string_pretty(&config).unwrap().contains("[pet]"));
+        assert!(AppConfig::parse("[typo]\nenabled = true").is_err());
+    }
+
+    #[test]
+    fn wallpaper_and_companion_settings_round_trip() {
+        let mut config = AppConfig::default();
+        config.wallpaper.enabled = false;
+        config.wallpaper.auto_mute_on_music = false;
+        config.wallpaper.auto_theme_from_wallpaper = false;
+        config.wallpaper.theme_override = Some(false);
+        config.mail.otp_only_notify = false;
+        config.devices.poll_interval_secs = 300;
+        config.quota.poll_interval_secs = 600;
+        let serialized = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(AppConfig::parse(&serialized).unwrap(), config);
+    }
+
+    #[test]
+    fn overview_and_gemini_settings_round_trip() {
+        let defaults = AppConfig::parse("").unwrap();
+        assert!(defaults.island.show_overview_tab && !defaults.quota.auto_local_gemini);
+        assert_eq!(defaults.weather, Weather::default());
+        assert_eq!(defaults.recent_files, RecentFiles::default());
+        let config = AppConfig::parse(concat!(
+            "[island]\nshow_overview_tab = false\n[quota]\nauto_local_gemini = false\n",
+            "[weather]\nenabled = false\ncity = '上海'\nrefresh_interval_mins = 200\n",
+            "[recent_files]\nenabled = false\nmax_items = 3\n",
+        )).unwrap();
+        assert_eq!(config.weather.refresh_interval_mins, 180);
+        assert_eq!(config.recent_files.max_items, 3);
+        assert_eq!(AppConfig::parse(&toml::to_string_pretty(&config).unwrap()).unwrap(), config);
+    }
+
+    #[test]
+    fn legacy_island_uses_default_timing() {
+        let config = AppConfig::parse("[island]\nstyle = 'pill'").unwrap();
+        assert_eq!(config.island.expand_duration_ms, 260);
+        assert_eq!(config.island.leave_grace_ms, 260);
+        assert_eq!(config.island.toast_duration_ms, 2500);
+    }
+
+    #[test]
+    fn custom_island_size_survives_a_config_round_trip() {
+        assert_eq!(AppConfig::parse("").unwrap().island.expanded_dimensions(), [512, 236]);
+        let config = AppConfig::parse(
+            "[island]\nexpanded_size = 'custom'\ncustom_expanded_size = [800, 370]",
+        ).unwrap();
+        let dir = TestConfigDir::new("island-size");
+        let path = dir.0.join("config.toml");
+        config.save(&path).unwrap();
+        let reloaded = AppConfig::load(&path).unwrap();
+        assert_eq!(reloaded.island.expanded_dimensions(), [800, 370]);
+        assert!(AppConfig::parse("[island]\ncustom_expanded_size = [800, 500]").is_err());
+    }
+
+    #[test]
+    fn salary_defaults_and_custom_settings_round_trip() {
+        assert_eq!(AppConfig::parse("").unwrap().salary, Salary::default());
+        let config = AppConfig::parse(concat!(
+            "[salary]\nmonthly_pay = 12650.50\npaid_days = 21.75\n",
+            "work_minutes = 450\nstart_minute = 1320\nunit = 'minute'\nshow_compact = true\n",
+        )).unwrap();
+        assert_eq!(config.salary.start_label(), "22:00");
+        assert_eq!(config.salary.unit, SalaryUnit::Minute);
+        let dir = TestConfigDir::new("salary");
+        let path = dir.0.join("config.toml");
+        config.save(&path).unwrap();
+        assert_eq!(AppConfig::load(&path).unwrap().salary, config.salary);
+        for invalid in ["monthly_pay = nan", "paid_days = 0", "work_minutes = 0", "start_minute = 1440"] {
+            assert!(AppConfig::parse(&format!("[salary]\n{invalid}")).is_err());
+        }
+    }
+
+    #[test]
+    fn validates_island_timing_bounds() {
+        for (field, min, max) in [
+            ("expand_duration_ms", 80, 1000),
+            ("hover_dwell_ms", 0, 2000),
+            ("leave_grace_ms", 0, 2000),
+            ("toast_duration_ms", 500, 10000),
+        ] {
+            for (value, valid) in [(min - 1, false), (min, true), (max, true), (max + 1, false)] {
+                assert_eq!(
+                    AppConfig::parse(&format!("[island]\n{field} = {value}")).is_ok(),
+                    valid,
+                    "{field} = {value}"
+                );
+            }
+        }
+    }
+
+    struct TestConfigDir(PathBuf);
+
+    impl TestConfigDir {
+        fn new(test: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("lumi-{test}-{}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TestConfigDir {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn dock_files_are_independent() {
+        let dir = TestConfigDir::new("dock-files");
+        let path = dir.0.join("config.toml");
+        let mut config = AppConfig::default();
+        config.save(&path).unwrap();
+        let second = config.add_dock_bar(&path).unwrap();
+        assert_eq!(second, "dock-2");
+        let main_path = AppConfig::dock_bar_path(&path, "main");
+        let second_path = AppConfig::dock_bar_path(&path, &second);
+        assert!(main_path.is_file());
+        let untouched = fs::read(&second_path).unwrap();
+        let mtime = fs::metadata(&second_path).unwrap().modified().unwrap();
+        let index = fs::read(&path).unwrap();
+        let index_only: AppConfig = toml::from_str(std::str::from_utf8(&index).unwrap()).unwrap();
+        assert_eq!(index_only.dock.bar_ids, ["main", "dock-2"]);
+        assert!(index_only.dock.bars.is_empty());
+
+        let main = &mut config.dock.bars[0];
+        let target = r"C:\Users\Public\Desktop\Example.lnk".to_owned();
+        assert!(main.containers[0].pin(target.clone()));
+        assert!(!main.containers[0].pin(target.to_lowercase()));
+        main.containers[0].slot_count = Some(4);
+        AppConfig::save_dock_bar(&path, main).unwrap();
+        let loaded = AppConfig::load(&path).unwrap();
+        assert_eq!(loaded.dock.bars[0], *main);
+        assert_eq!(fs::read(&path).unwrap(), index);
+        assert_eq!(fs::read(&second_path).unwrap(), untouched);
+        assert_eq!(
+            fs::metadata(&second_path).unwrap().modified().unwrap(),
+            mtime
+        );
+
+        let mut updated = loaded;
+        updated.dock.bars[0].icon_size = 58.0;
+        // The untouched file must retain even original formatting.
+        fs::write(
+            &second_path,
+            [untouched.as_slice(), b"\n# local comment\n"].concat(),
+        )
+        .unwrap();
+        let untouched = fs::read(&second_path).unwrap();
+        let mtime = fs::metadata(&second_path).unwrap().modified().unwrap();
+        updated.save(&path).unwrap();
+        assert_eq!(AppConfig::load(&path).unwrap(), updated);
+
+        assert!(config.delete_dock_bar(&path, "main").unwrap());
+        assert!(!main_path.exists());
+        assert_eq!(fs::read(&second_path).unwrap(), untouched);
+        assert_eq!(
+            fs::metadata(&second_path).unwrap().modified().unwrap(),
+            mtime
+        );
+        assert_eq!(AppConfig::load(&path).unwrap().dock.bar_ids, ["dock-2"]);
+        assert!(config.delete_dock_bar(&path, &second).unwrap());
+        assert!(AppConfig::load(&path).unwrap().dock.bars.is_empty());
+    }
+
+    #[test]
+    fn dock_index_keeps_missing_ids_and_save_leaves_unlisted_files() {
+        let dir = TestConfigDir::new("dock-index");
+        let path = dir.0.join("config.toml");
+        let mut config = AppConfig::default();
+        config.save(&path).unwrap();
+        let orphan = DockBarConfig {
+            id: "../main".into(),
+            ..Default::default()
+        };
+        AppConfig::save_dock_bar(&path, &orphan).unwrap();
+        let orphan_path = AppConfig::dock_bar_path(&path, &orphan.id);
+        assert_ne!(orphan_path, AppConfig::dock_bar_path(&path, "main"));
+        assert_eq!(orphan_path.parent(), Some(dir.0.join("docks").as_path()));
+
+        config.dock.bar_ids.insert(0, "missing".into());
+        config.save(&path).unwrap();
+        let loaded = AppConfig::load(&path).unwrap();
+        assert_eq!(loaded.dock.bar_ids, ["missing", "main"]);
+        assert_eq!(loaded.dock.bars.len(), 1);
+        assert!(orphan_path.is_file());
+    }
+
+    #[test]
+    fn legacy_inline_docks_load_and_migrate() {
+        let dir = TestConfigDir::new("legacy-docks");
+        let path = dir.0.join("config.toml");
+        let original = "[[dock.bars]]\nid = 'legacy'\n[[dock.bars.containers]]\nopacity = 0.7";
+        fs::write(&path, original).unwrap();
+        let mut loaded = AppConfig::load(&path).unwrap();
+        assert_eq!(loaded.dock.bar_ids, ["legacy"]);
+        let bar = &mut loaded.dock.bars[0];
+        assert_eq!(bar.containers[0].opacity, 0.7);
+        assert!(bar.containers[0].reflection);
+        assert_eq!(bar.containers[0].slot_count, None);
+        bar.position = Some([45.0, 60.0]);
+        AppConfig::save_dock_bar(&path, bar).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(AppConfig::load(&path).unwrap(), loaded);
+        loaded.save(&path).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("dock.bars"));
+        assert_eq!(AppConfig::load(&path).unwrap(), loaded);
+    }
+
+    #[test]
+    fn island_motion_preferences_survive_reloading_from_disk() {
+        let dir = TestConfigDir::new("island-motion");
+        let path = dir.0.join("config.toml");
+        let mut config = AppConfig::default();
+        config.island.squeeze_style = "push".into();
+        config.island.squeeze_thickness = 14;
+        config.island.entrance_animation = "portal_warp".into();
+        config.island.robot_gestures = false;
+        config.save(&path).unwrap();
+        assert_eq!(AppConfig::load(&path).unwrap().island, config.island);
+    }
+
+    #[test]
+    fn saves_and_replaces_island_timing() {
+        let dir = TestConfigDir::new("timing");
+        let path = dir.0.join("config.toml");
+        let mut config = AppConfig::default();
+        config.save(&path).unwrap();
+        config.island.expand_duration_ms = 380;
+        config.island.hover_dwell_ms = 640;
+        config.island.leave_grace_ms = 1250;
+        config.island.toast_duration_ms = 8800;
+        config.save(&path).unwrap();
+        let loaded = AppConfig::load(&path);
+        assert_eq!(loaded.unwrap(), config);
+    }
+
+    #[test]
+    fn default_dock_uses_modular_pills_shortcuts_and_hint() {
+        let dock = Dock::default();
+        assert_eq!(dock.bars[0].hide_mode, DockHideMode::AutoHide);
+        assert!(dock.bars[0].edge_hint);
+        assert_eq!(dock.bars[0].edge_align, 0.5);
+        assert!(!dock.bars[0].show_labels);
+        let [container] = dock.bars[0].containers.as_slice() else {
+            panic!("the default Dock must contain only apps");
+        };
+        assert_eq!(container.id, "apps");
+        assert_eq!(container.material, DockMaterial::ModularPills);
+        assert_eq!(
+            (
+                container.opacity,
+                container.glass,
+                container.corner_radius,
+                container.border
+            ),
+            (0.0, 0.7, 22.0, 1.0)
+        );
+        assert!(!container.reflection);
+        assert_eq!(container.items.len(), 3);
+        assert!(matches!(
+            &container.items[1],
+            DockItemConfig::App { target, label }
+                if target == "shell:MyComputerFolder" && label == "我的电脑"
+        ));
+        assert!(matches!(
+            &container.items[2],
+            DockItemConfig::App { target, label }
+                if target == "shell:RecycleBinFolder" && label == "回收站"
+        ));
+
+        let legacy: DockContainerConfig = toml::from_str("glass = 0.2").unwrap();
+        assert_eq!(legacy.material, DockMaterial::ModularPills);
+        let shelf: DockContainerConfig = toml::from_str("material = 'floating_shelf'").unwrap();
+        assert_eq!(shelf.material, DockMaterial::FrostedIsland);
+        let glass: DockContainerConfig = toml::from_str("material = 'apple_glass'").unwrap();
+        assert_eq!(glass.material, DockMaterial::AppleGlass);
+        assert_eq!(
+            toml::from_str::<DockContainerConfig>(&toml::to_string(&glass).unwrap()).unwrap(),
+            glass
+        );
+    }
+
+    #[test]
+    fn dock_monitor_device_id_is_optional_and_round_trips() {
+        let mut legacy = AppConfig::parse("[[dock.bars]]\nid = 'left'\nmonitor = 'DISPLAY2'")
+            .unwrap().dock.bars.remove(0);
+        assert_eq!(legacy.monitor, "DISPLAY2");
+        assert_eq!(legacy.monitor_device_id, None);
+        assert!(!legacy.edge_hint);
+        assert_eq!(toml::from_str::<DockBarConfig>("id = 'main'").unwrap().monitor, "primary");
+        assert!(!toml::to_string(&legacy).unwrap().contains("monitor_device_id"));
+
+        legacy.monitor_device_id = Some(r"\\?\DISPLAY#ACM1234#instance".into());
+        legacy.edge_hint = true;
+        legacy.edge_hint_style = DockEdgeHintStyle::Notch;
+        let mut config = AppConfig::default();
+        config.dock.bars = vec![legacy.clone()];
+        let dir = TestConfigDir::new("dock-monitor-device-id");
+        let path = dir.0.join("config.toml");
+        config.save(&path).unwrap();
+        assert_eq!(AppConfig::load(&path).unwrap().dock.bars, vec![legacy]);
+    }
+
+    #[test]
+    fn dock_config_preserves_defaults_and_rejects_invalid_bars() {
+        let defaults = AppConfig::default();
+        assert_eq!(
+            AppConfig::parse("[general]\nautostart = false")
+                .unwrap()
+                .dock,
+            defaults.dock
+        );
+        assert!(!defaults.dock.bars.is_empty());
+        assert_eq!(defaults.dock.bars[0].edge, DockEdge::Floating);
+        assert_eq!(defaults.dock.bars[0].position, None);
+        assert_eq!(defaults.dock.bars[0].auto_hide_speed, DockAutoHideSpeed::VeryFast);
+        for (stored, speed) in [
+            ("normal", DockAutoHideSpeed::Normal),
+            ("very_fast", DockAutoHideSpeed::VeryFast),
+            ("ultra_fast", DockAutoHideSpeed::UltraFast),
+        ] {
+            let bar: DockBarConfig = toml::from_str(&format!("auto_hide_speed = '{stored}'")).unwrap();
+            assert_eq!(bar.auto_hide_speed, speed);
+            assert_eq!(toml::from_str::<DockBarConfig>(&toml::to_string(&bar).unwrap()).unwrap().auto_hide_speed, speed);
+        }
+
+        let disabled = AppConfig::parse("[dock]\nenabled = false\nbars = []").unwrap();
+        assert!(!disabled.dock.enabled);
+        assert!(disabled.dock.bars.is_empty());
+        let implicit = AppConfig::parse("[dock]\nenabled = false").unwrap();
+        assert_eq!(implicit.dock.bars, defaults.dock.bars);
+
+        let text = r#"
+[dock]
+[[dock.bars]]
+id = "left"
+monitor = "DISPLAY2"
+edge = "left"
+edge_align = 0.2
+hide_mode = "always_hide"
+show_labels = true
+[[dock.bars.containers]]
+opacity = 0.7
+tint_rgb = [40, 60, 80]
+[[dock.bars.containers.items]]
+type = "widget"
+kind = "mini_spectrum"
+"#;
+        let parsed = AppConfig::parse(text).unwrap();
+        let bar = &parsed.dock.bars[0];
+        assert_eq!(bar.hide_mode, DockHideMode::AlwaysHide);
+        assert_eq!(bar.edge_align, 0.2);
+        assert!(bar.show_labels);
+        assert_eq!(bar.icon_size, DockBarConfig::default().icon_size);
+        assert_eq!(
+            bar.containers[0].spacing,
+            DockContainerConfig::default().spacing
+        );
+        assert!(matches!(
+            bar.containers[0].items[0],
+            DockItemConfig::Widget {
+                kind: DockWidgetKind::MiniSpectrum,
+                path: None
+            }
+        ));
+        assert_eq!(
+            AppConfig::parse(&toml::to_string_pretty(&parsed).unwrap()).unwrap(),
+            parsed
+        );
+        let legacy_appbar = text.replace("hide_mode = \"always_hide\"", "hide_mode = \"appbar\"");
+        assert_eq!(
+            AppConfig::parse(&legacy_appbar).unwrap().dock.bars[0].hide_mode,
+            DockHideMode::AlwaysVisible
+        );
+        let floating = text
+            .replace("edge = \"left\"", "edge = \"floating\"")
+            .replace("hide_mode = \"always_hide\"", "hide_mode = \"auto_hide\"");
+        let floating = AppConfig::parse(&floating).unwrap();
+        assert_eq!(floating.dock.bars[0].edge, DockEdge::Floating);
+        assert_eq!(floating.dock.bars[0].hide_mode, DockHideMode::AutoHide);
+        for invalid in [
+            text.replace("edge_align = 0.2", "edge_align = 1.5"),
+            text.replace("opacity = 0.7", "opacity = 3.0"),
+            text.replace("opacity = 0.7", "slot_count = 0"),
+            text.replace("opacity = 0.7", "slot_count = 25"),
+            text.replace("kind = \"mini_spectrum\"", "kind = \"unsupported\""),
+            "[[dock.bars]]\nid = \"duplicate\"\n[[dock.bars]]\nid = \"duplicate\"".into(),
+        ] {
+            assert!(AppConfig::parse(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_values_and_plaintext_fields() {
+        assert!(AppConfig::parse("[visualizer]\nbar_count = 256").is_ok());
+        assert!(AppConfig::parse("[visualizer]\nbar_count = 257").is_err());
+        assert!(AppConfig::parse("[island]\nedge = 'center'").is_err());
+        assert!(AppConfig::parse("[mail]\npassword = 'example'").is_err());
+    }
+
+    #[test]
+    fn resolves_config_directory_inside_project_root() {
+        let dir = AppConfig::data_dir();
+        assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some("config"));
+        assert!(dir.parent().is_some_and(|p| p.join("Cargo.toml").is_file()));
+        assert_eq!(AppConfig::path().unwrap(), dir.join("config.toml"));
+    }
+}

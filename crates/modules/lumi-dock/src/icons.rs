@@ -1,0 +1,688 @@
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    fs::{self, File},
+    hash::{DefaultHasher, Hash, Hasher},
+    io::{self, Read},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime},
+};
+
+use lumi_core::{config::AppConfig, event::ArtworkBitmap};
+use lumi_render::canvas::Canvas;
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, SIZE, WPARAM},
+        Graphics::Direct2D::{Common::D2D_SIZE_U, ID2D1Bitmap1},
+        Graphics::Gdi::{
+            BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
+            GetDIBits, GetObjectW, HBITMAP, ReleaseDC,
+        },
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+        UI::{
+            Shell::{
+                IShellItemImageFactory, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON,
+                SHGSI_ICON, SHGetFileInfoW, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_APPLICATION,
+                SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+            },
+            WindowsAndMessaging::{
+                DestroyIcon, GetIconInfo, HICON, ICONINFO, PostMessageW, PrivateExtractIconsW,
+            },
+        },
+    },
+    core::PCWSTR,
+};
+
+use crate::shell::{shortcut_identity, target_path, wide};
+
+const EDGE: usize = 80;
+const BYTES: usize = EDGE * EDGE * 4;
+const MAX_IN_FLIGHT: usize = 64;
+const DISK_CAPACITY: usize = 128;
+const DISK_FORMAT: u8 = 2;
+pub(crate) const RETRY_DELAY: Duration = Duration::from_secs(15);
+
+#[derive(Default)]
+struct IconEntry {
+    image: Option<Arc<ArtworkBitmap>>,
+    bitmap: Option<ID2D1Bitmap1>,
+    dominant_rgb: Option<[u8; 3]>,
+    retry_at: Option<Instant>,
+}
+
+impl IconEntry {
+    fn loaded(value: Option<Arc<ArtworkBitmap>>, fallback: Option<Arc<ArtworkBitmap>>) -> Self {
+        let dominant_rgb = value.as_ref().map(|image| {
+            crate::icon_color::extract_dominant_rgb_bgra(&image.pixels, image.width, image.height)
+        });
+        Self {
+            dominant_rgb,
+            retry_at: value.is_none().then(|| Instant::now() + RETRY_DELAY),
+            image: value.or(fallback),
+            bitmap: None,
+        }
+    }
+}
+
+type IconResult = (
+    String,
+    Option<Arc<ArtworkBitmap>>,
+    Option<Arc<ArtworkBitmap>>,
+);
+
+pub(crate) struct Icons {
+    cache: HashMap<String, IconEntry>,
+    generation: Option<u64>,
+    pending: Vec<String>,
+    waiting: VecDeque<String>,
+    request: Option<SyncSender<String>>,
+    result: Receiver<IconResult>,
+    stopping: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Icons {
+    pub fn start(host: HWND, message: u32) -> io::Result<Self> {
+        let (request, work) = mpsc::sync_channel::<String>(MAX_IN_FLIGHT);
+        let (send, result) = mpsc::channel();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stopping);
+        let host = host.0 as usize;
+        let worker = thread::Builder::new()
+            .name("lumi-dock-icons".into())
+            .spawn(move || {
+                let mut com: Option<bool> = None;
+                let mut fallback = None;
+                let directory = AppConfig::data_dir().join("cache").join("icons");
+                while let Ok(target) = work.recv() {
+                    if flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let icon = load(&directory, &target, &mut com);
+                    let placeholder = if icon.is_none() {
+                        fallback
+                            .get_or_insert_with(|| stock_icon().map(bitmap).map(Arc::new))
+                            .clone()
+                    } else {
+                        None
+                    };
+                    if send
+                        .send((target, icon.map(Arc::new), placeholder))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    let _ = unsafe {
+                        PostMessageW(HWND(host as *mut _), message, WPARAM(0), LPARAM(0))
+                    };
+                }
+                if com == Some(true) {
+                    unsafe { CoUninitialize() };
+                }
+            })?;
+        Ok(Self {
+            cache: HashMap::new(),
+            generation: None,
+            pending: Vec::new(),
+            waiting: VecDeque::new(),
+            request: Some(request),
+            result,
+            stopping,
+            worker: Some(worker),
+        })
+    }
+
+    /// 固定项跨 Dock 共享位图，只随固定项变动释放。队列上限仅限制后台并发请求。
+    pub fn sync_targets<'a>(&mut self, targets: impl Iterator<Item = &'a str>) {
+        let targets: Vec<_> = targets.collect();
+        let active: HashSet<_> = targets.iter().copied().collect();
+        self.cache.retain(|key, _| active.contains(key.as_str()));
+        self.waiting.retain(|key| active.contains(key.as_str()));
+        for target in targets {
+            if !self.cache.contains_key(target) {
+                self.cache.insert(target.to_owned(), IconEntry::default());
+                self.enqueue(target.to_owned());
+            }
+        }
+        self.submit_waiting();
+    }
+
+    fn enqueue(&mut self, target: String) {
+        if !self.pending.contains(&target) && !self.waiting.contains(&target) {
+            self.waiting.push_back(target);
+        }
+    }
+
+    pub fn retry_failed(&mut self) {
+        let now = Instant::now();
+        let due: Vec<_> = self
+            .cache
+            .iter()
+            .filter(|(_, entry)| entry.retry_at.is_some_and(|at| at <= now))
+            .map(|(target, _)| target.clone())
+            .collect();
+        for target in due {
+            self.enqueue(target);
+        }
+        self.submit_waiting();
+    }
+
+    pub fn has_failed(&self) -> bool {
+        self.cache.values().any(|entry| entry.retry_at.is_some())
+    }
+
+    /// 后台结果返回后继续提交等待项，避免启动时队列满导致后续图标永久漏取。
+    fn submit_waiting(&mut self) {
+        let Some(sender) = &self.request else { return };
+        while self.pending.len() < MAX_IN_FLIGHT {
+            let Some(target) = self.waiting.pop_front() else {
+                break;
+            };
+            if sender.try_send(target.clone()).is_err() {
+                self.waiting.push_front(target);
+                break;
+            }
+            self.pending.push(target);
+        }
+    }
+
+    pub fn bitmap(
+        &mut self,
+        canvas: &Canvas,
+        target: &str,
+    ) -> windows::core::Result<Option<ID2D1Bitmap1>> {
+        let generation = canvas.device_generation();
+        if self.generation != Some(generation) {
+            self.clear_bitmaps();
+            self.generation = Some(generation);
+        }
+        let Some(entry) = self.cache.get_mut(target) else {
+            return Ok(None);
+        };
+        if entry.bitmap.is_none()
+            && let Some(image) = &entry.image
+        {
+            entry.bitmap = Some(canvas.bitmap(
+                D2D_SIZE_U {
+                    width: image.width,
+                    height: image.height,
+                },
+                &image.pixels,
+            )?);
+        }
+        Ok(entry.bitmap.clone())
+    }
+
+    pub fn dominant_rgb(&self, target: &str) -> Option<[u8; 3]> {
+        self.cache.get(target)?.dominant_rgb
+    }
+
+    pub fn clear_bitmaps(&mut self) {
+        for entry in self.cache.values_mut() {
+            entry.bitmap = None;
+        }
+        self.generation = None;
+    }
+
+    pub fn collect(&mut self) -> bool {
+        let mut changed = false;
+        for (target, icon, fallback) in self.result.try_iter() {
+            self.pending.retain(|key| key != &target);
+            if let Some(entry) = self.cache.get_mut(&target) {
+                *entry = IconEntry::loaded(icon, fallback);
+                changed = true;
+            }
+        }
+        self.submit_waiting();
+        changed
+    }
+}
+
+impl Drop for Icons {
+    fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Release);
+        self.request.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn load(directory: &Path, target: &str, com: &mut Option<bool>) -> Option<ArtworkBitmap> {
+    let target = target_path(target);
+    let mut hash = DefaultHasher::new();
+    DISK_FORMAT.hash(&mut hash);
+    EDGE.hash(&mut hash);
+    target.hash(&mut hash);
+    fs::metadata(&target)
+        .and_then(|file| file.modified())
+        .ok()
+        .hash(&mut hash);
+    let file = directory.join(format!("{:016x}.bgra", hash.finish()));
+    let mut pixels = Vec::new();
+    if let Ok(cached) = File::open(&file)
+        && cached
+            .take((BYTES + 1) as u64)
+            .read_to_end(&mut pixels)
+            .is_ok()
+        && pixels.len() == BYTES
+    {
+        if let Ok(handle) = fs::OpenOptions::new().write(true).open(&file) {
+            let _ = handle.set_modified(SystemTime::now());
+        }
+        return Some(bitmap(pixels));
+    }
+
+    let pixels = extract(&target, com)?;
+    if fs::create_dir_all(directory).is_ok() && AppConfig::atomic_write(&file, &pixels).is_ok() {
+        prune(directory);
+    }
+    Some(bitmap(pixels))
+}
+
+fn bitmap(pixels: Vec<u8>) -> ArtworkBitmap {
+    ArtworkBitmap {
+        width: EDGE as u32,
+        height: EDGE as u32,
+        pixels,
+    }
+}
+
+fn prune(directory: &Path) {
+    let Ok(directory) = fs::read_dir(directory) else {
+        return;
+    };
+    let mut files: Vec<(Option<SystemTime>, PathBuf)> = directory
+        .flatten()
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "bgra")
+        })
+        .map(|entry| {
+            (
+                entry.metadata().and_then(|file| file.modified()).ok(),
+                entry.path(),
+            )
+        })
+        .collect();
+    files.sort_unstable();
+    let remove = files.len().saturating_sub(DISK_CAPACITY);
+    for (_, path) in files.into_iter().take(remove) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+struct ShellBitmap(HBITMAP);
+
+impl Drop for ShellBitmap {
+    fn drop(&mut self) {
+        let _ = unsafe { DeleteObject(self.0) };
+    }
+}
+
+struct OwnedIcon(HICON);
+
+impl Drop for OwnedIcon {
+    fn drop(&mut self) {
+        let _ = unsafe { DestroyIcon(self.0) };
+    }
+}
+
+fn read_bitmap(hbm: HBITMAP) -> Option<(Vec<u8>, usize, usize)> {
+    unsafe {
+        let mut native = BITMAP::default();
+        if GetObjectW(
+            hbm,
+            size_of::<BITMAP>() as i32,
+            Some((&mut native as *mut BITMAP).cast()),
+        ) == 0
+            || !(1..=256).contains(&native.bmWidth)
+            || !(1..=256).contains(&native.bmHeight)
+        {
+            return None;
+        }
+        let (width, height) = (native.bmWidth as usize, native.bmHeight as usize);
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: native.bmWidth,
+                biHeight: -native.bmHeight,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = vec![0u8; width * height * 4];
+        let dc = GetDC(HWND::default());
+        if dc.0.is_null() {
+            return None;
+        }
+        let copied = GetDIBits(
+            dc,
+            hbm,
+            0,
+            height as u32,
+            Some(pixels.as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        let _ = ReleaseDC(HWND::default(), dc);
+        if copied != height as i32 {
+            return None;
+        }
+        Some((pixels, width, height))
+    }
+}
+
+fn icon_to_pixels(icon: OwnedIcon) -> Option<Vec<u8>> {
+    let mut info = ICONINFO::default();
+    // SAFETY: icon 在读取过程中有效，返回的位图由 ShellBitmap 释放。
+    unsafe { GetIconInfo(icon.0, &mut info) }.ok()?;
+    let color = (!info.hbmColor.is_invalid()).then(|| ShellBitmap(info.hbmColor));
+    let mask = (!info.hbmMask.is_invalid()).then(|| ShellBitmap(info.hbmMask));
+    let (mut pixels, width, height) = read_bitmap(color?.0)?;
+    if pixels.chunks_exact(4).all(|pixel| pixel[3] == 0) {
+        // 旧式 PE 图标的透明度存放在 AND 掩码中，颜色位图的 alpha 可能全为 0。
+        let (mask, mask_width, mask_height) = read_bitmap(mask?.0)?;
+        if (width, height) != (mask_width, mask_height) {
+            return None;
+        }
+        for (pixel, mask) in pixels.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+            if mask[0] == 0 {
+                pixel[3] = 255;
+            } else {
+                pixel.fill(0);
+            }
+        }
+    }
+    downscale(&mut pixels, width, height)
+}
+
+fn stock_icon() -> Option<Vec<u8>> {
+    let mut info = SHSTOCKICONINFO {
+        cbSize: size_of::<SHSTOCKICONINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { SHGetStockIconInfo(SIID_APPLICATION, SHGSI_ICON, &mut info) }.ok()?;
+    (!info.hIcon.is_invalid())
+        .then(|| OwnedIcon(info.hIcon))
+        .and_then(icon_to_pixels)
+}
+
+/// Fast zero-COM path for `.exe`/`.dll`/`.ico` PE resources so Shell Thumbnail
+/// Cache (`windows.storage.dll` / `thumbcache.dll`) is only loaded when needed.
+fn extract_pe_icon(target: &str) -> Option<Vec<u8>> {
+    let ext = Path::new(target).extension()?.to_str()?;
+    if !ext.eq_ignore_ascii_case("exe")
+        && !ext.eq_ignore_ascii_case("dll")
+        && !ext.eq_ignore_ascii_case("ico")
+    {
+        return None;
+    }
+    let name = wide(target);
+    if name.len() > 260 {
+        return None;
+    }
+    let mut path_buf = [0u16; 260];
+    path_buf[..name.len()].copy_from_slice(&name);
+    unsafe {
+        let mut icon = HICON::default();
+        let count = PrivateExtractIconsW(
+            &path_buf,
+            0,
+            256,
+            256,
+            Some(std::slice::from_mut(&mut icon)),
+            None,
+            0,
+        );
+        if count == 0 || icon.is_invalid() {
+            return None;
+        }
+        icon_to_pixels(OwnedIcon(icon))
+    }
+}
+
+fn extract(target: &str, com: &mut Option<bool>) -> Option<Vec<u8>> {
+    if let Some(pixels) = extract_pe_icon(target) {
+        return Some(pixels);
+    }
+    let initialized = *com
+        .get_or_insert_with(|| unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok());
+    if !initialized {
+        return None;
+    }
+    shell_icon(target).or_else(|| {
+        let (path, id) = shortcut_identity(target)?;
+        path.as_deref()
+            .and_then(|path| extract_pe_icon(path).or_else(|| shell_icon(path)))
+            .or_else(|| shell_icon(&format!("shell:AppsFolder\\{}", id?)))
+    })
+}
+
+fn shell_icon(target: &str) -> Option<Vec<u8>> {
+    let name = wide(target);
+    shell_bitmap(&name).or_else(|| {
+        let mut info = SHFILEINFOW::default();
+        let found = unsafe {
+            SHGetFileInfoW(
+                PCWSTR(name.as_ptr()),
+                Default::default(),
+                Some(&mut info),
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_ICON,
+            )
+        };
+        if found == 0 || info.hIcon.is_invalid() {
+            return None;
+        }
+        icon_to_pixels(OwnedIcon(info.hIcon))
+    })
+}
+
+fn shell_bitmap(name: &[u16]) -> Option<Vec<u8>> {
+    unsafe {
+        let factory: IShellItemImageFactory =
+            SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).ok()?;
+        let image = ShellBitmap(
+            factory
+                .GetImage(
+                    SIZE { cx: 256, cy: 256 },
+                    SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK,
+                )
+                .ok()?,
+        );
+        let (mut pixels, width, height) = read_bitmap(image.0)?;
+        downscale(&mut pixels, width, height)
+    }
+}
+
+fn downscale(source: &mut [u8], width: usize, height: usize) -> Option<Vec<u8>> {
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for (i, _) in source
+        .chunks_exact(4)
+        .enumerate()
+        .filter(|(_, pixel)| pixel[3] != 0)
+    {
+        let (x, y) = (i % width, i / width);
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(x + 1);
+        bottom = bottom.max(y + 1);
+    }
+    if right == 0 {
+        return None;
+    }
+    // 仅校正留白明显过大的画布，普通图标继续保留资源原有留白。
+    let visible_edge = (right - left).max(bottom - top);
+    if visible_edge * 3 <= width.max(height) * 2 {
+        let padding = (visible_edge / 10).max(1);
+        left = left.saturating_sub(padding);
+        top = top.saturating_sub(padding);
+        right = (right + padding).min(width);
+        bottom = (bottom + padding).min(height);
+    } else {
+        (left, top, right, bottom) = (0, 0, width, height);
+    }
+    let straight = source
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|p| p[..3].iter().any(|&c| c > p[3]));
+    if straight {
+        for pixel in source.as_chunks_mut::<4>().0 {
+            let alpha = u16::from(pixel[3]);
+            for color in &mut pixel[..3] {
+                *color = ((u16::from(*color) * alpha + 127) / 255) as u8;
+            }
+        }
+    }
+    let (crop_width, crop_height) = (right - left, bottom - top);
+    let scale = EDGE as f32 / crop_width.max(crop_height) as f32;
+    let (scaled_w, scaled_h) = (
+        ((crop_width as f32 * scale).round() as usize).max(1),
+        ((crop_height as f32 * scale).round() as usize).max(1),
+    );
+    let mut pixels = vec![0; BYTES];
+    for y in 0..scaled_h {
+        for x in 0..scaled_w {
+            let sx = x * crop_width / scaled_w;
+            let sy = y * crop_height / scaled_h;
+            let edge_x = ((x + 1) * crop_width / scaled_w).max(sx + 1);
+            let edge_y = ((y + 1) * crop_height / scaled_h).max(sy + 1);
+            let mut totals = [0u32; 4];
+            for row in sy..edge_y {
+                for col in sx..edge_x {
+                    for (sum, sample) in totals
+                        .iter_mut()
+                        .zip(&source[((top + row) * width + left + col) * 4..][..4])
+                    {
+                        *sum += u32::from(*sample);
+                    }
+                }
+            }
+            let samples = ((edge_x - sx) * (edge_y - sy)) as u32;
+            let offset = ((y + (EDGE - scaled_h) / 2) * EDGE + x + (EDGE - scaled_w) / 2) * 4;
+            for (pixel, value) in pixels[offset..][..4].iter_mut().zip(totals) {
+                *pixel = (value / samples) as u8;
+            }
+        }
+    }
+    Some(pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_icons_survive_across_docks_beyond_the_worker_queue_limit() {
+        let (request, work) = mpsc::sync_channel(MAX_IN_FLIGHT);
+        let (completed, result) = mpsc::channel();
+        let mut icons = Icons {
+            cache: HashMap::new(),
+            generation: None,
+            pending: Vec::new(),
+            waiting: VecDeque::new(),
+            request: Some(request),
+            result,
+            stopping: Arc::new(AtomicBool::new(false)),
+            worker: None,
+        };
+        let first: Vec<_> = (0..40).map(|i| format!("bottom-{i}")).collect();
+        let second: Vec<_> = (0..40).map(|i| format!("right-{i}")).collect();
+        icons.sync_targets(
+            first
+                .iter()
+                .chain(&second)
+                .chain(&first)
+                .map(String::as_str),
+        );
+        let placeholder = Arc::new(bitmap(vec![0; BYTES]));
+        for _ in 0..2 {
+            for target in work.try_iter() {
+                completed
+                    .send((target, Some(Arc::clone(&placeholder)), None))
+                    .unwrap();
+            }
+            assert!(icons.collect());
+        }
+        assert_eq!(icons.cache.len(), 80);
+        for target in first.iter().chain(&second) {
+            assert!(icons.cache[target].image.is_some(), "missing {target}");
+        }
+        assert!(icons.pending.is_empty());
+        assert!(icons.waiting.is_empty());
+
+        // 取消固定时释放图标，并忽略移除后迟到的后台结果。
+        icons.sync_targets(second.iter().map(String::as_str));
+        completed
+            .send((first[0].clone(), Some(placeholder), None))
+            .unwrap();
+        assert!(!icons.collect());
+        assert_eq!(icons.cache.len(), second.len());
+        assert!(
+            second
+                .iter()
+                .all(|target| icons.cache[target].image.is_some())
+        );
+    }
+
+    #[test]
+    fn icon_output_is_centered_and_premultiplied() {
+        let pixels = downscale(&mut [255, 30, 10, 128, 0, 0, 0, 0], 2, 1).unwrap();
+        assert_eq!(pixels.len(), BYTES);
+        assert_eq!(&pixels[..4], &[0; 4]);
+        assert!(pixels.as_chunks::<4>().0.contains(&[128, 15, 5, 128]));
+    }
+
+    #[test]
+    fn tiny_icon_is_enlarged_within_its_transparent_canvas() {
+        let mut source = vec![0; BYTES];
+        for y in 36..44 {
+            for x in 36..44 {
+                let offset = (y * EDGE + x) * 4;
+                source[offset..offset + 4].copy_from_slice(&[0, 255, 0, 255]);
+            }
+        }
+        let pixels = downscale(&mut source, EDGE, EDGE).unwrap();
+        let row = &pixels[EDGE * (EDGE / 2) * 4..][..EDGE * 4];
+        assert_eq!(
+            row.chunks_exact(4).filter(|pixel| pixel[3] != 0).count(),
+            64
+        );
+        assert_eq!(&row[..4], &[0; 4]);
+        assert!(downscale(&mut vec![0; BYTES], EDGE, EDGE).is_none());
+    }
+
+    #[test]
+    fn windows_generic_application_icon_is_available() {
+        assert!(stock_icon().is_some());
+    }
+
+    #[test]
+    fn windows_shell_items_produce_visible_icons() {
+        let mut com = None;
+        let results = [
+            "explorer.exe",
+            "shell:MyComputerFolder",
+            "shell:RecycleBinFolder",
+        ]
+        .map(|target| extract(&target_path(target), &mut com));
+        if com == Some(true) {
+            unsafe { CoUninitialize() };
+        }
+        for result in results {
+            assert!(result.unwrap().chunks_exact(4).any(|pixel| pixel[3] != 0));
+        }
+    }
+}

@@ -1,0 +1,1633 @@
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use lumi_audio::{AudioFlow, list_endpoints};
+use lumi_core::{
+    config::{AppConfig, DockBarConfig},
+    display::{Monitor, topology},
+    event::{LumiEvent, BatteryReading, DeviceKind, DeviceTransport, WirelessDevice},
+    hot_reload,
+    hotkey::parse_hotkey,
+    settings_ipc::{PREVIEW_END, PREVIEW_ON, PREVIEW_TOGGLE, PREVIEW_UNAVAILABLE},
+    theme,
+};
+use lumi_core::config::{IslandPanelSlot, StandbyIcon};
+use lumi_devices::{DeviceMonitor, supported_devices};
+use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
+
+use crate::{
+    DeviceRow, DockDisplayRow, FacePreview, Field, IslandSlotPosition, OptionItem, Settings, SettingsCenter, SupportedDeviceRow, Theme,
+    WirelessDeviceIcon, WirelessDeviceRow,
+    model::{Change, ConfigFile, Edit, SETTINGS_ACCENTS, THEMES},
+    native::{self, MessageHost},
+    pages::{AudioDeviceEntry, Control, DEVICES_ENABLED_ROW, DEVICES_TAB, DOCK_TAB, ISLAND_LOOK_TAB, MAIL_TAB, PRESETS, QUOTA_TAB, Row, TABS},
+    quota::QuotaPreview,
+    spectrum_canvas::SpectrumCanvas,
+};
+
+thread_local! {
+    static EXPRESSION_PREVIEWS: Vec<(&'static str, ModelRc<FacePreview>)> =
+        ["日常", "陪伴", "音乐", "工作", "工资", "天气", "系统", "AI", "避让", "游戏", "彩蛋"].into_iter().map(|group| {
+            let faces = lumi_core::expressions::FACES.iter().filter(|face| face.group == group)
+                .map(|face| FacePreview {
+                    name: face.name.into(),
+                    artwork: slint::Image::load_from_svg_data(face.svg("#f5f5f7").as_bytes())
+                        .unwrap_or_default(),
+                }).collect();
+            (group, model(faces))
+        }).collect();
+}
+
+const SAVE_DELAY: Duration = Duration::from_millis(280);
+const STATUS_TOAST_DURATION: Duration = Duration::from_millis(2400);
+const SPECTRUM_TAB: usize = 2;
+
+fn parse_spectrum_hex(value: &str) -> Option<[u8; 3]> {
+    let hex = value.trim();
+    let hex = hex.strip_prefix('#').unwrap_or(hex);
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [_, red, green, blue] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+    Some([red, green, blue])
+}
+
+#[cfg(test)]
+#[test]
+fn spectrum_hex_accepts_rgb_and_rejects_invalid_codes() {
+    assert_eq!(parse_spectrum_hex("  #0080fF "), Some([0, 128, 255]));
+    assert_eq!(parse_spectrum_hex("ABCDEF"), Some([171, 205, 239]));
+    for invalid in ["", "#abc", "#12345678", "#12345G", "色彩"] {
+        assert_eq!(parse_spectrum_hex(invalid), None);
+    }
+}
+
+fn dock_display_rows(bar: &DockBarConfig, displays: &[Monitor]) -> (Vec<DockDisplayRow>, String) {
+    let bound = bar.monitor_device_id.as_deref();
+    let follows_primary = bound.is_none() && bar.monitor.eq_ignore_ascii_case("primary");
+    let physical: Vec<_> = displays.iter().flat_map(|monitor| &monitor.physical_displays).collect();
+    let mut rows = vec![DockDisplayRow {
+        name: "跟随主屏".into(),
+        device_id: Default::default(),
+        selected: follows_primary,
+    }];
+    for (index, display) in physical.iter().enumerate() {
+        let duplicate_name = physical.iter().any(|other| {
+            display.id != other.id && display.name.eq_ignore_ascii_case(&other.name)
+        });
+        rows.push(DockDisplayRow {
+            name: if duplicate_name {
+                format!("{}（{}）", display.name, index + 1).into()
+            } else {
+                display.name.clone().into()
+            },
+            device_id: display.id.clone().into(),
+            selected: bound.is_some_and(|id| display.id.eq_ignore_ascii_case(id)),
+        });
+    }
+    let status = if bound.is_some() && !rows.iter().any(|row| row.selected) {
+        "已绑定的显示器离线".into()
+    } else if bound.is_none() && !follows_primary {
+        format!("当前沿用旧配置（{}）", bar.monitor)
+    } else {
+        String::new()
+    };
+    (rows, status)
+}
+
+fn sync_dock_display_controls(settings: &Settings<'_>, bar: Option<&DockBarConfig>) {
+    let Some(bar) = bar else { return; };
+    let (rows, status) = dock_display_rows(bar, &topology());
+    if !settings.get_dock_displays().iter().eq(rows.iter().cloned()) {
+        settings.set_dock_display_names(model(rows.iter().map(|row| row.name.clone()).collect()));
+        settings.set_dock_display_index(rows.iter().position(|row| row.selected).map_or(-1, |i| i as i32));
+        settings.set_dock_displays(model(rows));
+    }
+    settings.set_dock_display_status(status.into());
+    settings.set_dock_edge_hint(bar.edge_hint);
+}
+
+struct State {
+    file: ConfigFile,
+    page: usize,
+    dock: Option<String>,
+    outputs: Vec<AudioDeviceEntry>,
+    inputs: Vec<AudioDeviceEntry>,
+    wireless_devices: Vec<WirelessDevice>,
+    devices_filter: usize,
+}
+
+impl State {
+    fn dock_index(&self) -> usize {
+        self.dock.as_ref().and_then(|id| {
+            self.file.config.dock.bars.iter().position(|bar| &bar.id == id)
+        }).unwrap_or(0)
+    }
+
+    fn standby_icon_options(&self, slot: usize) -> Vec<(String, Option<StandbyIcon>)> {
+        let selected = &self.file.config.island.standby_icons[slot];
+        let mut options = vec![
+            ("无".into(), None),
+            ("自动外设".into(), Some(StandbyIcon::AutoDevice)),
+            ("AI 额度".into(), Some(StandbyIcon::Quota)),
+        ];
+        options.extend(self.wireless_devices.iter().map(|device| {
+            let label = if device.online { device.name.clone() } else { format!("{}（离线）", device.name) };
+            (label, Some(StandbyIcon::Device { id: device.id.clone(), name: device.name.clone() }))
+        }));
+        for item in selected {
+            if let StandbyIcon::Device { id, name } = item
+                && !self.wireless_devices.iter().any(|device| &device.id == id)
+            {
+                options.push((format!("{name}（未连接）"), Some(item.clone())));
+            }
+        }
+        options
+    }
+
+    fn field(&self, row: &Row) -> Field {
+        let dock = self.dock_index();
+        let config = &self.file.config;
+        let mut field = Field {
+            heading: row.title.into(), description: row.description.into(), ..Field::default()
+        };
+        match &row.control {
+            Control::Toggle(binding) => field.on = *binding.read(config, dock),
+            Control::Slider(slider) => {
+                field.kind = 1;
+                field.value = slider.read(config, dock) as i32;
+                field.minimum = slider.min as i32;
+                field.maximum = slider.max as i32;
+                field.step = slider.step as i32;
+                field.unit = slider.unit.into();
+                if row.presets {
+                    field.presets = model(PRESETS.iter().map(|(_, ms)| *ms as i32).collect());
+                }
+            }
+            Control::Choices(choice) => {
+                field.kind = if self.page == SPECTRUM_TAB && row.title == "波形样式" { 7 } else { 2 };
+                let selected = (choice.selected)(config, dock);
+                field.value = selected.map_or(-1, |i| i as i32);
+                field.options = model(choice.labels.iter().enumerate().map(|(i, &label)| OptionItem {
+                    label: label.into(),
+                    enabled: (choice.enabled)(config, dock, i),
+                    selected: selected == Some(i),
+                }).collect());
+            }
+            Control::StandbyIcon(slot) => {
+                let selected = &config.island.standby_icons[*slot];
+                let options = self.standby_icon_options(*slot);
+                field.kind = 11;
+                field.value = -1;
+                field.options = model(options.into_iter().map(|(label, icon)| {
+                    let is_selected = match &icon {
+                        None => selected.is_empty(),
+                        Some(target) => selected.iter().any(|item| item.same_target(target)),
+                    };
+                    OptionItem {
+                        label: label.into(),
+                        enabled: true,
+                        selected: is_selected,
+                    }
+                }).collect());
+            }
+            Control::Hotkey(binding) => {
+                field.kind = 3;
+                field.key = binding.read(config, dock).as_str().into();
+            }
+            Control::OpenDiagnostics => field.kind = 4,
+            Control::OpenDataDirectory => {
+                field.kind = 4;
+                field.description = AppConfig::data_dir().display().to_string().into();
+            }
+            Control::ResetAll => field.kind = 5,
+            Control::Info => field.kind = 6,
+            Control::Section => field.kind = 8,
+            Control::ExpressionPreviews(group) => {
+                field.kind = 10;
+                field.faces = EXPRESSION_PREVIEWS.with(|previews| previews.iter()
+                    .find(|(name, _)| name == group)
+                    .map(|(_, model)| model.clone()).unwrap_or_default());
+            }
+        }
+        field
+    }
+}
+
+pub struct Controller {
+    state: RefCell<State>,
+    path: PathBuf,
+    pub ipc: MessageHost,
+    preview: RefCell<Option<SpectrumCanvas>>,
+    island_preview: RefCell<Option<crate::island_preview::IslandPreview>>,
+    start: Instant,
+    save_timer: Timer,
+    reload_timer: Timer,
+    audio_timer: Timer,
+    display_timer: Timer,
+    frame_timer: Timer,
+    status_timer: Timer,
+    audio_generation: Arc<AtomicU64>,
+    audio_results: Arc<std::sync::Mutex<Option<(u64, Vec<AudioDeviceEntry>, Vec<AudioDeviceEntry>)>>>,
+    device_monitor: RefCell<Option<DeviceMonitor>>,
+    device_results: Arc<std::sync::Mutex<Option<Vec<WirelessDevice>>>>,
+    quota: RefCell<QuotaPreview>,
+    weather: crate::weather::WeatherSettings,
+    closed: Cell<bool>,
+}
+
+impl Controller {
+    pub fn new(config: AppConfig, path: PathBuf, ipc: MessageHost) -> Rc<Self> {
+        let dock = config.dock.bars.first().map(|bar| bar.id.clone());
+        let devices_filter = usize::from(!config.devices.show_offline_devices);
+        Rc::new(Self {
+            state: RefCell::new(State {
+                file: ConfigFile::new(config), page: ISLAND_LOOK_TAB, dock,
+                outputs: Vec::new(), inputs: Vec::new(),
+                wireless_devices: Vec::new(),
+                devices_filter,
+            }),
+            path, ipc, preview: RefCell::default(), start: Instant::now(),
+            island_preview: RefCell::default(),
+            save_timer: Timer::default(), reload_timer: Timer::default(),
+            audio_timer: Timer::default(), frame_timer: Timer::default(),
+            display_timer: Timer::default(),
+            status_timer: Timer::default(),
+            audio_generation: Arc::new(AtomicU64::new(0)),
+            audio_results: Arc::new(std::sync::Mutex::new(None)),
+            device_monitor: RefCell::default(),
+            device_results: Arc::new(std::sync::Mutex::new(None)),
+            quota: RefCell::default(),
+            weather: crate::weather::WeatherSettings::default(),
+            closed: Cell::new(false),
+        })
+    }
+
+    pub fn bind(self: &Rc<Self>, ui: &SettingsCenter) {
+        crate::mail::bind(ui);
+        let settings = ui.global::<Settings>();
+        settings.set_navigation(model(TABS.iter().map(|tab| tab.nav.into()).collect()));
+        settings.set_supported_devices(model(
+            supported_devices()
+                .into_iter()
+                .map(|item| SupportedDeviceRow {
+                    name: item.name.into(),
+                    category: item.category.into(),
+                    identifier: item.identifier.into(),
+                    protocol: item.protocol.into(),
+                })
+                .collect(),
+        ));
+        self.render(ui);
+        self.refresh_audio(ui);
+        self.sync_device_monitor(ui);
+        self.sync_frame_timer(ui);
+
+        let ctl = Rc::downgrade(self);
+        settings.on_island_preview_input(move |event, x, y| {
+            if let Some(ctl) = ctl.upgrade()
+                && let Some(preview) = ctl.island_preview.borrow_mut().as_mut()
+            {
+                preview.input(&ctl.state.borrow().file.config, event.as_str(), x, y);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_navigate(move |page| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                && let Ok(page) = usize::try_from(page)
+                && page < TABS.len()
+            {
+                ctl.frame_timer.stop();
+                *ctl.island_preview.borrow_mut() = None;
+                let settings = ui.global::<Settings>();
+                settings.set_island_preview_image(Default::default());
+                settings.set_island_preview_error(Default::default());
+                if page != SPECTRUM_TAB {
+                    *ctl.preview.borrow_mut() = None;
+                    ui.global::<Settings>().set_spectrum_image(Default::default());
+                }
+                ctl.state.borrow_mut().page = page;
+                let extensions = ui.global::<crate::Extensions>();
+                extensions.set_feature_id("".into());
+                extensions.set_feature_error("".into());
+                ctl.render(&ui);
+                if page == MAIL_TAB {
+                    ui.global::<Settings>().invoke_refresh_mail();
+                } else if page == crate::pages::EXTENSIONS_TAB {
+                    extensions.invoke_request("close".into(), "".into());
+                    extensions.invoke_request("list".into(), "".into());
+                }
+                ctl.sync_frame_timer(&ui);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_edit(move |row, value| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                && let Ok(row) = usize::try_from(row)
+                && let Ok(value) = usize::try_from(value)
+            {
+                ctl.edit_control(&ui, row, value);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_edit_island_slot(move |track, index, operation| {
+            if let (Some(ctl), Some(ui), Ok(index)) = (ctl.upgrade(), weak.upgrade(), usize::try_from(index)) {
+                ctl.edit_island_slot(&ui, track, index, operation);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_record_hotkey(move |row, value| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                && let Ok(row) = usize::try_from(row)
+            {
+                ctl.record_hotkey(&ui, row, value.as_str());
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_change_device(move |output, index, shown| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                && let Ok(index) = usize::try_from(index)
+            {
+                let device = {
+                    let state = ctl.state.borrow();
+                    let devices = if output { &state.outputs } else { &state.inputs };
+                    devices.get(index).cloned()
+                };
+                if let Some(device) = device {
+                    ctl.apply(&ui, Change::AudioVisibility { device, hidden: !shown });
+                }
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_set_devices_filter(move |filter| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.state.borrow_mut().devices_filter = usize::from(filter != 0);
+                ctl.sync_device_models(&ui);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_select_dock(move |index| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                && let Ok(index) = usize::try_from(index)
+            {
+                let mut state = ctl.state.borrow_mut();
+                if let Some(bar) = state.file.config.dock.bars.get(index) {
+                    state.dock = Some(bar.id.clone());
+                }
+                drop(state);
+                ctl.render(&ui);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_select_dock_display(move |id| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let id = (!id.is_empty()).then(|| id.to_string());
+                ctl.apply(&ui, Change::DockDisplay(id));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_toggle_dock_edge_hint(move |enabled| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.apply(&ui, Change::DockEdgeHint(enabled));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_change_theme(move |index| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                && let Ok(index) = usize::try_from(index)
+                && index < THEMES.len()
+            {
+                ctl.apply(&ui, Change::Theme(index));
+                ctl.sync_frame_timer(&ui);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_change_accent(move |index| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                && let Ok(index) = usize::try_from(index)
+                && index < SETTINGS_ACCENTS.len()
+            {
+                ctl.apply(&ui, Change::SettingsAccent(index));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_change_animations(move |enabled| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.apply(&ui, Change::SettingsAnimations(enabled));
+                ctl.sync_frame_timer(&ui);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_refresh_quota(move || {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.sync_quota(&ui, true);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_connect_quota(move |provider_idx, label, endpoint, secret, verify| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                && let Ok(idx) = usize::try_from(provider_idx)
+            {
+                let res = ctl.quota.borrow_mut().start_connect(
+                    idx,
+                    &label,
+                    &endpoint,
+                    &secret,
+                    verify,
+                    ctl.ipc.hwnd.0 as usize,
+                );
+                match res {
+                    Ok(Some(source)) => {
+                        ctl.apply(&ui, Change::AddQuotaSource(source));
+                        if ctl.flush(&ui) {
+                            ctl.status(&ui, "额度账号已保存");
+                        }
+                        ctl.sync_quota(&ui, true);
+                    }
+                    Ok(None) => {
+                        ctl.sync_quota(&ui, false);
+                    }
+                    Err(error) => {
+                        ctl.status(&ui, &error);
+                        ctl.sync_quota(&ui, false);
+                    }
+                }
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_remove_quota_account(move |index| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                && let Ok(index) = usize::try_from(index)
+            {
+                let removed = ctl
+                    .state
+                    .borrow()
+                    .file
+                    .config
+                    .quota
+                    .providers
+                    .get(index)
+                    .cloned();
+                if let Some(source) = removed {
+                    crate::quota::QuotaPreview::delete_credential(&source);
+                    ctl.apply(&ui, Change::RemoveQuotaSource(index));
+                    if ctl.flush(&ui) {
+                        ctl.status(&ui, "已移除额度账号");
+                    }
+                    ctl.sync_quota(&ui, true);
+                }
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_action(move |action| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.action(&ui, action.as_str());
+            }
+        });
+
+        self.bind_weather(ui);
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        ui.window().on_close_requested(move || {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.shutdown(&ui);
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        self.ipc.set_handler(move |message, value| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.handle_native(&ui, message, value.0)
+            } else {
+                false
+            }
+        });
+    }
+
+    fn handle_native(self: &Rc<Self>, ui: &SettingsCenter, message: u32, value: usize) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DBT_DEVNODES_CHANGED, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+            WM_THEMECHANGED,
+        };
+        match message {
+            msg if msg != 0 && msg == self.ipc.open_salary => {
+                crate::open_salary_page(ui);
+            }
+            native::CONFIG_CHANGED => {
+                let weak = ui.as_weak();
+                let ctl = Rc::downgrade(self);
+                self.reload_timer.start(TimerMode::SingleShot, hot_reload::DEBOUNCE, move || {
+                    if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                        ctl.reload(&ui);
+                    }
+                });
+            }
+            native::AUDIO_CHANGED => {
+                let weak = ui.as_weak();
+                let ctl = Rc::downgrade(self);
+                self.audio_timer.start(TimerMode::SingleShot, Duration::from_millis(80), move || {
+                    if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                        ctl.refresh_audio(&ui);
+                    }
+                });
+            }
+            native::AUDIO_READY => {
+                if !self.closed.get()
+                    && let Ok(mut slot) = self.audio_results.lock()
+                    && let Some((generation, outputs, inputs)) = slot.take()
+                    && generation == self.audio_generation.load(Ordering::SeqCst)
+                {
+                    {
+                        let mut state = self.state.borrow_mut();
+                        state.outputs = outputs;
+                        state.inputs = inputs;
+                    }
+                    self.sync_audio_models(ui);
+                }
+            }
+            native::QUOTA_READY if !self.closed.get() => {
+                let outcome = self.quota.borrow_mut().poll_connect();
+                match outcome {
+                    Some(crate::quota::ConnectOutcome::Connected(source)) => {
+                        let label = source.account_label.clone();
+                        self.apply(ui, Change::AddQuotaSource(source));
+                        if self.flush(ui) {
+                            self.status(ui, &format!("已验证并连接：{label}"));
+                        }
+                        self.sync_quota(ui, true);
+                    }
+                    Some(crate::quota::ConnectOutcome::Failed(reason)) => {
+                        self.status(ui, &format!("验证失败：{reason}"));
+                        self.sync_quota(ui, false);
+                    }
+                    None => self.sync_quota(ui, false),
+                }
+            }
+            native::DEVICES_CHANGED => {
+                if !self.closed.get()
+                    && let Ok(mut slot) = self.device_results.lock()
+                    && let Some(devices) = slot.take()
+                {
+                    self.state.borrow_mut().wireless_devices = devices;
+                    drop(slot);
+                    if self.state.borrow().page == ISLAND_LOOK_TAB {
+                        self.render(ui);
+                    } else {
+                        self.sync_device_models(ui);
+                    }
+                    if ui.global::<Settings>().get_status().as_str() == "正在扫描蓝牙与 2.4G 外设..." {
+                        self.flash_status(ui, "外设状态已更新", Duration::from_millis(1600));
+                    }
+                }
+            }
+            msg if msg == WM_DISPLAYCHANGE
+                || (msg == WM_DEVICECHANGE && value == DBT_DEVNODES_CHANGED as usize) =>
+            {
+                if self.closed.get() || self.state.borrow().page != DOCK_TAB {
+                    return false;
+                }
+                let weak = ui.as_weak();
+                let ctl = Rc::downgrade(self);
+                self.display_timer.start(TimerMode::SingleShot, SAVE_DELAY, move || {
+                    if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                        let state = ctl.state.borrow();
+                        if state.page == DOCK_TAB {
+                            sync_dock_display_controls(
+                                &ui.global::<Settings>(),
+                                state.file.config.dock.bars.get(state.dock_index()),
+                            );
+                        }
+                    }
+                });
+                return false;
+            }
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                self.sync_theme(ui);
+                self.sync_frame_timer(ui);
+            }
+            msg if msg != 0 && msg == self.ipc.preview_state => {
+                ui.global::<Settings>().set_preview_on(value == PREVIEW_ON);
+                self.status(ui, if value == PREVIEW_UNAVAILABLE { "请先启用并显示灵动岛，再测试动效。" } else { "" });
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn edit_control(self: &Rc<Self>, ui: &SettingsCenter, row: usize, value: usize) {
+        let state = self.state.borrow();
+        let tab = state.page;
+        let Some(row_data) = TABS[tab].rows.get(row) else { return; };
+        let change = match &row_data.control {
+            Control::Toggle(_) => Change::Toggle { tab, row, on: value != 0 },
+            Control::Slider(_) => Change::Slider { tab, row, value: value as u32 },
+            Control::Choices(choices) if value < choices.labels.len() => {
+                if tab == SPECTRUM_TAB && matches!(row_data.title, "恢复默认布局" | "波形样式" | "对齐位置") {
+                    let settings = ui.global::<Settings>();
+                    settings.set_spectrum_position_revision(settings.get_spectrum_position_revision() + 1);
+                }
+                Change::Choice { tab, row, choice: value }
+            }
+            &Control::StandbyIcon(slot) => {
+                let Some((_, icon)) = state.standby_icon_options(slot).into_iter().nth(value) else { return };
+                Change::StandbyIcon { slot, icon }
+            }
+            Control::OpenDiagnostics => {
+                drop(state);
+                self.action(ui, "diagnostics");
+                return;
+            }
+            Control::OpenDataDirectory => {
+                drop(state);
+                self.action(ui, "directory");
+                return;
+            }
+            Control::ResetAll => Change::ResetAll,
+            _ => return,
+        };
+        drop(state);
+        self.apply(ui, change);
+    }
+
+    fn record_hotkey(self: &Rc<Self>, ui: &SettingsCenter, row: usize, value: &str) {
+        let tab = self.state.borrow().page;
+        if !matches!(TABS[tab].rows.get(row).map(|r| &r.control), Some(Control::Hotkey(_))) {
+            return;
+        }
+        let Some((modifiers, key)) = parse_hotkey(value) else {
+            self.status(ui, "请选择带 Alt、Ctrl、Shift 或 Win 的字母、数字或 F1–F12 组合键。");
+            return;
+        };
+        let duplicate = {
+            let state = self.state.borrow();
+            let config = &state.file.config.audio;
+            let other = if row == 0 { &config.hotkey_cycle_input } else { &config.hotkey_cycle_output };
+            parse_hotkey(other) == Some((modifiers, key))
+        };
+        if duplicate {
+            self.status(ui, "播放和录制设备需要使用不同的快捷键。");
+            return;
+        }
+        let (prefix, key) = value.rsplit_once('+').expect("validated shortcut");
+        let value = format!("{prefix}+{}", key.to_ascii_uppercase());
+        self.apply(ui, Change::Hotkey { tab, row, value });
+    }
+
+    fn apply(self: &Rc<Self>, ui: &SettingsCenter, change: Change) {
+        let mut state = self.state.borrow_mut();
+        let slider = match &change {
+            Change::Slider { tab, row, .. } if *tab != ISLAND_LOOK_TAB => Some(*row),
+            _ => None,
+        };
+        let edit = Edit::new(&state.file.config, state.dock_index(), change);
+        let immediate = edit.is_reset();
+        let changed = state.file.update(edit);
+        drop(state);
+        if !changed { return; }
+
+        self.status(ui, "");
+        if let Some(row) = slider {
+            let state = self.state.borrow();
+            let settings = ui.global::<Settings>();
+            let fields = settings.get_fields();
+            let updated = state.field(&TABS[state.page].rows[row]);
+            if let Some(mut field) = fields.row_data(row) {
+                field.value = updated.value;
+                fields.set_row_data(row, field);
+            }
+            self.sync_previews(ui, &state.file.config);
+            drop(state);
+            self.sync_quota(ui, false);
+        } else {
+            self.render(ui);
+        }
+
+        if immediate {
+            self.flush(ui);
+        } else {
+            let ctl = Rc::downgrade(self);
+            let weak = ui.as_weak();
+            self.save_timer.start(TimerMode::SingleShot, SAVE_DELAY, move || {
+                if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                    ctl.flush(&ui);
+                }
+            });
+        }
+        if self.state.borrow().page == SPECTRUM_TAB && !self.frame_timer.running() {
+            self.draw_spectrum(ui);
+        }
+        self.sync_device_monitor(ui);
+    }
+
+    fn edit_island_slot(self: &Rc<Self>, ui: &SettingsCenter, track: i32, index: usize, operation: i32) {
+        let state = self.state.borrow();
+        if state.page != ISLAND_LOOK_TAB { return; }
+        let island = &state.file.config.island;
+        let change = match track {
+            0 => {
+                let mut slots = island.expanded_slot_order();
+                let can_add = slots.iter().filter(|&&slot| slot == IslandPanelSlot::Empty).count() < IslandPanelSlot::MAX_EMPTY;
+                edit_slot_order(&mut slots, index, operation, IslandPanelSlot::Empty, can_add);
+                Change::IslandSlots(slots)
+            }
+            1 | 2 => {
+                let side = (track - 1) as usize;
+                let mut icons = island.standby_icons[side].clone();
+                let can_add = icons.len() < 6;
+                edit_slot_order(&mut icons, index, operation, StandbyIcon::Empty, can_add);
+                Change::StandbySlots { side, icons }
+            }
+            _ => return,
+        };
+        drop(state);
+        self.apply(ui, change);
+    }
+
+    fn flush(&self, ui: &SettingsCenter) -> bool {
+        self.save_timer.stop();
+        let result = self.state.borrow_mut().file.flush(&self.path);
+        match result {
+            Ok(changed) => {
+                if changed { self.render(ui); }
+                true
+            }
+            Err(error) => {
+                eprintln!("Unable to save Lumi settings: {error}");
+                self.status(ui, "无法保存设置，请检查配置文件。");
+                false
+            }
+        }
+    }
+
+    fn reload(self: &Rc<Self>, ui: &SettingsCenter) {
+        match AppConfig::load(&self.path) {
+            Ok(config) => {
+                let changed = self.state.borrow_mut().file.accept_external(config);
+                if changed {
+                    self.render(ui);
+                    self.sync_frame_timer(ui);
+                    self.sync_device_monitor(ui);
+                }
+            }
+            Err(error) => {
+                eprintln!("Unable to reload Lumi settings: {error}");
+                self.status(ui, "无法读取外部配置修改。");
+            }
+        }
+    }
+
+    fn update_docks(&self, ui: &SettingsCenter, add: bool) {
+        if !self.flush(ui) { return; }
+        let result = AppConfig::load(&self.path).and_then(|mut config| {
+            let selected = if add {
+                Some(config.add_dock_bar(&self.path)?)
+            } else {
+                let state = self.state.borrow();
+                if let Some(id) = state.dock.as_ref() {
+                    config.delete_dock_bar(&self.path, id)?;
+                }
+                config.dock.bars.first().map(|bar| bar.id.clone())
+            };
+            Ok((config, selected))
+        });
+        match result {
+            Ok((config, dock)) => {
+                let mut state = self.state.borrow_mut();
+                state.file = ConfigFile::new(config);
+                state.dock = dock;
+                drop(state);
+                self.render(ui);
+                self.status(ui, "");
+            }
+            Err(error) => {
+                eprintln!("Unable to update Dock bars: {error}");
+                self.status(ui, "无法更新 Dock 栏，请检查配置文件。");
+            }
+        }
+    }
+
+    fn reset_docks(&self, ui: &SettingsCenter) {
+        if !self.flush(ui) { return; }
+        let result = AppConfig::load(&self.path).and_then(|mut config| {
+            config.reset_all_docks(&self.path)?;
+            let selected = config.dock.bars.first().map(|bar| bar.id.clone());
+            Ok((config, selected))
+        });
+        match result {
+            Ok((config, dock)) => {
+                let mut state = self.state.borrow_mut();
+                state.file = ConfigFile::new(config);
+                state.dock = dock;
+                drop(state);
+                self.render(ui);
+                self.status(ui, "已完全重置所有 Dock 容器。");
+            }
+            Err(error) => {
+                eprintln!("Unable to reset Dock bars: {error}");
+                self.status(ui, "无法重置 Dock 栏，请检查配置文件。");
+            }
+        }
+    }
+
+    fn pin_dock_shortcut(&self, ui: &SettingsCenter, target: &str, label: &str) {
+        if !self.flush(ui) { return; }
+        let selected_id = self.state.borrow().dock.clone();
+        let result = AppConfig::load(&self.path).and_then(|mut config| {
+            let index = selected_id
+                .as_deref()
+                .and_then(|id| config.dock.bars.iter().position(|bar| bar.id == id))
+                .unwrap_or(0);
+            let Some(bar) = config.dock.bars.get_mut(index) else {
+                return Ok((config, None));
+            };
+            if bar.containers.is_empty() {
+                bar.containers
+                    .push(lumi_core::config::DockContainerConfig::default());
+            }
+            let added = bar.containers[0].pin_with_label(target.to_owned(), label.to_owned());
+            if added {
+                AppConfig::save_dock_bar(&self.path, bar)?;
+            }
+            Ok((config, Some(added)))
+        });
+        match result {
+            Ok((config, Some(true))) => {
+                let mut state = self.state.borrow_mut();
+                state.file = ConfigFile::new(config);
+                drop(state);
+                self.render(ui);
+                self.status(ui, &format!("已添加「{label}」到当前 Dock。"));
+            }
+            Ok((_, Some(false))) => {
+                self.status(ui, &format!("当前 Dock 已有「{label}」图标。"));
+            }
+            Ok((_, None)) => {
+                self.status(ui, "请先新增或重置一个 Dock 容器。");
+            }
+            Err(error) => {
+                eprintln!("Unable to pin dock shortcut: {error}");
+                self.status(ui, "无法保存 Dock 快捷图标。");
+            }
+        }
+    }
+
+    fn action(self: &Rc<Self>, ui: &SettingsCenter, action: &str) {
+        match action {
+            "drag" => {
+                if native::drag_window(ui.window()) {
+                    let weak = ui.as_weak();
+                    // Windows consumes the mouse release during the native move.
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
+                        }
+                    });
+                }
+            }
+            "minimize" => ui.window().set_minimized(true),
+            "maximize" => ui.window().set_maximized(!ui.window().is_maximized()),
+            "close" => {
+                self.shutdown(ui);
+                let _ = slint::quit_event_loop();
+            }
+            url if url.starts_with("open-url:") => {
+                let target = &url["open-url:".len()..];
+                if !native::open_url(target) {
+                    self.status(ui, "无法打开链接，请手动在浏览器访问。");
+                }
+            }
+            "directory" => {
+                if !self.path.parent().is_some_and(native::open_path) {
+                    self.status(ui, "无法打开配置目录。");
+                }
+            }
+            "diagnostics" => crate::diagnostics::open(ui),
+            "ext-open-dir" => {
+                let directory = AppConfig::data_dir().join("plugins");
+                if std::fs::create_dir_all(&directory).is_ok() && native::open_path(&directory) {
+                    self.status(ui, "已打开插件目录。");
+                } else {
+                    self.status(ui, "无法打开插件目录。");
+                }
+            }
+            "ext-local-zip" => {
+                let ext = ui.global::<crate::Extensions>();
+                if !ext.get_busy()
+                    && let Some(path) = native::choose_plugin_package(ui.window())
+                {
+                    ext.invoke_request(
+                        "store_install_local".into(),
+                        path.to_string_lossy().as_ref().into(),
+                    );
+                }
+            }
+            "ext-pick-dir" => {
+                let ext = ui.global::<crate::Extensions>();
+                if !ext.get_busy()
+                    && let Some(path) = native::choose_plugin_directory(ui.window())
+                {
+                    ext.set_registry_url(path.to_string_lossy().as_ref().into());
+                    ext.set_active_tab(1);
+                    ext.invoke_request("store_list".into(), "".into());
+                }
+            }
+            "open-inbox" => {
+                if let Err(error) = native::open_inbox() {
+                    eprintln!("Unable to launch inbox: {error}");
+                    self.status(ui, "无法打开收件箱。");
+                }
+            }
+            value if value.starts_with("spectrum-color:") => {
+                if let Some(rgb) = parse_spectrum_hex(&value["spectrum-color:".len()..]) {
+                    self.apply(ui, Change::SpectrumColor(rgb));
+                } else {
+                    self.status(ui, "请输入六位 HEX 颜色，例如 #0080FF。");
+                }
+            }
+            "reset-page" => {
+                let page = self.state.borrow().page;
+                self.apply(ui, Change::Reset(page));
+            }
+            "add-dock" => self.update_docks(ui, true),
+            "delete-dock" => self.update_docks(ui, false),
+            "reset-docks" => self.reset_docks(ui),
+            "dock-add-computer" => {
+                self.pin_dock_shortcut(ui, "shell:MyComputerFolder", "我的电脑");
+            }
+            "dock-add-recycle-bin" => {
+                self.pin_dock_shortcut(ui, "shell:RecycleBinFolder", "回收站");
+            }
+            "preview" => {
+                if !self.ipc.preview(PREVIEW_TOGGLE) {
+                    self.status(ui, "未检测到正在运行的 Lumi 主程序。");
+                }
+            }
+            "toggle-devices" => {
+                let enabled = self.state.borrow().file.config.devices.enabled;
+                self.apply(ui, Change::Toggle {
+                    tab: DEVICES_TAB,
+                    row: DEVICES_ENABLED_ROW,
+                    on: !enabled,
+                });
+            }
+            "scan-devices" => {
+                if let Some(monitor) = self.device_monitor.borrow().as_ref() {
+                    monitor.refresh();
+                    self.flash_status(ui, "正在扫描蓝牙与 2.4G 外设...", Duration::from_millis(2500));
+                } else {
+                    self.flash_status(ui, "请先开启无线外设监控。", Duration::from_millis(2000));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn shutdown(&self, ui: &SettingsCenter) {
+        if self.closed.replace(true) { return; }
+        self.frame_timer.stop();
+        self.reload_timer.stop();
+        self.audio_timer.stop();
+        self.display_timer.stop();
+        self.status_timer.stop();
+        self.device_monitor.borrow_mut().take();
+        self.flush(ui);
+        self.ipc.preview(PREVIEW_END);
+    }
+
+    fn render(&self, ui: &SettingsCenter) {
+        let mut state = self.state.borrow_mut();
+        let settings = ui.global::<Settings>();
+        let dock = state.dock_index();
+        state.dock = state.file.config.dock.bars.get(dock).map(|bar| bar.id.clone());
+        let config = &state.file.config;
+        let tab = &TABS[state.page];
+        let fields = settings.get_fields();
+        let same_page = settings.get_page() == state.page as i32
+            && fields.row_count() == tab.rows.len();
+        settings.set_page(state.page as i32);
+        settings.set_heading(tab.title.into());
+        settings.set_description(tab.description.into());
+        if same_page {
+            for (index, row) in tab.rows.iter().enumerate() {
+                let Some(current) = fields.row_data(index) else { continue };
+                let mut updated = state.field(row);
+                if updated.options.iter().eq(current.options.iter()) {
+                    updated.options = current.options.clone();
+                }
+                if updated.presets.iter().eq(current.presets.iter()) {
+                    updated.presets = current.presets.clone();
+                }
+                if updated != current {
+                    fields.set_row_data(index, updated);
+                }
+            }
+        } else {
+            let section_offsets = tab.rows.iter().enumerate().filter_map(|(index, row)| {
+                matches!(&row.control, Control::Section).then_some(index as i32)
+            });
+            settings.set_section_offsets(model(section_offsets.collect()));
+            settings.set_fields(model(tab.rows.iter().map(|row| state.field(row)).collect()));
+        }
+        settings.set_dock(dock as i32);
+        if state.page == DOCK_TAB {
+            let index = |title| tab.rows.iter().position(|row| row.title == title).unwrap() as i32;
+            settings.set_dock_response_row(index("自动隐藏响应速度"));
+            settings.set_dock_appearance_start(index("图标大小"));
+            settings.set_dock_hint_style_row(index("边缘提示样式"));
+            sync_dock_display_controls(&settings, config.dock.bars.get(dock));
+        }
+        if settings.get_docks().row_count() != config.dock.bars.len() {
+            settings.set_docks(model(config.dock.bars.iter().enumerate().map(|(i, _)| {
+                format!("Dock {}", i + 1).into()
+            }).collect()));
+        }
+        self.sync_previews(ui, config);
+        drop(state);
+        self.sync_theme(ui);
+        self.sync_audio_models(ui);
+        self.sync_device_models(ui);
+        self.sync_quota(ui, false);
+        self.sync_weather(ui);
+    }
+
+    fn sync_weather(&self, ui: &SettingsCenter) {
+        let state = self.state.borrow();
+        self.weather.sync(ui, &state.file.config.weather);
+    }
+
+    fn bind_weather(self: &Rc<Self>, ui: &SettingsCenter) {
+        let settings = ui.global::<Settings>();
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_weather_set_enabled(move |on| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let mut next = ctl.state.borrow().file.config.weather.clone();
+                next.enabled = on;
+                ctl.apply(&ui, Change::Weather(next));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_weather_set_show_island(move |on| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let mut next = ctl.state.borrow().file.config.weather.clone();
+                next.show_in_island = on;
+                ctl.apply(&ui, Change::Weather(next));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_weather_set_location_mode(move |mode| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let mut next = ctl.state.borrow().file.config.weather.clone();
+                next.location_mode = if mode == 1 { "auto_ip" } else { "manual" }.into();
+                ctl.apply(&ui, Change::Weather(next));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_weather_search_city(move |query| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let weather = ctl.state.borrow().file.config.weather.clone();
+                ctl.weather.search_cities(&ui, query.as_str(), &weather);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_weather_select_city(move |name, admin1, country, lat, lon, tz| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let mut next = ctl.state.borrow().file.config.weather.clone();
+                next.city = name.to_string();
+                next.city_admin1 = admin1.to_string();
+                next.city_country = country.to_string();
+                next.latitude = Some((lat as f64 * 10000.0).round() / 10000.0);
+                next.longitude = Some((lon as f64 * 10000.0).round() / 10000.0);
+                next.timezone = if tz.is_empty() { "auto".into() } else { tz.to_string() };
+                ctl.apply(&ui, Change::Weather(next.clone()));
+                ctl.trigger_weather_refresh(&ui, next);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_weather_refresh_now(move || {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let weather = ctl.state.borrow().file.config.weather.clone();
+                ctl.trigger_weather_refresh(&ui, weather);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_weather_relocate_ip(move || {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let ctl_done = Rc::downgrade(&ctl);
+                ctl.weather.relocate_ip(&ui, move |ui, res| {
+                    let Some(ctl) = ctl_done.upgrade() else { return; };
+                    match res {
+                        Ok(item) => {
+                            ctl.weather.record_auto_ip(&item);
+                            let mut next = ctl.state.borrow().file.config.weather.clone();
+                            next.city = item.name.clone();
+                            next.city_admin1 = item.admin1.clone().unwrap_or_default();
+                            next.city_country = item.country.clone().unwrap_or_default();
+                            next.latitude = Some((item.latitude * 10000.0).round() / 10000.0);
+                            next.longitude = Some((item.longitude * 10000.0).round() / 10000.0);
+                            if let Some(tz) = item.timezone {
+                                next.timezone = tz;
+                            }
+                            ctl.apply(ui, Change::Weather(next.clone()));
+                            ctl.status(ui, &format!("IP 定位完成：{}", item.name));
+                            ctl.trigger_weather_refresh(ui, next);
+                        }
+                        Err(err) => ctl.status(ui, &format!("IP 定位失败：{err}")),
+                    }
+                });
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_weather_set_refresh_mins(move |mins| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let mut next = ctl.state.borrow().file.config.weather.clone();
+                next.refresh_interval_mins = mins.clamp(15, 120) as u32;
+                ctl.apply(&ui, Change::Weather(next));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_weather_set_enable_aqi(move |on| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let mut next = ctl.state.borrow().file.config.weather.clone();
+                next.enable_aqi = on;
+                ctl.apply(&ui, Change::Weather(next));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_weather_set_temp_unit(move |idx| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let mut next = ctl.state.borrow().file.config.weather.clone();
+                next.temp_unit = if idx == 1 { "fahrenheit" } else { "celsius" }.into();
+                ctl.apply(&ui, Change::Weather(next));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_weather_set_wind_unit(move |idx| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let mut next = ctl.state.borrow().file.config.weather.clone();
+                next.wind_unit = if idx == 1 { "kmh" } else { "beaufort" }.into();
+                ctl.apply(&ui, Change::Weather(next));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_weather_copy_json(move || {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let json = crate::weather::build_config_json(&ctl.state.borrow().file.config.weather);
+                if crate::weather::copy_text_to_clipboard(&json) {
+                    ctl.status(&ui, "已复制天气配置 JSON 到剪贴板");
+                } else {
+                    ctl.status(&ui, "复制剪贴板失败");
+                }
+            }
+        });
+    }
+
+    fn trigger_weather_refresh(self: &Rc<Self>, ui: &SettingsCenter, weather: lumi_core::config::Weather) {
+        let ctl_done = Rc::downgrade(self);
+        self.weather.refresh_now(ui, weather, move |ui, res| {
+            let Some(ctl) = ctl_done.upgrade() else { return; };
+            match res {
+                Ok((temp_c, condition, updated, city)) => {
+                    ctl.weather.record_snapshot(temp_c, condition, updated);
+                    ctl.sync_weather(ui);
+                    ctl.status(ui, &format!("已同步 {city} 实时天气"));
+                }
+                Err(err) => {
+                    ctl.status(ui, &format!("天气刷新失败：{err}"));
+                }
+            }
+        });
+    }
+
+    fn sync_quota(&self, ui: &SettingsCenter, refresh: bool) {
+        let state = self.state.borrow();
+        self.quota.borrow_mut().sync(
+            &ui.global::<Settings>(),
+            &state.file.config.quota,
+            state.page == QUOTA_TAB,
+            refresh,
+            self.ipc.hwnd.0 as usize,
+        );
+    }
+
+    fn sync_theme(&self, ui: &SettingsCenter) {
+        let state = self.state.borrow();
+        let mode = THEMES.iter().position(|mode| *mode == state.file.config.general.settings_theme)
+            .unwrap_or(0);
+        ui.global::<Settings>().set_theme_mode(mode as i32);
+        let slint_theme = ui.global::<Theme>();
+        slint_theme.set_dark_mode(match mode { 1 => false, 2 => true, _ => !theme::is_apps_light_theme() });
+        let general = &state.file.config.general;
+        let accent = SETTINGS_ACCENTS.iter().position(|value| *value == general.settings_accent)
+            .unwrap_or(0);
+        slint_theme.set_accent_index(accent as i32);
+        ui.global::<Settings>().set_animations_enabled(general.settings_animations);
+        slint_theme.set_anim_duration(if general.settings_animations && native::animations_enabled() { 260 } else { 0 });
+    }
+
+    fn sync_previews(&self, ui: &SettingsCenter, config: &AppConfig) {
+        let settings = ui.global::<Settings>();
+        let island = &config.island;
+        settings.set_expand_ms(island.expand_duration_ms as i32);
+        settings.set_hover_ms(island.hover_dwell_ms as i32);
+        settings.set_leave_ms(island.leave_grace_ms as i32);
+        settings.set_toast_ms(island.toast_duration_ms as i32);
+        settings.set_island_edge(island.edge.as_str().into());
+        settings.set_island_enabled(island.enabled);
+        settings.set_island_notch(island.style == "notch");
+        settings.set_island_lyrics(island.show_lyrics);
+        settings.set_island_indicators(island.show_system_indicators);
+        if settings.get_page() == ISLAND_LOOK_TAB as i32 {
+            let expanded = island.expanded_slot_order();
+            settings.set_can_add_expanded_slot(expanded.iter().filter(|&&slot| slot == IslandPanelSlot::Empty).count() < IslandPanelSlot::MAX_EMPTY);
+            settings.set_expanded_slots(model(expanded.into_iter().map(|slot| IslandSlotPosition {
+                label: slot.label().into(), empty: slot == IslandPanelSlot::Empty,
+            }).collect()));
+            let idle = island.standby_icons.each_ref().map(|icons| model(icons.iter().map(|icon| {
+                let label = match icon {
+                    StandbyIcon::AutoDevice => "自动外设",
+                    StandbyIcon::Quota => "AI 额度",
+                    StandbyIcon::Device { name, .. } => name,
+                    StandbyIcon::Empty | StandbyIcon::Hidden => "空插槽",
+                };
+                IslandSlotPosition { label: label.into(), empty: *icon == StandbyIcon::Empty }
+            }).collect()));
+            let [left, right] = idle;
+            settings.set_left_slots(left);
+            settings.set_right_slots(right);
+            settings.set_standby_field_start((TABS[ISLAND_LOOK_TAB].rows.len() - 3) as i32);
+        }
+        settings.set_spectrum_mount(if config.visualizer.mount == "embedded_only" { 2 } else { 0 });
+        settings.set_spectrum_unlocked(config.visualizer.can_edit_layout());
+        settings.set_spectrum_alignment(match config.visualizer.anchor.as_str() {
+            "above_taskbar" => 1,
+            "screen_bottom" => 2,
+            _ => 0,
+        });
+        use lumi_core::config::SpectrumSizeMode;
+        settings.set_spectrum_coverage(match config.visualizer.size_mode {
+            SpectrumSizeMode::Standard => 0,
+            SpectrumSizeMode::HalfWidth => 1,
+            SpectrumSizeMode::FullWidth => 2,
+        });
+        let rows = TABS[SPECTRUM_TAB].rows;
+        settings.set_spectrum_position_section(rows.iter().position(|row| row.title == "位置").unwrap() as i32);
+        settings.set_spectrum_color_section(rows.iter().position(|row| row.title == "颜色").unwrap() as i32);
+        let rgb = config.visualizer.color_rgb;
+        let [r, g, b] = rgb.unwrap_or([111, 224, 198]);
+        settings.set_spectrum_color(slint::Color::from_rgb_u8(r, g, b));
+        settings.set_spectrum_color_label(match rgb {
+            Some(_) => format!("#{r:02X}{g:02X}{b:02X}").into(),
+            None => "".into(),
+        });
+        settings.set_spectrum_has_color(rgb.is_some());
+    }
+
+    fn sync_frame_timer(self: &Rc<Self>, ui: &SettingsCenter) {
+        self.frame_timer.stop();
+        let page = self.state.borrow().page;
+        if matches!(page, 0 | ISLAND_LOOK_TAB) {
+            self.draw_island_preview(ui);
+            let ctl = Rc::downgrade(self);
+            let weak = ui.as_weak();
+            self.frame_timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
+                if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                    && !ui.window().is_minimized()
+                {
+                    ctl.draw_island_preview(&ui);
+                }
+            });
+            return;
+        }
+        if self.state.borrow().page != SPECTRUM_TAB { return; }
+        self.draw_spectrum(ui);
+        if ui.global::<Theme>().get_anim_duration() == 0 { return; }
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        self.frame_timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                && !ui.window().is_minimized()
+            {
+                ctl.draw_spectrum(&ui);
+            }
+        });
+    }
+
+    fn draw_island_preview(&self, ui: &SettingsCenter) {
+        let state = self.state.borrow();
+        let config = &state.file.config;
+        let settings = ui.global::<Settings>();
+        let mut preview = self.island_preview.borrow_mut();
+        let preview = preview.get_or_insert_with(|| crate::island_preview::IslandPreview::new(
+            config, state.page == ISLAND_LOOK_TAB,
+        ));
+        if state.page == ISLAND_LOOK_TAB {
+            preview.update_devices(&state.wireless_devices);
+        }
+        if preview.draw(&settings, config).is_err() {
+            settings.set_island_preview_image(Default::default());
+            settings.set_island_preview_error("无法启动灵动岛预览".into());
+        } else if !settings.get_island_preview_error().is_empty() {
+            settings.set_island_preview_error(Default::default());
+        }
+    }
+
+    fn draw_spectrum(&self, ui: &SettingsCenter) {
+        let state = self.state.borrow();
+        if state.page != SPECTRUM_TAB { return; }
+        let style = &state.file.config.visualizer;
+        let dark = ui.global::<Theme>().get_dark_mode();
+        let frame = self.preview.borrow_mut().get_or_insert_with(SpectrumCanvas::new)
+            .draw(style, self.start.elapsed().as_secs_f32(), dark);
+        ui.global::<Settings>().set_spectrum_image(frame);
+    }
+
+    fn refresh_audio(&self, _ui: &SettingsCenter) {
+        let mut config = self.state.borrow().file.config.audio.clone();
+        config.hidden_devices.clear();
+        let generation = self.audio_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let current_gen = Arc::clone(&self.audio_generation);
+        let results = Arc::clone(&self.audio_results);
+        let recipient = self.ipc.hwnd.0 as usize;
+        std::thread::spawn(move || {
+            use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+            let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+            let enumerate = |flow: AudioFlow| -> Vec<AudioDeviceEntry> {
+                match list_endpoints(flow, &config) {
+                    Ok(endpoints) => endpoints
+                        .into_iter()
+                        .map(|device| AudioDeviceEntry {
+                            id: device.id,
+                            name: device.raw_name,
+                            is_default: device.is_default,
+                        })
+                        .collect(),
+                    Err(error) => {
+                        eprintln!("Unable to enumerate {flow:?} audio devices: {error}");
+                        Vec::new()
+                    }
+                }
+            };
+            let outputs = enumerate(AudioFlow::Render);
+            let inputs = enumerate(AudioFlow::Capture);
+            if com {
+                unsafe { CoUninitialize() };
+            }
+            if current_gen.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            if let Ok(mut slot) = results.lock() {
+                *slot = Some((generation, outputs, inputs));
+            }
+            native::post(recipient, native::AUDIO_READY);
+        });
+    }
+
+    fn sync_audio_models(&self, ui: &SettingsCenter) {
+        let state = self.state.borrow();
+        let rows = |devices: &[AudioDeviceEntry]| model(devices.iter().map(|device| DeviceRow {
+            name: device.name.as_str().into(),
+            subtitle: if device.is_default { "系统默认".into() } else { "".into() },
+            shown: !device.is_hidden(&state.file.config),
+        }).collect());
+        let settings = ui.global::<Settings>();
+        settings.set_outputs(rows(&state.outputs));
+        settings.set_inputs(rows(&state.inputs));
+    }
+
+    fn sync_device_monitor(&self, ui: &SettingsCenter) {
+        let config = self.state.borrow().file.config.devices.clone();
+        if !config.enabled {
+            self.device_monitor.borrow_mut().take();
+            self.state.borrow_mut().wireless_devices.clear();
+            self.sync_device_models(ui);
+            return;
+        }
+        if self.device_monitor.borrow().is_some() {
+            self.sync_device_models(ui);
+            return;
+        }
+        let protocol_path = self
+            .path
+            .parent()
+            .map(|dir| dir.join("protocols/hid_devices.toml"))
+            .unwrap_or_else(|| PathBuf::from("protocols/hid_devices.toml"));
+        let results = Arc::clone(&self.device_results);
+        let recipient = self.ipc.hwnd.0 as usize;
+        match DeviceMonitor::start(&config, protocol_path, move |event| {
+            if let LumiEvent::DeviceUpdated(devices) = event {
+                if let Ok(mut slot) = results.lock() {
+                    *slot = Some(devices);
+                }
+                native::post(recipient, native::DEVICES_CHANGED);
+            }
+        }) {
+            Ok(monitor) => *self.device_monitor.borrow_mut() = monitor,
+            Err(error) => eprintln!("Unable to monitor wireless devices in settings: {error}"),
+        }
+        self.sync_device_models(ui);
+    }
+
+    fn sync_device_models(&self, ui: &SettingsCenter) {
+        let state = self.state.borrow();
+        let enabled = state.file.config.devices.enabled;
+        let show_earbuds = state.file.config.devices.show_earbuds_detail;
+        let filter = state.devices_filter;
+        let online_count = state.wireless_devices.iter().filter(|d| d.online).count();
+        let total_count = state.wireless_devices.len();
+        let summary = if enabled {
+            format!("● 在线 {online_count} / 共 {total_count}")
+        } else {
+            "○ 监控已关闭".into()
+        };
+        let rows: Vec<WirelessDeviceRow> = state
+            .wireless_devices
+            .iter()
+            .filter(|d| d.online || filter == 0)
+            .map(|device| {
+                let battery = device.lowest_battery().filter(|_| device.online);
+                let status = if device.online {
+                    battery.map_or_else(|| "已连接".into(), format_battery)
+                } else {
+                    "离线".into()
+                };
+                let (kind, icon) = match device.kind {
+                    DeviceKind::Mouse => ("鼠标", WirelessDeviceIcon::Mouse),
+                    DeviceKind::Keyboard => ("键盘", WirelessDeviceIcon::Keyboard),
+                    DeviceKind::Headset => ("耳机", WirelessDeviceIcon::Headset),
+                    DeviceKind::Controller => ("手柄", WirelessDeviceIcon::Controller),
+                    DeviceKind::Earbuds => ("真无线耳机", WirelessDeviceIcon::Earbuds),
+                    DeviceKind::Unknown => ("外设", WirelessDeviceIcon::Generic),
+                };
+                let subtitle = if show_earbuds
+                    && (device.left.is_some() || device.right.is_some() || device.case.is_some())
+                {
+                    [("L", device.left), ("R", device.right), ("盒", device.case)]
+                        .into_iter()
+                        .filter_map(|(label, reading)| {
+                            reading.map(|item| format!("{label} {}", format_battery(item)))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                } else {
+                    let transport = match device.transport {
+                        DeviceTransport::Bluetooth => "经典蓝牙",
+                        DeviceTransport::BluetoothLe => "BLE 蓝牙",
+                        DeviceTransport::UsbReceiver => "2.4G 接收器",
+                    };
+                    format!("{kind} · {transport}")
+                };
+                WirelessDeviceRow {
+                    name: device.name.as_str().into(),
+                    subtitle: subtitle.into(),
+                    status: status.into(),
+                    online: device.online,
+                    icon,
+                    battery_percent: battery.map_or(-1, |reading| i32::from(reading.percent)),
+                }
+            })
+            .collect();
+        let settings = ui.global::<Settings>();
+        settings.set_devices_enabled(enabled);
+        settings.set_devices_filter(filter as i32);
+        settings.set_devices_summary(summary.into());
+        settings.set_wireless_devices(model(rows));
+    }
+
+    pub(super) fn status(&self, ui: &SettingsCenter, status: &str) {
+        self.flash_status(ui, status, STATUS_TOAST_DURATION);
+    }
+
+    fn flash_status(&self, ui: &SettingsCenter, status: &str, duration: Duration) {
+        self.status_timer.stop();
+        ui.global::<Settings>().set_status(status.into());
+        if status.is_empty() || self.closed.get() {
+            return;
+        }
+        let weak = ui.as_weak();
+        self.status_timer.start(TimerMode::SingleShot, duration, move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<Settings>().set_status("".into());
+            }
+        });
+    }
+}
+
+fn format_battery(reading: BatteryReading) -> String {
+    let charging = if reading.charging == Some(true) { "⚡ " } else { "" };
+    format!("{charging}{}%", reading.percent)
+}
+
+fn edit_slot_order<T: PartialEq>(slots: &mut Vec<T>, index: usize, operation: i32, empty: T, can_add: bool) {
+    match operation {
+        2 if can_add => slots.push(empty),
+        0 if slots.get(index) == Some(&empty) => { slots.remove(index); }
+        -1 if index > 0 && index < slots.len() => slots.swap(index, index - 1),
+        1 if index < slots.len().saturating_sub(1) => slots.swap(index, index + 1),
+        _ => {}
+    }
+}
+
+pub(crate) fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumi_core::display::PhysicalDisplay;
+
+    #[test]
+    fn display_choices_show_physical_names_and_keep_missing_bindings_offline() {
+        let monitor = Monitor {
+            handle: Default::default(),
+            area: Default::default(),
+            work: Default::default(),
+            dpi: 96,
+            primary: true,
+            name: "DISPLAY1".into(),
+            physical_displays: vec![PhysicalDisplay { id: "online-id".into(), name: "Studio Display".into() }],
+            shared_seams: Vec::new(),
+        };
+        let mut bar = DockBarConfig::default();
+        let displays = [monitor];
+        let (rows, status) = dock_display_rows(&bar, &displays);
+        assert!(status.is_empty());
+        assert!(rows[0].selected);
+        assert_eq!(rows[1].name.as_str(), "Studio Display");
+        assert_eq!(rows[1].device_id.as_str(), "online-id");
+
+        bar.monitor_device_id = Some("ONLINE-ID".into());
+        let (rows, status) = dock_display_rows(&bar, &displays);
+        assert!(status.is_empty() && rows[1].selected && !rows[0].selected);
+        let (rows, status) = dock_display_rows(&bar, &[]);
+        assert!(!status.is_empty() && !rows[0].selected);
+        assert_eq!(bar.monitor_device_id.as_deref(), Some("ONLINE-ID"));
+    }
+}

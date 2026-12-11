@@ -1,0 +1,586 @@
+import { ScrollView } from "std-widgets.slint";
+
+export struct WallpaperItem {
+    title: string,
+    subtitle: string,
+    preview: image,
+}
+
+global Palette {
+    in property <bool> light;
+    out property <color> canvas: light ? #EEF0F5 : #141519;
+    out property <color> surface: light ? #F8F9FC : #202128;
+    out property <color> hover: light ? #E6E9F0 : #282A34;
+    out property <color> control: light ? #E3E6EE : #16171D;
+    out property <color> line: #80809420;
+    out property <color> line-strong: #80809438;
+    out property <color> text: light ? #18181B : #F3F4F6;
+    out property <color> secondary: light ? #52525B : #A1A1AE;
+    out property <color> muted: light ? #676D77 : #858694;
+    out property <color> accent: #9380ED;
+    out property <color> accent-hover: #A391F7;
+    out property <color> accent-soft: #9380ED29;
+    out property <color> accent-text: light ? #6B57D1 : #B4A5F8;
+    out property <color> accent-glow: #9380ED3D;
+    out property <color> card-shadow: light ? #0F172A16 : #00000054;
+    out property <color> panel-shadow: light ? #0F172A25 : #00000080;
+}
+
+component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    min-width: caption.preferred-width + 24px;
+    height: 32px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: focus;
+
+    Rectangle {
+        width: parent.width - (input.pressed ? 3px : 0px);
+        height: parent.height - (input.pressed ? 2px : 0px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 9px;
+        border-width: root.active && !root.primary ? 1px : (focus.has-focus ? 1px : 0px);
+        border-color: root.active || focus.has-focus ? Palette.accent : Palette.line;
+        background: !root.enabled ? Palette.control
+            : root.primary ? (input.has-hover ? Palette.accent-hover : Palette.accent)
+            : root.active ? Palette.accent-soft
+            : (input.has-hover ? Palette.hover : Palette.control);
+        drop-shadow-color: !root.enabled || input.pressed ? transparent
+            : root.primary ? Palette.accent-glow : Palette.card-shadow;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-blur: 6px;
+        animate width, height { duration: 140ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+        animate background, border-color { duration: 150ms; }
+    }
+
+    caption := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        font-size: 12.5px;
+        font-weight: root.primary || root.active ? 600 : 500;
+        color: !root.enabled ? Palette.muted
+            : root.primary ? #FFFFFF
+            : root.active ? Palette.accent-text
+            : Palette.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    input := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component TargetSelect inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index: 0;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback selected(int);
+
+    property <int> highlighted: -1;
+    property <bool> popup-has-focus: false;
+    property <length> row-height: 32px;
+    property <string> display-text: root.current-index >= 0 && root.current-index < root.model.length
+        ? root.model[root.current-index] : "";
+
+    forward-focus: trigger;
+    min-width: 140px;
+    height: 32px;
+    vertical-stretch: 0;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: trigger.has-focus || root.popup-has-focus ? Palette.accent
+        : (root.enabled && trigger-area.has-hover ? Palette.line-strong : Palette.line);
+    background: root.enabled && (trigger-area.has-hover || root.popup-has-focus) ? Palette.hover : Palette.control;
+    animate background, border-color { duration: 140ms; }
+
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.display-text;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.popup-has-focus;
+    accessible-action-expand => { root.open-menu(); }
+
+    function open-menu() {
+        if !root.enabled || root.model.length == 0 { return; }
+        root.highlighted = max(0, root.current-index);
+        menu.show();
+    }
+
+    function choose(index: int) {
+        if index < 0 || index >= root.model.length { return; }
+        menu.close();
+        trigger.focus();
+        root.current-index = index;
+        root.selected(index);
+    }
+
+    Text {
+        x: 11px;
+        width: parent.width - 34px;
+        height: parent.height;
+        text: root.display-text;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: 12.5px;
+        color: root.enabled ? Palette.text : Palette.muted;
+        accessible-role: none;
+    }
+
+    Path {
+        x: parent.width - 20px;
+        y: (parent.height - self.height) / 2;
+        width: 10px;
+        height: 6px;
+        viewbox-width: 10;
+        viewbox-height: 6;
+        commands: root.popup-has-focus ? "M 1 5 L 5 1 L 9 5" : "M 1 1 L 5 5 L 9 1";
+        stroke: root.popup-has-focus ? Palette.accent : Palette.secondary;
+        stroke-width: 1.6px;
+        fill: transparent;
+    }
+
+    trigger := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " || event.text == Key.DownArrow || event.text == Key.UpArrow {
+                root.open-menu();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    trigger-area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { trigger.focus(); root.open-menu(); }
+    }
+
+    menu := PopupWindow {
+        y: root.height + 6px;
+        width: root.width;
+        height: min(7, root.model.length) * (root.row-height + 2px) + 10px;
+        close-policy: close-on-click-outside;
+        forward-focus: menu-focus;
+
+        menu-focus := FocusScope {
+            focus-changed-event => {
+                root.popup-has-focus = self.has-focus;
+            }
+
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    menu.close();
+                    trigger.focus();
+                    return accept;
+                }
+                if event.text == Key.Return || event.text == " " {
+                    root.choose(root.highlighted);
+                    return accept;
+                }
+                if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                    root.highlighted = clamp(root.highlighted + (event.text == Key.UpArrow ? -1 : 1), 0, root.model.length - 1);
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: Palette.line-strong;
+                background: Palette.surface;
+                drop-shadow-color: Palette.panel-shadow;
+                drop-shadow-offset-y: 8px;
+                drop-shadow-blur: 24px;
+                clip: true;
+
+                ScrollView {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
+                    VerticalLayout {
+                        padding: 5px;
+                        spacing: 2px;
+                        alignment: start;
+                        for option[index] in root.model: Rectangle {
+                            height: root.row-height;
+                            border-radius: 8px;
+                            background: index == root.current-index ? Palette.accent-soft
+                                : (opt-touch.has-hover || index == root.highlighted) ? Palette.hover : transparent;
+                            Text {
+                                x: 10px;
+                                width: parent.width - (index == root.current-index ? 34px : 20px);
+                                height: parent.height;
+                                text: option;
+                                font-size: 12.5px;
+                                font-weight: index == root.current-index ? 600 : 400;
+                                color: index == root.current-index ? Palette.accent-text : Palette.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            if index == root.current-index: Path {
+                                x: parent.width - 21px;
+                                y: (parent.height - self.height) / 2;
+                                width: 11px;
+                                height: 9px;
+                                viewbox-width: 12;
+                                viewbox-height: 10;
+                                commands: "M 1.5 5.2 L 4.6 8.2 L 10.5 1.8";
+                                stroke: Palette.accent;
+                                stroke-width: 1.8px;
+                                fill: transparent;
+                            }
+                            opt-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.choose(index); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component WallpaperCard inherits Rectangle {
+    in property <WallpaperItem> item;
+    in property <bool> active;
+    callback clicked();
+
+    border-radius: 14px;
+    border-width: root.active ? 1.5px : 1px;
+    border-color: root.active ? Palette.accent
+        : (input.has-hover || focus.has-focus ? Palette.line-strong : Palette.line);
+    background: root.active ? Palette.accent-soft
+        : (input.has-hover ? Palette.hover : Palette.surface);
+    drop-shadow-color: input.pressed ? transparent
+        : root.active ? Palette.accent-glow : Palette.card-shadow;
+    drop-shadow-offset-y: root.active ? 4px : 2px;
+    drop-shadow-blur: root.active ? 14px : 8px;
+    animate background, border-color { duration: 160ms; }
+
+    accessible-role: button;
+    accessible-label: root.item.title;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: focus;
+
+    VerticalLayout {
+        padding: 6px;
+        spacing: 6px;
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 10px;
+            background: Palette.control;
+            clip: true;
+            if root.item.preview.width == 0 : Text {
+                width: parent.width;
+                height: parent.height;
+                text: "暂无预览";
+                font-size: 12px;
+                color: Palette.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if root.item.preview.width > 0 : Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.item.preview;
+                image-fit: cover;
+            }
+        }
+        VerticalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            padding-bottom: 2px;
+            spacing: 2px;
+            Text {
+                text: root.item.title;
+                color: root.active ? Palette.accent-text : Palette.text;
+                font-size: 12.5px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.active ? root.item.subtitle + " · 最近选择" : root.item.subtitle;
+                color: root.active ? Palette.accent : Palette.muted;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+    }
+
+    focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    input := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Lumi · 壁纸联动";
+    icon: @image-url("../../../../assets/Lumi_Glass_Icons/03_settings_center/lumi_settings_64x64.png");
+    preferred-width: 920px;
+    preferred-height: 660px;
+    min-width: 480px;
+    min-height: 360px;
+    default-font-family: "MiSans";
+    background: Palette.canvas;
+
+    in-out property <bool> is-light: false;
+    in-out property <bool> we-running: false;
+    in-out property <bool> we-paused: false;
+    in-out property <bool> we-muted: false;
+    in-out property <bool> auto-mute-on-music: true;
+    in-out property <bool> auto-theme-from-wallpaper: true;
+    in-out property <string> status-tip;
+    in-out property <[WallpaperItem]> wallpapers;
+    in-out property <[string]> targets;
+    in-out property <int> target-index: 0;
+    in-out property <int> active-index: -1;
+
+    callback select-wallpaper(int);
+    callback select-target();
+    callback next-wallpaper();
+    callback toggle-we-pause();
+    callback toggle-we-mute();
+    callback toggle-auto-mute();
+    callback toggle-auto-theme();
+    callback refresh-list();
+
+    callback status-tip-changed();
+    public function report-status(message: string) {
+        root.status-tip = message;
+        root.status-tip-changed();
+    }
+    changed is-light => { Palette.light = root.is-light; }
+    property <int> rows: Math.floor((root.wallpapers.length + root.columns - 1) / root.columns);
+    property <int> columns: self.width >= 830px ? 4 : self.width >= 620px ? 3 : 2;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 14px;
+
+        // Top Header & Target Selector Card
+        Rectangle {
+            vertical-stretch: 0;
+            border-radius: 15px;
+            background: Palette.surface;
+            drop-shadow-color: Palette.card-shadow;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-blur: 13px;
+
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+                alignment: start;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 3px;
+                        Text { text: "壁纸库"; color: Palette.text; font-size: 18px; font-weight: 700; }
+                        Text {
+                            text: (root.we-running ? "Wallpaper Engine" : "Windows 静态壁纸") + " · " + root.wallpapers.length + " 张";
+                            color: Palette.muted;
+                            font-size: 11.5px;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Action { label: "刷新"; clicked => { root.refresh-list(); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Action {
+                            label: "下一张";
+                            primary: true;
+                            enabled: root.we-running || root.wallpapers.length > 0;
+                            clicked => { root.next-wallpaper(); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: @linear-gradient(0deg, transparent 0%, Palette.line 12%, Palette.line 88%, transparent 100%);
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "应用到"; color: Palette.secondary; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
+                    if root.targets.length > 1 : VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        TargetSelect {
+                            model: root.targets;
+                            current-index <=> root.target-index;
+                            label: "目标屏幕";
+                            selected(_) => { root.select-target(); }
+                        }
+                    }
+                    if root.targets.length <= 1 : Text {
+                        text: root.targets.length == 1 ? root.targets[0] : "未检测到显示器";
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        color: Palette.muted;
+                        font-size: 12.5px;
+                    }
+                }
+            }
+        }
+
+        // Wallpaper Grid
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            if root.wallpapers.length == 0 : Text {
+                width: parent.width;
+                height: parent.height;
+                text: "当前目录没有可用壁纸";
+                color: Palette.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                font-size: 13.5px;
+            }
+            if root.wallpapers.length > 0 : ScrollView {
+                content-width: self.visible-width;
+                content-height: root.rows * 160px + max(0, root.rows - 1) * 12px + 8px;
+                VerticalLayout {
+                    width: parent.width;
+                    padding-top: 2px;
+                    padding-bottom: 6px;
+                    padding-right: 12px;
+                    spacing: 12px;
+                    for row in root.rows : HorizontalLayout {
+                        height: 160px;
+                        spacing: 12px;
+                        for col in root.columns : Rectangle {
+                            property <int> index: row * root.columns + col;
+                            horizontal-stretch: 1;
+                            if index < root.wallpapers.length : WallpaperCard {
+                                width: parent.width;
+                                height: parent.height;
+                                item: root.wallpapers[index];
+                                active: index == root.active-index;
+                                clicked => { root.select-wallpaper(index); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Controls Bar
+        Rectangle {
+            height: 48px;
+            border-radius: 14px;
+            background: Palette.surface;
+            drop-shadow-color: Palette.card-shadow;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-blur: 13px;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                alignment: start;
+                if root.we-running : VerticalLayout {
+                    alignment: center;
+                    Action {
+                        label: root.we-paused ? "恢复渲染" : "暂停渲染";
+                        active: root.we-paused;
+                        clicked => { root.toggle-we-pause(); }
+                    }
+                }
+                if root.we-running : VerticalLayout {
+                    alignment: center;
+                    Action {
+                        label: root.we-muted ? "取消静音" : "壁纸静音";
+                        active: root.we-muted;
+                        clicked => { root.toggle-we-mute(); }
+                    }
+                }
+                if root.we-running : VerticalLayout {
+                    alignment: center;
+                    Action {
+                        label: "音乐时静音";
+                        active: root.auto-mute-on-music;
+                        clicked => { root.toggle-auto-mute(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Action {
+                        label: "灵动岛取色";
+                        active: root.auto-theme-from-wallpaper;
+                        clicked => { root.toggle-auto-theme(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Floating Toast Pill
+    if root.status-tip != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 74px;
+        width: min(parent.width - 48px, tip-text.preferred-width + 32px);
+        height: 32px;
+        border-radius: 16px;
+        background: Palette.surface;
+        border-width: 1px;
+        border-color: Palette.line-strong;
+        drop-shadow-color: Palette.panel-shadow;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-blur: 16px;
+        tip-text := Text {
+            x: 16px;
+            width: parent.width - 32px;
+            height: parent.height;
+            text: root.status-tip;
+            color: Palette.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}

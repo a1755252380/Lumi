@@ -1,0 +1,50 @@
+import { FieldList, FieldCard } from "../fields.slint";
+import { VisualCard } from "../components.slint";
+import { Settings } from "../settings.slint";
+import { Theme } from "../theme.slint";
+
+component TaskbarMaterialCard inherits FieldCard {
+    in property <int> index;
+    in property <string> heading;
+    VerticalLayout {
+        padding: Theme.row-inset;
+        spacing: 12px;
+        Text { text: root.heading; color: Theme.text-secondary; font-size: 12.5px; font-weight: 600; }
+        for row in 2: HorizontalLayout {
+            spacing: 10px;
+            for column in 2: VisualCard {
+                property <int> option: row * 2 + column;
+                horizontal-stretch: 1;
+                height: 68px;
+                label: Settings.fields[root.index].options[option].label;
+                active: Settings.fields[root.index].value == self.option;
+                activated => { Settings.edit(root.index, self.option); }
+                Rectangle {
+                    x: 10px; y: 10px; width: parent.width - 20px; height: 28px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    background: Theme.taskbar-previews[parent.option];
+                }
+                Text {
+                    x: 0px; y: 44px; width: parent.width;
+                    text: parent.label;
+                    color: Settings.fields[root.index].value == parent.option ? Theme.accent-text : Theme.text-primary;
+                    font-size: 12px;
+                    font-weight: Settings.fields[root.index].value == parent.option ? 600 : 500;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+export component TaskbarSystemPage inherits VerticalLayout {
+    spacing: Theme.section-gap;
+    FieldList { end: 2; }
+    HorizontalLayout {
+        spacing: 16px;
+        TaskbarMaterialCard { index: 2; heading: "在桌面时"; }
+        TaskbarMaterialCard { index: 3; heading: "窗口最大化时"; }
+    }
+}

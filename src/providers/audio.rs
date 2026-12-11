@@ -1,0 +1,171 @@
+use std::sync::{Arc, Mutex};
+
+use lumi_audio::{
+    cycle_default, list_endpoints, loopback::LoopbackCapture, set_default_endpoint, set_mute,
+    set_volume,
+};
+use lumi_core::{
+    config::{AppConfig, Audio},
+    event::{LumiEvent, AudioFlow},
+};
+use lumi_island::{IslandHit, IslandState};
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, WPARAM},
+        UI::WindowsAndMessaging::PostThreadMessageW,
+    },
+    core::Result as WinResult,
+};
+
+use crate::{
+    host::{AUDIO_FLOWS, SPECTRUM_EVENT},
+    modules::island::Scene,
+};
+
+pub struct SpectrumCapture {
+    pub worker: LoopbackCapture,
+    pending: Arc<Mutex<Option<LumiEvent>>>,
+}
+
+impl SpectrumCapture {
+    pub fn start(thread: u32) -> WinResult<Self> {
+        let pending = Arc::new(Mutex::new(None));
+        let mailbox = Arc::clone(&pending);
+        let worker = LoopbackCapture::new(move |event| {
+            // Keep the latest frame or idle transition if rendering falls behind.
+            let post = mailbox
+                .lock()
+                .is_ok_and(|mut pending| pending.replace(event).is_none());
+            if post
+                && unsafe { PostThreadMessageW(thread, SPECTRUM_EVENT, WPARAM(0), LPARAM(0)) }
+                    .is_err()
+                && let Ok(mut pending) = mailbox.lock()
+            {
+                pending.take();
+            }
+        })?;
+        Ok(Self { worker, pending })
+    }
+
+    pub fn take(&self) -> Option<LumiEvent> {
+        self.pending.lock().ok()?.take()
+    }
+}
+
+pub fn refresh_endpoints(state: &mut IslandState, config: &Audio) -> bool {
+    let shortcuts = [&config.hotkey_cycle_output, &config.hotkey_cycle_input];
+    let mut changed = false;
+    for (hint, shortcut) in state.audio_shortcuts.iter_mut().zip(shortcuts) {
+        if hint != shortcut {
+            hint.clone_from(shortcut);
+            changed = true;
+        }
+    }
+    for flow in AUDIO_FLOWS {
+        match list_endpoints(flow, config) {
+            Ok(endpoints) => changed |= state.update_endpoints(flow, endpoints),
+            Err(error) => eprintln!("Unable to enumerate {flow:?} endpoints: {error}"),
+        }
+    }
+    changed
+}
+
+pub fn audio_title(flow: AudioFlow) -> &'static str {
+    match flow {
+        AudioFlow::Render => "播放设备",
+        AudioFlow::Capture => "录音设备",
+    }
+}
+
+pub fn cycle_audio(
+    host: HWND,
+    scene: &mut Scene,
+    config: &AppConfig,
+    flow: AudioFlow,
+) -> WinResult<()> {
+    let detail = match cycle_default(flow, &config.audio) {
+        Ok(Some(endpoint)) => endpoint.display_name,
+        Ok(None) => "没有其他可用设备".into(),
+        Err(error) => {
+            eprintln!("Unable to switch {flow:?} endpoint: {error}");
+            "切换失败".into()
+        }
+    };
+    scene.audio_endpoints_refreshed = true;
+    if config.island.enabled {
+        scene.refresh_endpoints(&config.audio);
+        scene.show_toast(host, &config.island, audio_title(flow), detail)?;
+        scene.redraw(host, &config.island)?;
+    }
+    Ok(())
+}
+
+pub fn select_endpoint(
+    host: HWND,
+    scene: &mut Scene,
+    config: &AppConfig,
+    flow: AudioFlow,
+    id: &str,
+) -> WinResult<()> {
+    let Some(device) = scene
+        .state
+        .devices(flow)
+        .iter()
+        .find(|device| device.id == id)
+    else {
+        return Ok(());
+    };
+    let detail = match set_default_endpoint(id) {
+        Ok(()) => device.display_name.clone(),
+        Err(error) => {
+            eprintln!("Unable to set the default {flow:?} endpoint: {error}");
+            "切换失败".into()
+        }
+    };
+    scene.refresh_endpoints(&config.audio);
+    scene.show_toast(host, &config.island, audio_title(flow), detail)
+}
+
+pub fn toggle_output_mute(state: &mut IslandState) {
+    if let Some(device) = state
+        .devices_mut(AudioFlow::Render)
+        .iter_mut()
+        .find(|device| device.is_default)
+    {
+        match set_mute(&device.id, !device.muted) {
+            Ok(()) => device.muted = !device.muted,
+            Err(error) => eprintln!("Unable to toggle endpoint mute: {error}"),
+        }
+    }
+}
+
+pub fn wheel_volume(state: &mut IslandState, hit: Option<IslandHit>, delta: i16) -> bool {
+    let device = match hit {
+        Some(IslandHit::SelectEndpoint { flow, device_id }) => state
+            .devices_mut(flow)
+            .iter_mut()
+            .find(|device| device.id == device_id),
+        Some(IslandHit::ToggleOutputMute) => state
+            .devices_mut(AudioFlow::Render)
+            .iter_mut()
+            .find(|device| device.is_default),
+        _ => None,
+    };
+    let Some(device) = device else {
+        return false;
+    };
+    let volume = (device.volume + f32::from(delta) * (0.05 / 120.0)).clamp(0.0, 1.0);
+    if volume == device.volume {
+        return false;
+    }
+    match set_volume(&device.id, volume) {
+        Ok(()) => {
+            device.volume = volume;
+            true
+        }
+        Err(error) => {
+            eprintln!("Unable to adjust endpoint volume: {error}");
+            false
+        }
+    }
+}

@@ -1,0 +1,24 @@
+[package]
+name = "lumi-audio"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+lumi-core = { path = "../../foundation/lumi-core" }
+realfft = "3"
+windows-core.workspace = true
+windows = { workspace = true, features = [
+    "implement",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+] }

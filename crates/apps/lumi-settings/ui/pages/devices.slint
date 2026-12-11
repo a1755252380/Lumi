@@ -1,0 +1,274 @@
+import { FieldList, FieldCard } from "../fields.slint";
+import { SettingsDrawerForm } from "../overlays.slint";
+import { QuietButton, SettingCard, JellyToggle, JellySegment } from "../components.slint";
+import { Settings, WirelessDeviceRow, SupportedDeviceRow } from "../settings.slint";
+import { Theme } from "../theme.slint";
+
+component WirelessDeviceCard inherits Rectangle {
+    in property <WirelessDeviceRow> device;
+    in property <length> size;
+    private property <float> fraction: clamp(root.device.battery-percent / 100.0, 0, 1);
+    private property <color> ring-color: !root.device.online || root.device.battery-percent < 0
+        ? Theme.text-muted
+        : root.device.battery-percent <= 15
+            ? Theme.danger
+            : root.device.battery-percent <= 35
+                ? #E5A055
+                : Theme.mint;
+
+    width: root.size;
+    min-height: 86px;
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: root.device.online ? root.ring-color.transparentize(0.76) : Theme.border-subtle;
+    background: Theme.bg-card;
+    opacity: root.device.online ? 1 : 0.6;
+    drop-shadow-color: Theme.card-shadow;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-blur: 14px;
+
+    HorizontalLayout {
+        padding: 16px;
+        spacing: 14px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 5px;
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: root.device.online ? Theme.mint : Theme.text-muted;
+                    }
+                }
+                Text {
+                    color: Theme.text-primary;
+                    text: root.device.name;
+                    font-size: 13.5px;
+                    font-weight: 600;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                color: Theme.text-secondary;
+                text: root.device.subtitle;
+                font-size: 11.5px;
+                wrap: word-wrap;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 54px;
+                height: 54px;
+                border-radius: 27px;
+                border-width: 4.5px;
+                border-color: root.device.battery-percent >= 100 ? root.ring-color : Theme.bg-control;
+                background: root.ring-color.transparentize(0.91);
+                if root.device.battery-percent > 0 && root.device.battery-percent < 100: Path {
+                    width: 54px;
+                    height: 54px;
+                    viewbox-width: 54;
+                    viewbox-height: 54;
+                    stroke: root.ring-color;
+                    stroke-width: 4.5px;
+                    fill: transparent;
+                    property <float> end-x: 27 + 24.75 * sin(root.fraction * 360deg);
+                    property <float> end-y: 27 - 24.75 * cos(root.fraction * 360deg);
+                    property <int> large-arc: root.fraction > 0.5 ? 1 : 0;
+                    commands: "M 27 2.25 A 24.75 24.75 0 \{self.large-arc} 1 \{self.end-x} \{self.end-y}";
+                }
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.device.battery-percent < 0 ? root.device.status : "\{root.device.battery-percent}%";
+                    color: root.ring-color;
+                    font-family: "Cascadia Mono";
+                    font-size: root.device.battery-percent < 0 ? 11px : 13px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+component SupportedModelCard inherits Rectangle {
+    in property <SupportedDeviceRow> item;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    background: Theme.bg-control;
+    min-height: 52px;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 9px;
+        padding-bottom: 9px;
+        spacing: 12px;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+            Text {
+                text: root.item.name;
+                color: Theme.text-primary;
+                font-size: 12.5px;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.item.category + " · " + root.item.protocol;
+                color: Theme.text-muted;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                min-width: max(76px, id-label.preferred-width + 14px);
+                height: 22px;
+                border-radius: 7px;
+                background: Theme.bg-card;
+                id-label := Text {
+                    text: root.item.identifier;
+                    color: Theme.text-secondary;
+                    font-family: "Cascadia Mono";
+                    font-size: 10.5px;
+                    font-weight: 500;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    width: parent.width;
+                    height: parent.height;
+                }
+            }
+        }
+    }
+}
+
+export component SupportedDevicesDrawerContent inherits SettingsDrawerForm {
+    Text {
+        text: "共适配 " + Settings.supported-devices.length + " 类蓝牙与 2.4G 无线外设协议。";
+        color: Theme.text-secondary;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    for item in Settings.supported-devices: SupportedModelCard {
+        item: item;
+    }
+}
+
+export component DevicesPage inherits VerticalLayout {
+    private property <length> device-gap: 14px;
+    private property <int> device-columns: self.width >= 530px ? 2 : 1;
+    private property <length> device-size: (self.width - (device-columns - 1) * device-gap) / device-columns;
+    spacing: Theme.section-gap;
+    FieldCard {
+        HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset; padding-right: Theme.row-inset; spacing: 12px;
+            Text { text: "无线外设电量监控"; color: Theme.text-primary; font-size: 13px; font-weight: 500; vertical-alignment: center; }
+            JellyToggle {
+                label: "无线外设电量监控"; checked: Settings.devices-enabled;
+                changed(on) => { Settings.action("toggle-devices"); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                JellySegment {
+                    inline-control: true; width: 112px;
+                    options: [{ label: "全部", enabled: true }, { label: "在线", enabled: true }];
+                    selected: Settings.devices-filter;
+                    changed(value) => { Settings.set-devices-filter(value); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "扫描"; height: 28px; width: self.min-width; enabled: Settings.devices-enabled;
+                    activated => { Settings.action("scan-devices"); }
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 8px;
+        if !Settings.devices-enabled: SettingCard {
+            heading: "无线外设监控已关闭";
+            description: "开启监控后会自动扫描蓝牙与 2.4G 外设。";
+        }
+        if Settings.devices-enabled && Settings.wireless-devices.length == 0: SettingCard {
+            heading: "暂未检测到无线外设";
+            description: "确认蓝牙设备已连接或 2.4G 接收器已插入后，可点击上方“扫描”立即刷新。";
+        }
+        for row in ceil(Settings.wireless-devices.length / root.device-columns): HorizontalLayout {
+            spacing: root.device-gap;
+            alignment: start;
+            for column in min(root.device-columns, Settings.wireless-devices.length - row * root.device-columns): WirelessDeviceCard {
+                size: root.device-size;
+                device: Settings.wireless-devices[row * root.device-columns + column];
+            }
+        }
+    }
+
+    FieldList { start: 2; }
+
+    FieldCard {
+        HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 10px;
+            Text {
+                text: "已适配设备与型号";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: count-badge.preferred-width + 14px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: Theme.bg-card-hover;
+                    count-badge := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "共 " + Settings.supported-devices.length + " 项";
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "查看支持列表";
+                    width: self.min-width;
+                    height: 28px;
+                    activated => { Settings.drawer = "supported-devices"; }
+                }
+            }
+        }
+    }
+}

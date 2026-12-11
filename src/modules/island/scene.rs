@@ -1,0 +1,2181 @@
+use super::{
+    avoidance::{Avoidance, resolve_peek_avoidance, top_occupied_intervals},
+    timeline_registry::{
+        ClipboardKind, NotifyChannel, TimelineContext, TimelineRegistry, VolumeEdge,
+    },
+};
+
+use std::{
+    collections::VecDeque,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+use lumi_core::{
+    avoidance::{ForegroundState, ForegroundWindow, visible_windows_on, window_avoidance_trace},
+    config::{AppConfig, Audio, Island, Visualizer},
+    expressions::Expression,
+    display::{monitor_dpi, monitor_rect, to_pixels},
+    event::{MediaProgress, MediaSessionInfo, PluginUiPayload, WorkspacePreview},
+};
+use lumi_dock::DockManager;
+use lumi_island::{
+    DockEdge, IslandFrame, IslandHit, IslandMode, IslandPage, IslandState, IslandToast, draw_island,
+};
+use lumi_render::{
+    anim::{FrameTimer, frame_interval},
+    device::Device,
+    window::{OverlayWindow, monitor_refresh_hz},
+};
+use lumi_visualizer::attach_to_desktop;
+use windows::{
+    Win32::{
+        Foundation::{HWND, POINT, RECT, WPARAM},
+        Graphics::Gdi::{
+            ClientToScreen, HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, ScreenToClient,
+        },
+        System::SystemInformation::{GetLocalTime, GetTickCount},
+        UI::{
+            Input::KeyboardAndMouse::{
+                GetAsyncKeyState, GetCapture, GetLastInputInfo, LASTINPUTINFO, ReleaseCapture,
+                VK_LBUTTON,
+            },
+            WindowsAndMessaging::*,
+        },
+    },
+    core::Result as WinResult,
+};
+
+use crate::{
+    host::{
+        COMPANION_TIMER, EventSink, HOVER_TIMER, HoverRegion, LYRIC_TIMER, MouseHook, OLED_TIMER,
+        PANEL_TIMER, PLUGIN_TIMER, MANAGED_SLOT_TIMER, ROBOT_ACTIVITY_TIMER, ROBOT_BLINK_TIMER, TOAST_TIMER, configured_monitor, hover_region,
+        set_hover_region, set_pointer_inside, set_timer,
+    },
+    modules::visualizer::DesktopSpectrum,
+    providers::{MediaSource, Services, refresh_endpoints},
+};
+use super::{file_drop::FileDropRegistration, robot_activity::RobotActivity, side_dodge::SideDodge};
+pub(crate) struct Drag {
+    origin: POINT,
+    grab_offset: POINT,
+    pub(crate) active: bool,
+    floating: Option<POINT>,
+    last_center: (f32, f32),
+    velocity_dips: (f32, f32),
+    hit_wall: i8,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ContentDrag {
+    Seek,
+    Page {
+        origin: POINT,
+        width_pixels: f32,
+        offset: f32,
+        delta: Option<f32>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelTimer {
+    Progress,
+}
+
+/// 统一时间线信号总线脉冲与指针状态暂存器（单 tick 脉冲在 `TimelineRegistry::tick` 后立即清零）。
+#[allow(dead_code)]
+struct TimelineSignals {
+    dnd_enabled: bool,
+    network_online: bool,
+    cpu_load_pct: u8,
+    poke_hold_start: Option<Instant>,
+    poke_pulse: bool,
+    last_cursor: Option<(POINT, Instant)>,
+    cursor_rel: Option<(f32, f32)>,
+    cursor_speed_px_s: f32,
+    notify_channel: Option<NotifyChannel>,
+    notify_timestamps: VecDeque<Instant>,
+    clipboard_event: Option<ClipboardKind>,
+    clipboard_text_timestamps: VecDeque<Instant>,
+    volume_edge: Option<VolumeEdge>,
+    last_fullscreen_secs: Option<u32>,
+}
+
+impl Default for TimelineSignals {
+    fn default() -> Self {
+        Self {
+            dnd_enabled: false,
+            network_online: true,
+            cpu_load_pct: 0,
+            poke_hold_start: None,
+            poke_pulse: false,
+            last_cursor: None,
+            cursor_rel: None,
+            cursor_speed_px_s: 0.0,
+            notify_channel: None,
+            notify_timestamps: VecDeque::new(),
+            clipboard_event: None,
+            clipboard_text_timestamps: VecDeque::new(),
+            volume_edge: None,
+            last_fullscreen_secs: None,
+        }
+    }
+}
+
+impl TimelineSignals {
+    fn drain_pulses(&mut self) {
+        self.poke_pulse = false;
+        self.notify_channel = None;
+        self.clipboard_event = None;
+        self.volume_edge = None;
+        self.last_fullscreen_secs = None;
+    }
+
+    fn prune_windows(&mut self, now: Instant) {
+        while self
+            .notify_timestamps
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) > Duration::from_secs(5))
+        {
+            self.notify_timestamps.pop_front();
+        }
+        while self
+            .clipboard_text_timestamps
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) > Duration::from_secs(4))
+        {
+            self.clipboard_text_timestamps.pop_front();
+        }
+    }
+}
+
+pub struct Scene {
+    file_drop: Option<FileDropRegistration>,
+    pub(crate) window: Option<OverlayWindow>,
+    events: EventSink,
+    pub(crate) island_bounds: Option<RECT>,
+    pub(crate) sidecar_anchor: Option<lumi_sdk::rpc::SidecarAnchor>,
+    pub(crate) device: Option<Device>,
+    pub(crate) dock: DockManager,
+    pub(crate) companion_timer: Option<u32>,
+    pub(crate) plugin_timer: Option<Instant>,
+    managed_slot_timer: Option<Instant>,
+    pub(crate) audio_endpoints_refreshed: bool,
+    pub(crate) state: IslandState,
+    pub(crate) spectrum: Option<DesktopSpectrum>,
+    spectrum_idle_timer: bool,
+    pub(crate) overlays_allowed: bool,
+    show_windows: bool,
+    pub(crate) settings_preview: bool,
+    pub(crate) oled_offset: Option<usize>,
+    pub(crate) island_allowed: bool,
+    pub(crate) hover_expand: bool,
+    edge_reveal: bool,
+    pub(crate) mouse_hook: Option<MouseHook>,
+    pub(crate) exclude_from_capture: bool,
+    pub(crate) panel_timer: Option<PanelTimer>,
+    pub(crate) robot_blink_timer: bool,
+    robot_activity_timer: bool,
+    robot_activity: RobotActivity,
+    side_dodge: SideDodge,
+    timeline_registry: TimelineRegistry,
+    timeline_signals: TimelineSignals,
+    last_poke: Option<Instant>,
+    poke_count: u8,
+    pub(crate) lyric_deadline: Option<Instant>,
+    pub(crate) monitor: HMONITOR,
+    pub(crate) docked_by_drag: bool,
+    pub(crate) drag: Option<Drag>,
+    pub(crate) content_drag: Option<ContentDrag>,
+    pub(crate) seek_reply: Option<mpsc::Receiver<WinResult<bool>>>,
+    pub(crate) seek_toast_shown: bool,
+    pub(crate) suppress_click: bool,
+    pressed_slot: Option<lumi_sdk::slots::SlotKey>,
+    pub(crate) island_topmost: bool,
+    island_base_topmost: bool,
+    foreground: ForegroundWindow,
+    top_windows: Option<(RECT, Vec<RECT>)>,
+    avoidance: Avoidance,
+    pub(crate) running_frames: Option<FrameTimer>,
+    pub(crate) visible: bool,
+    pub(crate) tick: Instant,
+}
+
+impl Scene {
+    pub(crate) fn new(host: HWND, config: &Island, events: EventSink) -> Self {
+        Self {
+            file_drop: None,
+            window: None,
+            events,
+            island_bounds: None,
+            sidecar_anchor: None,
+            device: None,
+            dock: DockManager::new(host),
+            companion_timer: None,
+            plugin_timer: None,
+            managed_slot_timer: None,
+            audio_endpoints_refreshed: false,
+            state: IslandState::new(config),
+            spectrum: None,
+            spectrum_idle_timer: false,
+            overlays_allowed: false,
+            show_windows: false,
+            settings_preview: false,
+            oled_offset: None,
+            island_allowed: false,
+            hover_expand: false,
+            edge_reveal: false,
+            mouse_hook: None,
+            exclude_from_capture: false,
+            panel_timer: None,
+            robot_blink_timer: false,
+            robot_activity_timer: false,
+            robot_activity: RobotActivity::default(),
+            side_dodge: SideDodge::default(),
+            timeline_registry: TimelineRegistry::build_default(),
+            timeline_signals: TimelineSignals::default(),
+            last_poke: None,
+            poke_count: 0,
+            lyric_deadline: None,
+            monitor: configured_monitor(&config.monitor),
+            docked_by_drag: false,
+            drag: None,
+            content_drag: None,
+            seek_reply: None,
+            seek_toast_shown: false,
+            suppress_click: false,
+            pressed_slot: None,
+            island_topmost: true,
+            island_base_topmost: true,
+            foreground: ForegroundWindow::default(),
+            top_windows: None,
+            avoidance: Avoidance::Clear,
+            running_frames: None,
+            visible: false,
+            tick: Instant::now(),
+        }
+    }
+
+    pub(crate) fn sync_plugin_timer(&mut self, host: HWND, deadline: Option<Instant>) -> WinResult<()> {
+        if self.plugin_timer == deadline {
+            return Ok(());
+        }
+        if self.plugin_timer.take().is_some() {
+            let _ = unsafe { KillTimer(host, PLUGIN_TIMER) };
+        }
+        if let Some(deadline) = deadline {
+            let delay = deadline.saturating_duration_since(Instant::now());
+            set_timer(host, PLUGIN_TIMER, delay.as_millis().max(1) as u32)?;
+            self.plugin_timer = Some(deadline);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn refresh_managed_slots(
+        &mut self, host: HWND, extensions: Option<&lumi_plugin_host::DevHost>,
+    ) -> WinResult<bool> {
+        let (items, icons) = extensions.map_or_else(Default::default, |host| host.slots_with_icons());
+        let changed = self.state.replace_slots(items, Instant::now());
+        let icons_changed = self.state.replace_slot_icons(icons);
+        self.sync_managed_slot_timer(host)?;
+        Ok(changed || icons_changed)
+    }
+
+    pub(crate) fn tick_managed_slots(&mut self, host: HWND) -> WinResult<()> {
+        let _ = unsafe { KillTimer(host, MANAGED_SLOT_TIMER) };
+        self.managed_slot_timer = None;
+        self.state.tick_slots(Instant::now());
+        self.sync_managed_slot_timer(host)
+    }
+
+    pub(crate) fn sync_managed_slot_timer(&mut self, host: HWND) -> WinResult<()> {
+        let deadline = self.state.slots.next_deadline();
+        if self.managed_slot_timer == deadline {
+            return Ok(());
+        }
+        if self.managed_slot_timer.take().is_some() {
+            let _ = unsafe { KillTimer(host, MANAGED_SLOT_TIMER) };
+        }
+        if let Some(deadline) = deadline {
+            let delay = deadline.saturating_duration_since(Instant::now()).as_millis().max(1) as u32;
+            set_timer(host, MANAGED_SLOT_TIMER, delay)?;
+            self.managed_slot_timer = Some(deadline);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn slot_wheel(&mut self, point: POINT, forward: bool) -> Option<bool> {
+        let (frame, scale) = self.island_frame()?;
+        frame.slot_wheel(point.x as f32 * scale, point.y as f32 * scale, &mut self.state, forward)
+    }
+
+    pub(crate) fn apply_plugin_payload(&mut self, host: HWND, config: &AppConfig, payload: PluginUiPayload) -> WinResult<bool> {
+        match payload {
+            PluginUiPayload::Registrations { widgets, cards } => {
+                if let Err(error) = self.dock.update_plugin_widgets(widgets) {
+                    eprintln!("Unable to update plugin Dock widgets: {error}");
+                }
+                Ok(self.state.update_plugin_cards(cards))
+            }
+            PluginUiPayload::Toast(toast) => {
+                if !config.island.enabled {
+                    return Ok(false);
+                }
+                self.state.show_toast(IslandToast {
+                    title: toast.title,
+                    detail: toast.detail,
+                    expires_at: Instant::now() + Duration::from_millis(u64::from(toast.duration_ms)),
+                });
+                self.arm_toast(host)?;
+                Ok(true)
+            }
+        }
+    }
+
+    pub(crate) fn sync_companion_timer(&mut self, host: HWND) -> WinResult<()> {
+        let interval = self.state.companion_timer_ms().filter(|interval| *interval != 60_000 || self.visible);
+        if self.companion_timer != interval {
+            if self.companion_timer.take().is_some() {
+                let _ = unsafe { KillTimer(host, COMPANION_TIMER) };
+            }
+            if let Some(interval) = interval {
+                set_timer(host, COMPANION_TIMER, interval)?;
+                self.companion_timer = Some(interval);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn configure_dock(&mut self, config: &AppConfig) {
+        if let Err(error) = self.dock.configure(config) {
+            eprintln!("Unable to configure the Dock: {error}");
+        }
+    }
+
+    pub(crate) fn refresh_dock_work_areas(&mut self) {
+        if let Err(error) = self.dock.refresh_work_areas() {
+            eprintln!("Unable to refresh Dock work areas: {error}");
+        }
+    }
+
+    pub(crate) fn refresh_dock_displays(&mut self, config: &AppConfig) {
+        match self.dock.refresh_displays(config) {
+            Ok(true) => self.sync_dock(config),
+            Ok(false) => {}
+            Err(error) => eprintln!("Unable to refresh Dock displays: {error}"),
+        }
+    }
+
+    pub(crate) fn sync_dock(&mut self, config: &AppConfig) {
+        if let Err(error) = self.dock.environment(
+            self.show_windows,
+            self.state.light_mode,
+            config.general.exclude_from_capture,
+            true,
+            config.general.game_mode_suspend,
+        ) {
+            eprintln!("Unable to update the Dock: {error}");
+        }
+    }
+
+    pub(crate) fn flush_dock(&mut self) {
+        if let Err(error) = self.dock.flush(&mut self.device) {
+            eprintln!("Unable to draw the Dock: {error}");
+            self.dock.disable();
+        }
+    }
+
+    pub(crate) fn frame_dock(&mut self) {
+        if let Err(error) = self.dock.frame() {
+            eprintln!("Unable to advance the Dock animation: {error}");
+            self.dock.disable();
+        } else {
+            self.flush_dock();
+        }
+    }
+
+    pub(crate) fn refresh_endpoints(&mut self, config: &Audio) -> bool {
+        self.audio_endpoints_refreshed = true;
+        refresh_endpoints(&mut self.state, config)
+    }
+
+    pub(crate) fn flush_audio_endpoints(&mut self, config: &AppConfig) {
+        if std::mem::take(&mut self.audio_endpoints_refreshed) {
+            self.dock.on_audio(config);
+        }
+    }
+
+    pub(crate) fn apply_config(&mut self, previous: &AppConfig, config: &AppConfig) {
+        self.state.sync_monitor_settings(
+            &config.island, &config.quota, &config.devices, &config.weather,
+        );
+        if previous.dock != config.dock {
+            self.configure_dock(config);
+        }
+        self.state.apply_timing(&config.island);
+        if self.settings_preview && (previous.island.entrance_animation != config.island.entrance_animation
+            || previous.island.robot_face_motion != config.island.robot_face_motion)
+        {
+            self.state.play_entrance(&config.island);
+        }
+        self.state.set_expanded_dimensions(&config.island);
+        if previous.island.monitor != config.island.monitor {
+            self.stop_frames();
+            self.monitor = configured_monitor(&config.island.monitor);
+            self.docked_by_drag = false;
+            self.state.reset_edge_anchor();
+        }
+        let edge = if previous.island.edge != config.island.edge {
+            self.state.reset_edge_anchor();
+            DockEdge::parse(&config.island.edge)
+        } else {
+            self.state.edge()
+        };
+        self.state.set_dock(edge, &config.island.style);
+        if config.island.hover_dwell_ms != previous.island.hover_dwell_ms {
+            self.state
+                .apply_hover_dwell(previous.island.hover_dwell_ms, config.island.hover_dwell_ms);
+        }
+        self.state.set_lyrics_enabled(config.island.show_lyrics);
+        if previous.visualizer.style != config.visualizer.style
+            && let Some(spectrum) = &mut self.spectrum
+        {
+            let bars = spectrum.state.bars;
+            spectrum.state.update_borderless(&bars, 0.04, &config.visualizer);
+        }
+        if !config.visualizer.enabled {
+            self.reset_spectrum_window();
+            self.spectrum = None;
+            self.state.clear_spectrum();
+        } else if previous.visualizer.style != config.visualizer.style
+            || previous.visualizer.mount != config.visualizer.mount
+            || previous.visualizer.can_edit_layout() != config.visualizer.can_edit_layout()
+            || previous.general.exclude_from_capture != config.general.exclude_from_capture
+        {
+            self.reset_spectrum_window();
+        } else if (previous.visualizer.position != config.visualizer.position
+            || previous.visualizer.size != config.visualizer.size
+            || previous.visualizer.anchor != config.visualizer.anchor
+            || previous.visualizer.size_mode != config.visualizer.size_mode
+            || previous.visualizer.height_px != config.visualizer.height_px
+            || previous.island.monitor != config.island.monitor)
+            && let Some(spectrum) = &mut self.spectrum
+        {
+            spectrum.placement = None;
+            spectrum.drag = None;
+        }
+    }
+
+    pub(crate) fn display_changed(&mut self, config: &Island) {
+        self.stop_frames();
+        self.island_bounds = None;
+        self.reset_spectrum_window();
+        if self.drag.take().is_some() {
+            self.state.cancel_drag();
+        }
+        self.cancel_content_drag();
+        if !self.docked_by_drag || monitor_rect(self.monitor).is_none() {
+            self.monitor = configured_monitor(&config.monitor);
+        }
+    }
+
+    pub(crate) fn set_visibility(
+        &mut self,
+        host: HWND,
+        config: &AppConfig,
+        show_windows: bool,
+        foreground: ForegroundWindow,
+    ) -> WinResult<()> {
+        self.foreground = foreground;
+        self.top_windows = None;
+        let fullscreen = foreground.fullscreen_on(self.monitor);
+        let desktop = foreground.state == ForegroundState::Desktop
+            || (foreground.state == ForegroundState::Fullscreen && !fullscreen);
+        self.show_windows = show_windows;
+        self.overlays_allowed = show_windows && !(config.general.game_mode_suspend && fullscreen);
+        self.island_allowed = self.overlays_allowed && config.island.enabled;
+        let policy = config.island.app_open_policy.as_str();
+        self.edge_reveal = !desktop && !self.settings_preview && policy == "hide";
+        let pixel_shift = self.island_allowed && config.general.oled_pixel_shift;
+        match (pixel_shift, self.oled_offset) {
+            (true, None) => {
+                self.oled_offset = Some(0);
+                set_timer(host, OLED_TIMER, 60_000)?;
+            }
+            (false, Some(_)) => {
+                self.oled_offset = None;
+                let _ = unsafe { KillTimer(host, OLED_TIMER) };
+            }
+            _ => {}
+        }
+        self.hover_expand = self.island_allowed
+            && !fullscreen
+            && !self.settings_preview
+            && (desktop || policy != "click_only");
+        self.state
+            .set_edge_interaction(self.island_allowed, self.hover_expand, self.edge_reveal);
+        if self.state.mode() == IslandMode::Hidden {
+            if self.drag.take().is_some() {
+                self.state.cancel_drag();
+            }
+            self.cancel_content_drag();
+        }
+
+        self.island_base_topmost = self.settings_preview || desktop || policy != "demote";
+
+        if self.exclude_from_capture != config.general.exclude_from_capture {
+            self.exclude_from_capture = config.general.exclude_from_capture;
+            if let Some(window) = &self.window {
+                window.capture_excluded(self.exclude_from_capture)?;
+            }
+        }
+
+        if config.visualizer.enabled {
+            self.spectrum.get_or_insert_with(DesktopSpectrum::default);
+            self.sync_spectrum_accent(&config.visualizer);
+        }
+        if !self.overlays_allowed
+            && let Some(window) = self.spectrum.as_mut().and_then(|s| s.window.as_mut())
+        {
+            window.set_visible(false);
+            if let Some(device) = &self.device {
+                device.trim();
+            }
+        }
+
+        self.redraw(host, &config.island)?;
+        if !config.island.enabled {
+            self.file_drop = None;
+            self.window = None;
+            if self.spectrum.as_ref().is_none_or(|s| s.window.is_none()) {
+                self.device = None;
+            }
+        }
+        self.check_hover(host, config)?;
+        self.redraw_spectrum(host, config);
+        self.pin_desktop_spectrum(config.visualizer.can_edit_layout());
+        self.sync_dock(config);
+        Ok(())
+    }
+
+    pub(crate) fn update_foreground_geometry(
+        &mut self,
+        host: HWND,
+        config: &AppConfig,
+        foreground: ForegroundWindow,
+    ) -> WinResult<()> {
+        self.top_windows = None;
+        let top = self.state.edge() == DockEdge::Top;
+        if self.foreground == foreground && !top {
+            return Ok(());
+        }
+        self.foreground = foreground;
+        if self.sync_avoidance(&config.island) {
+            self.redraw(host, &config.island)?;
+            self.check_hover(host, config)?;
+        }
+        Ok(())
+    }
+
+    fn sync_avoidance(&mut self, config: &Island) -> bool {
+        let active = self.island_allowed
+            && !self.settings_preview
+            && self.foreground.state != ForegroundState::Fullscreen
+            && self.state.mode() != IslandMode::Hidden;
+        let can_shift = active && config.auto_avoidance;
+        let can_squeeze = active
+            && self.foreground.state == ForegroundState::AppOpen
+            && config.foreground_squeeze_enabled();
+        let edge = self.state.edge();
+        let top = edge == DockEdge::Top;
+        let maximized_here = !top
+            && self.foreground.maximized
+            && self.foreground.monitor == Some(self.monitor);
+        if can_shift
+            && self.visible
+            && !self.avoidance.is_squeezed()
+            && (self.drag.is_some()
+                || self.content_drag.is_some()
+                || self.state.robot.is_drag_hover()
+                || ((self.state.mode() == IslandMode::Expanded
+                    || (self.state.mode() == IslandMode::Idle
+                        && self.state.hover_deadline().is_some()))
+                    && !maximized_here))
+        {
+            return false;
+        }
+        let maximized = maximized_here && self.foreground.state == ForegroundState::AppOpen;
+        let (next, peek_blocked) = if !can_shift && !can_squeeze {
+            (Avoidance::Clear, false)
+        } else if maximized {
+            (Avoidance::Covered, false)
+        } else if top || self.foreground.state == ForegroundState::AppOpen {
+            let monitor = self.monitor_bounds();
+            let dpi = self.dpi();
+            let resample = top && self.top_windows.as_ref().is_none_or(|(area, _)| *area != monitor);
+            if resample {
+                self.top_windows = Some((monitor, visible_windows_on(monitor)));
+            }
+            let resolve = |island| {
+                if top {
+                    let (_, windows) = self.top_windows.as_ref().unwrap();
+                    let next = Avoidance::resolve_top_windows(island, monitor, windows, dpi);
+                    if resample && window_avoidance_trace() {
+                        let occupied = top_occupied_intervals(island, monitor, windows);
+                        eprintln!("Island capsule={island:?}, occupied={occupied:?}, avoidance={next:?}");
+                    }
+                    next
+                } else if let Some(window) = self.foreground.visible_bounds {
+                    self.avoidance.resolve(island, monitor, window, edge, dpi)
+                } else {
+                    Avoidance::Clear
+                }
+            };
+            if can_shift && let Some((peek, standby)) = self.state.peek_avoidance_bounds(monitor, dpi) {
+                resolve_peek_avoidance(peek, standby, can_squeeze, resolve)
+            } else {
+                (resolve(self.state.target_bounds(monitor, dpi)), false)
+            }
+        } else {
+            (Avoidance::Clear, false)
+        };
+        let next = next.for_interaction(can_shift, can_squeeze);
+        let previous = self.avoidance;
+        let mode_changed = self.state.set_peek_blocked(peek_blocked);
+        let presentation_changed = self.state.sync_squeeze(
+            next.squeeze_level().map(|level| (level, maximized)),
+            config,
+        );
+        if previous == next {
+            return mode_changed || presentation_changed;
+        }
+        self.state.robot.set_avoidance_face(match next {
+            Avoidance::Clear | Avoidance::HalfSqueezed | Avoidance::Covered => None,
+            Avoidance::Near
+                if !matches!(
+                    previous,
+                    Avoidance::Shifted(_) | Avoidance::HalfSqueezed | Avoidance::Covered
+                ) =>
+            {
+                Some(Expression::Wary)
+            }
+            Avoidance::Near => None,
+            Avoidance::Shifted(_) => Some(Expression::Yielding),
+        });
+        if (can_shift || can_squeeze)
+            && matches!(
+                previous,
+                Avoidance::Shifted(_) | Avoidance::HalfSqueezed | Avoidance::Covered
+            )
+            && matches!(next, Avoidance::Clear | Avoidance::Near)
+        {
+            self.state.robot.event_react(Expression::Relieved, 1.2);
+        }
+        if previous.is_squeezed()
+            && !next.is_squeezed()
+            && (active || self.settings_preview)
+            && self.foreground.state != ForegroundState::Fullscreen
+        {
+            self.state.play_entrance(config);
+        }
+        self.avoidance = next;
+        true
+    }
+
+    fn island_layout_monitor(&self) -> RECT {
+        let monitor = self.monitor_bounds();
+        let edge = self.state.edge();
+        let dpi = self.dpi();
+        let current = self.state.compute_bounds(monitor, dpi);
+        let target = self.state.target_bounds(monitor, dpi);
+        let bounds = RECT {
+            left: current.left.min(target.left),
+            top: current.top.min(target.top),
+            right: current.right.max(target.right),
+            bottom: current.bottom.max(target.bottom),
+        };
+        self.avoidance.clamped_layout_monitor(monitor, bounds, edge)
+    }
+
+    pub(crate) fn hide_island(&mut self) {
+        self.dock.set_island_regions(None, None);
+        self.stop_frames();
+        if self.visible {
+            self.visible = false;
+            self.state.hovered_hit = None;
+            self.state.gaze = [0.0; 2];
+            self.state.audio_energy = 0.0;
+            if let Some(window) = &mut self.window {
+                window.set_visible(false);
+            }
+            if let Some(device) = &self.device {
+                device.trim();
+            }
+        }
+    }
+
+    pub(crate) fn dpi(&self) -> u32 {
+        monitor_dpi(self.monitor)
+            .or_else(|| monitor_dpi(configured_monitor("primary")))
+            .unwrap_or(96)
+            .max(96)
+    }
+
+    pub(crate) fn update_hover_region(&mut self, host: HWND, island: Option<RECT>) {
+        let monitor = self.monitor_bounds();
+        let dpi = self.dpi();
+        // 隐藏模式的唤回区始终跟随原始停靠位置，避让后的岛体另行参与命中。
+        let layout_monitor = if self.edge_reveal { monitor } else { self.island_layout_monitor() };
+        let (mut mid_x, mut mid_y) = self.state.anchor_center_pixels(layout_monitor, dpi);
+        let squeezed = self.avoidance.is_squeezed();
+        let half_span = to_pixels(
+            match self.avoidance {
+                Avoidance::HalfSqueezed => 56.0,
+                Avoidance::Covered => 48.0,
+                _ => 118.0,
+            },
+            dpi,
+        );
+        let depth = to_pixels(
+            match self.avoidance {
+                Avoidance::HalfSqueezed => 22.0,
+                Avoidance::Covered => 14.0,
+                _ => 5.0,
+            },
+            dpi,
+        )
+        .max(1);
+        if squeezed || self.edge_reveal {
+            let anchor = self.state.edge_anchor();
+            let center = |start: i32, end: i32| {
+                let span = end - start;
+                let inset = half_span.min(span / 2);
+                (start + (span as f32 * anchor).round() as i32).clamp(start + inset, end - inset)
+            };
+            mid_x = center(monitor.left, monitor.right);
+            mid_y = center(monitor.top, monitor.bottom);
+        }
+        let trigger = match self.state.edge() {
+            DockEdge::Top => RECT {
+                left: mid_x - half_span,
+                right: mid_x + half_span,
+                top: monitor.top,
+                bottom: monitor.top + depth,
+            },
+            DockEdge::Bottom => RECT {
+                left: mid_x - half_span,
+                right: mid_x + half_span,
+                top: monitor.bottom - depth,
+                bottom: monitor.bottom,
+            },
+            DockEdge::Left => RECT {
+                left: monitor.left,
+                right: monitor.left + depth,
+                top: mid_y - half_span,
+                bottom: mid_y + half_span,
+            },
+            DockEdge::Right => RECT {
+                left: monitor.right - depth,
+                right: monitor.right,
+                top: mid_y - half_span,
+                bottom: mid_y + half_span,
+            },
+        };
+        let trigger = (self.hover_expand && !self.state.is_click_expanded()).then_some(trigger);
+        self.dock.set_island_regions(self.island_topmost.then_some(island).flatten(), trigger);
+        set_hover_region(self.mouse_hook.is_some().then_some(HoverRegion {
+            host,
+            trigger,
+            watch_click: self.state.is_click_expanded(),
+            island,
+        }));
+    }
+
+    pub(crate) fn check_hover(&mut self, host: HWND, config: &AppConfig) -> WinResult<()> {
+        let _ = unsafe { KillTimer(host, HOVER_TIMER) };
+        if self.settings_preview || self.drag.as_ref().is_some_and(|drag| drag.active) {
+            return Ok(());
+        }
+        let Some(region) = hover_region() else {
+            return Ok(());
+        };
+        let mut point = POINT::default();
+        let within_region = unsafe { GetCursorPos(&mut point) }.is_ok() && region.contains(point);
+        set_pointer_inside(within_region);
+        let inside = self.drag.is_some()
+            || self.content_drag.is_some()
+            || (within_region
+                && (self.edge_reveal
+                    || self.avoidance.is_squeezed()
+                    || self.state.mode() == IslandMode::Expanded
+                    || !self.dock.holds_pointer(point)));
+        let now = Instant::now();
+        let dwell = Duration::from_millis(u64::from(config.island.hover_dwell_ms));
+        if self.state.update_hover(inside, now, dwell) {
+            if self.state.mode() == IslandMode::Expanded {
+                self.refresh_endpoints(&config.audio);
+            }
+            self.redraw(host, &config.island)?;
+        }
+        if let Some(deadline) = self.state.hover_deadline() {
+            let ms = deadline.saturating_duration_since(now).as_millis();
+            set_timer(host, HOVER_TIMER, ms.clamp(1, 0x7fff_ffff) as u32)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync_panel_timer(&mut self, host: HWND) -> WinResult<()> {
+        let playing = self
+            .state
+            .media
+            .as_ref()
+            .is_some_and(|media| media.is_playing);
+        let interval = if self.island_allowed {
+            match self.state.mode() {
+                IslandMode::Expanded
+                    if playing
+                        && self.state.current_page() == IslandPage::Media
+                        && self
+                            .state
+                            .progress
+                            .is_none_or(|progress| progress.fraction(true) < 1.0) =>
+                {
+                    Some(PanelTimer::Progress)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if interval == self.panel_timer {
+            return Ok(());
+        }
+        let _ = unsafe { KillTimer(host, PANEL_TIMER) };
+        self.panel_timer = interval;
+        if let Some(interval) = interval {
+            let millis = match interval {
+                PanelTimer::Progress => 1000,
+            };
+            set_timer(host, PANEL_TIMER, millis)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync_lyric_timer(&mut self, host: HWND, config: &Island) -> WinResult<()> {
+        let now = Instant::now();
+        let deadline = self
+            .island_allowed
+            .then(|| self.state.lyric_refresh_delay(config, now))
+            .flatten()
+            .map(|delay| now + delay);
+        if self
+            .lyric_deadline
+            .zip(deadline)
+            .is_some_and(|(old, new)| old.max(new) - old.min(new) < Duration::from_millis(5))
+            || (self.lyric_deadline.is_none() && deadline.is_none())
+        {
+            return Ok(());
+        }
+        if self.lyric_deadline.take().is_some() {
+            let _ = unsafe { KillTimer(host, LYRIC_TIMER) };
+        }
+        if let Some(deadline) = deadline {
+            let ms = (deadline - now).as_millis().saturating_add(1);
+            set_timer(host, LYRIC_TIMER, ms.clamp(10, 0x7fff_ffff) as u32)?;
+            self.lyric_deadline = Some(deadline);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn monitor_bounds(&self) -> RECT {
+        monitor_rect(self.monitor)
+            .or_else(|| monitor_rect(configured_monitor("primary")))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn matches_window(&self, source: WPARAM) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(|window| window.hwnd().0 as usize == source.0)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn push_notify_pulse(&mut self, channel: NotifyChannel) {
+        let now = Instant::now();
+        self.timeline_signals.notify_channel = Some(channel);
+        self.timeline_signals.notify_timestamps.push_back(now);
+        self.timeline_signals.prune_windows(now);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn push_clipboard_pulse(&mut self, kind: ClipboardKind) {
+        let now = Instant::now();
+        self.timeline_signals.clipboard_event = Some(kind);
+        if kind == ClipboardKind::Text {
+            self.timeline_signals.clipboard_text_timestamps.push_back(now);
+        }
+        self.timeline_signals.prune_windows(now);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn push_volume_edge(&mut self, edge: VolumeEdge) {
+        self.timeline_signals.volume_edge = Some(edge);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn push_fullscreen_exit(&mut self, secs: u32) {
+        self.timeline_signals.last_fullscreen_secs = Some(secs);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_dnd_enabled(&mut self, enabled: bool) {
+        self.timeline_signals.dnd_enabled = enabled;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_network_online(&mut self, online: bool) {
+        self.timeline_signals.network_online = online;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_cpu_load_pct(&mut self, pct: u8) {
+        self.timeline_signals.cpu_load_pct = pct.min(100);
+    }
+
+    fn sync_robot_activity(&mut self, host: HWND, config: &Island) -> WinResult<()> {
+        // 规范 1.3.2：Quiet 模式不断链，仅关闭伴随轮询，仍保持 TimelineRegistry 驱动 Alert 与 Interactive 交互。
+        let enabled = config.robot_expressions
+            && self.visible
+            && !self.avoidance.is_squeezed()
+            && !self.state.standby_bar()
+            && self.state.mode() != IslandMode::Hidden;
+        if enabled == self.robot_activity_timer {
+            return Ok(());
+        }
+        if enabled {
+            set_timer(host, ROBOT_ACTIVITY_TIMER, 500)?;
+        } else {
+            let _ = unsafe { KillTimer(host, ROBOT_ACTIVITY_TIMER) };
+            self.robot_activity = RobotActivity::default();
+            self.side_dodge = SideDodge::default();
+            self.state.set_companion_mood(None);
+        }
+        self.robot_activity_timer = enabled;
+        Ok(())
+    }
+
+    fn build_timeline_context(&mut self, config: &Island) -> TimelineContext {
+        let now = Instant::now();
+        self.timeline_signals.prune_windows(now);
+
+        let local = unsafe { GetLocalTime() };
+        let local_minute = local.wHour * 60 + local.wMinute;
+        let weekday = if local.wDayOfWeek == 0 {
+            7
+        } else {
+            local.wDayOfWeek as u8
+        };
+
+        let mut last_input = LASTINPUTINFO {
+            cbSize: size_of::<LASTINPUTINFO>() as u32,
+            ..Default::default()
+        };
+        let idle_secs = if unsafe { GetLastInputInfo(&mut last_input) }.as_bool() {
+            unsafe { GetTickCount() }.wrapping_sub(last_input.dwTime) / 1000
+        } else {
+            0
+        };
+
+        let (active_streak_secs, typing_streak_secs) = self.robot_activity.streak_metrics();
+        let avoidance_side = SideDodge::detect_avoidance_side(self.island_bounds);
+        let pointer_held_on_robot_ms = self
+            .timeline_signals
+            .poke_hold_start
+            .map_or(0, |t| now.saturating_duration_since(t).as_millis() as u32);
+
+        let weather_expression = self
+            .state
+            .current_weather_expression()
+            .or_else(|| self.state.current_slot_expression());
+
+        TimelineContext {
+            companion_style: config.companion_style(),
+            video_playing: self.state.video_playing(),
+            music_playing: self
+                .state
+                .media
+                .as_ref()
+                .is_some_and(|m| m.is_playing && !m.is_video),
+            in_work_hours: self.state.in_work_hours(),
+            avoidance_near: self.avoidance == Avoidance::Near,
+            avoidance_shifted: matches!(self.avoidance, Avoidance::Shifted(_)),
+            avoidance_covered: self.avoidance.is_squeezed(),
+            foreground_fullscreen: self.foreground.state == ForegroundState::Fullscreen,
+            foreground_maximized: self.foreground.maximized,
+            auth_status: None,
+            camera_on: false,
+            mic_on: false,
+            dnd_enabled: self.timeline_signals.dnd_enabled,
+            avoidance_side,
+            local_minute,
+            weekday,
+            idle_secs,
+            active_streak_secs,
+            typing_streak_secs,
+            cursor_rel: self.timeline_signals.cursor_rel,
+            cursor_speed_px_s: self.timeline_signals.cursor_speed_px_s,
+            pointer_held_on_robot_ms,
+            poke_triggered: self.timeline_signals.poke_pulse,
+            drag_hovering: self.state.robot.is_drag_hover(),
+            audio_energy: self.state.audio_energy,
+            weather_expression,
+            network_online: self.timeline_signals.network_online,
+            cpu_load_pct: self.timeline_signals.cpu_load_pct,
+            current_expression: self.state.robot.current_reaction_expression(),
+            notify_channel: self.timeline_signals.notify_channel,
+            notify_burst_5s: self
+                .timeline_signals
+                .notify_timestamps
+                .len()
+                .min(u8::MAX as usize) as u8,
+            clipboard_event: self.timeline_signals.clipboard_event,
+            clipboard_text_burst_4s: self
+                .timeline_signals
+                .clipboard_text_timestamps
+                .len()
+                .min(u8::MAX as usize) as u8,
+            volume_edge: self.timeline_signals.volume_edge,
+            last_fullscreen_secs: self.timeline_signals.last_fullscreen_secs,
+        }
+    }
+
+    pub(crate) fn poll_robot_activity(&mut self, host: HWND, config: &Island) -> WinResult<()> {
+        if self.robot_activity_timer {
+            let timeline_ctx = self.build_timeline_context(config);
+            let (reg_mood, reg_reaction) = self.timeline_registry.tick(500, &timeline_ctx);
+            // 规范 1.3.1：本轮 tick 结束后立即清空所有单 tick 脉冲。
+            self.timeline_signals.drain_pulses();
+
+            let allow_companion = config.robot_companionship
+                && config.companion_style() != lumi_core::config::RobotCompanionStyle::Quiet
+                && !self.timeline_signals.dnd_enabled;
+
+            let dodge = if allow_companion && !self.timeline_registry.has_domain("window_avoidance")
+            {
+                self.side_dodge
+                    .poll(self.island_bounds, config.companion_style())
+            } else {
+                Default::default()
+            };
+            let sample = if allow_companion {
+                self.robot_activity.poll(
+                    self.state.video_playing(),
+                    self.state.in_work_hours(),
+                    config.companion_style(),
+                    self.island_bounds,
+                    timeline_ctx.weather_expression,
+                )
+            } else {
+                Default::default()
+            };
+
+            self.state
+                .set_companion_mood(reg_mood.map(|m| m.mood).or(dodge.mood).or(sample.mood));
+            if let Some(m) = reg_mood {
+                self.state.robot.set_mood_details(m.gesture, m.fx, m.mirror_x);
+            } else {
+                self.state
+                    .robot
+                    .set_mood_details(lumi_island::GestureOverride::Auto, None, false);
+            }
+
+            if let Some(r) = reg_reaction {
+                self.state.robot.react_with_details(
+                    r.expression,
+                    r.duration_secs,
+                    r.priority,
+                    r.gesture,
+                    r.fx,
+                    r.mirror_x,
+                    r.bubble.as_deref(),
+                );
+            } else if let Some((expression, seconds)) = dodge.reaction {
+                self.state.robot.event_react(expression, seconds);
+            } else if let Some((expression, seconds)) = sample.reaction {
+                self.state.robot.react_with_priority(
+                    expression,
+                    seconds,
+                    lumi_island::ReactionPriority::Ambient,
+                );
+            }
+            let salary_reacted = self.state.poll_salary_reactions();
+            if self.state.advance_robot(Duration::ZERO) || salary_reacted {
+                self.redraw(host, config)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn sync_robot_blink(&mut self, host: HWND, config: &Island) -> WinResult<()> {
+        self.sync_robot_activity(host, config)?;
+        let delay = self.state.robot.blink_delay_ms().filter(|_| {
+            self.visible && !self.avoidance.is_squeezed() && self.state.mode() != IslandMode::Hidden
+        });
+        match (self.robot_blink_timer, delay) {
+            (false, Some(millis)) => {
+                set_timer(host, ROBOT_BLINK_TIMER, millis)?;
+                self.robot_blink_timer = true;
+            }
+            (true, None) => {
+                let _ = unsafe { KillTimer(host, ROBOT_BLINK_TIMER) };
+                self.robot_blink_timer = false;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn redraw(&mut self, host: HWND, config: &Island) -> WinResult<()> {
+        self.sync_avoidance(config);
+        self.state.advance_robot(Duration::ZERO);
+        self.state.sync_lyric_transition(config);
+        if self.state.mode() != IslandMode::Expanded {
+            self.cancel_content_drag();
+        }
+        if self.hover_expand || self.state.is_click_expanded() {
+            if self.mouse_hook.is_none() {
+                self.mouse_hook = Some(MouseHook::new()?);
+            }
+        } else if self.mouse_hook.take().is_some() {
+            let _ = unsafe { KillTimer(host, HOVER_TIMER) };
+        }
+        self.sync_panel_timer(host)?;
+        self.sync_lyric_timer(host, config)?;
+        if !self.island_allowed {
+            self.hide_island();
+            self.update_hover_region(host, None);
+            self.state.advance(Duration::from_secs(2));
+            return self.sync_robot_blink(host, config);
+        }
+        if self.state.mode() == IslandMode::Hidden && (!self.visible || !self.state.is_animating())
+        {
+            self.hide_island();
+            if self.state.is_animating() {
+                self.state.advance(Duration::from_secs(2));
+            }
+            self.update_hover_region(host, None);
+            return self.sync_robot_blink(host, config);
+        }
+        if !self.visible && !self.avoidance.is_squeezed() {
+            self.state.play_entrance(config);
+        }
+        let topmost = self.island_base_topmost || self.state.is_click_expanded()
+            || self.avoidance.is_squeezed();
+        if topmost != self.island_topmost {
+            if let Some(window) = &self.window {
+                window.set_topmost(topmost)?;
+            }
+            self.island_topmost = topmost;
+        }
+        if self.window.is_none() {
+            let bounds = self.state.surface_bounds(self.island_layout_monitor(), self.dpi());
+            if self.device.is_none() {
+                self.device = Some(Device::new()?);
+            }
+            let window = OverlayWindow::new_interactive(host, bounds)?;
+            window.capture_excluded(self.exclude_from_capture)?;
+            if !self.island_topmost {
+                window.set_topmost(false)?;
+            }
+            self.file_drop = FileDropRegistration::new(window.hwnd(), self.events.clone())
+                .map_err(|error| eprintln!("Unable to register island file drop: {error}"))
+                .ok();
+            self.window = Some(window);
+            self.island_bounds = None;
+        }
+        self.draw(host, config)?;
+        self.sync_robot_blink(host, config)?;
+        self.sync_frames()
+    }
+
+    pub(crate) fn frame(&mut self, host: HWND, config: &AppConfig, services: &Services) -> WinResult<()> {
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(self.tick);
+        self.tick = now;
+        let was_animating = self.state.is_animating();
+        let was_dragging = self.drag.is_some();
+        let moved = self.advance_drag(dt, &config.island);
+        let lyric_changed = self.state.sync_lyric_transition(&config.island);
+        let presentation_changed = self.state.advance_presentation(dt);
+        let changed = self.state.advance(dt) || lyric_changed || presentation_changed;
+        let settled = was_animating && !self.state.is_animating();
+        let (content_changed, released) = self.poll_content_drag(host, services)?;
+        let seek_finished = self.poll_seek_reply(host)?;
+        if self.needs_frames()
+            && let Some(timer) = &mut self.running_frames
+        {
+            timer.schedule_next(now)?;
+        }
+        self.sync_frames()?;
+        if self.state.mode() == IslandMode::Hidden && !self.state.is_animating() {
+            self.hide_island();
+            self.update_hover_region(host, None);
+        } else if seek_finished || released || (was_dragging && self.drag.is_none()) {
+            self.redraw(host, &config.island)?;
+        } else if changed || moved || settled || content_changed {
+            self.draw(host, &config.island)?;
+        }
+        self.sync_robot_blink(host, &config.island)?;
+        if self.running_frames.is_none() && self.visible {
+            self.device.as_ref().unwrap().trim();
+        }
+        if moved || released || (was_dragging && self.drag.is_none()) {
+            self.check_hover(host, config)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn needs_frames(&self) -> bool {
+        if self.avoidance.is_squeezed() && self.state.mode() != IslandMode::Expanded {
+            return self.visible && (self.state.presentation_is_animating() || self.seek_reply.is_some());
+        }
+        self.visible
+            && (self.state.presentation_is_animating()
+                || self.state.is_animating()
+                || self.drag.is_some()
+                || self.content_drag.is_some()
+                || self.seek_reply.is_some())
+    }
+
+    pub(crate) fn sync_frames(&mut self) -> WinResult<()> {
+        if self.needs_frames() {
+            if self.running_frames.is_none() {
+                self.tick = Instant::now();
+                self.running_frames = Some(FrameTimer::new(
+                    monitor_refresh_hz(self.monitor),
+                    self.tick,
+                )?);
+            }
+        } else {
+            self.stop_frames();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn stop_frames(&mut self) {
+        self.running_frames = None;
+    }
+
+    pub(crate) fn draw(&mut self, host: HWND, config: &Island) -> WinResult<()> {
+        let monitor = self.island_layout_monitor();
+        let window = self.window.as_mut().unwrap();
+        let dpi = window.dpi();
+        self.state.fit_expanded_to_monitor(monitor, dpi);
+        let compute_bounds = |dpi, state: &IslandState| {
+            let mut bounds = state.surface_bounds(monitor, dpi);
+            if let Some(position) = self.drag.as_ref().and_then(|drag| drag.floating) {
+                RECT {
+                    left: position.x,
+                    top: position.y,
+                    right: position.x + bounds.right - bounds.left,
+                    bottom: position.y + bounds.bottom - bounds.top,
+                }
+            } else {
+                if let Some(step) = self.oled_offset {
+                    let offset = to_pixels([0.0, 1.0, 0.0, -1.0][step], dpi);
+                    match state.edge() {
+                        DockEdge::Top | DockEdge::Bottom => {
+                            bounds.left += offset;
+                            bounds.right += offset;
+                        }
+                        DockEdge::Left | DockEdge::Right => {
+                            bounds.top += offset;
+                            bounds.bottom += offset;
+                        }
+                    }
+                }
+                bounds
+            }
+        };
+        let mut bounds = compute_bounds(dpi, &self.state);
+        let mut actual_dpi = dpi;
+        let mut frame = IslandFrame::new(monitor, actual_dpi, &self.state);
+        let device = self.device.as_mut().unwrap();
+        let draw_frame = |window: &mut OverlayWindow,
+                          device: &Device,
+                          bounds: RECT,
+                          dpi: u32,
+                          frame: &IslandFrame,
+                          state: &IslandState| {
+            window.draw_in_bounds(bounds, dpi, device, |canvas, _, _| {
+                draw_island(canvas, frame, state, config)
+            })
+        };
+        if let Err(error) = draw_frame(window, device, bounds, actual_dpi, &frame, &self.state) {
+            if !Device::is_loss(error.code()) {
+                return Err(error);
+            }
+            window.release_surface();
+            if let Some(spectrum) = self
+                .spectrum
+                .as_mut()
+                .and_then(|spectrum| spectrum.window.as_mut())
+            {
+                spectrum.release_surface();
+            }
+            device.recreate_if_lost(error.code())?;
+            draw_frame(window, device, bounds, actual_dpi, &frame, &self.state)?;
+        }
+        let next_dpi = window.dpi();
+        if next_dpi != actual_dpi {
+            actual_dpi = next_dpi;
+            self.state.fit_expanded_to_monitor(monitor, actual_dpi);
+            bounds = compute_bounds(actual_dpi, &self.state);
+            frame = IslandFrame::new(monitor, actual_dpi, &self.state);
+            draw_frame(window, device, bounds, actual_dpi, &frame, &self.state)?;
+        }
+        self.island_bounds = Some(bounds);
+        let hit_bounds = RECT {
+            left: bounds.left + to_pixels(frame.x, actual_dpi),
+            top: bounds.top + to_pixels(frame.y, actual_dpi),
+            right: bounds.left + to_pixels(frame.x + frame.width, actual_dpi),
+            bottom: bounds.top + to_pixels(frame.y + frame.height, actual_dpi),
+        };
+        use lumi_sdk::rpc::{SidecarAnchor, SidecarEdge};
+        self.sidecar_anchor = Some(SidecarAnchor {
+            bounds: [hit_bounds.left, hit_bounds.top, hit_bounds.right, hit_bounds.bottom],
+            dpi: actual_dpi,
+            edge: match self.state.edge() {
+                DockEdge::Top => SidecarEdge::Top,
+                DockEdge::Bottom => SidecarEdge::Bottom,
+                DockEdge::Left => SidecarEdge::Left,
+                DockEdge::Right => SidecarEdge::Right,
+            },
+        });
+        let regions = std::iter::once(hit_bounds).chain(frame.side_hit_bounds(&self.state)
+            .map(|[left, top, right, bottom]| RECT {
+                left: bounds.left + to_pixels(left, actual_dpi),
+                top: bounds.top + to_pixels(top, actual_dpi),
+                right: bounds.left + to_pixels(right, actual_dpi),
+                bottom: bounds.top + to_pixels(bottom, actual_dpi),
+            }));
+        window.set_screen_hit_regions(regions.collect());
+        window.set_visible(true);
+        if !self.visible && !self.island_topmost {
+            window.set_topmost(false)?;
+        }
+        self.visible = true;
+        self.update_hover_region(host, Some(hit_bounds));
+        Ok(())
+    }
+
+    pub(crate) fn update_media(
+        &mut self,
+        media: Option<MediaSessionInfo>,
+        source_changed: bool,
+        config: &Visualizer,
+    ) -> bool {
+        let previous_track = self.state.track_key();
+        let previous_page = self.state.current_page();
+        let changed = self.state.update_media(media);
+        if previous_page != self.state.current_page() {
+            self.cancel_content_drag();
+        }
+        if source_changed {
+            self.state.reset_media_progress();
+        }
+        if source_changed || previous_track != self.state.track_key() {
+            if matches!(self.content_drag, Some(ContentDrag::Seek)) {
+                self.cancel_content_drag();
+            }
+            self.seek_reply = None;
+            self.seek_toast_shown = false;
+        }
+        self.sync_spectrum_accent(config);
+        changed || source_changed
+    }
+
+    pub(crate) fn show_collected_files(&mut self, preview: WorkspacePreview) -> bool {
+        self.state.workspace = preview;
+        self.cancel_content_drag();
+        self.state.show_collected_files()
+    }
+
+    pub(crate) fn update_media_progress(&mut self, progress: Option<MediaProgress>, config: &Island) -> bool {
+        self.state.update_progress(progress)
+            && ((self.state.mode() == IslandMode::Expanded
+                && matches!(self.state.current_page(), IslandPage::Media | IslandPage::Companion))
+                || self.state.shows_synced_lyrics(config))
+    }
+
+    pub(crate) fn sync_spectrum_accent(&mut self, config: &Visualizer) {
+        if let Some(spectrum) = &mut self.spectrum {
+            let accent = self.state.media.as_ref().and_then(|media| media.accent_rgb);
+            spectrum.state.set_target_accent(accent, config);
+        }
+    }
+
+    pub(crate) fn reset_spectrum_window(&mut self) {
+        if let Some(spectrum) = &mut self.spectrum {
+            let old_window = spectrum.window.take();
+            if old_window.is_some() {
+                drop(old_window);
+                if let Some(device) = &self.device {
+                    device.trim();
+                }
+            }
+            spectrum.window_failed = false;
+            spectrum.placement = None;
+            spectrum.drag = None;
+        }
+    }
+
+    pub(crate) fn update_spectrum(
+        &mut self,
+        host: HWND,
+        config: &AppConfig,
+        bars: [f32; 64],
+    ) -> WinResult<()> {
+        self.state.update_spectrum(bars);
+        if self.visible && self.state.mode() == IslandMode::Peek && !self.needs_frames() {
+            self.redraw(host, &config.island)?;
+        }
+        if let Some(spectrum) = &mut self.spectrum {
+            let now = Instant::now();
+            let elapsed = spectrum
+                .tick
+                .replace(now)
+                .map_or_else(|| frame_interval(60), |tick| now - tick);
+            spectrum.state.update_bars(bars, elapsed.as_secs_f32());
+            spectrum.state.update_borderless(&bars, elapsed.as_secs_f32(), &config.visualizer);
+            self.redraw_spectrum(host, config);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn idle_spectrum(&mut self, host: HWND, config: &AppConfig) -> WinResult<()> {
+        self.state.clear_spectrum();
+        let Some(spectrum) = &mut self.spectrum else {
+            return Ok(());
+        };
+        let was_active = spectrum.state.active;
+        spectrum.state.set_idle();
+        spectrum.tick = None;
+        self.redraw_spectrum(host, config);
+        if let Some(device) = &self.device {
+            device.trim();
+        }
+        if was_active {
+            if self.visible {
+                self.redraw(host, &config.island)?;
+            } else if self.window.is_none() && self.spectrum.as_ref().is_none_or(|s| s.window.is_none()) {
+                self.device = None;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn redraw_spectrum(&mut self, host: HWND, config: &AppConfig) {
+        use crate::modules::visualizer::SPECTRUM_IDLE_TIMER;
+        let allowed = self.overlays_allowed
+            && config.visualizer.enabled
+            && config.visualizer.mount != "embedded_only";
+        let breathing = allowed
+            && config.visualizer.idle_breathing
+            && self.spectrum.as_ref().is_some_and(|spectrum| {
+                !spectrum.state.active && !spectrum.window_failed
+            });
+        if breathing != self.spectrum_idle_timer {
+            if breathing {
+                self.spectrum_idle_timer = set_timer(host, SPECTRUM_IDLE_TIMER, 40).is_ok();
+            } else {
+                let _ = unsafe { KillTimer(host, SPECTRUM_IDLE_TIMER) };
+                self.spectrum_idle_timer = false;
+            }
+        }
+        if !allowed {
+            return;
+        }
+        let Some(spectrum) = &mut self.spectrum else {
+            return;
+        };
+        if !spectrum.state.active {
+            let now = Instant::now();
+            let dt = spectrum.tick.replace(now).map_or(0.04, |last| (now - last).as_secs_f32().min(0.1));
+            spectrum.state.update_idle(dt, &config.visualizer);
+        }
+        if !spectrum.window_failed
+            && let Err(error) = spectrum.draw(
+                host,
+                self.monitor,
+                config,
+                &mut self.device,
+                self.window.as_mut(),
+                self.state.light_mode,
+            )
+        {
+            eprintln!("Unable to render the desktop spectrum: {error}");
+            spectrum.window = None;
+            spectrum.window_failed = true;
+            if self.spectrum_idle_timer {
+                let _ = unsafe { KillTimer(host, SPECTRUM_IDLE_TIMER) };
+                self.spectrum_idle_timer = false;
+            }
+            if self.window.is_none() {
+                self.device = None;
+            }
+        }
+    }
+
+    pub(crate) fn tick_spectrum_idle(&mut self, host: HWND, config: &AppConfig) {
+        if self.spectrum_idle_timer {
+            self.redraw_spectrum(host, config);
+        }
+    }
+
+    pub(crate) fn pin_desktop_spectrum(&self, editing: bool) {
+        if let Some(window) = self
+            .spectrum
+            .as_ref()
+            .and_then(|spectrum| spectrum.window.as_ref())
+        {
+            let _ = attach_to_desktop(window.hwnd(), editing);
+        }
+    }
+
+    pub(crate) fn spectrum_matches(&self, source: WPARAM) -> bool {
+        self.spectrum
+            .as_ref()
+            .and_then(|spectrum| spectrum.window.as_ref())
+            .is_some_and(|window| window.hwnd().0 as usize == source.0)
+    }
+
+    pub(crate) fn island_frame(&self) -> Option<(IslandFrame, f32)> {
+        let window = self
+            .window
+            .as_ref()
+            .filter(|_| self.visible && self.island_allowed)?;
+        let dpi = window.dpi();
+        Some((
+            IslandFrame::new(self.island_layout_monitor(), dpi, &self.state),
+            96.0 / dpi as f32,
+        ))
+    }
+
+    pub(crate) fn hit(&self, point: POINT) -> Option<IslandHit> {
+        let (frame, scale) = self.island_frame()?;
+        frame.hit_test(point.x as f32 * scale, point.y as f32 * scale, &self.state)
+    }
+
+    pub(crate) fn start_drag_at(&mut self, point: POINT) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        let mut screen = point;
+        if !unsafe { ClientToScreen(window.hwnd(), &mut screen) }.as_bool() {
+            return;
+        }
+        let dpi = window.dpi();
+        let bounds = self
+            .island_bounds
+            .unwrap_or_else(|| self.state.surface_bounds(self.monitor_bounds(), dpi));
+        let (center_x, center_y) = if let Some((frame, _)) = self.island_frame() {
+            (
+                bounds.left + to_pixels(frame.x + frame.width / 2.0, dpi),
+                bounds.top + to_pixels(frame.y + frame.height / 2.0, dpi),
+            )
+        } else {
+            (
+                bounds.left + (bounds.right - bounds.left) / 2,
+                bounds.top + (bounds.bottom - bounds.top) / 2,
+            )
+        };
+        self.drag = Some(Drag {
+            origin: screen,
+            grab_offset: POINT {
+                x: screen.x - center_x,
+                y: screen.y - center_y,
+            },
+            active: false,
+            floating: None,
+            last_center: (center_x as f32, center_y as f32),
+            velocity_dips: (0.0, 0.0),
+            hit_wall: 0,
+        });
+    }
+
+    pub(crate) fn press(&mut self, host: HWND, config: &Island, point: POINT) -> WinResult<()> {
+        self.suppress_click = false;
+        let hit = self.hit(point);
+        // 规范 4.4：仅在按下命中 PokeRobot 区域时启动长按抚摸计时，不与拖岛逻辑冲突。
+        self.timeline_signals.poke_hold_start = if hit == Some(IslandHit::PokeRobot) {
+            Some(Instant::now())
+        } else {
+            None
+        };
+        self.pressed_slot = match hit {
+            Some(IslandHit::PluginSlot(key)) => Some(key),
+            _ => None,
+        };
+        if matches!(self.state.mode(), IslandMode::Idle | IslandMode::Peek) {
+            if !self.avoidance.is_squeezed()
+                && matches!(self.hit(point), Some(IslandHit::ToggleExpand))
+            {
+                self.start_drag_at(point);
+                self.redraw(host, config)?;
+            }
+            return Ok(());
+        }
+        if self.state.mode() != IslandMode::Expanded {
+            return Ok(());
+        }
+        match self.hit(point) {
+            Some(IslandHit::DragHandle) => {
+                self.start_drag_at(point);
+            }
+            Some(IslandHit::SeekBar { fraction }) => {
+                self.content_drag = Some(ContentDrag::Seek);
+                self.state.preview_seek(fraction);
+            }
+            Some(IslandHit::PanelPage(_) | IslandHit::LyricOffset(_)) => {}
+            _ => {
+                if let Some((frame, scale)) = self.island_frame()
+                    && let Some(width) = frame.page_swipe_width(
+                        point.x as f32 * scale,
+                        point.y as f32 * scale,
+                        &self.state,
+                    )
+                {
+                    self.content_drag = Some(ContentDrag::Page {
+                        origin: point,
+                        width_pixels: width / scale,
+                        offset: self.state.page_offset(),
+                        delta: None,
+                    });
+                }
+            }
+        }
+        self.redraw(host, config)
+    }
+
+    pub(crate) fn update_content_drag(&mut self, point: POINT) -> bool {
+        match self.content_drag {
+            Some(ContentDrag::Seek) => self.island_frame().is_some_and(|(frame, scale)| {
+                self.state
+                    .preview_seek(frame.seek_fraction(point.x as f32 * scale, &self.state))
+            }),
+            Some(ContentDrag::Page {
+                origin,
+                width_pixels,
+                mut offset,
+                delta,
+            }) => {
+                let dx = (origin.x - point.x) as f32;
+                let dy = (origin.y - point.y) as f32;
+                if delta.is_none() && dx.abs() < (width_pixels * 0.015).max(dy.abs()) {
+                    return false;
+                }
+                if delta.is_none() {
+                    offset = self.state.page_offset();
+                }
+                let next = dx / width_pixels;
+                self.content_drag = Some(ContentDrag::Page {
+                    origin,
+                    width_pixels,
+                    offset,
+                    delta: Some(next),
+                });
+                if delta == Some(next) {
+                    return false;
+                }
+                self.state.scrub_page(offset + next);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn finish_content_drag(
+        &mut self,
+        _host: HWND,
+        point: POINT,
+        services: &Services,
+    ) -> WinResult<bool> {
+        self.update_content_drag(point);
+        Ok(match self.content_drag.take() {
+            Some(ContentDrag::Seek) => {
+                let duration = self.state.seek_duration();
+                if let Some(seconds) = self.state.commit_seek(Instant::now()) {
+                    if services.media_source != MediaSource::Smtc {
+                        let accepted = self
+                            .state
+                            .media
+                            .as_ref()
+                            .is_some_and(|media| media.can_seek)
+                            && services.seek_external(seconds, duration);
+                        self.state.finish_seek(accepted);
+                        return Ok(true);
+                    }
+                    self.seek_reply =
+                        services
+                            .smtc
+                            .as_ref()
+                            .and_then(|monitor| match monitor.seek(seconds) {
+                                Ok(reply) => Some(reply),
+                                Err(error) => {
+                                    eprintln!("Unable to queue media seek: {error}");
+                                    None
+                                }
+                            });
+                    if self.seek_reply.is_none() {
+                        self.state.finish_seek(false);
+                    }
+                }
+                true
+            }
+            Some(ContentDrag::Page {
+                delta: Some(delta), ..
+            }) => {
+                self.state.settle_page(delta);
+                true
+            }
+            _ => false,
+        })
+    }
+
+    pub(crate) fn cancel_content_drag(&mut self) {
+        match self.content_drag.take() {
+            Some(ContentDrag::Seek) => self.state.cancel_seek(),
+            Some(ContentDrag::Page { delta: Some(_), .. }) => {
+                self.state.cancel_page_swipe();
+            }
+            Some(ContentDrag::Page { delta: None, .. }) => {}
+            None => return,
+        }
+        self.suppress_click = true;
+        if let Some(window) = &self.window
+            && unsafe { GetCapture() } == window.hwnd()
+        {
+            let _ = unsafe { ReleaseCapture() };
+        }
+    }
+
+    pub(crate) fn poll_content_drag(&mut self, host: HWND, services: &Services) -> WinResult<(bool, bool)> {
+        // A nonactivating overlay can lose out-of-window mouse input to the foreground app.
+        if self.content_drag.is_none() {
+            return Ok((false, false));
+        }
+        let Some(window) = &self.window else {
+            self.cancel_content_drag();
+            return Ok((true, true));
+        };
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&mut point) }.is_err()
+            || !unsafe { ScreenToClient(window.hwnd(), &mut point) }.as_bool()
+        {
+            return Ok((false, false));
+        }
+        if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0 {
+            return Ok((self.update_content_drag(point), false));
+        }
+        if let Some((frame, scale)) = self.island_frame()
+            && frame.contains(point.x as f32 * scale, point.y as f32 * scale)
+        {
+            // Let the queued button-up use its exact coordinates for ordinary clicks.
+            return Ok((false, false));
+        }
+        let hwnd = window.hwnd();
+        self.finish_content_drag(host, point, services)?;
+        self.hover(Some(point));
+        self.suppress_click = true;
+        if unsafe { GetCapture() } == hwnd {
+            let _ = unsafe { ReleaseCapture() };
+        }
+        Ok((true, true))
+    }
+
+    pub(crate) fn poll_seek_reply(&mut self, _host: HWND) -> WinResult<bool> {
+        let Some(reply) = &self.seek_reply else {
+            return Ok(false);
+        };
+        let accepted = match reply.try_recv() {
+            Ok(Ok(accepted)) => accepted,
+            Err(mpsc::TryRecvError::Empty) => return Ok(false),
+            Ok(Err(error)) => {
+                eprintln!("Unable to seek media: {error}");
+                false
+            }
+            Err(mpsc::TryRecvError::Disconnected) => false,
+        };
+        self.seek_reply = None;
+        self.state.finish_seek(accepted);
+        Ok(true)
+    }
+
+    pub(crate) fn edge_anchor_bounds(&self, monitor: RECT, edge: DockEdge, dpi: u32) -> (f32, f32, f32, f32) {
+        let (cur_w, cur_h) = self.state.current_size_dips();
+        let (span_px, origin_px, half_main_px) = match edge {
+            DockEdge::Top | DockEdge::Bottom => (
+                (monitor.right - monitor.left).max(1) as f32,
+                monitor.left as f32,
+                to_pixels(cur_w, dpi) as f32 * 0.5,
+            ),
+            DockEdge::Left | DockEdge::Right => (
+                (monitor.bottom - monitor.top).max(1) as f32,
+                monitor.top as f32,
+                to_pixels(cur_h, dpi) as f32 * 0.5,
+            ),
+        };
+        let min_anchor = (half_main_px / span_px).clamp(0.0, 0.5);
+        let max_anchor = (1.0 - min_anchor).max(min_anchor);
+        (origin_px, span_px, min_anchor, max_anchor)
+    }
+
+    pub(crate) fn advance_drag(&mut self, dt: Duration, config: &Island) -> bool {
+        let Some(mut drag) = self.drag.take() else {
+            return false;
+        };
+        let mut cursor = POINT::default();
+        if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+            if drag.active {
+                self.state.cancel_drag();
+            }
+            return true;
+        }
+        let held = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+        let moved = drag.active
+            || (cursor.x - drag.origin.x)
+                .abs()
+                .max((cursor.y - drag.origin.y).abs())
+                >= 6;
+        if !held {
+            if moved {
+                self.finish_drag_with(drag, cursor, config);
+                self.suppress_click = true;
+            }
+            return moved;
+        }
+        if !moved {
+            self.drag = Some(drag);
+            return false;
+        }
+        if !drag.active {
+            drag.active = true;
+            self.state.begin_drag();
+            drag.last_center = (
+                (cursor.x - drag.grab_offset.x) as f32,
+                (cursor.y - drag.grab_offset.y) as f32,
+            );
+        }
+
+        let target_monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
+        let monitor_changed = self.monitor != target_monitor;
+        if monitor_changed {
+            self.monitor = target_monitor;
+            self.docked_by_drag = true;
+        }
+        let monitor = self.monitor_bounds();
+        let dpi = self.dpi();
+        let px_to_dip = 96.0 / dpi as f32;
+
+        let desired_x = (cursor.x - drag.grab_offset.x) as f32;
+        let desired_y = (cursor.y - drag.grab_offset.y) as f32;
+        let dt_s = dt.as_secs_f32().clamp(0.001, 0.05);
+        let inst_vx = (desired_x - drag.last_center.0) * px_to_dip / dt_s;
+        let inst_vy = (desired_y - drag.last_center.1) * px_to_dip / dt_s;
+        let alpha = (1.0 - (-dt_s * 24.0).exp()).clamp(0.18, 0.85);
+        drag.velocity_dips.0 += (inst_vx - drag.velocity_dips.0) * alpha;
+        drag.velocity_dips.1 += (inst_vy - drag.velocity_dips.1) * alpha;
+        drag.last_center = (desired_x, desired_y);
+
+        let distances = [
+            (
+                (cursor.y - monitor.top).abs() as f32 * px_to_dip,
+                DockEdge::Top,
+            ),
+            (
+                (monitor.bottom - cursor.y).abs() as f32 * px_to_dip,
+                DockEdge::Bottom,
+            ),
+            (
+                (cursor.x - monitor.left).abs() as f32 * px_to_dip,
+                DockEdge::Left,
+            ),
+            (
+                (monitor.right - cursor.x).abs() as f32 * px_to_dip,
+                DockEdge::Right,
+            ),
+        ];
+        let current_edge = self.state.edge();
+        let current_dist = distances
+            .iter()
+            .find(|&&(_, edge)| edge == current_edge)
+            .map_or(f32::INFINITY, |&(dist, _)| dist);
+        let &(nearest_dist, nearest_edge) =
+            distances.iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+
+        let docked_edge = if drag.floating.is_none() && current_dist <= 140.0 && !monitor_changed {
+            Some(current_edge)
+        } else if nearest_dist <= 105.0 {
+            Some(nearest_edge)
+        } else {
+            None
+        };
+
+        if let Some(edge) = docked_edge {
+            let (origin_px, span_px, min_anchor, max_anchor) =
+                self.edge_anchor_bounds(monitor, edge, dpi);
+            let coord = match edge {
+                DockEdge::Top | DockEdge::Bottom => desired_x,
+                DockEdge::Left | DockEdge::Right => desired_y,
+            };
+            let raw_anchor = (coord - origin_px) / span_px;
+            let wall = if raw_anchor < min_anchor {
+                -1
+            } else if raw_anchor > max_anchor {
+                1
+            } else {
+                0
+            };
+            let v_tan = match edge {
+                DockEdge::Top | DockEdge::Bottom => drag.velocity_dips.0,
+                DockEdge::Left | DockEdge::Right => drag.velocity_dips.1,
+            };
+            if wall != 0 && drag.hit_wall != wall && v_tan.abs() > 140.0 {
+                self.state.bounce_edge_wall(wall as f32, v_tan.abs());
+            }
+            drag.hit_wall = wall;
+            let clamped = raw_anchor.clamp(min_anchor, max_anchor);
+            let snap = monitor_changed || drag.floating.is_some() || edge != current_edge;
+            drag.floating = None;
+            self.docked_by_drag = true;
+            self.state
+                .drag_move(edge, &config.style, clamped, v_tan, snap);
+        } else {
+            drag.hit_wall = 0;
+            let frame = IslandFrame::new(monitor, dpi, &self.state);
+            let frame_center_x = to_pixels(frame.x + frame.width / 2.0, dpi);
+            let frame_center_y = to_pixels(frame.y + frame.height / 2.0, dpi);
+            drag.floating = Some(POINT {
+                x: desired_x.round() as i32 - frame_center_x,
+                y: desired_y.round() as i32 - frame_center_y,
+            });
+            let v_tan = match current_edge {
+                DockEdge::Top | DockEdge::Bottom => drag.velocity_dips.0,
+                DockEdge::Left | DockEdge::Right => drag.velocity_dips.1,
+            };
+            self.state.drag_move(
+                current_edge,
+                &config.style,
+                self.state.edge_anchor(),
+                v_tan,
+                false,
+            );
+        }
+
+        self.state.hovered_hit = None;
+        self.drag = Some(drag);
+        true
+    }
+
+    pub(crate) fn finish_drag_with(&mut self, drag: Drag, cursor: POINT, config: &Island) {
+        let monitor_handle = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
+        if self.monitor != monitor_handle {
+            self.stop_frames();
+            self.monitor = monitor_handle;
+        }
+        self.docked_by_drag = true;
+        let monitor = self.monitor_bounds();
+        let dpi = self.dpi();
+        let px_to_dip = 96.0 / dpi as f32;
+        let edge = [
+            ((cursor.y - monitor.top).abs(), DockEdge::Top),
+            ((monitor.bottom - cursor.y).abs(), DockEdge::Bottom),
+            ((cursor.x - monitor.left).abs(), DockEdge::Left),
+            ((monitor.right - cursor.x).abs(), DockEdge::Right),
+        ]
+        .into_iter()
+        .min_by_key(|&(distance, _)| distance)
+        .unwrap()
+        .1;
+
+        let desired_x = (cursor.x - drag.grab_offset.x) as f32;
+        let desired_y = (cursor.y - drag.grab_offset.y) as f32;
+        let (origin_px, span_px, min_anchor, max_anchor) =
+            self.edge_anchor_bounds(monitor, edge, dpi);
+        let coord = match edge {
+            DockEdge::Top | DockEdge::Bottom => desired_x,
+            DockEdge::Left | DockEdge::Right => desired_y,
+        };
+        let final_anchor = ((coord - origin_px) / span_px).clamp(min_anchor, max_anchor);
+        let v_tan = match edge {
+            DockEdge::Top | DockEdge::Bottom => drag.velocity_dips.0,
+            DockEdge::Left | DockEdge::Right => drag.velocity_dips.1,
+        };
+        self.state.end_drag(
+            edge,
+            &config.style,
+            final_anchor,
+            v_tan,
+            span_px * px_to_dip,
+        );
+    }
+
+    pub(crate) fn click(
+        &mut self,
+        host: HWND,
+        config: &Island,
+        point: POINT,
+        services: &Services,
+    ) -> WinResult<Option<IslandHit>> {
+        let pressed_slot = self.pressed_slot.take();
+        // 规范 4.4：触发长按抚摸阈值（>= 450ms）后松手置位 suppress_click，避免误触发单击戳一戳。
+        if let Some(hold_start) = self.timeline_signals.poke_hold_start.take()
+            && hold_start.elapsed() >= Duration::from_millis(450)
+        {
+            self.suppress_click = true;
+        }
+        if self.finish_content_drag(host, point, services)? {
+            self.hover(Some(point));
+            return Ok(None);
+        }
+        if let Some(drag) = self.drag.take()
+            && drag.active
+        {
+            let mut cursor = POINT::default();
+            if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
+                self.finish_drag_with(drag, cursor, config);
+            } else {
+                self.state.cancel_drag();
+            }
+            return Ok(None);
+        }
+        if std::mem::take(&mut self.suppress_click) {
+            return Ok(None);
+        }
+        let hit = self.hit(point);
+        let released_slot = match &hit {
+            Some(IslandHit::PluginSlot(key)) => Some(key),
+            _ => None,
+        };
+        // 列表刷新或插件重载可能把另一条记录移动到按下的位置。
+        if pressed_slot.as_ref() != released_slot {
+            return Ok(None);
+        }
+        if hit == Some(IslandHit::PokeRobot) {
+            self.timeline_signals.poke_pulse = true;
+            if config.robot_expressions {
+                if self.timeline_registry.has_domain("poke_combo") {
+                    // 立即补帧 tick，保证零延迟响应 poke_combo 时间线。
+                    let _ = self.poll_robot_activity(host, config);
+                } else {
+                    let now = Instant::now();
+                    let was_dizzy =
+                        self.state.robot.current_reaction_expression() == Some(Expression::Dizzy);
+                    if was_dizzy
+                        && config.companion_style()
+                            == lumi_core::config::RobotCompanionStyle::Playful
+                    {
+                        self.poke_count = 0;
+                        self.last_poke = Some(now);
+                        self.state.robot.react(Expression::Angry, 2.0);
+                    } else {
+                        if self
+                            .last_poke
+                            .is_none_or(|last| now.duration_since(last) > Duration::from_millis(650))
+                        {
+                            self.poke_count = 0;
+                        }
+                        self.last_poke = Some(now);
+                        self.poke_count = (self.poke_count % 4) + 1;
+                        let (face, secs) = match self.poke_count {
+                            2 => (Expression::Shy, 1.6),
+                            3 => (Expression::Love, 1.6),
+                            4 => (Expression::Dizzy, 2.2),
+                            _ => (Expression::Happy, 1.4),
+                        };
+                        self.state.robot.react(face, secs);
+                    }
+                }
+                self.state.robot.trigger_poke_fx();
+            } else {
+                self.state.robot.celebrate();
+            }
+            self.state.trigger_poke_burst();
+        }
+        Ok(hit)
+    }
+
+    pub(crate) fn hover(&mut self, point: Option<POINT>) -> bool {
+        if self.content_drag.is_some() {
+            return point.is_some_and(|point| self.update_content_drag(point));
+        }
+        let hit = if self.drag.as_ref().is_some_and(|drag| drag.active) {
+            None
+        } else {
+            point.and_then(|point| self.hit(point))
+        };
+        let gaze_opt = point.and_then(|point| {
+            let (frame, scale) = self.island_frame()?;
+            let x = point.x as f32 * scale;
+            let y = point.y as f32 * scale;
+            frame.contains(x, y).then(|| {
+                if self.state.mode() == IslandMode::Expanded
+                    && self.state.current_page() == IslandPage::Companion
+                {
+                    frame.companion_gaze(x, y, &self.state)
+                } else {
+                    [
+                        (x - frame.x) / frame.width * 2.0 - 1.0,
+                        (y - frame.y) / frame.height * 2.0 - 1.0,
+                    ]
+                }
+            })
+        });
+        let now = Instant::now();
+        if let Some(pt) = point {
+            if let Some((prev_pt, prev_t)) = self.timeline_signals.last_cursor {
+                let dt = now.saturating_duration_since(prev_t).as_secs_f32();
+                if dt > 0.002 {
+                    let dx = (pt.x - prev_pt.x) as f32;
+                    let dy = (pt.y - prev_pt.y) as f32;
+                    self.timeline_signals.cursor_speed_px_s = (dx * dx + dy * dy).sqrt() / dt;
+                }
+            }
+            self.timeline_signals.last_cursor = Some((pt, now));
+        } else {
+            self.timeline_signals.last_cursor = None;
+            self.timeline_signals.cursor_speed_px_s = 0.0;
+        }
+        self.timeline_signals.cursor_rel = gaze_opt.map(|g| (g[0], g[1]));
+        let gaze = gaze_opt.unwrap_or([0.0; 2]);
+        let changed = self.state.hovered_hit != hit || self.state.gaze != gaze;
+        self.state.hovered_hit = hit;
+        self.state.gaze = gaze;
+        changed
+    }
+
+    pub(crate) fn show_toast(
+        &mut self,
+        host: HWND,
+        config: &Island,
+        title: &str,
+        detail: String,
+    ) -> WinResult<()> {
+        self.state.show_toast(IslandToast {
+            title: title.into(),
+            detail,
+            expires_at: Instant::now() + Duration::from_millis(u64::from(config.toast_duration_ms)),
+        });
+        self.arm_toast(host)
+    }
+
+    pub(crate) fn arm_toast(&self, host: HWND) -> WinResult<()> {
+        if let Some(toast) = &self.state.toast {
+            let remaining = toast.expires_at.saturating_duration_since(Instant::now());
+            set_timer(host, TOAST_TIMER, remaining.as_millis().max(1) as u32)?;
+        }
+        Ok(())
+    }
+}
+

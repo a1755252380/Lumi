@@ -1,0 +1,528 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+};
+
+use lumi_audio::AudioNotifier;
+use lumi_core::{
+    config::{AppConfig, Island},
+    event::{LumiEvent, MediaProgress, MediaSessionInfo, SystemIndicatorEvent},
+    theme,
+};
+use lumi_devices::DeviceMonitor;
+use lumi_island::{IndicatorMonitor, IslandHit, SmtcMonitor, lyrics::LyricTimeline, wnp::WnpBridge};
+use lumi_mail::MailMonitor;
+use lumi_plugin_host::{
+    DevHost, PipeHost,
+    registry::{self, PackKind, PackWatcher, Registry},
+};
+use lumi_quota::QuotaMonitor;
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{KillTimer, PostThreadMessageW},
+    },
+    core::Result as WinResult,
+};
+
+use crate::{
+    host::{BRIDGE_EVENTS, COMPANION_EVENTS, EventSink, INDICATOR_TIMER, PACKS_CHANGED, set_timer},
+    modules::island::Scene,
+    providers::{
+        audio::SpectrumCapture,
+        media::{BridgeConnection, ExternalMedia, MediaSource},
+    },
+};
+#[derive(Default)]
+pub struct Services {
+    pub(crate) devices: Option<DeviceMonitor>,
+    pub(crate) mail: Option<(MailMonitor, mpsc::Receiver<LumiEvent>)>,
+    pub(crate) quota: Option<(QuotaMonitor, mpsc::Receiver<LumiEvent>)>,
+    pub(crate) audio: Option<AudioNotifier>,
+    pub(crate) smtc: Option<SmtcMonitor>,
+    pub(crate) smtc_snapshot: (Option<MediaSessionInfo>, Option<MediaProgress>),
+    pub(crate) bridge: Option<PipeHost>,
+    pub(crate) dev_plugins: Option<DevHost>,
+    pub(crate) packs: Registry,
+    pub(crate) pack_watcher: Option<PackWatcher>,
+    pub(crate) wnp: Option<BridgeConnection<WnpBridge>>,
+    pub(crate) pipe_snapshot: Option<ExternalMedia>,
+    pub(crate) wnp_snapshot: Option<ExternalMedia>,
+    pub(crate) media_source: MediaSource,
+    pub(crate) loopback: Option<SpectrumCapture>,
+    pub(crate) loopback_requested: bool,
+    pub(crate) indicators: Option<IndicatorMonitor>,
+    pub(crate) seen_indicators: u8,
+    pub(crate) wallpaper_theme_hint: Option<bool>,
+}
+
+impl Services {
+    pub(crate) fn configure_mail_quota(&mut self, config: &AppConfig, previous: Option<&AppConfig>, thread: u32) {
+        let mail_active = config.mail.enabled;
+        let quota_active = config.quota.enabled && lumi_quota::has_active_sources(&config.quota);
+        if !mail_active || previous.is_some_and(|old| old.mail != config.mail) {
+            self.mail = None;
+        }
+        if !quota_active || previous.is_some_and(|old| {
+            old.quota.poll_interval_secs != config.quota.poll_interval_secs
+                || lumi_quota::effective_sources(&old.quota) != lumi_quota::effective_sources(&config.quota)
+        }) {
+            self.quota = None;
+        }
+        if mail_active && self.mail.is_none() {
+            let (sender, receiver) = mpsc::channel();
+            match MailMonitor::start(&config.mail, companion_publish(thread, sender)) {
+                Ok(Some(worker)) => self.mail = Some((worker, receiver)),
+                Ok(None) => {}
+                Err(error) => eprintln!("Unable to start the mailbox worker: {error}"),
+            }
+        }
+        if quota_active && self.quota.is_none() {
+            let (sender, receiver) = mpsc::channel();
+            match QuotaMonitor::start(&config.quota, companion_publish(thread, sender)) {
+                Ok(Some(worker)) => self.quota = Some((worker, receiver)),
+                Ok(None) => {}
+                Err(error) => eprintln!("Unable to start the quota worker: {error}"),
+            }
+        }
+    }
+
+    fn configure_dev_plugins(&mut self, enabled: bool, thread: u32) {
+        if !enabled {
+            self.dev_plugins = None;
+        } else if self.dev_plugins.is_none() {
+            match DevHost::start_with_slots(move || unsafe {
+                PostThreadMessageW(thread, BRIDGE_EVENTS, WPARAM(0), LPARAM(0)).is_ok()
+            }) {
+                Ok(host) => self.dev_plugins = Some(host),
+                Err(error) => eprintln!("Unable to start the development plugin host: {error}"),
+            }
+        }
+    }
+
+    pub(crate) fn refresh_devices(&self) {
+        if let Some(monitor) = &self.devices {
+            monitor.refresh();
+        }
+    }
+
+    pub(crate) fn broadcast_theme(&self, light: bool) {
+        if let Some(host) = &self.dev_plugins {
+            host.broadcast_theme(light);
+        }
+    }
+
+    pub(crate) fn broadcast_media_playing(&self, playing: bool) {
+        if let Some(host) = &self.dev_plugins {
+            host.broadcast_media_playing(playing);
+        }
+    }
+
+    pub(crate) fn reload_packs(&mut self, config: &AppConfig, path: &Path, thread: u32) {
+        self.pack_watcher = None;
+        if !config.plugins.enabled {
+            self.packs = Registry::default();
+            return;
+        }
+        let roots = pack_roots(path);
+        self.packs = Registry::scan(&roots, true, &config.plugins.disabled_packs);
+        match registry::watch(&roots, move || {
+            let _ = unsafe { PostThreadMessageW(thread, PACKS_CHANGED, WPARAM(0), LPARAM(0)) };
+        }) {
+            Ok(watcher) => self.pack_watcher = Some(watcher),
+            Err(error) => eprintln!("Unable to watch plugin pack directories: {error}"),
+        }
+    }
+
+    pub(crate) fn light_mode(&self, config: &AppConfig) -> bool {
+        match config.island.theme_mode.as_str() {
+            "dark" => return false,
+            "light" => return true,
+            _ => {}
+        }
+        if let Some(light) = self.wallpaper_theme_hint {
+            return light;
+        }
+        config.plugins.theme_pack.as_deref()
+            .and_then(|id| self.packs.find(PackKind::Theme, id))
+            .and_then(|pack| pack.light_mode)
+            .unwrap_or_else(theme::is_apps_light_theme)
+    }
+
+    pub(crate) fn configure_devices(
+        &mut self,
+        config: &AppConfig,
+        previous: Option<&AppConfig>,
+        events: &EventSink,
+        path: &Path,
+    ) {
+        if !config.devices.enabled || previous.is_some_and(|old| {
+            old.devices.poll_interval_secs != config.devices.poll_interval_secs
+                || old.devices.low_battery_threshold != config.devices.low_battery_threshold
+        }) {
+            self.devices = None;
+        }
+        if config.devices.enabled && self.devices.is_none() {
+            let protocol = self.packs.first(PackKind::Hid).map_or_else(
+                || companion_asset(path, "protocols/hid_devices.toml"),
+                |pack| pack.manifest.clone(),
+            );
+            let events = events.clone();
+            match DeviceMonitor::start(&config.devices, protocol, move |event| events.send(event)) {
+                Ok(monitor) => self.devices = monitor,
+                Err(error) => eprintln!("Unable to monitor wireless devices: {error}"),
+            }
+        }
+    }
+
+    pub(crate) fn sync_loopback(&mut self, scene: &Scene, config: &AppConfig, events: &EventSink) {
+        let enabled = config.visualizer.enabled
+            || scene.dock.uses_spectrum()
+            || (scene.visible && scene.state.media.as_ref().is_some_and(|media| media.is_playing));
+        if enabled == self.loopback_requested {
+            return;
+        }
+        self.loopback_requested = enabled;
+        if enabled {
+            match SpectrumCapture::start(events.thread) {
+                Ok(capture) => self.loopback = Some(capture),
+                Err(error) => eprintln!("Unable to start the spectrum capture: {error}"),
+            }
+        } else {
+            self.loopback = None;
+        }
+    }
+
+    pub(crate) fn configure(
+        &mut self,
+        host: HWND,
+        config: &AppConfig,
+        previous: Option<&AppConfig>,
+        events: &EventSink,
+    ) -> WinResult<()> {
+        if config.plugins.enabled && config.plugins.pipe_server {
+            if self.bridge.is_none() {
+                let thread = events.thread;
+                match PipeHost::start(move || unsafe {
+                    PostThreadMessageW(thread, BRIDGE_EVENTS, WPARAM(0), LPARAM(0)).is_ok()
+                }) {
+                    Ok(bridge) => self.bridge = Some(bridge),
+                    Err(error) => eprintln!("Unable to start the plugin pipe: {error}"),
+                }
+            }
+        } else {
+            self.bridge = None;
+            self.pipe_snapshot = None;
+        }
+        if config.plugins.enabled
+            && (config.plugins.native_enabled || config.plugins.native_library.is_some())
+            && !previous.is_some_and(|old| old.plugins.enabled
+                && old.plugins.native_enabled == config.plugins.native_enabled
+                && old.plugins.native_library == config.plugins.native_library)
+        {
+            eprintln!("Lumi no longer loads native DLL plugins. Use an executable plugin.");
+        }
+        if !config.plugins.enabled
+            || !config.plugins.wnp_enabled
+            || previous.is_some_and(|old| old.plugins.wnp_port != config.plugins.wnp_port)
+        {
+            self.wnp = None;
+            self.wnp_snapshot = None;
+        }
+        if config.plugins.enabled && config.plugins.wnp_enabled && self.wnp.is_none() {
+            let port = config.plugins.wnp_port;
+            match BridgeConnection::start(events.thread, |publish| WnpBridge::start(port, publish))
+            {
+                Ok(wnp) => self.wnp = Some(wnp),
+                Err(error) => {
+                    eprintln!("Unable to start WebNowPlaying on 127.0.0.1:{port}: {error}")
+                }
+            }
+        }
+
+        if self.audio.is_none()
+            || previous.is_some_and(|old| old.audio.aliases != config.audio.aliases)
+        {
+            self.audio = None;
+            let events = events.clone();
+            match AudioNotifier::new(&config.audio, Box::new(move |event| events.send(event))) {
+                Ok(audio) => self.audio = Some(audio),
+                Err(error) => eprintln!("Unable to watch audio endpoints: {error}"),
+            }
+        }
+
+        self.configure_dev_plugins(config.plugins.enabled, events.thread);
+
+        let needs_media = config.island.enabled
+            || (config.visualizer.enabled && config.visualizer.sync_album_color);
+        let with_indicators = config.island.enabled && config.island.show_system_indicators;
+        if !needs_media {
+            self.smtc = None;
+            self.smtc_snapshot = (None, None);
+            self.indicators = None;
+            self.seen_indicators = 0;
+            let _ = unsafe { KillTimer(host, INDICATOR_TIMER) };
+            return Ok(());
+        }
+        if self.smtc.is_none()
+            || previous.is_some_and(|old| {
+                old.island.enabled != config.island.enabled
+                    || (old.island.enabled && old.island.show_system_indicators) != with_indicators
+            })
+        {
+            self.smtc = None;
+            self.indicators = None;
+            self.seen_indicators = 0;
+            let _ = unsafe { KillTimer(host, INDICATOR_TIMER) };
+            let events = events.clone();
+            let callback = move |event| events.send(event);
+            let result = if config.island.enabled {
+                SmtcMonitor::for_island(callback, with_indicators)
+            } else {
+                SmtcMonitor::new(callback)
+            };
+            match result {
+                Ok(smtc) => self.smtc = Some(smtc),
+                Err(error) => {
+                    eprintln!("Unable to watch media sessions: {error}");
+                    if with_indicators {
+                        self.indicators = Some(IndicatorMonitor::new());
+                        set_timer(host, INDICATOR_TIMER, 125)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn active_external(&self) -> Option<(MediaSource, &ExternalMedia)> {
+        self.pipe_snapshot
+            .as_ref()
+            .map(|media| (MediaSource::Pipe, media))
+            .or_else(|| {
+                self.wnp_snapshot
+                    .as_ref()
+                    .map(|media| (MediaSource::Wnp, media))
+            })
+    }
+
+    pub(crate) fn sync_media_source(
+        &mut self,
+        scene: &mut Scene,
+        config: &AppConfig,
+        pipe_updated: bool,
+        wnp_updated: bool,
+    ) -> bool {
+        let (source, info, progress, updated) = match self.active_external() {
+            Some((source, media)) => (
+                source,
+                Some(&media.info),
+                media.progress,
+                if source == MediaSource::Pipe {
+                    pipe_updated
+                } else {
+                    wnp_updated
+                },
+            ),
+            None => (
+                MediaSource::Smtc,
+                self.smtc_snapshot.0.as_ref(),
+                self.smtc_snapshot.1,
+                false,
+            ),
+        };
+        let source_changed = self.media_source != source;
+        if updated || source_changed {
+            let media_changed =
+                scene.update_media(info.cloned(), source_changed, &config.visualizer);
+            let progress_changed = scene.update_media_progress(progress, &config.island);
+            self.media_source = source;
+            return media_changed || progress_changed;
+        }
+        false
+    }
+
+    pub(crate) fn external_timeline(&self) -> Option<&Arc<LyricTimeline>> {
+        self.active_external()
+            .and_then(|(_, media)| media.timeline.as_ref())
+    }
+
+    pub(crate) fn seek_external(&self, seconds: f64, duration: Option<f64>) -> bool {
+        match self.media_source {
+            MediaSource::Pipe => self
+                .bridge
+                .as_ref()
+                .is_some_and(|bridge| bridge.seek(seconds)),
+            MediaSource::Wnp => self
+                .wnp
+                .as_ref()
+                .zip(duration)
+                .is_some_and(|(wnp, duration)| wnp.server.seek(seconds, duration)),
+            MediaSource::Smtc => false,
+        }
+    }
+
+    pub(crate) fn control(&self, hit: IslandHit) {
+        match self.media_source {
+            MediaSource::Pipe => {
+                if let Some(bridge) = &self.bridge {
+                    match hit {
+                        IslandHit::MediaPrev => bridge.previous(),
+                        IslandHit::MediaPlayPause => bridge.toggle(),
+                        IslandHit::MediaNext => bridge.next(),
+                        _ => return,
+                    };
+                }
+                return;
+            }
+            MediaSource::Wnp => {
+                if let Some(wnp) = &self.wnp {
+                    match hit {
+                        IslandHit::MediaPrev => wnp.server.previous(),
+                        IslandHit::MediaPlayPause => wnp.server.toggle(),
+                        IslandHit::MediaNext => wnp.server.next(),
+                        _ => return,
+                    };
+                }
+                return;
+            }
+            MediaSource::Smtc => {}
+        }
+        if let Some(media) = &self.smtc {
+            let result = match hit {
+                IslandHit::MediaPrev => media.previous_track(),
+                IslandHit::MediaPlayPause => media.toggle_play_pause(),
+                IslandHit::MediaNext => media.next_track(),
+                _ => return,
+            };
+            if let Err(error) = result {
+                eprintln!("Unable to queue media control: {error}");
+            }
+        }
+    }
+
+    pub(crate) fn indicator(
+        &mut self,
+        host: HWND,
+        scene: &mut Scene,
+        event: SystemIndicatorEvent,
+        config: &Island,
+    ) -> WinResult<bool> {
+        let mut redraw = false;
+        let (mask, title, detail) = match event {
+            SystemIndicatorEvent::CapsLock(active) => (
+                1,
+                "Caps Lock",
+                if active {
+                    "大写已开启"
+                } else {
+                    "大写已关闭"
+                }
+                .into(),
+            ),
+            SystemIndicatorEvent::ImeChinese(active) => (
+                2,
+                "输入法",
+                if active {
+                    "中文输入"
+                } else {
+                    "英文输入"
+                }
+                .into(),
+            ),
+            SystemIndicatorEvent::Volume { level, muted } => {
+                if let Some(device) = scene
+                    .state
+                    .render_devices
+                    .iter_mut()
+                    .find(|device| device.is_default)
+                {
+                    redraw = device.volume != level || device.muted != muted;
+                    device.volume = level;
+                    device.muted = muted;
+                }
+                (
+                    4,
+                    "音量",
+                    if muted {
+                        "静音".into()
+                    } else {
+                        format!("{:.0}%", level * 100.0)
+                    },
+                )
+            }
+            SystemIndicatorEvent::Power {
+                on_ac,
+                battery_percent,
+            } => {
+                let source = if on_ac {
+                    "已接通电源"
+                } else {
+                    "使用电池"
+                };
+                let detail = battery_percent
+                    .map_or_else(|| source.into(), |value| format!("{source} · {value}%"));
+                (8, "电源", detail)
+            }
+        };
+        // The initial readings establish a baseline without showing startup toasts.
+        let known = self.seen_indicators & mask != 0;
+        self.seen_indicators |= mask;
+        if known
+            && scene
+                .state
+                .toast
+                .as_ref()
+                .is_none_or(|toast| toast.title == title)
+        {
+            scene.show_toast(host, config, title, detail)?;
+            redraw = true;
+        }
+        Ok(redraw)
+    }
+}
+
+
+pub fn companion_publish(thread: u32, sender: mpsc::Sender<LumiEvent>) -> impl Fn(LumiEvent) {
+    move |event| {
+        if sender.send(event).is_ok() {
+            let _ = unsafe { PostThreadMessageW(thread, COMPANION_EVENTS, WPARAM(0), LPARAM(0)) };
+        }
+    }
+}
+
+pub fn pack_roots(config_path: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        roots.push(PathBuf::from(appdata).join("Lumi/packs"));
+    }
+    roots.push(config_path.with_file_name("packs"));
+    roots.push(config_path.with_file_name("assets"));
+    if let Ok(exe) = std::env::current_exe() {
+        roots.push(exe.with_file_name("assets"));
+        if let Some(project) = exe.ancestors().skip(1).take(5).find(|dir| dir.join("Cargo.toml").is_file()) {
+            roots.push(project.join("assets"));
+        }
+    }
+    if let Ok(current) = std::env::current_dir() {
+        roots.push(current.join("assets"));
+    }
+    let mut unique = std::collections::HashSet::new();
+    roots.retain(|path| unique.insert(path.clone()));
+    roots
+}
+
+pub fn companion_asset(config_path: &Path, relative: &str) -> PathBuf {
+    let installed = config_path.with_file_name("assets").join(relative);
+    if installed.exists() {
+        return installed;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let beside_exe = exe.with_file_name("assets").join(relative);
+        if beside_exe.exists() {
+            return beside_exe;
+        }
+    }
+    let local = Path::new("assets").join(relative);
+    if local.exists() { local } else { installed }
+}

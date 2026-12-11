@@ -1,0 +1,543 @@
+import { ScrollView } from "std-widgets.slint";
+import { OptionItem } from "components.slint";
+import { Theme } from "theme.slint";
+
+export struct SettingSelectOption { label: string, value: int }
+
+component SelectPopupShell inherits Rectangle {
+    in property <length> item-height: 32px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    background: Theme.bg-card;
+    drop-shadow-color: Theme.panel-shadow;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-blur: 24px;
+    clip: true;
+    @children
+}
+
+component SelectOptionRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> highlighted;
+    in property <bool> enabled: true;
+    callback activated;
+
+    height: 32px;
+    border-radius: 8px;
+    background: root.selected ? Theme.accent-soft
+        : (root.enabled && (option-touch.has-hover || root.highlighted)) ? Theme.bg-card-hover : transparent;
+    animate background { duration: Theme.anim-duration == 0ms ? 0ms : 120ms; }
+
+    accessible-role: list-item;
+    accessible-label: root.label;
+    accessible-item-selectable: root.enabled;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { if root.enabled { root.activated(); } }
+
+    Text {
+        x: 10px;
+        width: parent.width - (root.selected ? 34px : 20px);
+        height: parent.height;
+        text: root.label;
+        font-size: 12.5px;
+        font-weight: root.selected ? 600 : 400;
+        color: !root.enabled ? Theme.text-muted : root.selected ? Theme.accent-text : Theme.text-primary;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    if root.selected: Path {
+        x: parent.width - 21px;
+        y: (parent.height - self.height) / 2;
+        width: 11px;
+        height: 9px;
+        viewbox-width: 12;
+        viewbox-height: 10;
+        commands: "M 1.5 5.2 L 4.6 8.2 L 10.5 1.8";
+        stroke: Theme.accent-primary;
+        stroke-width: 1.8px;
+        fill: transparent;
+    }
+
+    option-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.activated(); }
+    }
+}
+
+export component SettingSelect inherits Rectangle {
+    in property <[SettingSelectOption]> model;
+    in property <string> placeholder;
+    in property <string> label;
+    in property <bool> enabled: true;
+    out property <int> value: current-index < 0 ? -1 : model[current-index].value;
+    in property <int> initial-index: -1;
+    property <int> current-index: initial-index;
+    callback selected(int);
+
+    property <int> highlighted: -1;
+    property <bool> popup-has-focus: false;
+    property <length> row-height: 32px;
+    property <string> current-text: root.current-index < 0 || root.current-index >= root.model.length
+        ? root.placeholder : root.model[root.current-index].label;
+
+    forward-focus: trigger;
+    min-width: 120px;
+    min-height: 32px;
+    preferred-height: 32px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    border-radius: Theme.control-radius;
+    border-width: 1px;
+    border-color: trigger.has-focus || root.popup-has-focus ? Theme.accent-primary
+        : (root.enabled && trigger-area.has-hover ? Theme.border-strong : Theme.border-subtle);
+    background: root.enabled && (trigger-area.has-hover || root.popup-has-focus) ? Theme.bg-card-hover : Theme.bg-control;
+    animate background, border-color { duration: Theme.anim-duration == 0ms ? 0ms : 140ms; }
+
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.current-text;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.popup-has-focus;
+    accessible-action-expand => { root.open-menu(); }
+
+    function open-menu() {
+        if !root.enabled || root.model.length == 0 { return; }
+        root.highlighted = max(0, root.current-index);
+        menu.show();
+    }
+
+    function choose(index: int) {
+        if index < 0 || index >= root.model.length { return; }
+        menu.close();
+        trigger.focus();
+        if index != root.current-index {
+            root.current-index = index;
+            root.selected(root.value);
+        }
+    }
+
+    Text {
+        x: 11px;
+        width: parent.width - 36px;
+        height: parent.height;
+        text: root.current-text;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: 12.5px;
+        color: root.enabled && root.current-index >= 0 ? Theme.text-primary : Theme.text-secondary;
+        accessible-role: none;
+    }
+
+    Path {
+        x: parent.width - 21px;
+        y: (parent.height - self.height) / 2;
+        width: 10px;
+        height: 6px;
+        viewbox-width: 10;
+        viewbox-height: 6;
+        commands: root.popup-has-focus ? "M 1 5 L 5 1 L 9 5" : "M 1 1 L 5 5 L 9 1";
+        stroke: root.popup-has-focus ? Theme.accent-primary : Theme.text-secondary;
+        stroke-width: 1.6px;
+        fill: transparent;
+    }
+
+    trigger := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " || event.text == Key.DownArrow || event.text == Key.UpArrow {
+                root.open-menu();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    trigger-area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { trigger.focus(); root.open-menu(); }
+    }
+
+    menu := PopupWindow {
+        y: root.height + 6px;
+        width: root.width;
+        height: min(7, root.model.length) * (root.row-height + 2px) + 10px;
+        close-policy: close-on-click-outside;
+        forward-focus: menu-focus;
+
+        menu-focus := FocusScope {
+            focus-changed-event => {
+                root.popup-has-focus = self.has-focus;
+                if self.has-focus { self.reveal-highlight(); }
+            }
+
+            function reveal-highlight() {
+                let stride = root.row-height + 2px;
+                let top = root.highlighted * stride;
+                let bottom = top + stride;
+                if top < -menu-scroll.content-y {
+                    menu-scroll.content-y = -top;
+                }
+                if bottom > -menu-scroll.content-y + menu-scroll.height - 10px {
+                    menu-scroll.content-y = menu-scroll.height - 10px - bottom;
+                }
+            }
+
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    menu.close();
+                    trigger.focus();
+                    return accept;
+                }
+                if event.text == Key.Return || event.text == " " {
+                    root.choose(root.highlighted);
+                    return accept;
+                }
+                if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                    root.highlighted = clamp(root.highlighted + (event.text == Key.UpArrow ? -1 : 1), 0, root.model.length - 1);
+                    self.reveal-highlight();
+                    return accept;
+                }
+                return reject;
+            }
+
+            SelectPopupShell {
+                menu-scroll := ScrollView {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
+                    VerticalLayout {
+                        padding: 5px;
+                        spacing: 2px;
+                        alignment: start;
+                        for option[index] in root.model: SelectOptionRow {
+                            label: option.label;
+                            selected: index == root.current-index;
+                            highlighted: index == root.highlighted;
+                            activated => { root.choose(index); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component StringSelect inherits Rectangle {
+    in property <[string]> model;
+    in property <int> current-index: -1;
+    in property <string> current-value;
+    in property <string> placeholder;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback selected(int, string);
+
+    property <int> highlighted: -1;
+    property <bool> popup-has-focus: false;
+    property <length> row-height: 32px;
+    property <string> display-text: root.current-index >= 0 && root.current-index < root.model.length
+        ? root.model[root.current-index]
+        : root.current-value != "" ? root.current-value : root.placeholder;
+
+    forward-focus: trigger;
+    min-width: 96px;
+    min-height: 32px;
+    preferred-height: 32px;
+    vertical-stretch: 0;
+    border-radius: Theme.control-radius;
+    border-width: 1px;
+    border-color: trigger.has-focus || root.popup-has-focus ? Theme.accent-primary
+        : (root.enabled && trigger-area.has-hover ? Theme.border-strong : Theme.border-subtle);
+    background: root.enabled && (trigger-area.has-hover || root.popup-has-focus) ? Theme.bg-card-hover : Theme.bg-control;
+    animate background, border-color { duration: Theme.anim-duration == 0ms ? 0ms : 140ms; }
+
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.display-text;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.popup-has-focus;
+    accessible-action-expand => { root.open-menu(); }
+
+    function open-menu() {
+        if !root.enabled || root.model.length == 0 { return; }
+        root.highlighted = max(0, root.current-index);
+        menu.show();
+    }
+
+    function choose(index: int) {
+        if index < 0 || index >= root.model.length { return; }
+        menu.close();
+        trigger.focus();
+        root.selected(index, root.model[index]);
+    }
+
+    Text {
+        x: 11px;
+        width: parent.width - 34px;
+        height: parent.height;
+        text: root.display-text;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: 12.5px;
+        color: root.enabled && root.display-text != root.placeholder ? Theme.text-primary : Theme.text-secondary;
+        accessible-role: none;
+    }
+
+    Path {
+        x: parent.width - 20px;
+        y: (parent.height - self.height) / 2;
+        width: 10px;
+        height: 6px;
+        viewbox-width: 10;
+        viewbox-height: 6;
+        commands: root.popup-has-focus ? "M 1 5 L 5 1 L 9 5" : "M 1 1 L 5 5 L 9 1";
+        stroke: root.popup-has-focus ? Theme.accent-primary : Theme.text-secondary;
+        stroke-width: 1.6px;
+        fill: transparent;
+    }
+
+    trigger := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " || event.text == Key.DownArrow || event.text == Key.UpArrow {
+                root.open-menu();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    trigger-area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { trigger.focus(); root.open-menu(); }
+    }
+
+    menu := PopupWindow {
+        y: root.height + 6px;
+        width: max(root.width, 140px);
+        height: min(7, root.model.length) * (root.row-height + 2px) + 10px;
+        close-policy: close-on-click-outside;
+        forward-focus: menu-focus;
+
+        menu-focus := FocusScope {
+            focus-changed-event => {
+                root.popup-has-focus = self.has-focus;
+                if self.has-focus { self.reveal-highlight(); }
+            }
+
+            function reveal-highlight() {
+                let stride = root.row-height + 2px;
+                let top = root.highlighted * stride;
+                let bottom = top + stride;
+                if top < -menu-scroll.content-y {
+                    menu-scroll.content-y = -top;
+                }
+                if bottom > -menu-scroll.content-y + menu-scroll.height - 10px {
+                    menu-scroll.content-y = menu-scroll.height - 10px - bottom;
+                }
+            }
+
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    menu.close();
+                    trigger.focus();
+                    return accept;
+                }
+                if event.text == Key.Return || event.text == " " {
+                    root.choose(root.highlighted);
+                    return accept;
+                }
+                if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                    root.highlighted = clamp(root.highlighted + (event.text == Key.UpArrow ? -1 : 1), 0, root.model.length - 1);
+                    self.reveal-highlight();
+                    return accept;
+                }
+                return reject;
+            }
+
+            SelectPopupShell {
+                menu-scroll := ScrollView {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
+                    VerticalLayout {
+                        padding: 5px;
+                        spacing: 2px;
+                        alignment: start;
+                        for option[index] in root.model: SelectOptionRow {
+                            label: option;
+                            selected: root.current-index >= 0 ? index == root.current-index : option == root.current-value;
+                            highlighted: index == root.highlighted;
+                            activated => { root.choose(index); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component OptionSelect inherits Rectangle {
+    in property <[OptionItem]> options;
+    in property <int> current-index: -1;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback selected(int);
+
+    property <int> highlighted: -1;
+    property <bool> popup-has-focus: false;
+    property <length> row-height: 32px;
+    property <string> current-text: root.current-index >= 0 && root.current-index < root.options.length
+        ? root.options[root.current-index].label : "";
+
+    forward-focus: trigger;
+    min-width: 120px;
+    min-height: 32px;
+    preferred-height: 32px;
+    vertical-stretch: 0;
+    border-radius: Theme.control-radius;
+    border-width: 1px;
+    border-color: trigger.has-focus || root.popup-has-focus ? Theme.accent-primary
+        : (root.enabled && trigger-area.has-hover ? Theme.border-strong : Theme.border-subtle);
+    background: root.enabled && (trigger-area.has-hover || root.popup-has-focus) ? Theme.bg-card-hover : Theme.bg-control;
+    animate background, border-color { duration: Theme.anim-duration == 0ms ? 0ms : 140ms; }
+
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.current-text;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.popup-has-focus;
+    accessible-action-expand => { root.open-menu(); }
+
+    function open-menu() {
+        if !root.enabled || root.options.length == 0 { return; }
+        root.highlighted = max(0, root.current-index);
+        menu.show();
+    }
+
+    function choose(index: int) {
+        if index < 0 || index >= root.options.length || !root.options[index].enabled { return; }
+        menu.close();
+        trigger.focus();
+        root.selected(index);
+    }
+
+    Text {
+        x: 11px;
+        width: parent.width - 34px;
+        height: parent.height;
+        text: root.current-text;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: 12.5px;
+        color: root.enabled ? Theme.text-primary : Theme.text-muted;
+        accessible-role: none;
+    }
+
+    Path {
+        x: parent.width - 20px;
+        y: (parent.height - self.height) / 2;
+        width: 10px;
+        height: 6px;
+        viewbox-width: 10;
+        viewbox-height: 6;
+        commands: root.popup-has-focus ? "M 1 5 L 5 1 L 9 5" : "M 1 1 L 5 5 L 9 1";
+        stroke: root.popup-has-focus ? Theme.accent-primary : Theme.text-secondary;
+        stroke-width: 1.6px;
+        fill: transparent;
+    }
+
+    trigger := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " || event.text == Key.DownArrow || event.text == Key.UpArrow {
+                root.open-menu();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    trigger-area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { trigger.focus(); root.open-menu(); }
+    }
+
+    menu := PopupWindow {
+        y: root.height + 6px;
+        width: max(root.width, 148px);
+        height: min(7, root.options.length) * (root.row-height + 2px) + 10px;
+        close-policy: close-on-click-outside;
+        forward-focus: menu-focus;
+
+        menu-focus := FocusScope {
+            focus-changed-event => {
+                root.popup-has-focus = self.has-focus;
+                if self.has-focus { self.reveal-highlight(); }
+            }
+
+            function reveal-highlight() {
+                let stride = root.row-height + 2px;
+                let top = root.highlighted * stride;
+                let bottom = top + stride;
+                if top < -menu-scroll.content-y {
+                    menu-scroll.content-y = -top;
+                }
+                if bottom > -menu-scroll.content-y + menu-scroll.height - 10px {
+                    menu-scroll.content-y = menu-scroll.height - 10px - bottom;
+                }
+            }
+
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    menu.close();
+                    trigger.focus();
+                    return accept;
+                }
+                if event.text == Key.Return || event.text == " " {
+                    root.choose(root.highlighted);
+                    return accept;
+                }
+                if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                    root.highlighted = clamp(root.highlighted + (event.text == Key.UpArrow ? -1 : 1), 0, root.options.length - 1);
+                    self.reveal-highlight();
+                    return accept;
+                }
+                return reject;
+            }
+
+            SelectPopupShell {
+                menu-scroll := ScrollView {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
+                    VerticalLayout {
+                        padding: 5px;
+                        spacing: 2px;
+                        alignment: start;
+                        for option[index] in root.options: SelectOptionRow {
+                            label: option.label;
+                            selected: index == root.current-index;
+                            highlighted: index == root.highlighted;
+                            enabled: option.enabled;
+                            activated => { root.choose(index); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

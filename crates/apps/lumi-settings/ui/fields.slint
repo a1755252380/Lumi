@@ -1,0 +1,251 @@
+import { Theme } from "theme.slint";
+import { JellyToggle, JellySegment, TactileSlider, SettingCard, QuietButton, VisualCard, HotkeyRecorder, OptionItem } from "components.slint";
+import { OptionSelect } from "setting-select.slint";
+import { FacePreview, Field, Settings } from "settings.slint";
+
+component ChoiceGrid inherits Rectangle {
+    in property <[OptionItem]> options;
+    in property <int> selected: -1;
+    in property <bool> multi: false;
+    in property <bool> spectrum: false;
+    callback changed(int);
+    in property <int> preferred-columns;
+    property <int> columns: root.preferred-columns > 0 ? root.preferred-columns : root.spectrum ? (self.width < 610px ? 3 : 5) : (self.width < 590px ? 3 : 4);
+    property <length> gutter: 7px;
+    property <length> line-height: root.spectrum ? 57px : 34px;
+    property <length> cell: (self.width - (columns - 1) * gutter) / columns;
+    min-height: max(0, ceil(options.length / columns)) * (line-height + gutter) - gutter;
+    preferred-height: self.min-height;
+
+    for option[i] in options: QuietButton {
+        property <int> grid-row: floor(i / root.columns);
+        property <bool> is-selected: root.multi ? option.selected : i == root.selected;
+        x: (i - grid-row * root.columns) * (root.cell + root.gutter);
+        y: grid-row * (root.line-height + root.gutter);
+        width: root.cell;
+        height: root.line-height;
+        label: option.label;
+        enabled: option.enabled;
+        emphasized: self.is-selected;
+        primary: self.is-selected;
+        activated => { root.changed(i); }
+        if root.spectrum: Rectangle {
+            width: 24px;
+            height: 2px;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - 10px;
+            border-radius: 1px;
+            background: parent.is-selected ? #FFFFFFA0 : i < 5 ? Theme.text-muted : Theme.accent-primary;
+        }
+    }
+}
+
+component ExpressionGrid inherits Rectangle {
+    in property <[FacePreview]> faces;
+    property <int> selected: -1;
+    property <int> columns: root.width < 530px ? 3 : 4;
+    property <length> gap: 8px;
+    property <length> cell: (root.width - (columns - 1) * gap) / columns;
+    min-height: ceil(faces.length / columns) * (76px + gap) - gap;
+
+    for face[i] in faces: VisualCard {
+        property <int> grid-row: floor(i / root.columns);
+        x: (i - grid-row * root.columns) * (root.cell + root.gap);
+        y: grid-row * (76px + root.gap);
+        width: root.cell;
+        height: 76px;
+        label: face.name;
+        active: i == root.selected;
+        activated => { root.selected = i; }
+
+        Rectangle {
+            x: 10px;
+            y: 10px;
+            width: parent.width - 20px;
+            height: 36px;
+            border-radius: 10px;
+            background: #101116;
+            Image {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: i == root.selected ? 54px : 48px;
+                height: self.width / 2;
+                source: face.artwork;
+                animate width { duration: 140ms; easing: ease-out; }
+            }
+        }
+        Text {
+            x: 6px;
+            width: parent.width - 12px;
+            y: 52px;
+            text: face.name;
+            color: i == root.selected ? Theme.accent-text : Theme.text-primary;
+            font-size: 12px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+
+export component FieldCard inherits Rectangle {
+    border-radius: Theme.card-radius;
+    background: Theme.bg-card;
+    drop-shadow-color: Theme.card-shadow;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-blur: 13px;
+    VerticalLayout { @children }
+}
+
+export component FieldRow inherits VerticalLayout {
+    in property <int> index;
+    in property <bool> divided: true;
+    in property <bool> dropdown: false;
+    in property <int> grid-columns;
+    in property <bool> as-switch: false;
+    in property <length> segment-width: field.options.length * 66px + 6px;
+    in property <string> label;
+    private property <Field> field: Settings.fields[index];
+    private property <bool> use-dropdown: root.dropdown && field.kind == 2 && field.options.length > 0;
+    private property <bool> fine;
+    private property <string> title: label == "" ? field.heading : label;
+
+    if root.divided && field.kind != 8: Rectangle {
+        height: 1px;
+        background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+    }
+    if field.kind == 8: HorizontalLayout {
+        padding-left: Theme.row-inset;
+        padding-right: Theme.row-inset;
+        height: 37px;
+        Text { text: root.title; color: Theme.text-secondary; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+    }
+    if field.kind != 8 && field.kind != 10 && field.kind != 7 && !(field.kind == 2 && field.options.length > 4 && !root.use-dropdown)
+        && field.kind != 11: HorizontalLayout {
+        min-height: Theme.row-height - (root.divided ? 1px : 0px);
+        padding-left: Theme.row-inset;
+        padding-right: Theme.row-inset;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 16px;
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: 13px;
+            font-weight: 500;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        if field.kind == 0 || root.as-switch: JellyToggle {
+            checked: root.as-switch ? field.value == 0 : field.on;
+            label: root.title;
+            changed(on) => { Settings.edit(root.index, root.as-switch ? (on ? 0 : 1) : (on ? 1 : 0)); }
+        }
+        if field.kind == 2 && !root.as-switch && !root.use-dropdown: VerticalLayout {
+            alignment: center;
+            JellySegment {
+                inline-control: true;
+                width: root.segment-width;
+                options: field.options;
+                selected: field.value;
+                changed(value) => { Settings.edit(root.index, value); }
+            }
+        }
+        if root.use-dropdown: VerticalLayout {
+            alignment: center;
+            OptionSelect {
+                width: 156px;
+                label: root.title;
+                options: field.options;
+                current-index: field.value;
+                selected(index) => { Settings.edit(root.index, index); }
+            }
+        }
+        if field.kind == 1 && field.presets.length == 0: VerticalLayout {
+            alignment: center;
+            TactileSlider {
+                width: 224px;
+                compact: true;
+                value: field.value; minimum: field.minimum; maximum: field.maximum; step: field.step; unit: field.unit;
+                changed(value) => { Settings.edit(root.index, value); }
+            }
+        }
+        if field.kind == 1 && field.presets.length >= 4: HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                JellySegment {
+                    inline-control: true;
+                    width: 208px;
+                    selected: field.value == field.presets[0] ? 0 : field.value == field.presets[1] ? 1 : field.value == field.presets[2] ? 2 : field.value == field.presets[3] ? 3 : -1;
+                    options: [
+                        { label: "极速", enabled: true }, { label: "灵敏", enabled: true },
+                        { label: "标准", enabled: true }, { label: "舒缓", enabled: true }
+                    ];
+                    changed(value) => { Settings.edit(root.index, field.presets[value]); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton { label: "微调"; height: 28px; activated => { root.fine = !root.fine; } }
+            }
+        }
+        if field.kind == 3: VerticalLayout {
+            alignment: center;
+            HotkeyRecorder {
+                width: 180px;
+                value: field.key;
+                recorded(key) => { Settings.record-hotkey(root.index, key); }
+            }
+        }
+        if field.kind == 4 || field.kind == 5 || field.kind == 9: VerticalLayout {
+            alignment: center;
+            QuietButton {
+                label: field.kind == 5 ? "恢复主配置" : "打开";
+                danger: field.kind == 5;
+                height: 28px;
+                activated => {
+                    if field.kind == 5 { Settings.confirm("reset-all", "恢复全部主配置", "将重置灵动岛、频谱、任务栏及通用设置。已关联账号和插件数据会保留。", root.index); }
+                    else { Settings.edit(root.index, 0); }
+                }
+            }
+        }
+    }
+    if field.kind == 1 && root.fine: HorizontalLayout {
+        height: Theme.row-height;
+        padding-left: Theme.row-inset;
+        padding-right: Theme.row-inset;
+        Text { text: "精确动画时长"; color: Theme.text-primary; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+        VerticalLayout {
+            alignment: center;
+            TactileSlider {
+                width: 224px; compact: true;
+                value: field.value; minimum: field.minimum; maximum: field.maximum; step: field.step; unit: field.unit;
+                changed(value) => { Settings.edit(root.index, value); }
+            }
+        }
+    }
+    if (field.kind == 2 && field.options.length > 4 && !root.use-dropdown) || field.kind == 7 || field.kind == 10 || field.kind == 11:
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: 12px;
+            Text { text: root.title; color: Theme.text-secondary; font-size: 12.5px; font-weight: 600; }
+            if field.kind == 10: ExpressionGrid { faces: field.faces; }
+            if field.kind != 10: ChoiceGrid {
+                options: field.options; selected: field.value; preferred-columns: root.grid-columns; spectrum: field.kind == 7; multi: field.kind == 11;
+                changed(value) => { Settings.edit(root.index, value); }
+            }
+        }
+}
+
+export component FieldList inherits FieldCard {
+    in property <int> start;
+    in property <int> end: Settings.fields.length;
+    visible: end > start;
+    for offset in max(0, min(root.end, Settings.fields.length) - root.start): FieldRow {
+        index: root.start + offset;
+        divided: offset > 0;
+    }
+}

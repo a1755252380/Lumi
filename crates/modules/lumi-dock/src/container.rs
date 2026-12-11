@@ -1,0 +1,1654 @@
+use std::time::Duration;
+
+use lumi_core::{
+    config::{
+        DockBarConfig, DockContainerConfig, DockEdge, DockItemConfig, DockMaterial, DockWidgetKind,
+    },
+    spring::{JellySpring, Spring2D, SpringSolver},
+};
+use lumi_render::canvas::Canvas;
+use windows::{
+    Win32::Graphics::{
+        Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP},
+        Direct2D::{D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT},
+    },
+    core::Result,
+};
+
+use crate::{
+    icons::Icons,
+    magnification::{cosine_scale, grid_scale, viewport_scale},
+    shell::{self, AppIdentity, RunningWindow},
+    widgets::Widgets,
+};
+
+const INSET: f32 = 8.0;
+const PRISM_GROUP_PADDING: f32 = 22.0;
+const GAP: f32 = 8.0;
+const LABEL_HEIGHT: f32 = 16.0;
+// The widest shadow extends 16 + 10.5 DIPs below its capsule.
+pub(crate) const SHADOW_PAD: f32 = 28.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResizeEdges {
+    pub x: i32,
+    pub y: i32,
+}
+
+pub(crate) fn rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+fn rounded(rect: D2D_RECT_F, radius: f32) -> D2D1_ROUNDED_RECT {
+    let radius = radius
+        .min((rect.right - rect.left).min(rect.bottom - rect.top) / 2.0)
+        .max(0.0);
+    D2D1_ROUNDED_RECT {
+        rect,
+        radiusX: radius,
+        radiusY: radius,
+    }
+}
+
+pub(crate) fn contains(r: D2D_RECT_F, x: f32, y: f32) -> bool {
+    (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)
+}
+
+fn color(rgb: [u8; 3], a: f32) -> D2D1_COLOR_F {
+    let [r, g, b] = rgb.map(|channel| f32::from(channel) / 255.0);
+    D2D1_COLOR_F { r, g, b, a }
+}
+
+fn gradient<const N: usize>(
+    canvas: &Canvas,
+    shape: D2D1_ROUNDED_RECT,
+    stops: &[(f32, D2D1_COLOR_F); N],
+) -> Result<()> {
+    let bounds = shape.rect;
+    let stops = stops.map(|(position, color)| D2D1_GRADIENT_STOP { position, color });
+    canvas.linear_round_rect(
+        shape,
+        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F {
+                x: bounds.left,
+                y: bounds.top,
+            },
+            endPoint: D2D_POINT_2F {
+                x: bounds.left,
+                y: bounds.bottom,
+            },
+        },
+        &stops,
+    )
+}
+
+fn inset(rect: D2D_RECT_F, amount: f32) -> D2D_RECT_F {
+    self::rect(
+        rect.left + amount,
+        rect.top + amount,
+        rect.right - amount,
+        rect.bottom - amount,
+    )
+}
+
+fn center(bounds: D2D_RECT_F) -> [f32; 2] {
+    [
+        (bounds.left + bounds.right) / 2.0,
+        (bounds.top + bounds.bottom) / 2.0,
+    ]
+}
+
+fn translated(bounds: D2D_RECT_F, [x, y]: [f32; 2]) -> D2D_RECT_F {
+    rect(
+        bounds.left + x,
+        bounds.top + y,
+        bounds.right + x,
+        bounds.bottom + y,
+    )
+}
+
+fn draw_shadow(canvas: &Canvas, capsule: D2D1_ROUNDED_RECT, fit: f32) -> Result<()> {
+    for (spread, offset, alpha) in [
+        (16.0, 10.5, 0.015),
+        (12.5, 8.0, 0.028),
+        (9.0, 5.5, 0.045),
+        (6.0, 3.5, 0.068),
+        (3.5, 2.0, 0.095),
+        (1.5, 1.0, 0.13),
+    ] {
+        let mut bounds = inset(capsule.rect, -spread * fit);
+        bounds.top += offset * fit;
+        bounds.bottom += offset * fit;
+        canvas.solid_round_rect(
+            rounded(bounds, capsule.radiusX + spread * fit),
+            color([0; 3], alpha),
+        )?;
+    }
+    Ok(())
+}
+
+fn draw_apple_glass(
+    canvas: &Canvas,
+    capsule: D2D1_ROUNDED_RECT,
+    style: &DockContainerConfig,
+    light: bool,
+) -> Result<()> {
+    let strength = 0.78 + 0.22 * style.glass;
+    let opacity = |base: f32| {
+        let alpha = base * strength;
+        alpha + (1.0 - alpha) * style.opacity
+    };
+    if light {
+        gradient(
+            canvas,
+            capsule,
+            &[
+                (0.0, color([252, 253, 255], opacity(0.72))),
+                (1.0, color([238, 242, 249], opacity(0.62))),
+            ],
+        )?;
+    } else {
+        gradient(
+            canvas,
+            capsule,
+            &[
+                (0.0, color([42, 48, 58], opacity(0.56))),
+                (0.5, color([30, 35, 44], opacity(0.48))),
+                (1.0, color([22, 26, 34], opacity(0.54))),
+            ],
+        )?;
+    }
+    let inner = rounded(inset(capsule.rect, 0.75), capsule.radiusX - 0.75);
+    gradient(
+        canvas,
+        inner,
+        &[
+            (0.0, color([255; 3], 0.12)),
+            (0.22, color([255; 3], 0.0)),
+            (1.0, color([255; 3], 0.0)),
+        ],
+    )?;
+    if style.border > 0.0 {
+        canvas.stroke_round_rect(inner, color([255; 3], 0.09 * style.border.min(1.0)), 0.75)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn magnification(distance: f32, radius: f32, maximum: f32) -> f32 {
+    let t = (distance.abs() / radius).clamp(0.0, 1.0);
+    1.0 + (maximum - 1.0) * (1.0 - t * t)
+}
+
+pub(crate) struct Item {
+    pub config: DockItemConfig,
+    pub identity: Option<AppIdentity>,
+    base_width: f32,
+    base_center: f32,
+    spring: SpringSolver,
+    slide: Spring2D,
+    focus: SpringSolver,
+    bounce: JellySpring,
+    pub bounds: D2D_RECT_F,
+}
+
+impl Item {
+    fn new(config: DockItemConfig, icon: f32, vertical: bool) -> Self {
+        let identity = match &config {
+            DockItemConfig::App { target, .. } => Some(AppIdentity::new(target)),
+            _ => None,
+        };
+        Self {
+            base_width: Self::width(&config, icon, vertical),
+            config,
+            identity,
+            base_center: 0.0,
+            spring: SpringSolver::new(1.0, 24.0, 0.002),
+            slide: [SpringSolver::new(0.0, 26.0, 0.08); 2],
+            focus: SpringSolver::new(0.0, 31.0, 0.002),
+            bounce: JellySpring::new(0.0, 24.0, 0.62, 0.04),
+            bounds: D2D_RECT_F::default(),
+        }
+    }
+
+    fn width(config: &DockItemConfig, icon: f32, vertical: bool) -> f32 {
+        match config {
+            DockItemConfig::Widget { kind, .. } if !vertical => match kind {
+                DockWidgetKind::MiniAudio => 124.0_f32.max(icon),
+                DockWidgetKind::MiniSpectrum => 72.0_f32.max(icon),
+                DockWidgetKind::SystemPerf => 192.0_f32.max(icon),
+                DockWidgetKind::FolderStack => icon,
+            },
+            _ => icon,
+        }
+    }
+
+    fn is_icon(&self) -> bool {
+        matches!(
+            self.config,
+            DockItemConfig::App { .. }
+                | DockItemConfig::Widget {
+                    kind: DockWidgetKind::FolderStack,
+                    ..
+                }
+        )
+    }
+
+    pub fn running<'a>(&self, windows: &'a [RunningWindow]) -> Option<&'a RunningWindow> {
+        let identity = self.identity.as_ref()?;
+        windows
+            .iter()
+            .filter(|window| identity.matches(window))
+            .max_by_key(|window| window.active)
+    }
+
+    fn slide_bounds(&self) -> D2D_RECT_F {
+        translated(self.bounds, self.slide.map(|axis| axis.position()))
+    }
+
+    fn slide_from(&mut self, from: [f32; 2]) {
+        for (axis, (start, end)) in self
+            .slide
+            .iter_mut()
+            .zip(from.into_iter().zip(center(self.bounds)))
+        {
+            axis.snap(start - end);
+            axis.target(0.0);
+        }
+    }
+
+    fn visual_bounds(&self, edge: DockEdge, fit: f32) -> D2D_RECT_F {
+        let focus = self.focus.position().clamp(0.0, 1.0);
+        let lift = (5.0 * focus + self.bounce.position()) * fit;
+        let offset = match edge {
+            DockEdge::Top => [0.0, lift],
+            DockEdge::Left => [lift, 0.0],
+            DockEdge::Right => [-lift, 0.0],
+            _ => [0.0, -lift],
+        };
+        inset(translated(self.slide_bounds(), offset), -1.5 * focus * fit)
+    }
+}
+
+pub(crate) struct DockContainer {
+    pub style: DockContainerConfig,
+    pub items: Vec<Item>,
+    pub bounds: D2D_RECT_F,
+}
+
+impl DockContainer {
+    fn effective_slots(&self) -> usize {
+        (self.style.slot_count.unwrap_or(0) as usize)
+            .max(self.items.len())
+            .max(1)
+    }
+
+    fn group_break(&self, edge: DockEdge) -> Option<usize> {
+        (self.items.len() > 1 && !self.fixed_grid(edge))
+            .then(|| self.items.len().div_ceil(2))
+    }
+
+    fn grid(&self) -> bool {
+        self.style.columns.is_some() || self.style.rows > 1
+    }
+
+    pub fn dimensions(&self, edge: DockEdge) -> [usize; 2] {
+        if !self.grid() {
+            let slots = self.effective_slots();
+            return if is_vertical(edge) {
+                [1, slots]
+            } else {
+                [slots, 1]
+            };
+        }
+        let count = self.items.len().max(1);
+        let rows = self.style.rows.max(1) as usize;
+        let cols = self
+            .style
+            .columns
+            .or(self.style.slot_count)
+            .map_or_else(|| count.div_ceil(rows), |cols| cols as usize);
+        let rows = rows.max(count.div_ceil(cols).min(12));
+        [cols.max(count.div_ceil(rows)), rows]
+    }
+
+    fn fixed_grid(&self, edge: DockEdge) -> bool {
+        self.grid() && (is_vertical(edge) || self.dimensions(edge)[1] > 1)
+    }
+
+    fn grid_size(&self, icon: f32, edge: DockEdge, label_extra: f32) -> [f32; 2] {
+        let step_x = icon + self.style.spacing;
+        let step_y = icon + label_extra + self.style.spacing;
+        let [cols, rows] = self.dimensions(DockEdge::Bottom);
+        let [x, y] = cell_insets(edge);
+        [
+            cols as f32 * step_x - self.style.spacing + 2.0 * x,
+            rows as f32 * step_y - self.style.spacing + 2.0 * y,
+        ]
+    }
+
+    fn reserved_length(&self, icon: f32, edge: DockEdge) -> f32 {
+        let slots = if self.grid() {
+            self.dimensions(edge)[0]
+        } else {
+            self.effective_slots()
+        };
+        let free = slots - self.items.len();
+        let gaps = free.saturating_sub(usize::from(self.items.is_empty()));
+        free as f32 * icon + gaps as f32 * self.style.spacing
+    }
+}
+
+pub(crate) struct DockLayout {
+    pub containers: Vec<DockContainer>,
+    edge: DockEdge,
+    icon: f32,
+    maximum: f32,
+    show_labels: bool,
+    major: f32,
+    cross: f32,
+    base_major: f32,
+    fit: f32,
+    has_linear_icons: bool,
+    hover_axis: Option<f32>,
+    hover_strength: SpringSolver,
+    hover_moved: bool,
+}
+
+pub(crate) struct Insertion {
+    pub container: usize,
+    pub index: usize,
+    marker: D2D_RECT_F,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ItemPosition {
+    pub item: (usize, usize),
+    pub center: [f32; 2],
+}
+
+impl DockLayout {
+    pub fn new(config: &DockBarConfig, max_size: [f32; 2]) -> Self {
+        let vertical = is_vertical(config.edge);
+        let containers = config
+            .containers
+            .iter()
+            .cloned()
+            .map(|style| {
+                let items = style
+                    .items
+                    .iter()
+                    .cloned()
+                    .map(|item| Item::new(item, config.icon_size, vertical))
+                    .collect();
+                DockContainer {
+                    style,
+                    items,
+                    bounds: D2D_RECT_F::default(),
+                }
+            })
+            .collect();
+        let mut layout = Self {
+            containers,
+            edge: config.edge,
+            icon: config.icon_size,
+            maximum: config.magnification,
+            show_labels: config.show_labels,
+            major: 0.0,
+            cross: 0.0,
+            base_major: 0.0,
+            fit: 1.0,
+            has_linear_icons: false,
+            hover_axis: None,
+            hover_strength: SpringSolver::new(0.0, 42.0, 0.002),
+            hover_moved: false,
+        };
+        layout.reflow(config.edge, max_size);
+        layout
+    }
+
+    fn label_extra(&self) -> f32 {
+        if self.show_labels { LABEL_HEIGHT } else { 0.0 }
+    }
+
+    pub fn reflow(&mut self, edge: DockEdge, max_size: [f32; 2]) {
+        let vertical = is_vertical(edge);
+        let label_extra = self.label_extra();
+        self.edge = edge;
+        let mut cross: f32 = 0.0;
+        let mut icons = 0;
+        for container in &mut self.containers {
+            if container.fixed_grid(edge) {
+                let [width, height] = container.grid_size(self.icon, edge, label_extra);
+                cross = cross.max(if vertical { width } else { height });
+            } else {
+                let linear_cross_extra = if vertical { 0.0 } else { label_extra };
+                cross = cross.max(self.icon * self.maximum + 24.0 + linear_cross_extra);
+                for item in &mut container.items {
+                    let base = if container.style.columns.is_some() {
+                        self.icon
+                    } else {
+                        Item::width(&item.config, self.icon, vertical)
+                    };
+                    item.base_width = if vertical && item.is_icon() {
+                        base + label_extra
+                    } else {
+                        base
+                    };
+                    icons += usize::from(item.is_icon());
+                }
+            }
+        }
+        self.base_major = base_layout(&mut self.containers, self.icon, edge, label_extra);
+        self.has_linear_icons = icons != 0 && self.maximum > 1.0;
+        let extra = self.icon * (self.maximum - 1.0);
+        // A 2.4-icon radius can affect at most five neighboring slots.
+        self.major = self.base_major + extra * icons.min(5) as f32 + INSET;
+        let min_cross_extra = if vertical { 0.0 } else { label_extra };
+        self.cross = cross.max(self.icon + 24.0 + min_cross_extra);
+        let limits = if vertical {
+            [max_size[1], max_size[0]]
+        } else {
+            max_size
+        };
+        self.fit = viewport_scale([self.major, self.cross], limits);
+        self.place();
+    }
+
+    pub fn size(&self) -> [f32; 2] {
+        let (major, cross) = (self.major * self.fit, self.cross * self.fit);
+        if is_vertical(self.edge) {
+            [cross, major]
+        } else {
+            [major, cross]
+        }
+    }
+
+    pub fn replace_items(
+        &mut self,
+        config: &DockBarConfig,
+        max_size: [f32; 2],
+        drag: Option<ItemPosition>,
+    ) -> Vec<ItemPosition> {
+        let mut previous = Vec::new();
+        for (container, group) in self.containers.iter_mut().enumerate() {
+            for (index, item) in std::mem::take(&mut group.items).into_iter().enumerate() {
+                let origin = drag
+                    .filter(|drag| drag.item == (container, index))
+                    .map_or_else(
+                        || center(item.visual_bounds(self.edge, self.fit)),
+                        |drag| drag.center,
+                    );
+                previous.push((container, origin, Some(item)));
+            }
+        }
+        let mut starts = Vec::new();
+        for (container, (group, style)) in self
+            .containers
+            .iter_mut()
+            .zip(&config.containers)
+            .enumerate()
+        {
+            group.style = style.clone();
+            for (index, config) in style.items.iter().enumerate() {
+                let matched = previous
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, _, item))| {
+                        item.as_ref().is_some_and(|item| &item.config == config)
+                    })
+                    .min_by_key(|(_, (old_container, _, _))| *old_container != container)
+                    .map(|(position, _)| position);
+                let item = if let Some(position) = matched {
+                    let (_, origin, item) = &mut previous[position];
+                    starts.push(ItemPosition {
+                        item: (container, index),
+                        center: *origin,
+                    });
+                    let mut item = item.take().unwrap();
+                    item.spring.snap(1.0);
+                    item.focus.snap(0.0);
+                    item.bounce.snap(0.0);
+                    item
+                } else {
+                    Item::new(config.clone(), self.icon, is_vertical(self.edge))
+                };
+                group.items.push(item);
+            }
+        }
+        self.hover_moved = false;
+        self.hover_axis = None;
+        self.hover_strength.snap(0.0);
+        self.reflow(config.edge, max_size);
+        starts
+    }
+
+    pub fn slide_from(&mut self, pose: ItemPosition) {
+        self.containers[pose.item.0].items[pose.item.1].slide_from(pose.center);
+    }
+
+    pub fn item_center(&self, container: usize, index: usize) -> [f32; 2] {
+        center(self.containers[container].items[index].visual_bounds(self.edge, self.fit))
+    }
+
+    pub fn focus_item(&mut self, focused: Option<(usize, usize)>) {
+        for (container, group) in self.containers.iter_mut().enumerate() {
+            for (index, item) in group.items.iter_mut().enumerate() {
+                item.focus
+                    .target(if item.is_icon() && focused == Some((container, index)) {
+                        1.0
+                    } else {
+                        0.0
+                    });
+            }
+        }
+    }
+
+    pub fn bounce_item(&mut self, container: usize, index: usize) {
+        let bounce = &mut self.containers[container].items[index].bounce;
+        bounce.snap(bounce.position().clamp(0.0, 9.0));
+        bounce.impulse(550.0);
+    }
+
+    pub fn track(&mut self, cursor: Option<(f32, f32)>) {
+        let (edge, fit, icon, maximum) = (self.edge, self.fit, self.icon, self.maximum);
+        if self.has_linear_icons {
+            self.hover_strength.target(if cursor.is_some() { 1.0 } else { 0.0 });
+            if let Some((x, y)) = cursor {
+                let axis = Some(if is_vertical(edge) { y } else { x });
+                self.hover_moved |= self.hover_axis != axis;
+                self.hover_axis = axis;
+            }
+        }
+        for container in &mut self.containers {
+            if !container.fixed_grid(edge) {
+                continue;
+            }
+            let material = container.style.material;
+            let grid_max = maximum.min(1.08).min(1.0 + container.style.spacing / icon);
+            let multigrid_max = (1.0 + (maximum - 1.0) * 0.62)
+                .min(1.0 + container.style.spacing / icon);
+            for item in &mut container.items {
+                let scale = cursor.filter(|_| item.is_icon()).map_or(1.0, |(x, y)| {
+                    let b = item.bounds;
+                    let center = ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0);
+                    if material == DockMaterial::MultiGrid {
+                        grid_scale((x, y), center, (icon + container.style.spacing) * fit, multigrid_max)
+                    } else {
+                        magnification((x - center.0).hypot(y - center.1), icon * fit, grid_max)
+                    }
+                });
+                item.spring.target(scale);
+            }
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        self.hover_moved
+            || self.hover_strength.is_active()
+            || self
+                .containers
+                .iter()
+                .flat_map(|container| &container.items)
+                .any(|item| {
+                    item.spring.is_active()
+                        || item.focus.is_active()
+                        || item.bounce.is_active()
+                        || item.slide.iter().any(SpringSolver::is_active)
+                })
+    }
+
+    pub fn step(&mut self, dt: Duration) {
+        self.hover_moved = false;
+        self.hover_strength.advance(dt);
+        let maximum = 1.0 + (self.maximum - 1.0) * self.hover_strength.position().clamp(0.0, 1.0);
+        let axis = self
+            .hover_axis
+            .map(|axis| axis / self.fit - (self.major - self.base_major) / 2.0);
+        for container in &mut self.containers {
+            for item in &mut container.items {
+                for axis in &mut item.slide {
+                    axis.advance(dt);
+                }
+                item.focus.advance(dt);
+                item.bounce.advance(dt);
+            }
+            if container.fixed_grid(self.edge) {
+                for item in &mut container.items {
+                    item.spring.advance(dt);
+                }
+            } else {
+                for item in &mut container.items {
+                    let scale = axis.filter(|_| item.is_icon()).map_or(1.0, |axis| {
+                        cosine_scale(axis - item.base_center, self.icon * 2.4, maximum)
+                    });
+                    item.spring.snap(scale);
+                }
+            }
+        }
+        self.place();
+    }
+
+    fn place(&mut self) {
+        let vertical = is_vertical(self.edge);
+        let label_extra = self.label_extra();
+        let total_extra: f32 = self
+            .containers
+            .iter()
+            .filter(|container| !container.fixed_grid(self.edge))
+            .flat_map(|container| &container.items)
+            .map(|item| {
+                let icon_major = if vertical && item.is_icon() {
+                    self.icon
+                } else {
+                    item.base_width
+                };
+                icon_major * (item.spring.position() - 1.0)
+            })
+            .sum();
+        let (edge, fit, icon, cross) = (self.edge, self.fit, self.icon, self.cross);
+        let mut offset = ((self.major - self.base_major - total_extra) / 2.0).max(0.0);
+        let cross_extra = if vertical { 0.0 } else { label_extra };
+        let capsule_top = cross - icon - 24.0 - cross_extra;
+        for container in &mut self.containers {
+            let start = offset;
+            if container.fixed_grid(edge) {
+                let [width, height] = container.grid_size(icon, edge, label_extra);
+                let (major, minor) = if vertical {
+                    (height, width)
+                } else {
+                    (width, height)
+                };
+                container.bounds = oriented(edge, fit, cross, start, cross - minor, major, minor);
+                let [cols, _] = container.dimensions(edge);
+                let step_x = (icon + container.style.spacing) * fit;
+                let step_y = (icon + label_extra + container.style.spacing) * fit;
+                let base = container.bounds;
+                let [inset_x, inset_y] = cell_insets(edge);
+                for (i, item) in container.items.iter_mut().enumerate() {
+                    let x = base.left + inset_x * fit + (i % cols) as f32 * step_x;
+                    let y = base.top + inset_y * fit + (i / cols) as f32 * step_y;
+                    let extra = (item.spring.position() - 1.0) * icon * fit / 2.0;
+                    item.bounds = rect(
+                        x - extra,
+                        y - extra,
+                        x + icon * fit + extra,
+                        y + icon * fit + extra,
+                    );
+                }
+                offset += major + GAP;
+                continue;
+            }
+            offset += INSET;
+            let group_break = container.group_break(edge);
+            for (i, item) in container.items.iter_mut().enumerate() {
+                if i != 0 {
+                    offset += container.style.spacing;
+                }
+                if Some(i) == group_break && container.style.material == DockMaterial::PrismGlass {
+                    offset += PRISM_GROUP_PADDING;
+                }
+                let scale = item.spring.position();
+                let (width, slot_advance) = if vertical && item.is_icon() {
+                    let scaled = icon * scale;
+                    (scaled, scaled + label_extra)
+                } else {
+                    let scaled = item.base_width * scale;
+                    (scaled, scaled)
+                };
+                let height = icon * scale;
+                item.bounds = oriented(
+                    edge,
+                    fit,
+                    cross,
+                    offset,
+                    cross - height - 12.0 - cross_extra,
+                    width,
+                    height,
+                );
+                offset += slot_advance;
+            }
+            offset += container.reserved_length(icon, edge);
+            offset += INSET;
+            container.bounds = oriented(
+                edge,
+                fit,
+                cross,
+                start,
+                capsule_top,
+                offset - start,
+                icon + 24.0 + cross_extra,
+            );
+            offset += GAP;
+        }
+    }
+
+    pub fn resize_edge(&self, x: f32, y: f32) -> Option<(usize, ResizeEdges)> {
+        self.containers
+            .iter()
+            .enumerate()
+            .find_map(|(index, container)| {
+                let b = container.bounds;
+                if !contains(b, x, y)
+                    || container
+                        .items
+                        .iter()
+                        .any(|item| contains(item.bounds, x, y))
+                {
+                    return None;
+                }
+                let axis = |point: f32, start: f32, end: f32| {
+                    let zone = (8.0 * self.fit).min((end - start) / 2.0);
+                    if point - start < zone {
+                        -1
+                    } else if end - point <= zone {
+                        1
+                    } else {
+                        0
+                    }
+                };
+                let edges = ResizeEdges {
+                    x: axis(x, b.left, b.right),
+                    y: axis(y, b.top, b.bottom),
+                };
+                (edges.x != 0 || edges.y != 0).then_some((index, edges))
+            })
+    }
+
+    pub fn corner_radius(&self, container: &DockContainer) -> f32 {
+        let style = &container.style;
+        let radius = if style.material == DockMaterial::AppleGlass {
+            (style.corner_radius * self.fit).max(20.0)
+        } else {
+            style.corner_radius * self.fit
+        };
+        rounded(container.bounds, radius).radiusX
+    }
+
+    pub fn slot_step(&self, container: usize) -> f32 {
+        (self.icon + self.containers[container].style.spacing) * self.fit
+    }
+
+    pub fn hit(&self, x: f32, y: f32) -> Option<(usize, Option<usize>)> {
+        for (index, container) in self.containers.iter().enumerate() {
+            if !contains(container.bounds, x, y) {
+                continue;
+            }
+            if let Some(item) = container.items.iter().position(|item| {
+                contains(item.slide_bounds(), x, y)
+            })
+            {
+                return Some((index, Some(item)));
+            }
+            return Some((index, None));
+        }
+        None
+    }
+
+    pub fn insertion(&self, x: f32, y: f32) -> Option<Insertion> {
+        let (index, _) = self.hit(x, y)?;
+        let container = &self.containers[index];
+        let grid = container.fixed_grid(self.edge);
+        let vertical = !grid && is_vertical(self.edge);
+        let (major, cross) = if vertical { (y, x) } else { (x, y) };
+        let axes = |b: D2D_RECT_F| {
+            if vertical {
+                (b.top, b.bottom, b.left, b.right)
+            } else {
+                (b.left, b.right, b.top, b.bottom)
+            }
+        };
+        let columns = if grid {
+            container.dimensions(self.edge)[0]
+        } else {
+            container.items.len().max(1)
+        };
+        let row = container
+            .items
+            .chunks(columns)
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                let distance = |row: &[Item]| {
+                    let (_, _, lo, hi) = axes(row[0].bounds);
+                    (cross - (lo + hi) / 2.0).abs()
+                };
+                distance(a).total_cmp(&distance(b))
+            });
+        let (slot, position, lo, hi) = if let Some((row_index, row)) = row {
+            let slot = row
+                .iter()
+                .position(|item| {
+                    let (lo, hi, _, _) = axes(item.bounds);
+                    major < (lo + hi) / 2.0
+                })
+                .unwrap_or(row.len());
+            let reference = &row[slot.min(row.len() - 1)];
+            let (start, end, lo, hi) = axes(reference.bounds);
+            let padding = (container.style.spacing * self.fit / 2.0).clamp(2.0, 7.0);
+            let position = match slot {
+                0 => start - padding,
+                slot if slot == row.len() => end + padding,
+                _ => (axes(row[slot - 1].bounds).1 + start) / 2.0,
+            };
+            (row_index * columns + slot, position, lo, hi)
+        } else {
+            let (start, _, lo, hi) = axes(container.bounds);
+            (
+                0,
+                start + 7.0 * self.fit,
+                lo + (hi - lo) * 0.25,
+                hi - (hi - lo) * 0.25,
+            )
+        };
+        let (start, end, cross_start, cross_end) = axes(container.bounds);
+        let half_width = 1.5_f32.min((end - start) / 2.0);
+        let position = position.clamp(start + half_width, end - half_width);
+        let lo = lo.max(cross_start);
+        let hi = hi.min(cross_end);
+        let marker = if vertical {
+            rect(lo, position - half_width, hi, position + half_width)
+        } else {
+            rect(position - half_width, lo, position + half_width, hi)
+        };
+        Some(Insertion {
+            container: index,
+            index: slot,
+            marker,
+        })
+    }
+
+    pub fn draw_insertion(&self, canvas: &Canvas, insertion: Insertion, alpha: f32) -> Result<()> {
+        canvas.solid_round_rect(rounded(insertion.marker, 1.5), color([58, 157, 255], alpha))
+    }
+
+    pub fn has_widget(&self, kind: DockWidgetKind) -> bool {
+        self.containers.iter().flat_map(|container| &container.items)
+            .any(|item| matches!(item.config, DockItemConfig::Widget { kind: value, .. } if value == kind))
+    }
+
+    pub fn draw(&self, canvas: &Canvas, data: &mut DrawData<'_>) -> Result<()> {
+        let [width, height] = self.size();
+        let bounds = rect(
+            -SHADOW_PAD,
+            -SHADOW_PAD,
+            width + SHADOW_PAD,
+            height + SHADOW_PAD,
+        );
+        canvas.with_opacity(bounds, data.reveal_alpha, || {
+            self.draw_content(canvas, data)
+        })
+    }
+
+    fn group_center(&self, container: &DockContainer) -> Option<f32> {
+        let index = container.group_break(self.edge)?;
+        let (previous, next) = (container.items[index - 1].bounds, container.items[index].bounds);
+        Some(if is_vertical(self.edge) {
+            (previous.bottom + next.top) / 2.0
+        } else {
+            (previous.right + next.left) / 2.0
+        })
+    }
+
+    fn draw_material(
+        &self,
+        canvas: &Canvas,
+        container: &DockContainer,
+        light: bool,
+    ) -> Result<()> {
+        let style = &container.style;
+        let bounds = container.bounds;
+        let radius = self.corner_radius(container);
+        let glass = |bounds| draw_apple_glass(canvas, rounded(bounds, radius), style, light);
+        match style.material {
+            DockMaterial::Transparent => Ok(()),
+            DockMaterial::AppleGlass | DockMaterial::MultiGrid => glass(bounds),
+            DockMaterial::ModularPills => {
+                if container.fixed_grid(self.edge) {
+                    return glass(bounds);
+                }
+                let vertical = is_vertical(self.edge);
+                let ends = |r: D2D_RECT_F| if vertical { (r.top, r.bottom) } else { (r.left, r.right) };
+                let segment = |start, end| if vertical {
+                    rect(bounds.left, start, bounds.right, end)
+                } else {
+                    rect(start, bounds.top, end, bounds.bottom)
+                };
+                let (start, end) = ends(bounds);
+                let mut pill_start = start;
+                for pair in container.items.chunks(3).zip(container.items.chunks(3).skip(1)) {
+                    let (previous, next) = pair;
+                    if let Some(last) = previous.last() {
+                        let divider = (ends(last.bounds).1 + ends(next[0].bounds).0) / 2.0;
+                        let gap = (style.spacing * 0.28).min(3.0) * self.fit;
+                        glass(segment(pill_start, divider - gap))?;
+                        let line = segment(divider - 0.35, divider + 0.35);
+                        let cross = if vertical { line.right - line.left } else { line.bottom - line.top };
+                        let line = if vertical {
+                            rect(line.left + cross * 0.32, line.top, line.right - cross * 0.32, line.bottom)
+                        } else {
+                            rect(line.left, line.top + cross * 0.32, line.right, line.bottom - cross * 0.32)
+                        };
+                        canvas.solid_round_rect(rounded(line, 1.0), color(if light { [40; 3] } else { [255; 3] }, 0.20))?;
+                        pill_start = divider + gap;
+                    }
+                }
+                glass(segment(pill_start, end))
+            }
+            DockMaterial::FrostedIsland => {
+                let capsule = rounded(bounds, radius);
+                let (tint, alpha, border) = if light {
+                    ([255; 3], 0.68, color([15, 23, 42], 0.09))
+                } else {
+                    ([22, 26, 36], 0.62, color([255; 3], 0.13))
+                };
+                let alpha = alpha * (0.82 + 0.18 * style.glass);
+                canvas.solid_round_rect(
+                    capsule,
+                    color(tint, alpha + (1.0 - alpha) * style.opacity),
+                )?;
+                if style.border > 0.0 {
+                    canvas.stroke_round_rect(capsule, D2D1_COLOR_F { a: border.a * style.border, ..border }, self.fit)?;
+                }
+                if let Some(center) = self.group_center(container) {
+                    let [x, y] = [(bounds.left + bounds.right) / 2.0, (bounds.top + bounds.bottom) / 2.0];
+                    let (half, line) = (8.0 * self.fit, 0.5 * self.fit);
+                    let divider = if is_vertical(self.edge) {
+                        rect(x - half, center - line, x + half, center + line)
+                    } else {
+                        rect(center - line, y - half, center + line, y + half)
+                    };
+                    canvas.solid_round_rect(rounded(divider, line), border)?;
+                }
+                Ok(())
+            }
+            DockMaterial::PrismGlass => {
+                let prism = |bounds: D2D_RECT_F| -> Result<()> {
+                    let capsule = rounded(bounds, radius);
+                    let direction = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: D2D_POINT_2F { x: bounds.left, y: bounds.top },
+                        endPoint: D2D_POINT_2F { x: bounds.right, y: bounds.bottom },
+                    };
+                    let tint = if light {
+                        [(0.0, 0.72), (0.55, 0.36), (1.0, 0.62)]
+                    } else {
+                        [(0.0, 0.14), (0.55, 0.04), (1.0, 0.10)]
+                    };
+                    let stops = tint.map(|(position, alpha)| {
+                        let alpha = alpha * (0.82 + 0.18 * style.glass);
+                        D2D1_GRADIENT_STOP {
+                            position,
+                            color: color([255; 3], alpha + (1.0 - alpha) * style.opacity),
+                        }
+                    });
+                    draw_shadow(canvas, capsule, self.fit)?;
+                    canvas.linear_round_rect(capsule, direction, &stops)?;
+                    let border = rounded(inset(bounds, 0.5), radius - 0.5);
+                    let stops = [
+                        D2D1_GRADIENT_STOP { position: 0.0, color: color([255; 3], 0.68) },
+                        D2D1_GRADIENT_STOP { position: 0.45, color: color([255; 3], 0.12) },
+                        D2D1_GRADIENT_STOP { position: 1.0, color: color([56, 189, 248], 0.38) },
+                    ];
+                    canvas.stroke_linear_round_rect(border, direction, &stops, self.fit)
+                };
+                if let Some(center) = self.group_center(container) {
+                    let gap = 5.0 * self.fit;
+                    let (mut first, mut second) = (bounds, bounds);
+                    if is_vertical(self.edge) {
+                        first.bottom = center - gap;
+                        second.top = center + gap;
+                    } else {
+                        first.right = center - gap;
+                        second.left = center + gap;
+                    }
+                    prism(first)?;
+                    prism(second)
+                } else {
+                    prism(bounds)
+                }
+            }
+            DockMaterial::AmbientAura => {
+                let tint = if light { [255; 3] } else { [0; 3] };
+                let stops = [
+                    D2D1_GRADIENT_STOP { position: 0.0, color: color(tint, if light { 0.36 } else { 0.24 }) },
+                    D2D1_GRADIENT_STOP { position: 1.0, color: color(tint, 0.0) },
+                ];
+                canvas.linear_round_rect(
+                    rounded(bounds, radius),
+                    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: edge_point(bounds, self.edge, 1.0),
+                        endPoint: edge_point(bounds, self.edge, 0.0),
+                    },
+                    &stops,
+                )
+            }
+        }
+    }
+
+    fn draw_content(&self, canvas: &Canvas, data: &mut DrawData<'_>) -> Result<()> {
+        let (ink, accent) = if data.light {
+            ([28, 28, 30], [21, 96, 174])
+        } else {
+            ([245, 245, 247], [120, 190, 255])
+        };
+        for container in &self.containers {
+            if matches!(container.style.material, DockMaterial::AppleGlass | DockMaterial::FrostedIsland) {
+                draw_shadow(
+                    canvas,
+                    rounded(container.bounds, self.corner_radius(container)),
+                    self.fit,
+                )?;
+            }
+        }
+        for (index, container) in self.containers.iter().enumerate() {
+            let style = &container.style;
+            let bounds = container.bounds;
+            self.draw_material(canvas, container, data.light)?;
+            if data.resizing == Some(index) {
+                let [cols, rows] = container.dimensions(self.edge);
+                let [inset_x, inset_y] = cell_insets(self.edge);
+                let icon = self.icon * self.fit;
+                let step = self.slot_step(index);
+                for row in 0..rows {
+                    for col in 0..cols {
+                        let x = bounds.left + inset_x * self.fit + col as f32 * step;
+                        let y = bounds.top + inset_y * self.fit + row as f32 * step;
+                        canvas.stroke_round_rect(
+                            rounded(rect(x, y, x + icon, y + icon), 5.0 * self.fit),
+                            color(accent, 0.23),
+                            self.fit,
+                        )?;
+                    }
+                }
+            }
+            let ink = color(style.ink_rgb.unwrap_or(ink), 1.0);
+            let reflect = style.reflection && container.dimensions(self.edge)[1] == 1;
+            for (j, item) in container.items.iter().enumerate() {
+                let hovered = data.hover == Some((index, Some(j)));
+                let bounds = item.visual_bounds(self.edge, self.fit);
+                if data.dragging.is_some_and(|drag| drag.item == (index, j)) {
+                    canvas.solid_round_rect(
+                        rounded(inset(bounds, 2.0 * self.fit), 12.0 * self.fit),
+                        color(accent, 0.12),
+                    )?;
+                    continue;
+                }
+                let focus = item
+                    .focus
+                    .position()
+                    .max(item.bounce.position() / 10.0)
+                    .clamp(0.0, 1.0);
+                if focus > 0.002 {
+                    let highlight = rounded(inset(bounds, -3.0 * self.fit), 13.0 * self.fit);
+                    canvas.solid_round_rect(highlight, color(accent, 0.19 * focus))?;
+                    canvas.stroke_round_rect(
+                        highlight,
+                        color(accent, 0.72 * focus),
+                        1.5 * self.fit,
+                    )?;
+                } else if hovered && !item.is_icon() && style.material != DockMaterial::AmbientAura
+                {
+                    canvas.solid_round_rect(
+                        rounded(inset(bounds, -2.0 * self.fit), 12.0 * self.fit),
+                        if data.light {
+                            color([15, 23, 42], 0.08)
+                        } else {
+                            color([255; 3], 0.12)
+                        },
+                    )?;
+                }
+                match &item.config {
+                    DockItemConfig::App { target, label } => {
+                        let running = item.running(data.windows);
+                        let rgb = data.icons.as_ref().and_then(|icons| icons.dominant_rgb(target)).unwrap_or(accent);
+                        let ambient = style.material == DockMaterial::AmbientAura;
+                        if ambient || (style.material == DockMaterial::PrismGlass && (running.is_some() || hovered)) {
+                            let extent = if ambient { 0.91 } else { 0.73 };
+                            let depth = if ambient { 0.75 } else { 0.34 };
+                            let (rx, ry) = if is_vertical(self.edge) { (depth, extent) } else { (extent, depth) };
+                            let alpha = if hovered { 0.75 } else if running.is_some() {
+                                if ambient { 0.52 } else { 0.28 }
+                            } else {
+                                0.10
+                            };
+                            canvas.radial_ellipse(
+                                edge_point(bounds, self.edge, if ambient { 0.66 } else { 0.98 }),
+                                (bounds.right - bounds.left) * rx,
+                                (bounds.bottom - bounds.top) * ry,
+                                color(rgb, alpha),
+                                color(rgb, 0.0),
+                            )?;
+                        }
+                        let bitmap = if let Some(icons) = &mut data.icons {
+                            icons.bitmap(canvas, target)?
+                        } else {
+                            None
+                        };
+                        if let Some(bitmap) = bitmap {
+                            canvas.draw_bitmap(&bitmap, bounds);
+                            if reflect && !self.show_labels {
+                                let top = bounds.bottom + self.fit;
+                                let bottom = (top + 9.0 * self.fit).min(container.bounds.bottom);
+                                if bottom > top {
+                                    canvas.draw_bitmap_reflection(
+                                        &bitmap,
+                                        rect(bounds.left, top, bounds.right, bottom),
+                                    );
+                                }
+                            }
+                        } else {
+                            draw_app_placeholder(canvas, bounds, ink)?;
+                        }
+                        if self.show_labels {
+                            let name = shell::app_label(target, label);
+                            let pad = (container.style.spacing * 0.45 * self.fit).max(2.0 * self.fit);
+                            let label_rect = rect(
+                                bounds.left - pad,
+                                bounds.bottom + 1.5 * self.fit,
+                                bounds.right + pad,
+                                bounds.bottom + LABEL_HEIGHT * self.fit,
+                            );
+                            canvas.label_regular(&name, label_rect, 10.0 * self.fit, ink)?;
+                        }
+                        if let Some(window) = running {
+                            let indicator = self.indicator(bounds, window.active);
+                            canvas.solid_round_rect(
+                                rounded(inset(indicator, -1.25 * self.fit), 4.0 * self.fit),
+                                color([15, 23, 42], 0.95),
+                            )?;
+                            canvas.solid_round_rect(
+                                rounded(indicator, 3.0 * self.fit),
+                                color(if window.active { [93, 211, 255] } else { [255; 3] }, 1.0),
+                            )?;
+                        }
+                    }
+                    DockItemConfig::Widget { kind, .. } => {
+                        self.widget(canvas, *kind, bounds, data.widgets, ink, accent)?
+                    }
+                }
+            }
+        }
+        if let Some(drag) = data.dragging {
+            let item = &self.containers[drag.item.0].items[drag.item.1];
+            if let DockItemConfig::App { target, .. } = &item.config {
+                let [x, y] = drag.center;
+                let original = item.visual_bounds(self.edge, self.fit);
+                let half =
+                    (original.right - original.left).min(original.bottom - original.top) * 0.53;
+                let bounds = rect(x - half, y - half, x + half, y + half);
+                let plate = rounded(inset(bounds, -4.0 * self.fit), 14.0 * self.fit);
+                canvas.solid_round_rect(
+                    plate,
+                    color(if data.light { [250; 3] } else { [25, 31, 44] }, 0.92),
+                )?;
+                canvas.stroke_round_rect(plate, color(accent, 0.8), 1.5 * self.fit)?;
+                let bitmap = if let Some(icons) = &mut data.icons {
+                    icons.bitmap(canvas, target)?
+                } else {
+                    None
+                };
+                if let Some(bitmap) = bitmap {
+                    canvas.draw_bitmap(&bitmap, bounds);
+                } else {
+                    draw_app_placeholder(canvas, bounds, color(ink, 1.0))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn indicator(&self, bounds: D2D_RECT_F, active: bool) -> D2D_RECT_F {
+        let len = (if active { 13.0 } else { 6.0 }) * self.fit;
+        let thickness = 6.0 * self.fit;
+        let x = (bounds.left + bounds.right) / 2.0;
+        let bottom = bounds.bottom - 2.0 * self.fit;
+        rect(x - len / 2.0, bottom - thickness, x + len / 2.0, bottom)
+    }
+
+    fn widget(
+        &self,
+        canvas: &Canvas,
+        kind: DockWidgetKind,
+        bounds: D2D_RECT_F,
+        widgets: &Widgets,
+        ink: D2D1_COLOR_F,
+        accent: [u8; 3],
+    ) -> Result<()> {
+        let font = 10.5 * self.fit;
+        match kind {
+            DockWidgetKind::MiniAudio => {
+                let Some(device) = &widgets.audio else {
+                    return canvas.label_regular("音频", bounds, font, ink);
+                };
+                let value = if device.muted {
+                    "静音".into()
+                } else {
+                    format!("{:.0}%", device.volume * 100.0)
+                };
+                let y = (bounds.top + bounds.bottom) / 2.0;
+                canvas.label_regular(
+                    &device.display_name,
+                    rect(bounds.left, bounds.top, bounds.right, y + 1.0),
+                    font,
+                    ink,
+                )?;
+                canvas.label_regular(
+                    &value,
+                    rect(bounds.left, y + 1.0, bounds.right, bounds.bottom),
+                    font,
+                    D2D1_COLOR_F { a: 0.70, ..ink },
+                )
+            }
+            DockWidgetKind::MiniSpectrum => {
+                let w = (bounds.right - bounds.left - 8.0 * self.fit) / widgets.bars.len() as f32;
+                let center = (bounds.top + bounds.bottom) / 2.0;
+                let height = (bounds.bottom - bounds.top) * 0.36;
+                canvas.solid_round_rects(
+                    widgets.bars.iter().enumerate().map(|(i, sample)| {
+                        let x = bounds.left + 4.0 * self.fit + i as f32 * w;
+                        let half = (sample.clamp(0.0, 1.0) * height).max(self.fit);
+                        rounded(rect(x, center - half, x + w * 0.6, center + half), w * 0.3)
+                    }),
+                    color(accent, 0.78),
+                )
+            }
+            DockWidgetKind::FolderStack => {
+                let x = (bounds.left + bounds.right) / 2.0;
+                let y = (bounds.top + bounds.bottom) / 2.0;
+                let scale = (bounds.right - bounds.left) / 40.0;
+                let box_at = |x1, y1, x2, y2| {
+                    rounded(
+                        rect(
+                            x + x1 * scale,
+                            y + y1 * scale,
+                            x + x2 * scale,
+                            y + y2 * scale,
+                        ),
+                        2.0 * scale,
+                    )
+                };
+                canvas.solid_round_rect(
+                    box_at(-10.0, -7.0, 0.0, -2.0),
+                    D2D1_COLOR_F { a: 0.58, ..ink },
+                )?;
+                canvas.stroke_round_rect(box_at(-10.0, -4.0, 10.0, 8.0), ink, 1.3 * scale)
+            }
+            DockWidgetKind::SystemPerf => {
+                canvas.label_regular(&widgets.perf.label, bounds, font, ink)
+            }
+        }
+    }
+}
+
+pub(crate) struct DrawData<'a> {
+    pub light: bool,
+    pub reveal_alpha: f32,
+    pub resizing: Option<usize>,
+    pub hover: Option<(usize, Option<usize>)>,
+    pub dragging: Option<ItemPosition>,
+    pub icons: &'a mut Option<Icons>,
+    pub windows: &'a [RunningWindow],
+    pub widgets: &'a Widgets,
+}
+
+pub(crate) fn is_vertical(edge: DockEdge) -> bool {
+    matches!(edge, DockEdge::Left | DockEdge::Right)
+}
+
+fn edge_point(bounds: D2D_RECT_F, edge: DockEdge, weight: f32) -> D2D_POINT_2F {
+    let blend = |start, end| start + (end - start) * weight;
+    let cx = (bounds.left + bounds.right) / 2.0;
+    let cy = (bounds.top + bounds.bottom) / 2.0;
+    match edge {
+        DockEdge::Top => D2D_POINT_2F { x: cx, y: blend(bounds.bottom, bounds.top) },
+        DockEdge::Left => D2D_POINT_2F { x: blend(bounds.right, bounds.left), y: cy },
+        DockEdge::Right => D2D_POINT_2F { x: blend(bounds.left, bounds.right), y: cy },
+        _ => D2D_POINT_2F { x: cx, y: blend(bounds.top, bounds.bottom) },
+    }
+}
+
+fn cell_insets(edge: DockEdge) -> [f32; 2] {
+    if is_vertical(edge) {
+        [12.0, INSET]
+    } else {
+        [INSET, 12.0]
+    }
+}
+
+fn oriented(
+    edge: DockEdge,
+    scale: f32,
+    cross: f32,
+    major: f32,
+    minor: f32,
+    width: f32,
+    height: f32,
+) -> D2D_RECT_F {
+    let (minor, end) = if matches!(edge, DockEdge::Top | DockEdge::Left) {
+        (cross - minor - height, cross - minor)
+    } else {
+        (minor, minor + height)
+    };
+    if is_vertical(edge) {
+        rect(
+            minor * scale,
+            major * scale,
+            end * scale,
+            (major + width) * scale,
+        )
+    } else {
+        rect(
+            major * scale,
+            minor * scale,
+            (major + width) * scale,
+            end * scale,
+        )
+    }
+}
+
+fn draw_app_placeholder(canvas: &Canvas, bounds: D2D_RECT_F, ink: D2D1_COLOR_F) -> Result<()> {
+    let edge = (bounds.right - bounds.left).min(bounds.bottom - bounds.top);
+    let window = inset(bounds, edge * 0.22);
+    let radius = edge * 0.07;
+    let ink = D2D1_COLOR_F { a: ink.a * 0.7, ..ink };
+    canvas.stroke_round_rect(rounded(window, radius), ink, edge * 0.045)?;
+    let title_bar = rect(
+        window.left + radius,
+        window.top + edge * 0.14,
+        window.right - radius,
+        window.top + edge * 0.18,
+    );
+    canvas.solid_round_rect(rounded(title_bar, edge * 0.02), ink)
+}
+
+fn base_layout(containers: &mut [DockContainer], icon: f32, edge: DockEdge, label_extra: f32) -> f32 {
+    let mut offset = 0.0;
+    for container in containers.iter_mut() {
+        if container.fixed_grid(edge) {
+            let [width, height] = container.grid_size(icon, edge, label_extra);
+            offset += if is_vertical(edge) { height } else { width };
+            offset += GAP;
+            continue;
+        }
+        offset += INSET;
+        let group_break = container.group_break(edge);
+        for (index, item) in container.items.iter_mut().enumerate() {
+            if index != 0 {
+                offset += container.style.spacing;
+            }
+            if Some(index) == group_break && container.style.material == DockMaterial::PrismGlass {
+                offset += PRISM_GROUP_PADDING;
+            }
+            item.base_center = offset + item.base_width / 2.0;
+            offset += item.base_width;
+        }
+        offset += container.reserved_length(icon, edge) + INSET + GAP;
+    }
+    if containers.is_empty() {
+        icon
+    } else {
+        offset - GAP
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reordered_items_start_from_their_visible_positions() {
+        let mut bar = DockBarConfig::default();
+        bar.containers[0].items.clear();
+        for executable in ["a.exe", "b.exe", "c.exe"] {
+            assert!(bar.containers[0].pin(executable.into()));
+        }
+        let viewport = [1920.0, 1080.0];
+        let mut layout = DockLayout::new(&bar, viewport);
+        let old_neighbor = layout.item_center(0, 1);
+        let release = layout.item_center(0, 2).map(|axis| axis + 10.0);
+        let items = &mut bar.containers[0].items;
+        items.rotate_left(1);
+
+        let starts = layout.replace_items(
+            &bar,
+            viewport,
+            Some(ItemPosition {
+                item: (0, 0),
+                center: release,
+            }),
+        );
+        for start in starts {
+            layout.slide_from(start);
+        }
+        assert_eq!(layout.item_center(0, 0), old_neighbor);
+        assert_eq!(layout.item_center(0, 2), release);
+        layout.step(Duration::from_millis(40));
+        assert_ne!(layout.item_center(0, 0), old_neighbor);
+        assert!(layout.active());
+        layout.step(Duration::from_secs(2));
+        assert_eq!(
+            layout.item_center(0, 0),
+            center(layout.containers[0].items[0].bounds)
+        );
+        assert_eq!(
+            layout.item_center(0, 2),
+            center(layout.containers[0].items[2].bounds)
+        );
+        assert!(!layout.active());
+    }
+
+    #[test]
+    fn focus_and_launch_lift_an_icon_then_settle() {
+        let mut bar = DockBarConfig {
+            edge: DockEdge::Bottom,
+            ..Default::default()
+        };
+        bar.containers[0].items.clear();
+        assert!(bar.containers[0].pin("app.exe".into()));
+        let mut layout = DockLayout::new(&bar, [1920.0, 1080.0]);
+        let idle = layout.item_center(0, 0);
+        layout.focus_item(Some((0, 0)));
+        layout.step(Duration::from_millis(150));
+        assert!(layout.item_center(0, 0)[1] < idle[1] - 4.0);
+        layout.focus_item(None);
+        layout.bounce_item(0, 0);
+        layout.step(Duration::from_millis(45));
+        assert!(layout.item_center(0, 0)[1] < idle[1] - 7.0);
+        layout.step(Duration::from_secs(2));
+        assert_eq!(layout.item_center(0, 0), idle);
+        assert!(!layout.active());
+    }
+
+    #[test]
+    fn insertion_respects_icon_midpoints_and_grid_rows() {
+        for (edge, grid) in [
+            (DockEdge::Bottom, false),
+            (DockEdge::Right, false),
+            (DockEdge::Left, true),
+        ] {
+            let mut bar = DockBarConfig {
+                edge,
+                ..Default::default()
+            };
+            let container = &mut bar.containers[0];
+            container.items.clear();
+            container.columns = grid.then_some(2);
+            container.rows = if grid { 2 } else { 1 };
+            let empty = DockLayout::new(&bar, [1920.0, 1080.0]);
+            let b = empty.containers[0].bounds;
+            assert_eq!(
+                empty
+                    .insertion((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0)
+                    .unwrap()
+                    .index,
+                0
+            );
+            for name in ["a.exe", "b.exe", "c.exe"] {
+                assert!(bar.containers[0].pin(name.into()));
+            }
+            let layout = DockLayout::new(&bar, [1920.0, 1080.0]);
+            let b = layout.containers[0].items[2].bounds;
+            let (x, y) = ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0);
+            let (before, after) = if is_vertical(edge) && !grid {
+                ((x, y - 2.0), (x, y + 2.0))
+            } else {
+                ((x - 2.0, y), (x + 2.0, y))
+            };
+            assert_eq!(layout.insertion(before.0, before.1).unwrap().index, 2);
+            assert_eq!(layout.insertion(after.0, after.1).unwrap().index, 3);
+        }
+    }
+
+    #[test]
+    fn parabolic_magnification_is_continuous_symmetric_and_bounded() {
+        assert_eq!(magnification(0.0, 100.0, 1.5), 1.5);
+        assert_eq!(magnification(50.0, 100.0, 1.5), 1.375);
+        assert_eq!(magnification(-50.0, 100.0, 1.5), 1.375);
+        assert_eq!(magnification(100.0, 100.0, 1.5), 1.0);
+        assert_eq!(magnification(110.0, 100.0, 1.5), 1.0);
+    }
+
+    #[test]
+    fn reserved_slots_grow_by_one_icon_and_gap_on_either_axis() {
+        for edge in [DockEdge::Bottom, DockEdge::Right] {
+            let mut bar = DockBarConfig {
+                edge,
+                ..Default::default()
+            };
+            bar.containers[0].slot_count = Some(2);
+            let mut layout = DockLayout::new(&bar, [1920.0, 1080.0]);
+            let vertical = is_vertical(edge);
+            let extent = |bounds: D2D_RECT_F| {
+                if vertical {
+                    bounds.bottom - bounds.top
+                } else {
+                    bounds.right - bounds.left
+                }
+            };
+            let first = layout.containers[0].bounds;
+            assert_eq!(
+                extent(first),
+                2.0 * bar.icon_size + bar.containers[0].spacing + 2.0 * INSET
+            );
+            assert_eq!(
+                layout.resize_edge(first.left + 1.0, first.top + 1.0),
+                Some((0, ResizeEdges { x: -1, y: -1 }))
+            );
+            layout.containers[0].style.slot_count = Some(3);
+            layout.reflow(edge, [1920.0, 1080.0]);
+            let resized = layout.containers[0].bounds;
+            assert_eq!(extent(resized) - extent(first), layout.slot_step(0));
+            assert_eq!(
+                layout.hit(resized.right - 2.0, resized.bottom - 2.0),
+                Some((0, None))
+            );
+            assert_eq!(
+                layout.resize_edge(resized.right - 1.0, resized.bottom - 1.0),
+                Some((0, ResizeEdges { x: 1, y: 1 }))
+            );
+        }
+    }
+
+    #[test]
+    fn multigrid_fits_and_keeps_cell_hit_targets() {
+        let mut bar = lumi_core::config::Dock::default().bars.remove(0);
+        let style = &mut bar.containers[0];
+        style.material = DockMaterial::MultiGrid;
+        style.rows = 2;
+        style.columns = Some(6);
+        let app = style.items[0].clone();
+        style.items.resize(12, app);
+        let mut layout = DockLayout::new(&bar, [230.0, 96.0]);
+        assert!(layout.size()[0] <= 230.001 && layout.size()[1] <= 96.001);
+        assert_eq!(layout.containers[0].dimensions(DockEdge::Bottom), [6, 2]);
+        let first = layout.containers[0].items[0].bounds;
+        let center = ((first.left + first.right) / 2.0, (first.top + first.bottom) / 2.0);
+        layout.track(Some(center));
+        layout.step(Duration::from_millis(60));
+        assert_eq!(layout.hit(center.0, center.1), Some((0, Some(0))));
+        assert!(layout.containers[0].items[6].spring.position() > 1.0);
+    }
+
+    #[test]
+    fn capsules_are_independent_and_springs_settle_after_hover() {
+        let config = lumi_core::config::Dock::default();
+        for edge in [DockEdge::Bottom, DockEdge::Right] {
+            let mut bar = DockBarConfig {
+                edge,
+                ..config.bars[0].clone()
+            };
+            bar.containers.push(DockContainerConfig::default());
+            let mut layout = DockLayout::new(&bar, [1920.0, 1080.0]);
+            let first = layout.containers[0].items[0].bounds;
+            let second = layout.containers[1].bounds;
+            if is_vertical(edge) {
+                assert!(first.bottom < second.top);
+            } else {
+                assert!(first.right < second.left);
+            }
+            layout.track(Some((
+                (first.left + first.right) / 2.0,
+                (first.top + first.bottom) / 2.0,
+            )));
+            layout.step(Duration::from_millis(60));
+            assert!(layout.active());
+            layout.track(None);
+            layout.step(Duration::from_secs(2));
+            assert!(!layout.active());
+        }
+    }
+
+    #[test]
+    fn linear_magnification_follows_pointer_on_the_next_frame() {
+        for edge in [DockEdge::Bottom, DockEdge::Right] {
+            let mut bar = DockBarConfig {
+                edge,
+                ..DockBarConfig::default()
+            };
+            bar.containers[0].items = vec![DockItemConfig::App {
+                target: "example.exe".into(),
+                label: String::new(),
+            }; 5];
+            let mut layout = DockLayout::new(&bar, [1920.0, 1080.0]);
+            let center = |index: usize| {
+                let b = layout.containers[0].items[index].bounds;
+                ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0)
+            };
+            let first = center(0);
+            let last = center(4);
+            let scale = |layout: &DockLayout, index: usize| {
+                layout.containers[0].items[index].spring.position()
+            };
+            let frame = Duration::from_millis(7);
+            let settle = Duration::from_secs(2);
+
+            layout.track(Some(first));
+            layout.step(frame);
+            assert!((1.0..bar.magnification).contains(&scale(&layout, 0)));
+            assert!(scale(&layout, 0) > 1.0);
+            layout.step(settle);
+            assert!(!layout.active());
+
+            layout.track(Some(last));
+            assert!(layout.active());
+            layout.step(frame);
+            assert_eq!(scale(&layout, 0), 1.0);
+            assert_eq!(scale(&layout, 4), bar.magnification);
+            assert!(!layout.active());
+
+            layout.track(Some(first));
+            layout.step(frame);
+            assert_eq!(scale(&layout, 0), bar.magnification);
+
+            layout.track(None);
+            layout.step(frame);
+            assert!(scale(&layout, 0) > 1.0);
+            layout.step(settle);
+            assert_eq!(scale(&layout, 0), 1.0);
+            assert!(!layout.active());
+        }
+    }
+}

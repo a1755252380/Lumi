@@ -1,0 +1,720 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::mpsc,
+    thread,
+};
+
+use windows::{
+    Win32::{
+        Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, POINTL, RECT, WPARAM},
+        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+        Graphics::Gdi::{ClientToScreen, ScreenToClient},
+        Storage::EnhancedStorage::PKEY_AppUserModel_ID,
+        System::{
+            Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoUninitialize, DVASPECT_CONTENT, FORMATETC, IDataObject, IPersistFile, STGM_READ,
+                TYMED_HGLOBAL,
+            },
+            Ole::*,
+            SystemServices::MODIFIERKEYS_FLAGS,
+            Threading::{
+                OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW,
+            },
+        },
+        UI::{
+            Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
+            Shell::{
+                DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, HDROP, IShellLinkW,
+                PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
+                SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SLGP_RAWPATH, ShellExecuteExW, ShellExecuteW,
+                ShellLink,
+            },
+            WindowsAndMessaging::*,
+        },
+    },
+    core::{Interface, PCWSTR, PWSTR, Result, implement, w},
+};
+
+pub(crate) fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain([0]).collect()
+}
+
+pub(crate) fn target_path(target: &str) -> String {
+    if target.eq_ignore_ascii_case("explorer.exe")
+        && let Some(dir) = std::env::var_os("WINDIR")
+    {
+        return PathBuf::from(dir)
+            .join("explorer.exe")
+            .to_string_lossy()
+            .into_owned();
+    }
+    target.to_owned()
+}
+
+pub(crate) fn app_label(target: &str, label: &str) -> String {
+    if !label.is_empty() {
+        return label.to_owned();
+    }
+    if target.eq_ignore_ascii_case("shell:MyComputerFolder")
+        || target.eq_ignore_ascii_case("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}")
+    {
+        return "我的电脑".into();
+    }
+    if target.eq_ignore_ascii_case("shell:RecycleBinFolder")
+        || target.eq_ignore_ascii_case("::{645FF040-5081-101B-9F08-00AA002F954E}")
+    {
+        return "回收站".into();
+    }
+    Path::new(target)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or(target)
+        .to_owned()
+}
+
+pub(crate) struct DropFiles {
+    pub hwnd: HWND,
+    pub screen: POINT,
+    pub files: Vec<String>,
+}
+
+pub(crate) type DropQueue = Rc<RefCell<Vec<DropFiles>>>;
+
+pub(crate) struct DropRegistration {
+    hwnd: HWND,
+    hover: Option<Rc<Cell<Option<POINT>>>>,
+}
+
+impl DropRegistration {
+    pub fn new(
+        hwnd: HWND,
+        host: HWND,
+        queue: DropQueue,
+        hit_regions: Rc<RefCell<Vec<RECT>>>,
+    ) -> Self {
+        let hover = Rc::new(Cell::new(None));
+        let target: IDropTarget = FileDropTarget {
+            hwnd,
+            host,
+            queue,
+            hit_regions,
+            hover: hover.clone(),
+            accepts: Cell::new(false),
+        }
+        .into();
+        let hover = unsafe {
+            OleInitialize(None)
+                .and_then(|()| RegisterDragDrop(hwnd, &target).inspect_err(|_| OleUninitialize()))
+        }
+        .map(|()| hover)
+        .inspect_err(|error| {
+            eprintln!("Dock drag preview unavailable: {error}");
+            unsafe { DragAcceptFiles(hwnd, true) };
+        })
+        .ok();
+        Self { hwnd, hover }
+    }
+
+    pub fn hover(&self) -> Option<POINT> {
+        self.hover.as_ref()?.get()
+    }
+}
+
+impl Drop for DropRegistration {
+    fn drop(&mut self) {
+        unsafe {
+            if self.hover.is_some() {
+                let _ = RevokeDragDrop(self.hwnd);
+                OleUninitialize();
+            } else {
+                DragAcceptFiles(self.hwnd, false);
+            }
+        }
+    }
+}
+
+#[implement(IDropTarget)]
+struct FileDropTarget {
+    hwnd: HWND,
+    host: HWND,
+    queue: DropQueue,
+    hit_regions: Rc<RefCell<Vec<RECT>>>,
+    hover: Rc<Cell<Option<POINT>>>,
+    accepts: Cell<bool>,
+}
+
+fn file_format() -> FORMATETC {
+    FORMATETC {
+        cfFormat: CF_HDROP.0,
+        dwAspect: DVASPECT_CONTENT.0 as u32,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+        ..Default::default()
+    }
+}
+
+impl FileDropTarget {
+    fn set_hover(&self, point: Option<POINT>) {
+        if self.hover.replace(point) != point {
+            let _ = unsafe {
+                PostMessageW(
+                    self.host,
+                    super::manager::DROP_HOVER,
+                    WPARAM(self.hwnd.0 as usize),
+                    LPARAM(0),
+                )
+            };
+        }
+    }
+
+    fn accepts_point(&self, point: POINT, effect: DROPEFFECT) -> bool {
+        let mut client = point;
+        self.accepts.get()
+            && (effect & DROPEFFECT_COPY) != DROPEFFECT_NONE
+            && unsafe { ScreenToClient(self.hwnd, &mut client) }.as_bool()
+            && self.hit_regions.borrow().iter().any(|r| {
+                (r.left..r.right).contains(&client.x) && (r.top..r.bottom).contains(&client.y)
+            })
+    }
+}
+
+impl IDropTarget_Impl for FileDropTarget_Impl {
+    fn DragEnter(
+        &self,
+        data: Option<&IDataObject>,
+        keys: MODIFIERKEYS_FLAGS,
+        point: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        self.accepts
+            .set(data.is_some_and(|data| unsafe { data.QueryGetData(&file_format()).is_ok() }));
+        self.DragOver(keys, point, effect)
+    }
+
+    fn DragOver(
+        &self,
+        _: MODIFIERKEYS_FLAGS,
+        point: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        let screen = POINT {
+            x: point.x,
+            y: point.y,
+        };
+        let accepted = self.accepts_point(screen, unsafe { *effect });
+        self.set_hover(accepted.then_some(screen));
+        unsafe {
+            *effect = if accepted {
+                DROPEFFECT_COPY
+            } else {
+                DROPEFFECT_NONE
+            }
+        };
+        Ok(())
+    }
+
+    fn DragLeave(&self) -> Result<()> {
+        self.accepts.set(false);
+        self.set_hover(None);
+        Ok(())
+    }
+
+    fn Drop(
+        &self,
+        data: Option<&IDataObject>,
+        _: MODIFIERKEYS_FLAGS,
+        point: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        let screen = POINT {
+            x: point.x,
+            y: point.y,
+        };
+        let accepted = self.accepts_point(screen, unsafe { *effect });
+        self.DragLeave()?;
+        unsafe { *effect = DROPEFFECT_NONE };
+        if let Some(data) = data.filter(|_| accepted) {
+            let mut storage = unsafe { data.GetData(&file_format())? };
+            let files = drop_paths(HDROP(unsafe { storage.u.hGlobal.0 }));
+            unsafe { ReleaseStgMedium(&mut storage) };
+            if !files.is_empty() {
+                self.queue.borrow_mut().push(DropFiles {
+                    hwnd: self.hwnd,
+                    screen,
+                    files,
+                });
+                let _ = unsafe {
+                    PostMessageW(self.host, super::manager::DROP_FILES, WPARAM(0), LPARAM(0))
+                };
+                unsafe { *effect = DROPEFFECT_COPY };
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn extract_drop(hwnd: HWND, drop: HDROP) -> Option<DropFiles> {
+    let mut point = POINT::default();
+    unsafe {
+        let _ = DragQueryPoint(drop, &mut point);
+        let _ = ClientToScreen(hwnd, &mut point);
+    }
+    let files = drop_paths(drop);
+    unsafe { DragFinish(drop) };
+    (!files.is_empty()).then_some(DropFiles {
+        hwnd,
+        screen: point,
+        files,
+    })
+}
+
+fn drop_paths(drop: HDROP) -> Vec<String> {
+    let mut files = Vec::new();
+    unsafe {
+        let count = DragQueryFileW(drop, u32::MAX, None);
+        for index in 0..count {
+            let len = DragQueryFileW(drop, index, None);
+            if len != 0 {
+                let mut name = vec![0u16; len as usize + 1];
+                let copied = DragQueryFileW(drop, index, Some(&mut name));
+                if copied != 0 {
+                    files.push(String::from_utf16_lossy(&name[..copied as usize]));
+                }
+            }
+        }
+    }
+    files
+}
+
+struct ComApartment(bool);
+
+impl ComApartment {
+    fn new() -> Self {
+        Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+pub(crate) fn shortcut_identity(target: &str) -> Option<(Option<String>, Option<String>)> {
+    if !target.to_ascii_lowercase().ends_with(".lnk") {
+        return None;
+    }
+    let _apartment = ComApartment::new();
+    let name = wide(target);
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>()
+            .ok()?
+            .Load(PCWSTR(name.as_ptr()), STGM_READ)
+            .ok()?;
+        let mut output = [0u16; 1024];
+        let path = link
+            .GetPath(&mut output, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
+            .ok()
+            .and_then(|()| {
+                let end = output.iter().position(|&c| c == 0).unwrap_or(output.len());
+                (end > 0).then(|| String::from_utf16_lossy(&output[..end]))
+            });
+        let id = link
+            .cast::<IPropertyStore>()
+            .ok()
+            .and_then(|store| app_id(&store));
+        Some((path, id))
+    }
+}
+
+fn normalized(path: &str) -> String {
+    path.trim_start_matches(r"\\?\")
+        .replace('/', "\\")
+        .to_lowercase()
+}
+
+pub(crate) struct AppIdentity {
+    names: Vec<String>,
+    aumid: Option<String>,
+}
+
+impl AppIdentity {
+    pub fn new(target: &str) -> Self {
+        let (resolved, aumid) = shortcut_identity(target).unwrap_or_default();
+        let resolved = resolved.unwrap_or_else(|| target_path(target));
+        let aumid = aumid.or_else(|| {
+            let (prefix, id) = resolved.split_at_checked("shell:AppsFolder\\".len())?;
+            prefix
+                .eq_ignore_ascii_case("shell:AppsFolder\\")
+                .then(|| id.to_lowercase())
+        });
+        Self {
+            names: vec![normalized(&resolved)],
+            aumid,
+        }
+    }
+
+    pub fn needs_aumid(&self) -> bool {
+        self.aumid.is_some()
+    }
+
+    pub fn matches(&self, window: &RunningWindow) -> bool {
+        self.aumid
+            .as_ref()
+            .is_some_and(|id| window.aumid.as_ref() == Some(id))
+            || window.exe.as_ref().is_some_and(|exe| {
+                self.names.iter().any(|name| {
+                    name == exe
+                        || (!name.contains('\\') && exe.rsplit('\\').next() == Some(name.as_str()))
+                })
+            })
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct RunningWindow {
+    hwnd: isize,
+    pub active: bool,
+    exe: Option<String>,
+    aumid: Option<String>,
+}
+
+#[derive(Default)]
+struct Enumeration {
+    active: HWND,
+    need_aumid: bool,
+    names: HashMap<u32, Option<String>>,
+    windows: Vec<RunningWindow>,
+}
+
+fn running_windows(need_aumid: bool) -> Vec<RunningWindow> {
+    let mut result = Enumeration {
+        active: unsafe { GetForegroundWindow() },
+        need_aumid,
+        ..Default::default()
+    };
+    let _ = unsafe {
+        EnumWindows(
+            Some(collect_window),
+            LPARAM((&mut result as *mut Enumeration) as isize),
+        )
+    };
+    result.windows
+}
+
+struct Process(HANDLE);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn process_path(pid: u32) -> Option<String> {
+    let handle =
+        Process(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?);
+    let mut buffer = [0u16; 1024];
+    let mut len = buffer.len() as u32;
+    unsafe {
+        QueryFullProcessImageNameW(
+            handle.0,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut len,
+        )
+    }
+    .ok()?;
+    Some(normalized(&String::from_utf16_lossy(
+        &buffer[..len as usize],
+    )))
+}
+
+fn app_id(properties: &IPropertyStore) -> Option<String> {
+    unsafe {
+        let id = properties.GetValue(&PKEY_AppUserModel_ID).ok()?;
+        windows::core::BSTR::try_from(&id)
+            .ok()
+            .map(|id| id.to_string().to_lowercase())
+            .filter(|id| !id.is_empty())
+    }
+}
+
+unsafe extern "system" fn collect_window(
+    hwnd: HWND,
+    param: LPARAM,
+) -> windows::Win32::Foundation::BOOL {
+    unsafe {
+        let result = &mut *(param.0 as *mut Enumeration);
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let active = hwnd == result.active;
+        if !IsWindowVisible(hwnd).as_bool()
+            || (style & WS_EX_TOOLWINDOW.0 != 0)
+            || (!active && (style & WS_EX_APPWINDOW.0 == 0) && GetWindow(hwnd, GW_OWNER).is_ok())
+        {
+            return true.into();
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        );
+        if cloaked != 0 {
+            return true.into();
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != std::process::id() && pid != 0 {
+            let exe = result
+                .names
+                .entry(pid)
+                .or_insert_with(|| process_path(pid))
+                .clone();
+            result.windows.push(RunningWindow {
+                hwnd: hwnd.0 as isize,
+                active,
+                exe,
+                aumid: result
+                    .need_aumid
+                    .then(|| {
+                        let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
+                        app_id(&store)
+                    })
+                    .flatten(),
+            });
+        }
+        true.into()
+    }
+}
+
+thread_local! {
+    static WINDOW_NOTICE: Cell<Option<(HWND, u32, bool)>> = const { Cell::new(None) };
+}
+
+pub(crate) struct WindowTracker {
+    hook: HWINEVENTHOOK,
+    requests: mpsc::Sender<bool>,
+    snapshots: mpsc::Receiver<Vec<RunningWindow>>,
+}
+
+impl WindowTracker {
+    pub fn new(host: HWND, notify: u32, ready: u32) -> Result<Self> {
+        let (requests, pending) = mpsc::channel();
+        let (completed, snapshots) = mpsc::channel();
+        let host_value = host.0 as isize;
+        thread::Builder::new()
+            .name("dock-windows".into())
+            .spawn(move || {
+                let _apartment = ComApartment::new();
+                while let Ok(need_aumid) = pending.recv() {
+                    if completed.send(running_windows(need_aumid)).is_err() {
+                        break;
+                    }
+                    let host = HWND(host_value as *mut _);
+                    let _ = unsafe { PostMessageW(host, ready, WPARAM(0), LPARAM(0)) };
+                }
+            })
+            .map_err(|error| {
+                windows::core::Error::new(windows::Win32::Foundation::E_FAIL, error.to_string())
+            })?;
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_OBJECT_CREATE,
+                EVENT_OBJECT_HIDE,
+                None,
+                Some(window_event),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        if hook.is_invalid() {
+            return Err(windows::core::Error::from_win32());
+        }
+        WINDOW_NOTICE.set(Some((host, notify, false)));
+        Ok(Self {
+            hook,
+            requests,
+            snapshots,
+        })
+    }
+
+    pub fn request(&self, need_aumid: bool) -> bool {
+        self.requests.send(need_aumid).is_ok()
+    }
+
+    pub fn snapshot(&self) -> Option<Vec<RunningWindow>> {
+        self.snapshots.try_recv().ok()
+    }
+
+    pub fn acknowledge(&self) {
+        WINDOW_NOTICE.with(|notice| {
+            if let Some((host, message, _)) = notice.get() {
+                notice.set(Some((host, message, false)));
+            }
+        });
+    }
+}
+
+impl Drop for WindowTracker {
+    fn drop(&mut self) {
+        WINDOW_NOTICE.set(None);
+        let _ = unsafe { UnhookWinEvent(self.hook) };
+    }
+}
+
+unsafe extern "system" fn window_event(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hwnd: HWND,
+    object: i32,
+    child: i32,
+    _: u32,
+    _: u32,
+) {
+    if !hwnd.is_invalid() && object == OBJID_WINDOW.0 && child == 0 {
+        WINDOW_NOTICE.with(|notice| {
+            if let Some((host, message, false)) = notice.get()
+                && unsafe { PostMessageW(host, message, WPARAM(0), LPARAM(0)) }.is_ok()
+            {
+                notice.set(Some((host, message, true)));
+            }
+        });
+    }
+}
+
+pub(crate) fn launch(owner: HWND, target: &str) {
+    let name = wide(&target_path(target));
+    let _ = unsafe {
+        ShellExecuteW(
+            owner,
+            w!("open"),
+            PCWSTR(name.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+}
+
+pub(crate) fn launch_app(target: &str) {
+    let name = wide(&target_path(target));
+    if let Err(error) = thread::Builder::new()
+        .name("dock-launch".into())
+        .spawn(move || {
+            let _apartment = ComApartment::new();
+            let mut launch = SHELLEXECUTEINFOW {
+                cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+                fMask: SEE_MASK_NOASYNC,
+                lpVerb: w!("open"),
+                lpFile: PCWSTR(name.as_ptr()),
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            match unsafe { ShellExecuteExW(&mut launch) } {
+                Ok(()) => crate::sounds::opened(),
+                Err(error) => eprintln!("Unable to open Dock item: {error}"),
+            }
+        })
+    {
+        eprintln!("Unable to start Dock launch worker: {error}");
+    }
+}
+
+pub(crate) fn activate(target: &str, window: Option<&RunningWindow>) {
+    let Some(hwnd) = window
+        .map(|window| HWND(window.hwnd as *mut _))
+        .filter(|&hwnd| unsafe { IsWindow(hwnd) }.as_bool())
+    else {
+        return launch_app(target);
+    };
+    unsafe {
+        if GetForegroundWindow() == hwnd {
+            let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
+        } else {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            }
+            if SetForegroundWindow(hwnd).as_bool() {
+                crate::sounds::opened();
+            }
+        }
+    }
+}
+
+pub(crate) fn open_location(owner: HWND, target: &str) {
+    let path = shortcut_identity(target)
+        .and_then(|(path, _)| path)
+        .unwrap_or_else(|| target_path(target));
+    if let Some(parent) = Path::new(&path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        launch(owner, &parent.to_string_lossy());
+    }
+}
+
+pub(crate) fn menu(owner: HWND, point: POINT, entries: &[(usize, &str)]) -> u32 {
+    let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
+        return 0;
+    };
+    unsafe {
+        for (id, label) in entries {
+            let label = wide(label);
+            let _ = AppendMenuW(menu, MF_STRING, *id, PCWSTR(label.as_ptr()));
+        }
+        let _ = SetForegroundWindow(owner);
+        let selected = TrackPopupMenuEx(
+            menu,
+            (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY).0,
+            point.x,
+            point.y,
+            owner,
+            None,
+        )
+        .0 as u32;
+        let _ = DestroyMenu(menu);
+        let _ = PostMessageW(owner, WM_NULL, WPARAM(0), LPARAM(0));
+        selected
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_matches_running_executable_without_an_existing_com_apartment() -> Result<()> {
+        let exe = std::env::current_exe().expect("test executable path");
+        let path = std::env::temp_dir().join(format!("lumi-dock-{}.lnk", std::process::id()));
+        let target = exe.to_string_lossy();
+        let shortcut = path.to_string_lossy();
+        {
+            let _apartment = ComApartment::new();
+            unsafe {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                link.SetPath(PCWSTR(wide(&target).as_ptr()))?;
+                link.cast::<IPersistFile>()?
+                    .Save(PCWSTR(wide(&shortcut).as_ptr()), true)?;
+            }
+        }
+        let identity = AppIdentity::new(&shortcut);
+        std::fs::remove_file(&path).expect("remove temporary shortcut");
+        assert!(identity.matches(&RunningWindow {
+            hwnd: 0,
+            active: false,
+            exe: Some(normalized(&target)),
+            aumid: None,
+        }));
+        Ok(())
+    }
+}

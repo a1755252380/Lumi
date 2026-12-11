@@ -1,0 +1,207 @@
+import { ScrollView, TextEdit } from "std-widgets.slint";
+import { QuietButton } from "components.slint";
+import { Theme } from "theme.slint";
+
+export component SettingsDrawer inherits FocusScope {
+    in property <bool> opened;
+    in property <string> heading;
+    callback dismissed;
+    // 只动画化开合进度，拖动窗口边框时抽屉始终跟随窗口右边缘。
+    private property <float> open-progress: opened ? 1.0 : 0.0;
+    animate open-progress { duration: Theme.drawer-motion; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    enabled: opened;
+    forward-focus: close-button;
+    key-pressed(event) => {
+        if event.text == Key.Escape { root.dismissed(); return accept; }
+        return reject;
+    }
+
+    Rectangle {
+        width: parent.width; height: parent.height;
+        background: Theme.drawer-scrim;
+        opacity: root.opened ? 1 : 0;
+        animate opacity { duration: Theme.anim-duration; }
+        TouchArea { enabled: root.opened; clicked => { root.dismissed(); } }
+    }
+
+    panel := Rectangle {
+        x: parent.width + Theme.shell-inset - (self.width + 2 * Theme.shell-inset) * root.open-progress;
+        y: Theme.shell-inset;
+        width: min(Theme.drawer-width, parent.width - 2 * Theme.shell-inset);
+        height: parent.height - 2 * Theme.shell-inset;
+        border-radius: Theme.panel-radius;
+        background: Theme.bg-card;
+        drop-shadow-color: Theme.panel-shadow;
+        drop-shadow-blur: 26px;
+        drop-shadow-offset-y: 6px;
+        TouchArea {} // 吞掉面板空白处的点击，避免穿透到遮罩。
+        VerticalLayout {
+            HorizontalLayout {
+                height: 54px;
+                padding-top: 11px;
+                padding-bottom: 11px;
+                padding-left: Theme.overlay-padding;
+                padding-right: Theme.overlay-padding;
+                spacing: 8px;
+                Text {
+                    text: root.heading; color: Theme.text-primary; font-size: 14px; font-weight: 650;
+                    vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                }
+                close-button := QuietButton {
+                    label: "×"; accessible-label: "关闭"; width: 28px; ghost: true; vertical-stretch: 0;
+                    enabled: root.opened;
+                    activated => { root.dismissed(); }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+            @children
+        }
+    }
+}
+
+export component SettingsDrawerForm inherits VerticalLayout {
+    in property <string> submit-label;
+    in property <string> alternate-label;
+    in property <bool> submit-enabled: true;
+    callback dismissed;
+    callback submitted;
+    callback alternate;
+
+    drawer-scroll := ScrollView {
+        vertical-stretch: 1;
+        content-width: self.visible-width;
+        content-height: drawer-body.preferred-height;
+        drawer-body := VerticalLayout {
+            width: drawer-scroll.visible-width;
+            height: self.preferred-height;
+            padding: Theme.overlay-padding;
+            spacing: 12px;
+            @children
+        }
+    }
+    Rectangle { height: 1px; background: Theme.border-subtle; }
+    HorizontalLayout {
+        height: 60px;
+        padding-left: Theme.overlay-padding;
+        padding-right: Theme.overlay-padding;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 8px;
+        Rectangle { horizontal-stretch: 1; }
+        QuietButton { label: "取消"; width: self.min-width; activated => { root.dismissed(); } }
+        if root.alternate-label != "": QuietButton {
+            label: root.alternate-label; width: self.min-width; enabled: root.submit-enabled;
+            activated => { root.alternate(); }
+        }
+        if root.submit-label != "": QuietButton {
+            label: root.submit-label; width: self.min-width; emphasized: true; enabled: root.submit-enabled;
+            activated => { root.submitted(); }
+        }
+    }
+}
+
+export component SettingsConfirmation inherits FocusScope {
+    in property <string> heading;
+    in property <string> message;
+    callback dismissed;
+    callback confirmed;
+    enabled: self.visible;
+    forward-focus: cancel;
+
+    key-pressed(event) => {
+        if event.text == Key.Escape { root.dismissed(); return accept; }
+        return reject;
+    }
+    Rectangle {
+        width: parent.width; height: parent.height;
+        background: Theme.dialog-scrim;
+        TouchArea { clicked => { root.dismissed(); } }
+    }
+    Rectangle {
+        width: min(Theme.dialog-width, parent.width - 2 * Theme.body-inset);
+        height: dialog-body.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.dialog-radius;
+        background: Theme.bg-card;
+        drop-shadow-color: Theme.panel-shadow;
+        drop-shadow-blur: 26px;
+        drop-shadow-offset-y: 6px;
+        TouchArea {}
+        dialog-body := VerticalLayout {
+            padding: Theme.overlay-padding;
+            spacing: 12px;
+            Text { text: root.heading; color: Theme.text-primary; font-size: 15px; font-weight: 650; wrap: word-wrap; }
+            Text { text: root.message; color: Theme.text-secondary; font-size: 13px; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 10px;
+                Rectangle { horizontal-stretch: 1; }
+                cancel := QuietButton { label: "取消"; activated => { root.dismissed(); } }
+                QuietButton { label: "确认"; danger: true; activated => { root.confirmed(); } }
+            }
+        }
+    }
+}
+
+export component SettingsLogWindow inherits FocusScope {
+    in property <string> log-text;
+    callback dismissed;
+    callback refreshed;
+    private property <bool> expanded;
+    changed visible => { if !self.visible { root.expanded = false; } }
+    enabled: self.visible;
+    forward-focus: close-button;
+    key-pressed(event) => {
+        if event.text == Key.Escape { root.dismissed(); return accept; }
+        return reject;
+    }
+    Rectangle {
+        background: Theme.dialog-scrim;
+        TouchArea { clicked => { root.dismissed(); } }
+    }
+    Rectangle {
+        width: min(root.width - 2 * Theme.body-inset, root.expanded ? root.width * 0.96 : 820px);
+        height: min(root.height - 2 * Theme.body-inset, root.expanded ? root.height * 0.92 : 560px);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.bg-canvas;
+        border-radius: Theme.panel-radius;
+        drop-shadow-color: Theme.panel-shadow;
+        drop-shadow-blur: 26px;
+        clip: true;
+        TouchArea {}
+        VerticalLayout {
+            Rectangle {
+                height: 44px;
+                background: Theme.bg-sidebar;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    Rectangle { width: 16px; height: 16px; border-radius: 5px; background: Theme.accent-primary; }
+                    Text {
+                        text: "Lumi 运行日志";
+                        color: Theme.text-primary;
+                        font-size: 13px;
+                        font-weight: 650;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    QuietButton { label: "刷新"; width: self.min-width; activated => { root.refreshed(); } }
+                    QuietButton { label: root.expanded ? "还原" : "最大化"; width: self.min-width; activated => { root.expanded = !root.expanded; } }
+                    close-button := QuietButton { label: "关闭"; width: self.min-width; activated => { root.dismissed(); } }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+            VerticalLayout {
+                padding: 16px;
+                TextEdit {
+                    text: root.log-text;
+                    read-only: true;
+                    font-family: "Cascadia Mono";
+                    font-size: 12px;
+                }
+            }
+        }
+    }
+}

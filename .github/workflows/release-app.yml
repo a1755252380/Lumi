@@ -1,0 +1,81 @@
+name: Release AetherBar
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (e.g. v1.4.3)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        shell: pwsh
+        run: |
+          cargo build --release -p lumi
+
+      - name: Build installer with Inno Setup
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ".\dist" | Out-Null
+          $iscc = "C:\Program Files (x86)\Inno Setup 7\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          }
+          if (-not $iscc) {
+            choco install innosetup -y
+            $iscc = "C:\Program Files (x86)\Inno Setup 7\ISCC.exe"
+          }
+          & $iscc "/O.\dist" ".\installer\setup.iss"
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem ".\dist\*.exe" | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)" | Out-File -FilePath "$($_.FullName).sha256" -Encoding utf8
+          }
+          Get-Content ".\dist\*.sha256"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
+          files: |
+            dist/*.exe
+            dist/*.sha256
+          generate_release_notes: true
+
+      - name: Sync repository and tags to Gitee
+        if: ${{ vars.GITEE_REPO != '' || secrets.GITEE_REPO != '' }}
+        shell: pwsh
+        env:
+          GITEE_REPO: ${{ secrets.GITEE_REPO }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          if (-not $env:GITEE_REPO -or -not $env:GITEE_TOKEN) {
+            Write-Host "Gitee secrets not configured, skipping mirror push."
+            exit 0
+          }
+          $authUrl = $env:GITEE_REPO -replace "^https://", "https://oauth2:$($env:GITEE_TOKEN)@"
+          git push --mirror $authUrl

@@ -1,0 +1,223 @@
+import { SettingSelectOption } from "setting-select.slint";
+export { SettingSelectOption }
+import { OptionItem } from "components.slint";
+
+export struct FacePreview { name: string, artwork: image }
+export struct Field {
+    heading: string,
+    description: string,
+    kind: int,
+    on: bool,
+    value: int,
+    minimum: int,
+    maximum: int,
+    step: int,
+    unit: string,
+    presets: [int],
+    options: [OptionItem],
+    key: string,
+    faces: [FacePreview],
+}
+
+export struct DeviceRow { name: string, subtitle: string, shown: bool }
+export struct DockDisplayRow { name: string, device-id: string, selected: bool }
+export enum WirelessDeviceIcon { mouse, keyboard, headset, earbuds, controller, generic }
+export struct WirelessDeviceRow {
+    name: string,
+    subtitle: string,
+    status: string,
+    online: bool,
+    icon: WirelessDeviceIcon,
+    battery-percent: int,
+}
+export struct SupportedDeviceRow { name: string, category: string, identifier: string, protocol: string }
+export struct QuotaRow {
+    label: string,
+    detail: string,
+    reset: string,
+    warning: bool,
+    percent: float,
+    has-accent: bool,
+    accent: color,
+}
+export struct QuotaRingItem {
+    label: string,
+    detail: string,
+    reset: string,
+    percent: float,
+    warning: bool,
+    ring-color: color,
+}
+export struct QuotaGroupRow {
+    account: string,
+    warning: bool,
+    rings: [QuotaRingItem],
+    extras: [QuotaRingItem],
+}
+export struct QuotaAccountRow { provider: string, label: string, detail: string }
+export struct MailRow {
+    address: string,
+    provider: string,
+    enabled: bool,
+    use-proxy: bool,
+    supports-proxy: bool,
+    removable: bool,
+}
+export struct IslandSlotPosition { label: string, empty: bool }
+export struct WeatherCityOption {
+    name: string,
+    region: string,
+    coords: string,
+    selected: bool,
+    is-online: bool,
+    latitude: float,
+    longitude: float,
+    timezone: string,
+    admin1: string,
+    country: string,
+}
+
+export global Settings {
+    in-out property <int> page;
+    in-out property <string> drawer;
+    in-out property <bool> diagnostics-open;
+    in property <string> diagnostics-text;
+    in-out property <string> confirm-command;
+    in-out property <string> confirm-title;
+    in-out property <string> confirm-message;
+    in-out property <int> confirm-index;
+
+    public function confirm(command: string, title: string, message: string, index: int) {
+        root.confirm-title = title;
+        root.confirm-message = message;
+        root.confirm-index = index;
+        root.confirm-command = command;
+    }
+    in property <[string]> navigation;
+    in property <string> heading;
+    in property <string> description;
+    in property <[Field]> fields;
+    in property <[int]> section-offsets;
+    in property <string> status;
+    in property <int> theme-mode;
+    in property <bool> animations-enabled: true;
+    in property <int> dock;
+    in property <[string]> docks;
+    in property <[string]> dock-display-names;
+    in property <int> dock-display-index: -1;
+    in property <[DockDisplayRow]> dock-displays;
+    in property <string> dock-display-status;
+    in property <bool> dock-edge-hint;
+    in property <int> dock-response-row: -1;
+    in property <int> dock-appearance-start: -1;
+    in property <int> dock-hint-style-row: -1;
+    in property <[DeviceRow]> outputs;
+    in property <[DeviceRow]> inputs;
+    in property <bool> devices-enabled;
+    in property <int> devices-filter;
+    in property <string> devices-summary;
+    in property <[WirelessDeviceRow]> wireless-devices;
+    in property <[SupportedDeviceRow]> supported-devices;
+    in property <bool> preview-on;
+    in property <image> island-preview-image;
+    in property <bool> island-preview-open;
+    in property <bool> island-preview-window;
+    in property <string> island-preview-error;
+    in property <[IslandSlotPosition]> expanded-slots;
+    in property <[IslandSlotPosition]> left-slots;
+    in property <[IslandSlotPosition]> right-slots;
+    in property <bool> can-add-expanded-slot;
+    in property <int> standby-field-start;
+    in property <int> expand-ms;
+    in property <int> hover-ms;
+    in property <int> leave-ms;
+    in property <int> toast-ms;
+    in property <string> island-edge;
+    in property <bool> island-enabled;
+    in property <bool> island-notch;
+    in property <bool> island-lyrics;
+    in property <bool> island-indicators;
+    in property <image> spectrum-image;
+    in property <int> spectrum-mount;
+    in property <bool> spectrum-unlocked;
+    in property <color> spectrum-color;
+    in property <string> spectrum-color-label;
+    in property <bool> spectrum-has-color;
+    in property <int> spectrum-alignment;
+    in property <int> spectrum-coverage;
+    in property <int> spectrum-position-section;
+    in property <int> spectrum-color-section;
+    in property <int> spectrum-position-revision;
+    in property <[MailRow]> mail-accounts;
+    in property <bool> mail-busy;
+    in property <bool> gmail-configured;
+    in property <string> mail-status;
+    in property <[QuotaRow]> quota-rows;
+    in property <[QuotaGroupRow]> quota-groups;
+    in property <[SettingSelectOption]> quota-providers;
+    in property <int> quota-default-index: -1;
+    in property <[QuotaAccountRow]> quota-accounts;
+    in property <bool> quota-can-refresh;
+    in property <bool> quota-busy;
+    in property <bool> quota-connecting;
+    in property <int> quota-connect-generation;
+    in property <int> quota-interval;
+    in property <string> quota-message;
+    in property <string> quota-connect-status;
+    in property <bool> weather-enabled: true;
+    in property <bool> weather-show-island: true;
+    in property <bool> weather-busy: false;
+    in property <string> weather-status-text: "深圳 · 等待同步实时天气";
+    in property <int> weather-location-mode: 0;
+    in property <string> weather-city-name: "深圳";
+    in property <string> weather-city-region: "广东省 · 中国";
+    in property <string> weather-coords-label: "经纬度：22.5431, 114.0579 · 时区：Asia/Shanghai";
+    in property <string> weather-auto-city-label: "深圳 · 广东省 · 中国";
+    in property <int> weather-refresh-mins: 30;
+    in property <bool> weather-enable-aqi: true;
+    in property <int> weather-temp-unit: 0;
+    in property <int> weather-wind-unit: 0;
+    in property <bool> weather-city-searching: false;
+    in property <[WeatherCityOption]> weather-local-cities;
+    in property <[WeatherCityOption]> weather-online-cities;
+    in property <string> weather-config-json;
+    callback weather-set-enabled(bool);
+    callback weather-set-show-island(bool);
+    callback weather-refresh-now();
+    callback weather-set-location-mode(int);
+    callback weather-search-city(string);
+    callback weather-select-city(string, string, string, float, float, string);
+    callback weather-relocate-ip();
+    callback weather-set-refresh-mins(int);
+    callback weather-set-enable-aqi(bool);
+    callback weather-set-temp-unit(int);
+    callback weather-set-wind-unit(int);
+    callback weather-copy-json();
+    callback refresh-quota();
+    callback connect-quota(int, string, string, string, bool);
+    callback remove-quota-account(int);
+
+    callback navigate(int);
+    callback island-preview-input(string, float, float);
+    callback edit-island-slot(int, int, int);
+    callback edit(int, int);
+    callback record-hotkey(int, string);
+    callback change-device(bool, int, bool);
+    callback set-devices-filter(int);
+    callback select-dock(int);
+    callback select-dock-display(string);
+    callback toggle-dock-edge-hint(bool);
+    callback change-theme(int);
+    callback change-accent(int);
+    callback change-animations(bool);
+    callback action(string);
+    callback connect-mail(int, string, string, string, string, bool);
+    callback disconnect-mail(int);
+    callback test-mail(int);
+    callback toggle-mail-enabled(int, bool);
+    callback toggle-mail-proxy(int, bool);
+    callback import-gmail(string);
+    callback browse-gmail-json();
+    callback open-mail-help(int);
+    callback refresh-mail();
+}

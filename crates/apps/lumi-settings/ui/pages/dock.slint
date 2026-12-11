@@ -1,0 +1,240 @@
+import { StringSelect } from "../setting-select.slint";
+import { QuietButton, JellyToggle, VisualCard } from "../components.slint";
+import { FieldCard, FieldRow } from "../fields.slint";
+import { Settings } from "../settings.slint";
+import { Theme } from "../theme.slint";
+
+component DockMaterialCard inherits FieldCard {
+    VerticalLayout {
+        padding: Theme.row-inset;
+        spacing: 12px;
+        Text {
+            text: "容器材质";
+            color: Theme.text-secondary;
+            font-size: 12.5px;
+            font-weight: 600;
+        }
+        for row in 2: HorizontalLayout {
+            spacing: 10px;
+            for column in 4: Rectangle {
+                property <int> option-idx: row * 4 + column;
+                horizontal-stretch: 1;
+                height: 76px;
+                if option-idx < Settings.fields[1].options.length: VisualCard {
+                    width: parent.width;
+                    height: parent.height;
+                    label: Settings.fields[1].options[option-idx].label;
+                    active: Settings.fields[1].value == option-idx;
+                    enabled: Settings.fields[1].options[option-idx].enabled;
+                    activated => { Settings.edit(1, option-idx); }
+                    Rectangle {
+                        x: 10px;
+                        y: 10px;
+                        width: parent.width - 20px;
+                        height: 32px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        background: Theme.dock-material-previews[option-idx];
+                    }
+                    Text {
+                        x: 6px;
+                        y: 48px;
+                        width: parent.width - 12px;
+                        text: Settings.fields[1].options[option-idx].label;
+                        color: Settings.fields[1].value == option-idx ? Theme.accent-text : Theme.text-primary;
+                        font-size: 11.5px;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DockPage inherits VerticalLayout {
+    spacing: Theme.section-gap;
+    private property <bool> is-floating: Settings.fields.length > 2 && Settings.fields[2].value == 4;
+
+    FieldCard {
+        HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 10px;
+            Text { text: "当前容器"; color: Theme.text-primary; font-size: 13px; font-weight: 500; vertical-alignment: center; }
+            VerticalLayout {
+                alignment: center;
+                StringSelect {
+                    width: 168px;
+                    label: "当前容器";
+                    placeholder: "暂无容器";
+                    model: Settings.docks;
+                    current-index: Settings.dock;
+                    selected(index, _) => { Settings.select-dock(index); }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text { text: "全局 Dock"; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; }
+            JellyToggle {
+                label: "全局 Dock";
+                checked: Settings.fields.length > 0 && Settings.fields[0].on;
+                changed(on) => { Settings.edit(0, on ? 1 : 0); }
+            }
+        }
+        if Settings.docks.length > 0: Rectangle {
+            height: 1px;
+            background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+        }
+        if Settings.docks.length > 0: HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 10px;
+            Text { text: "绑定显示器"; color: Theme.text-primary; font-size: 13px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
+            if Settings.dock-display-status != "": Rectangle {
+                width: status-pill.preferred-width + 16px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 11px;
+                background: Theme.danger.transparentize(0.84);
+                status-pill := Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: Settings.dock-display-status;
+                    color: Theme.danger;
+                    font-size: 11px;
+                    font-weight: 500;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                StringSelect {
+                    width: 210px;
+                    label: "绑定显示器";
+                    model: Settings.dock-display-names;
+                    current-index: Settings.dock-display-index;
+                    selected(index, _) => { Settings.select-dock-display(Settings.dock-displays[index].device-id); }
+                }
+            }
+        }
+    }
+
+    FieldCard {
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: 12px;
+            Text {
+                text: "停靠位置与可见性";
+                color: Theme.text-secondary;
+                font-size: 12.5px;
+                font-weight: 600;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                for option[index] in Settings.fields[2].options: VisualCard {
+                    horizontal-stretch: 1;
+                    height: 38px;
+                    label: option.label;
+                    active: Settings.fields[2].value == index;
+                    enabled: option.enabled;
+                    activated => { Settings.edit(2, index); }
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: option.label;
+                        color: Settings.fields[2].value == index ? Theme.accent-text : Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: Settings.fields[2].value == index ? 600 : 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        FieldRow { index: 4; label: "可见性策略"; segment-width: 216px; }
+        if Settings.dock-response-row >= 0: FieldRow { index: Settings.dock-response-row; dropdown: true; }
+        for offset in max(0, Settings.dock-appearance-start - Settings.dock-response-row - 1): FieldRow {
+            index: Settings.dock-response-row + 1 + offset;
+        }
+        if !root.is-floating && Settings.docks.length > 0: VerticalLayout {
+            Rectangle {
+                height: 1px;
+                background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+            }
+            HorizontalLayout {
+                height: Theme.row-height;
+                padding-left: Theme.row-inset;
+                padding-right: Theme.row-inset;
+                spacing: 12px;
+                Text {
+                    text: "边缘提示";
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                JellyToggle {
+                    label: "边缘提示";
+                    checked: Settings.dock-edge-hint;
+                    changed(on) => { Settings.toggle-dock-edge-hint(on); }
+                }
+            }
+        }
+        if !root.is-floating && Settings.dock-edge-hint && Settings.dock-hint-style-row >= 0: FieldRow {
+            index: Settings.dock-hint-style-row;
+            segment-width: 268px;
+        }
+        if !root.is-floating: FieldRow { index: 3; }
+    }
+
+    DockMaterialCard {}
+
+    FieldCard {
+        for offset in max(0, Settings.dock-hint-style-row - Settings.dock-appearance-start): FieldRow {
+            index: Settings.dock-appearance-start + offset;
+            divided: offset > 0;
+        }
+        if Settings.docks.length > 0: Rectangle {
+            height: 1px;
+            background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+        }
+        if Settings.docks.length > 0: HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 8px;
+            Text {
+                text: "快捷固定系统图标";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 500;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "+ 我的电脑";
+                    width: self.min-width;
+                    height: 28px;
+                    activated => { Settings.action("dock-add-computer"); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "+ 回收站";
+                    width: self.min-width;
+                    height: 28px;
+                    activated => { Settings.action("dock-add-recycle-bin"); }
+                }
+            }
+        }
+    }
+}

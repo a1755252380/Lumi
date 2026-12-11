@@ -1,0 +1,737 @@
+import { ScrollView } from "std-widgets.slint";
+import { JellySegment, JellyToggle, QuietButton, SettingInput, TactileSlider } from "../components.slint";
+import { FieldCard } from "../fields.slint";
+import { SettingsDrawerForm } from "../overlays.slint";
+import { Settings, WeatherCityOption } from "../settings.slint";
+import { Theme } from "../theme.slint";
+
+component DividerLine inherits Rectangle {
+    height: 1px;
+    background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+}
+
+component CityOptionRow inherits Rectangle {
+    in property <WeatherCityOption> item;
+    callback picked;
+    height: 36px;
+    background: item.selected ? Theme.accent-soft : (touch.has-hover ? Theme.bg-card-hover : transparent);
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            Text {
+                text: item.name;
+                color: item.selected ? Theme.accent-text : Theme.text-primary;
+                font-size: 12.5px;
+                font-weight: item.selected ? 600 : 500;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if item.region != "": Text {
+                text: item.region;
+                color: Theme.text-secondary;
+                font-size: 11.5px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: item.coords;
+            color: Theme.text-muted;
+            font-size: 10.5px;
+            vertical-alignment: center;
+        }
+        Text {
+            width: 14px;
+            text: item.selected ? "✓" : "";
+            color: Theme.accent-primary;
+            font-size: 12px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+}
+
+export component WeatherPage inherits VerticalLayout {
+    spacing: 14px;
+    property <bool> dropdown-open: false;
+    property <string> search-query: "";
+
+    // ================= 卡片 1：服务控制 =================
+    FieldCard {
+        // 行 1：启用天气监控
+        HorizontalLayout {
+            height: 48px;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 12px;
+            Text {
+                text: "启用天气监控";
+                color: Theme.text-primary;
+                font-size: 13.5px;
+                font-weight: 500;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                JellyToggle {
+                    checked: Settings.weather-enabled;
+                    label: "启用天气监控";
+                    changed(on) => {
+                        if !on { root.dropdown-open = false; }
+                        Settings.weather-set-enabled(on);
+                    }
+                }
+            }
+        }
+
+        DividerLine {}
+
+        // 行 2：在灵动岛显示天气页
+        HorizontalLayout {
+            height: 48px;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 12px;
+            opacity: Settings.weather-enabled ? 1.0 : 0.42;
+            Text {
+                text: "在灵动岛显示天气页";
+                color: Theme.text-primary;
+                font-size: 13.5px;
+                font-weight: 400;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                JellyToggle {
+                    checked: Settings.weather-show-island;
+                    label: "在灵动岛显示天气页";
+                    changed(on) => {
+                        if Settings.weather-enabled {
+                            Settings.weather-set-show-island(on);
+                        }
+                    }
+                }
+            }
+        }
+
+        DividerLine {}
+
+        // 行 3：实时状态与立即刷新
+        HorizontalLayout {
+            min-height: 46px;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 10px;
+            opacity: Settings.weather-enabled ? 1.0 : 0.42;
+
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: Settings.weather-busy ? #FBBF24 : #34D399;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 22px;
+                        border-radius: 6px;
+                        background: Theme.accent-soft;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: "Open-Meteo · 已连接";
+                                color: Theme.accent-text;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: Settings.weather-status-text;
+                    color: Theme.text-secondary;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: Settings.weather-busy ? "刷新中…" : "立即刷新";
+                    height: 28px;
+                    width: self.min-width;
+                    enabled: Settings.weather-enabled && !Settings.weather-busy;
+                    activated => { Settings.weather-refresh-now(); }
+                }
+            }
+        }
+    }
+
+    // ================= 卡片 2：位置设置 =================
+    FieldCard {
+        opacity: Settings.weather-enabled ? 1.0 : 0.42;
+
+        // 行 1：定位模式
+        HorizontalLayout {
+            height: 48px;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 12px;
+            Text {
+                text: "定位模式";
+                color: Theme.text-primary;
+                font-size: 13.5px;
+                font-weight: 500;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                JellySegment {
+                    inline-control: true;
+                    width: 196px;
+                    selected: Settings.weather-location-mode;
+                    options: [
+                        { label: "手动指定", enabled: Settings.weather-enabled, selected: Settings.weather-location-mode == 0 },
+                        { label: "自动 IP 定位", enabled: Settings.weather-enabled, selected: Settings.weather-location-mode == 1 }
+                    ];
+                    changed(mode) => {
+                        if Settings.weather-enabled {
+                            if mode != 0 { root.dropdown-open = false; }
+                            Settings.weather-set-location-mode(mode);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 手动指定模式内容
+        if Settings.weather-location-mode == 0: VerticalLayout {
+            DividerLine {}
+
+            // 行 2：当前城市（可搜索下拉选择框 Combobox）
+            HorizontalLayout {
+                min-height: 58px;
+                padding-left: Theme.row-inset;
+                padding-right: Theme.row-inset;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: "当前城市";
+                        color: Theme.text-primary;
+                        font-size: 13.5px;
+                    }
+                    Text {
+                        text: "点击选择热门城市或搜索全球地区";
+                        color: Theme.text-muted;
+                        font-size: 11.5px;
+                    }
+                }
+
+                // Combobox 触发按钮
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 300px;
+                        height: 36px;
+                        border-radius: 10px;
+                        background: Theme.bg-control;
+                        border-width: 1px;
+                        border-color: root.dropdown-open ? Theme.accent-primary : Theme.border-strong;
+
+                        HorizontalLayout {
+                            padding-left: 11px;
+                            padding-right: 11px;
+                            spacing: 7px;
+                            VerticalLayout {
+                                alignment: center;
+                                Path {
+                                    width: 14px;
+                                    height: 14px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    fill: Theme.accent-primary;
+                                    commands: "M 12 2 C 8.13 2 5 5.13 5 9 c 0 5.25 7 13 7 13 s 7 -7.75 7 -13 c 0 -3.87 -3.13 -7 -7 -7 Z M 12 11.5 A 2.5 2.5 0 1 1 12 6.5 A 2.5 2.5 0 1 1 12 11.5 Z";
+                                }
+                            }
+                            Text {
+                                text: Settings.weather-city-name;
+                                color: Theme.text-primary;
+                                font-size: 12.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: Settings.weather-city-region;
+                                color: Theme.text-secondary;
+                                font-size: 11.5px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.dropdown-open ? "▴" : "▾";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        TouchArea {
+                            enabled: Settings.weather-enabled;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.dropdown-open = !root.dropdown-open;
+                                if root.dropdown-open {
+                                    Settings.weather-search-city(root.search-query);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 展开的城市搜索面板
+            if root.dropdown-open: VerticalLayout {
+                padding-left: Theme.row-inset;
+                padding-right: Theme.row-inset;
+                padding-bottom: 12px;
+                Rectangle {
+                    border-radius: 12px;
+                    background: Theme.bg-control;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    clip: true;
+
+                    VerticalLayout {
+                        // 顶部搜索输入栏
+                        HorizontalLayout {
+                            padding: 8px;
+                            spacing: 6px;
+                            SettingInput {
+                                horizontal-stretch: 1;
+                                text <=> root.search-query;
+                                placeholder-text: "搜索城市名、拼音或英文...";
+                                input-label: "搜索城市";
+                                edited(text) => {
+                                    Settings.weather-search-city(text);
+                                }
+                            }
+                            if root.search-query != "": QuietButton {
+                                label: "清空";
+                                height: 32px;
+                                width: 52px;
+                                ghost: true;
+                                activated => {
+                                    root.search-query = "";
+                                    Settings.weather-search-city("");
+                                }
+                            }
+                            QuietButton {
+                                label: "收起";
+                                height: 32px;
+                                width: 52px;
+                                ghost: true;
+                                activated => { root.dropdown-open = false; }
+                            }
+                        }
+
+                        DividerLine {}
+
+                        // 可滚动城市选项列表
+                        ScrollView {
+                            height: 216px;
+                            VerticalLayout {
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+
+                                if Settings.weather-local-cities.length > 0: VerticalLayout {
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        padding-top: 4px;
+                                        padding-bottom: 4px;
+                                        Text {
+                                            text: root.search-query == "" ? "热门城市" : "本地匹配";
+                                            color: Theme.text-muted;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+                                    }
+                                    for city in Settings.weather-local-cities: CityOptionRow {
+                                        item: city;
+                                        picked => {
+                                            Settings.weather-select-city(
+                                                city.name, city.admin1, city.country,
+                                                city.latitude, city.longitude, city.timezone
+                                            );
+                                            root.dropdown-open = false;
+                                        }
+                                    }
+                                }
+
+                                if root.search-query != "": VerticalLayout {
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        padding-top: 6px;
+                                        padding-bottom: 4px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: Settings.weather-city-searching
+                                                ? "在线搜索结果 (Open-Meteo) · 搜索中…"
+                                                : "在线搜索结果 (Open-Meteo)";
+                                            color: Theme.text-muted;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+                                    }
+                                    if Settings.weather-city-searching && Settings.weather-online-cities.length == 0: HorizontalLayout {
+                                        padding: 12px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            horizontal-alignment: center;
+                                            text: "正在搜索全球城市…";
+                                            color: Theme.text-muted;
+                                            font-size: 11.5px;
+                                        }
+                                    }
+                                    if !Settings.weather-city-searching && Settings.weather-online-cities.length == 0: HorizontalLayout {
+                                        padding: 12px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            horizontal-alignment: center;
+                                            text: "未找到匹配城市";
+                                            color: Theme.text-muted;
+                                            font-size: 11.5px;
+                                        }
+                                    }
+                                    for city in Settings.weather-online-cities: CityOptionRow {
+                                        item: city;
+                                        picked => {
+                                            Settings.weather-select-city(
+                                                city.name, city.admin1, city.country,
+                                                city.latitude, city.longitude, city.timezone
+                                            );
+                                            root.dropdown-open = false;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            DividerLine {}
+
+            // 行 3：内联经纬度与时区只读信息
+            HorizontalLayout {
+                height: 36px;
+                padding-left: Theme.row-inset;
+                padding-right: Theme.row-inset;
+                Text {
+                    horizontal-stretch: 1;
+                    text: Settings.weather-coords-label;
+                    color: Theme.text-muted;
+                    font-size: 11.5px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: "坐标已缓存";
+                    color: Theme.text-muted;
+                    font-size: 11.5px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // 自动 IP 定位模式内容
+        if Settings.weather-location-mode == 1: VerticalLayout {
+            DividerLine {}
+            VerticalLayout {
+                padding-left: Theme.row-inset;
+                padding-right: Theme.row-inset;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text {
+                            text: "当前识别：";
+                            color: Theme.text-secondary;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: Settings.weather-auto-city-label;
+                            color: Theme.text-primary;
+                            font-size: 13px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                    QuietButton {
+                        label: Settings.weather-busy ? "定位中…" : "重新定位";
+                        height: 28px;
+                        width: self.min-width;
+                        enabled: Settings.weather-enabled && !Settings.weather-busy;
+                        activated => { Settings.weather-relocate-ip(); }
+                    }
+                }
+                Text {
+                    text: "⚠ 开启代理时可能出现定位漂移，建议日常使用手动指定";
+                    color: #F59E0B;
+                    font-size: 11.5px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // ================= 卡片 3：数据与展示 =================
+    FieldCard {
+        opacity: Settings.weather-enabled ? 1.0 : 0.42;
+
+        // 行 1：刷新间隔滑块
+        HorizontalLayout {
+            height: 52px;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 12px;
+            Text {
+                text: "刷新间隔";
+                color: Theme.text-primary;
+                font-size: 13.5px;
+                font-weight: 500;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            HorizontalLayout {
+                width: 248px;
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    TactileSlider {
+                        value: Settings.weather-refresh-mins;
+                        minimum: 15;
+                        maximum: 120;
+                        step: 15;
+                        compact: true;
+                        unit: " 分钟";
+                        changed(v) => {
+                            if Settings.weather-enabled {
+                                Settings.weather-set-refresh-mins(v);
+                            }
+                        }
+                    }
+                }
+                Text {
+                    width: 54px;
+                    text: Settings.weather-refresh-mins + " 分钟";
+                    color: Theme.text-secondary;
+                    font-size: 12.5px;
+                    font-weight: 500;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        DividerLine {}
+
+        // 行 2：空气质量开关
+        HorizontalLayout {
+            min-height: 54px;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: "空气质量 (AQI)";
+                    color: Theme.text-primary;
+                    font-size: 13.5px;
+                }
+                Text {
+                    text: "同步拉取 AQI 与 PM2.5";
+                    color: Theme.text-muted;
+                    font-size: 11.5px;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                JellyToggle {
+                    checked: Settings.weather-enable-aqi;
+                    label: "空气质量 (AQI)";
+                    changed(on) => {
+                        if Settings.weather-enabled {
+                            Settings.weather-set-enable-aqi(on);
+                        }
+                    }
+                }
+            }
+        }
+
+        DividerLine {}
+
+        // 行 3：温度单位
+        HorizontalLayout {
+            height: 48px;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 12px;
+            Text {
+                text: "温度单位";
+                color: Theme.text-primary;
+                font-size: 13.5px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                JellySegment {
+                    inline-control: true;
+                    width: 112px;
+                    selected: Settings.weather-temp-unit;
+                    options: [
+                        { label: "°C", enabled: Settings.weather-enabled, selected: Settings.weather-temp-unit == 0 },
+                        { label: "°F", enabled: Settings.weather-enabled, selected: Settings.weather-temp-unit == 1 }
+                    ];
+                    changed(idx) => {
+                        if Settings.weather-enabled {
+                            Settings.weather-set-temp-unit(idx);
+                        }
+                    }
+                }
+            }
+        }
+
+        DividerLine {}
+
+        // 行 4：风速单位
+        HorizontalLayout {
+            height: 48px;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 12px;
+            Text {
+                text: "风速单位";
+                color: Theme.text-primary;
+                font-size: 13.5px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                JellySegment {
+                    inline-control: true;
+                    width: 124px;
+                    selected: Settings.weather-wind-unit;
+                    options: [
+                        { label: "级", enabled: Settings.weather-enabled, selected: Settings.weather-wind-unit == 0 },
+                        { label: "km/h", enabled: Settings.weather-enabled, selected: Settings.weather-wind-unit == 1 }
+                    ];
+                    changed(idx) => {
+                        if Settings.weather-enabled {
+                            Settings.weather-set-wind-unit(idx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ================= 底部极简配置查看入口 =================
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        Text {
+            horizontal-stretch: 1;
+            text: "数据源免费免 Key · 修改后自动保存至本地配置";
+            color: Theme.text-muted;
+            font-size: 11.5px;
+            vertical-alignment: center;
+        }
+        QuietButton {
+            label: "查看配置 JSON";
+            ghost: true;
+            height: 26px;
+            width: self.min-width;
+            activated => { Settings.drawer = "weather-json"; }
+        }
+    }
+}
+
+export component WeatherJsonDrawer inherits SettingsDrawerForm {
+    submit-label: "复制 JSON";
+    submit-enabled: true;
+    submitted => { Settings.weather-copy-json(); }
+
+    Text {
+        text: "当前天气服务配置快照（与本地配置文件实时同步）：";
+        color: Theme.text-secondary;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    Rectangle {
+        border-radius: 10px;
+        background: Theme.bg-control;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        min-height: 280px;
+        ScrollView {
+            width: parent.width;
+            height: 300px;
+            Text {
+                x: 12px;
+                y: 10px;
+                width: max(0px, parent.width - 24px);
+                text: Settings.weather-config-json;
+                color: Theme.text-primary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

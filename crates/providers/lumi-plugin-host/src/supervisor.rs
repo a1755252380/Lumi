@@ -1,0 +1,785 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use lumi_sdk::{
+    PluginConfig, invalid,
+    pipe::{Pipe, management_name, verify_management_peer},
+    rpc::{self, MediaState, Message, ThemeChanged},
+    valid_id,
+};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{
+    dev_config::{Candidate, data_root, load_candidates, read_json, write_config},
+    session::Worker,
+    slots::{SlotHub, SlotOrder, slot_group},
+    store,
+};
+
+const IO: Duration = Duration::from_millis(500);
+/// 插件目录或开发映射变更后的防抖等待时间，避免文件写入未完成时重复重载。
+const AUTO_RELOAD_DEBOUNCE: Duration = Duration::from_millis(300);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostPluginEvent {
+    WallpaperThemeHint {
+        light: Option<bool>,
+    },
+    WallpaperApplied {
+        id: Option<String>,
+        title: String,
+        light: Option<bool>,
+    },
+}
+
+pub struct DevHost {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    slots: Arc<SlotHub>,
+    broadcasts: Arc<Mutex<VecDeque<(String, Value)>>>,
+    host_events: Arc<Mutex<VecDeque<HostPluginEvent>>>,
+}
+
+impl DevHost {
+    pub fn start() -> io::Result<Self> {
+        Self::start_with_slots(|| true)
+    }
+
+    pub fn start_with_slots(
+        changed: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Self::start_at_with_slots(data_root()?, &management_name()?, changed)
+    }
+
+    pub fn start_at(root: PathBuf, endpoint: &str) -> io::Result<Self> {
+        Self::start_at_with_slots(root, endpoint, || true)
+    }
+
+    fn start_at_with_slots(
+        root: PathBuf,
+        endpoint: &str,
+        changed: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let slots = Arc::new(SlotHub::new(changed));
+        let manager_slots = Arc::clone(&slots);
+        let broadcasts = Arc::new(Mutex::new(VecDeque::new()));
+        let manager_broadcasts = Arc::clone(&broadcasts);
+        let host_events = Arc::new(Mutex::new(VecDeque::new()));
+        let manager_events = Arc::clone(&host_events);
+        let pipe = Pipe::listen(endpoint)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&stop);
+        let thread = thread::Builder::new()
+            .name("extension-management".into())
+            .spawn(move || {
+                Manager::new(root, manager_slots, manager_broadcasts, manager_events)
+                    .run(pipe, &cancelled)
+            })?;
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+            slots,
+            broadcasts,
+            host_events,
+        })
+    }
+
+    pub fn slots_with_icons(&self) -> (Vec<lumi_sdk::slots::PublishedSlot>, crate::SlotIcons) {
+        self.slots.snapshot_with_icons()
+    }
+
+    pub fn slots(&self) -> Vec<lumi_sdk::slots::PublishedSlot> {
+        self.slots.snapshot()
+    }
+
+    pub fn slot_action(&self, key: &lumi_sdk::slots::SlotKey) -> bool {
+        self.slots.action(key, None)
+    }
+
+    pub fn slot_extra_action(&self, key: &lumi_sdk::slots::SlotKey, action: &str) -> bool {
+        self.slots.action(key, Some(action))
+    }
+
+    pub fn set_sidecar_anchor(&self, anchor: Option<lumi_sdk::rpc::SidecarAnchor>) {
+        *self.slots.sidecar_anchor.lock().unwrap() = anchor;
+    }
+
+    pub fn broadcast_theme(&self, light: bool) {
+        if let Ok(params) = serde_json::to_value(ThemeChanged { light }) {
+            let mut queue = self.broadcasts.lock().unwrap();
+            if queue.len() >= 32 {
+                queue.pop_front();
+            }
+            queue.push_back((rpc::THEME_CHANGED.into(), params));
+        }
+    }
+
+    pub fn broadcast_media_playing(&self, playing: bool) {
+        if let Ok(params) = serde_json::to_value(MediaState { playing }) {
+            let mut queue = self.broadcasts.lock().unwrap();
+            if queue.len() >= 32 {
+                queue.pop_front();
+            }
+            queue.push_back((rpc::MEDIA_STATE.into(), params));
+        }
+    }
+
+    pub fn take_host_events(&self) -> Vec<HostPluginEvent> {
+        self.host_events.lock().unwrap().drain(..).collect()
+    }
+
+    /// 返回托管插件是否存在待消费的插槽或宿主事件更新。
+    pub fn has_pending_updates(&self) -> bool {
+        self.slots.is_dirty() || !self.host_events.lock().unwrap().is_empty()
+    }
+}
+
+impl Drop for DevHost {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct Manager {
+    root: PathBuf,
+    entries: BTreeMap<String, Entry>,
+    unconfirmed: BTreeSet<String>,
+    diagnostic: String,
+    slots: Arc<SlotHub>,
+    order: SlotOrder,
+    broadcasts: Arc<Mutex<VecDeque<(String, Value)>>>,
+    host_events: Arc<Mutex<VecDeque<HostPluginEvent>>>,
+    pending_scan: Arc<Mutex<Option<Instant>>>,
+    _watcher: Option<RecommendedWatcher>,
+}
+
+struct Entry {
+    candidate: Candidate,
+    worker: Option<Worker>,
+    error: Option<String>,
+}
+
+impl Entry {
+    fn start(
+        &mut self,
+        slots: &Arc<SlotHub>,
+        host_events: &Arc<Mutex<VecDeque<HostPluginEvent>>>,
+    ) {
+        if self.worker.is_some() {
+            return;
+        }
+        match Worker::start(
+            self.candidate.clone(),
+            Arc::clone(slots),
+            Arc::clone(host_events),
+        ) {
+            Ok(worker) => {
+                self.worker = Some(worker);
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn stop(&mut self) -> io::Result<String> {
+        self.worker
+            .take()
+            .map_or_else(|| Ok(String::new()), Worker::join)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WriteConfig {
+    id: String,
+    config: PluginConfig,
+}
+
+impl Manager {
+    fn new(
+        root: PathBuf,
+        slots: Arc<SlotHub>,
+        broadcasts: Arc<Mutex<VecDeque<(String, Value)>>>,
+        host_events: Arc<Mutex<VecDeque<HostPluginEvent>>>,
+    ) -> Self {
+        let order = read_json::<SlotOrder>(&root.join("slot-order.json"), 32 * 1024)
+            .unwrap_or_default();
+        slots.set_order(order.clone());
+        let pending_scan = Arc::new(Mutex::new(None));
+        let watcher = watch_plugin_root(&root, Arc::clone(&pending_scan));
+        let mut manager = Self {
+            root,
+            entries: BTreeMap::new(),
+            unconfirmed: BTreeSet::new(),
+            diagnostic: String::new(),
+            slots,
+            order,
+            broadcasts,
+            host_events,
+            pending_scan,
+            _watcher: watcher,
+        };
+        let _ = manager.reload(None);
+        manager
+    }
+
+    fn flush_auto_reload(&mut self) {
+        let due = {
+            let mut pending = self.pending_scan.lock().unwrap();
+            if pending.is_some_and(|at| at.elapsed() >= AUTO_RELOAD_DEBOUNCE) {
+                *pending = None;
+                true
+            } else {
+                false
+            }
+        };
+        if due {
+            let _ = self.reload(None);
+        }
+    }
+
+    fn flush_broadcasts(&self) {
+        let pending: Vec<_> = self.broadcasts.lock().unwrap().drain(..).collect();
+        for (method, params) in pending {
+            for entry in self.entries.values() {
+                if let Some(worker) = &entry.worker {
+                    worker.notify(&method, params.clone());
+                }
+            }
+        }
+    }
+
+    fn run(mut self, mut pipe: Pipe, cancelled: &AtomicBool) {
+        while !cancelled.load(Relaxed) {
+            self.flush_auto_reload();
+            self.flush_broadcasts();
+            match pipe.accept(Duration::from_millis(100)) {
+                Ok(pid) => {
+                    if verify_management_peer(pid).is_ok()
+                        && let Ok(Message::Call(call)) = pipe.receive(IO)
+                        && let Some(id) = call.id
+                    {
+                        let response = match self.request(&call.method, call.params) {
+                            Ok(result) => Message::success(id, result),
+                            Err(error) => Message::failure(id, -32020, error.to_string()),
+                        };
+                        // Let the client consume the buffered reply before disconnecting.
+                        if pipe.send(&response, IO).is_ok() {
+                            let _ = pipe.receive(IO);
+                        }
+                    }
+                    pipe.disconnect();
+                }
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
+                Err(_) => {
+                    pipe.disconnect();
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+        for entry in self.entries.values() {
+            if let Some(worker) = &entry.worker {
+                worker.signal_stop();
+            }
+        }
+        for entry in self.entries.values_mut() {
+            let _ = entry.stop();
+        }
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> io::Result<Value> {
+        match method {
+            "extensions.list" => Ok(self.list()),
+            "extensions.scan" => {
+                let reloaded = self.reload(None)?;
+                let mut list = self.list();
+                list["reloaded"] = json!(reloaded);
+                Ok(list)
+            }
+            "extensions.reload" => {
+                self.reload(Some(request_id(&params)?))?;
+                Ok(self.list())
+            }
+            "extensions.stop" => {
+                let id = request_id(&params)?;
+                if !self.entries.contains_key(id) {
+                    return Err(invalid("unknown plugin"));
+                }
+                self.stop(id)?;
+                Ok(self.list())
+            }
+            "extensions.open_panel" => {
+                let id = request_id(&params)?;
+                let slot_id = params["slot"].as_str().unwrap_or("panel");
+                let ok = self
+                    .slots
+                    .preview_snapshot()
+                    .into_iter()
+                    .find(|item| item.key.plugin_id == id && item.spec.id == slot_id)
+                    .is_some_and(|item| self.slots.action(&item.key, None));
+                Ok(json!({"ok": ok}))
+            }
+            "config.read" => {
+                let entry = self
+                    .entries
+                    .get(request_id(&params)?)
+                    .ok_or_else(|| invalid("unknown plugin"))?;
+                let config = entry.candidate.config()?;
+                Ok(json!({"schema": entry.candidate.manifest.settings_schema, "config": config}))
+            }
+            "config.write" => {
+                let args: WriteConfig = serde_json::from_value(params)?;
+                let entry = self
+                    .entries
+                    .get(&args.id)
+                    .ok_or_else(|| invalid("unknown plugin"))?;
+                let config = entry.candidate.save(args.config)?;
+                let queued = entry.worker.as_ref().is_some_and(|worker| {
+                    if worker.status().state == "running" {
+                        worker.apply(config.clone());
+                        true
+                    } else {
+                        false
+                    }
+                });
+                Ok(json!({"config": config, "queued": queued}))
+            }
+            "store.list" => self.store_list(&params),
+            "store.install" => self.store_install(&params),
+            "store.install_local" => {
+                let path = params["path"].as_str().ok_or_else(|| invalid("missing package path"))?;
+                let (id, staging) = store::stage_local_package(&self.root, std::path::Path::new(path))?;
+                self.install_staged_plugin(&id, &staging)
+            }
+            "store.uninstall" => self.store_uninstall(&params),
+            "slots.inspect" => {
+                use lumi_sdk::slots::{SlotDeclaration, SlotPreviewSnapshot};
+                let now = std::time::Instant::now();
+                Ok(json!(SlotPreviewSnapshot {
+                    declarations: self.entries.iter().flat_map(|(id, entry)| {
+                        let manifest = &entry.candidate.manifest;
+                        manifest.slots.iter().map(move |spec| SlotDeclaration {
+                            plugin_id: id.clone(),
+                            plugin_name: manifest.name.clone(),
+                            spec: spec.clone(),
+                        })
+                    }).collect(),
+                    items: self.slots.preview_snapshot().into_iter().map(|item| {
+                        let ttl = item.expires.map(|until| until.saturating_duration_since(now).as_millis() as u64);
+                        (item, ttl)
+                    }).collect(),
+                }))
+            }
+            "slots.reorder" => self.reorder_slots(&params),
+            _ => Err(invalid("unknown extension management method")),
+        }
+    }
+
+    fn list(&self) -> Value {
+        let entries: Vec<_> = self
+            .entries
+            .iter()
+            .map(|(id, entry)| {
+                let (state, detail) = if self.unconfirmed.contains(id) {
+                    ("failed", "process exit could not be confirmed".into())
+                } else if let Some(worker) = &entry.worker {
+                    let status = worker.status();
+                    (status.state, status.detail)
+                } else if let Some(error) = &entry.error {
+                    ("failed", error.clone())
+                } else {
+                    ("stopped", String::new())
+                };
+                let source = if entry.candidate.is_dev {
+                    "dev"
+                } else {
+                    "installed"
+                };
+                json!({
+                    "id": id,
+                    "name": entry.candidate.manifest.name,
+                    "version": entry.candidate.manifest.version,
+                    "kind": entry.candidate.manifest.kind,
+                    "slots": entry.candidate.manifest.slots,
+                    "state": state,
+                    "detail": detail,
+                    "source": source,
+                })
+            })
+            .collect();
+        json!({"entries": entries, "diagnostic": self.diagnostic, "slot_order": self.order})
+    }
+
+    fn reorder_slots(&mut self, params: &Value) -> io::Result<Value> {
+        let group = params["group"].as_str()
+            .filter(|group| matches!(*group, "capsule" | "grid" | "notify"))
+            .ok_or_else(|| invalid("unknown slot group"))?;
+        let id = request_id(params)?;
+        let target = params["target"].as_str()
+            .filter(|id| valid_id(id))
+            .ok_or_else(|| invalid("invalid target plugin ID"))?;
+        let mut current: Vec<_> = self.entries.iter()
+            .filter_map(|(id, entry)| {
+                entry.candidate.manifest.slots.iter()
+                    .filter(|slot| slot.template != "salary" && slot_group(slot.mode) == group)
+                    .map(|slot| slot.priority)
+                    .max()
+                    .map(|priority| (id.clone(), priority))
+            }).collect();
+        let stored = self.order.get(group);
+        current.sort_by(|(left_id, left_priority), (right_id, right_priority)| {
+            let rank = |id: &String| stored.and_then(|ids| ids.iter().position(|item| item == id)).unwrap_or(usize::MAX);
+            rank(left_id).cmp(&rank(right_id))
+                .then_with(|| right_priority.cmp(left_priority))
+                .then_with(|| left_id.cmp(right_id))
+        });
+        let mut ids: Vec<_> = current.into_iter().map(|(id, _)| id).collect();
+        let from = ids.iter().position(|item| item == id).ok_or_else(|| invalid("plugin has no slot in this group"))?;
+        let to = ids.iter().position(|item| item == target).ok_or_else(|| invalid("target has no slot in this group"))?;
+        ids.swap(from, to);
+        let mut order = self.order.clone();
+        order.insert(group.to_owned(), ids);
+        write_config(&self.root.join("slot-order.json"), &order, true)?;
+        self.slots.set_order(order.clone());
+        self.order = order;
+        Ok(self.list())
+    }
+
+    fn reload(&mut self, only: Option<&str>) -> io::Result<usize> {
+        let mut candidates = match load_candidates(&self.root) {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                self.diagnostic = error.to_string();
+                return Err(error);
+            }
+        };
+        self.diagnostic.clear();
+        // Validate the entire mapping before touching running processes.
+        if let Some(id) = only {
+            if !candidates.contains_key(id) && !self.entries.contains_key(id) {
+                return Err(invalid("unknown plugin"));
+            }
+            self.replace(id, candidates.remove(id))?;
+            return Ok(1);
+        }
+        let mut reloaded = 0usize;
+        let removed = self
+            .entries
+            .keys()
+            .filter(|id| !candidates.contains_key(*id))
+            .cloned()
+            .collect::<Vec<_>>();
+        // 仅对配置预检通过的已变更运行中插件并发下发停止信号，避免坏配置打断旧进程。
+        let mut changed_running = Vec::new();
+        for (id, candidate) in &candidates {
+            let Some(entry) = self.entries.get(id) else {
+                continue;
+            };
+            if entry.candidate == *candidate || self.unconfirmed.contains(id) {
+                continue;
+            }
+            if entry.worker.is_some() && candidate.effective_config().is_ok() {
+                changed_running.push(id.clone());
+            }
+        }
+        for id in removed.iter().chain(&changed_running) {
+            if let Some(worker) = &self.entries[id].worker {
+                worker.signal_stop();
+            }
+        }
+        for id in removed {
+            self.replace(&id, None)?;
+            reloaded += 1;
+        }
+        for (id, candidate) in candidates {
+            if let Some(entry) = self.entries.get_mut(&id) {
+                if entry.candidate == candidate {
+                    continue;
+                }
+                if entry.worker.is_some() {
+                    match self.replace(&id, Some(candidate)) {
+                        Ok(()) => reloaded += 1,
+                        Err(error) => {
+                            if self.diagnostic.is_empty() {
+                                self.diagnostic = format!("{id}: {error}");
+                            }
+                        }
+                    }
+                } else {
+                    // 用户手动停止的插件仅同步新版元数据与路径，不擅自重新拉起进程。
+                    entry.candidate = candidate;
+                    entry.error = None;
+                    reloaded += 1;
+                }
+            } else {
+                let mut entry = Entry {
+                    candidate,
+                    worker: None,
+                    error: None,
+                };
+                if !self.unconfirmed.contains(&id) {
+                    entry.start(&self.slots, &self.host_events);
+                }
+                self.entries.insert(id, entry);
+                reloaded += 1;
+            }
+        }
+        Ok(reloaded)
+    }
+
+    fn replace(&mut self, id: &str, candidate: Option<Candidate>) -> io::Result<()> {
+        if self.unconfirmed.contains(id) {
+            return Err(invalid("previous plugin exit could not be confirmed"));
+        }
+        // A bad candidate config must not interrupt a running development instance.
+        if let Some(candidate) = &candidate
+            && self
+                .entries
+                .get(id)
+                .and_then(|entry| entry.worker.as_ref())
+                .is_some_and(|worker| worker.status().state == "running")
+        {
+            candidate.effective_config()?;
+        }
+        self.stop(id)?;
+        self.entries.remove(id);
+        if let Some(candidate) = candidate {
+            let mut entry = Entry {
+                candidate,
+                worker: None,
+                error: None,
+            };
+            entry.start(&self.slots, &self.host_events);
+            self.entries.insert(id.to_owned(), entry);
+        }
+        Ok(())
+    }
+
+    fn store_list(&self, params: &Value) -> io::Result<Value> {
+        let override_url = params.get("url").and_then(Value::as_str);
+        let sources = store::registry_sources(&self.root, override_url);
+        let index = store::fetch_registry(&sources)?;
+        let installed: serde_json::Map<String, Value> = self
+            .entries
+            .iter()
+            .map(|(id, entry)| {
+                (
+                    id.clone(),
+                    json!({
+                        "version": entry.candidate.manifest.version,
+                        "source": if entry.candidate.is_dev { "dev" } else { "installed" },
+                    }),
+                )
+            })
+            .collect();
+        Ok(json!({
+            "plugins": index.plugins,
+            "installed": installed,
+        }))
+    }
+
+    fn store_install(&mut self, params: &Value) -> io::Result<Value> {
+        let id = request_id(params)?.to_owned();
+        let override_url = params.get("url").and_then(Value::as_str);
+        let sources = store::registry_sources(&self.root, override_url);
+        let index = store::fetch_registry(&sources)?;
+        let plugin = index
+            .plugins
+            .into_iter()
+            .find(|item| item.id == id)
+            .ok_or_else(|| invalid(format!("plugin '{id}' not found in registry")))?;
+
+        let zip_path = store::download_and_verify(&self.root, &plugin)?;
+        let stage_res = store::stage_package(&self.root, &id, &zip_path);
+        let _ = std::fs::remove_file(&zip_path);
+        let staging = stage_res?;
+
+        self.install_staged_plugin(&id, &staging)
+    }
+
+    fn install_staged_plugin(&mut self, id: &str, staging: &std::path::Path) -> io::Result<Value> {
+        if let Err(err) = self.stop(id) {
+            let _ = std::fs::remove_dir_all(staging);
+            return Err(err);
+        }
+
+        let root = self.root.clone();
+        let swap_res = store::atomic_swap(&root, id, staging, || {
+            self.reload(Some(id)).map(|_| ())
+        });
+        if let Err(err) = swap_res {
+            let _ = std::fs::remove_dir_all(staging);
+            let _ = self.reload(Some(id));
+            return Err(err);
+        }
+        let mut list = self.list();
+        list["installed_id"] = json!(id);
+        Ok(list)
+    }
+
+    fn store_uninstall(&mut self, params: &Value) -> io::Result<Value> {
+        let id = request_id(params)?.to_owned();
+        if crate::bundled::contains(&id) {
+            return Err(invalid("内置功能可在设置中心关闭"));
+        }
+        self.stop(&id)?;
+        self.slots.remove_plugin(&id);
+        store::uninstall_plugin_dir(&self.root, &id)?;
+        let _ = self.reload(Some(&id));
+        Ok(self.list())
+    }
+
+    fn stop(&mut self, id: &str) -> io::Result<()> {
+        let Some(entry) = self.entries.get_mut(id) else {
+            return Ok(());
+        };
+        match entry.stop() {
+            Ok(detail) => {
+                if !detail.is_empty() {
+                    self.diagnostic = format!("{id}: {detail}");
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.unconfirmed.insert(id.to_owned());
+                Err(error)
+            }
+        }
+    }
+}
+
+fn request_id(params: &Value) -> io::Result<&str> {
+    params
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| valid_id(id))
+        .ok_or_else(|| invalid("invalid plugin ID"))
+}
+
+/// 监听插件根目录下的 `plugins/` 与 `dev_plugins.json`，在外部更新新版插件时自动触发增量重载。
+fn watch_plugin_root(
+    root: &Path,
+    pending_scan: Arc<Mutex<Option<Instant>>>,
+) -> Option<RecommendedWatcher> {
+    if !root.exists() {
+        return None;
+    }
+    let watched_root = root.to_path_buf();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if let Ok(event) = event
+            && should_trigger_rescan(&watched_root, &event)
+        {
+            *pending_scan.lock().unwrap() = Some(Instant::now());
+        }
+    })
+    .ok()?;
+    watcher.watch(root, RecursiveMode::Recursive).ok()?;
+    Some(watcher)
+}
+
+fn should_trigger_rescan(root: &Path, event: &notify::Event) -> bool {
+    if matches!(event.kind, EventKind::Access(_)) {
+        return false;
+    }
+    if event.need_rescan() {
+        return true;
+    }
+    let dev_mapping = root.join("dev_plugins.json");
+    let plugins_dir = root.join("plugins");
+    event.paths.iter().any(|path| {
+        if path == &dev_mapping || path == &plugins_dir {
+            return true;
+        }
+        let Ok(rel) = path.strip_prefix(&plugins_dir) else {
+            return false;
+        };
+        let mut components = rel.components();
+        let Some(first) = components.next().and_then(|c| c.as_os_str().to_str()) else {
+            return false;
+        };
+        // 忽略安装暂存目录 (.new / .bak / 隐藏目录)，避免原子替换中间态误触发。
+        if first.starts_with('.') || first.ends_with(".new") || first.ends_with(".bak") {
+            return false;
+        }
+        let Some(second) = components.next().and_then(|c| c.as_os_str().to_str()) else {
+            return valid_id(first);
+        };
+        if components.next().is_some() {
+            return false;
+        }
+        second.eq_ignore_ascii_case("manifest.json")
+            || Path::new(second)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use notify::{Event, event::ModifyKind};
+
+    fn modify_event(paths: Vec<PathBuf>) -> Event {
+        Event {
+            kind: EventKind::Modify(ModifyKind::Any),
+            paths,
+            attrs: Default::default(),
+        }
+    }
+
+    #[test]
+    fn watcher_filter_accepts_plugin_updates_and_ignores_staging_and_config() {
+        let root = PathBuf::from(r"C:\Users\test\AppData\Roaming\Lumi");
+        assert!(should_trigger_rescan(
+            &root,
+            &modify_event(vec![root.join("dev_plugins.json")])
+        ));
+        assert!(should_trigger_rescan(
+            &root,
+            &modify_event(vec![root.join("plugins").join("weather").join("manifest.json")])
+        ));
+        assert!(should_trigger_rescan(
+            &root,
+            &modify_event(vec![root.join("plugins").join("weather").join("plugin-weather.exe")])
+        ));
+        assert!(should_trigger_rescan(
+            &root,
+            &modify_event(vec![root.join("plugins").join("weather")])
+        ));
+
+        assert!(!should_trigger_rescan(
+            &root,
+            &modify_event(vec![root.join("plugins").join("weather").join("config.json")])
+        ));
+        assert!(!should_trigger_rescan(
+            &root,
+            &modify_event(vec![root.join("plugins").join("weather.new").join("manifest.json")])
+        ));
+        assert!(!should_trigger_rescan(
+            &root,
+            &modify_event(vec![root.join("plugins").join("weather.bak").join("manifest.json")])
+        ));
+        assert!(!should_trigger_rescan(
+            &root,
+            &modify_event(vec![root.join("slot-order.json")])
+        ));
+        assert!(!should_trigger_rescan(
+            &root,
+            &modify_event(vec![root.join("temp").join("weather.zip")])
+        ));
+    }
+}

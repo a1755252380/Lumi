@@ -1,0 +1,3262 @@
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+pub(crate) const NOTCH_EAR: f32 = 14.0;
+
+pub(crate) const IDLE_SIZE: (f32, f32) = (104.0, 36.0);
+pub(crate) const PEEK_SIZE: (f32, f32) = (348.0, 36.0);
+
+pub(crate) const SIDE_BADGE_GAP: f32 = 8.0;
+pub(crate) const SIDE_BADGE_SIZE: f32 = 28.0;
+pub(crate) const SIDE_BADGE_STEP: f32 = 34.0;
+
+pub(crate) const JELLY_PAD_MAIN: f32 = 40.0;
+pub(crate) const JELLY_PAD_CROSS: f32 = 18.0;
+
+use lumi_audio::AudioEndpoint;
+use lumi_core::{
+    config::{Devices, Island, Quota, RobotCompanionStyle, StandbyIcon, Weather},
+    display::to_pixels,
+    event::{AudioFlow, DeviceAlertKind, MailboxPreview, MediaProgress, MediaSessionInfo, OtpAlert, PluginIslandCard, QuotaSnapshot, QuotaStatus, WeatherSnapshot, WirelessDevice},
+    expressions::Expression,
+    spring::{JellySpring, SpringSolver},
+};
+use lumi_sdk::slots::{PublishedSlot, SalarySnapshot, SlotContent, SlotKey};
+use windows::Win32::Foundation::RECT;
+
+use crate::{
+    lyrics::{LyricQuery, LyricTimeline, TrackKey},
+    mailbox::{MailBody, MailDetail, MailFilter, MailboxState},
+    robot::{ReactionPriority, RobotAnimator, RobotMood},
+    salary_fx::{SalaryCelebration, SalaryFx},
+    slots::SlotScheduler,
+    view::IslandHit,
+};
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum IslandMode {
+    Hidden,
+    #[default]
+    Idle,
+    Peek,
+    Expanded,
+}
+
+pub use lumi_core::config::IslandPanelSlot as IslandPage;
+
+pub(crate) const MONITOR_PAGE_SIZE: usize = 4;
+
+#[derive(Debug, Clone)]
+pub struct IslandToast {
+    pub title: String,
+    pub detail: String,
+    pub expires_at: Instant,
+}
+
+pub(crate) enum PanelDetail {
+    Notice(IslandToast),
+    Mail(MailDetail),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockEdge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl DockEdge {
+    pub fn parse(edge: &str) -> Self {
+        match edge {
+            "bottom" => Self::Bottom,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            _ => Self::Top,
+        }
+    }
+}
+
+/// Frequency for a critically damped spring to reach roughly 98% of its target.
+pub fn angular_frequency_for_duration_ms(duration_ms: u32) -> f32 {
+    5.83 / (duration_ms.clamp(80, 1000) as f32 / 1000.0)
+}
+
+pub(crate) enum StandbyStatus<'a> {
+    Empty,
+    PluginQuota(f32),
+    Device(&'a WirelessDevice),
+    Quota(&'a QuotaSnapshot),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PluginTab {
+    pub plugin_id: String,
+    pub group: String,
+    pub title: String,
+}
+
+pub struct IslandState {
+    mode: IslandMode,
+    pub(crate) compact_source: IslandMode,
+    width: SpringSolver,
+    height: SpringSolver,
+    expanded_dimensions: [u32; 2],
+    expanded_limit: [f32; 2],
+    edge: DockEdge,
+    notch: bool,
+    anchor: JellySpring,
+    jelly_skew: JellySpring,
+    jelly_stretch: JellySpring,
+    jelly_dragging: bool,
+    pub robot: RobotAnimator,
+    pub(crate) presentation: crate::motion::Presentation,
+    companion_mood: Option<RobotMood>,
+    pub gaze: [f32; 2],
+    pub audio_energy: f32,
+    music_pulse: f32,
+    pub media: Option<MediaSessionInfo>,
+    pub(crate) previous_lyric: Option<String>,
+    pub audio_shortcuts: [String; 2],
+    pub render_devices: Vec<AudioEndpoint>,
+    pub capture_devices: Vec<AudioEndpoint>,
+    pub toast: Option<IslandToast>,
+    pub(crate) slot_icons: BTreeMap<SlotKey, Arc<lumi_core::event::ArtworkBitmap>>,
+    pub(crate) badge_phase: f32,
+    pub(crate) recent_toasts: std::collections::VecDeque<IslandToast>,
+    pub(crate) wireless_devices: Vec<WirelessDevice>,
+    pub(crate) otp: Option<(OtpAlert, Instant)>,
+    pub weather_enabled: bool,
+    pub weather_daily_tab: bool,
+    pub weather_fahrenheit: bool,
+    pub weather_wind_kmh: bool,
+    pub weather_show_aqi: bool,
+    pub(crate) salary: Option<SalarySnapshot>,
+    salary_generation: Option<u64>,
+    pub(crate) salary_fx: SalaryFx,
+    show_weather_tab: bool,
+    pub weather: Option<WeatherSnapshot>,
+    last_weather_face: Option<Expression>,
+    show_extensions_tab: bool,
+    expanded_slots: Vec<IslandPage>,
+    pub slots: SlotScheduler,
+    pub blank_slot_preview: bool,
+    last_slot_reaction: Option<Expression>,
+    pub show_lyric_controls: bool,
+    pub(crate) quota: Vec<QuotaSnapshot>,
+    pub(crate) quota_page: usize,
+    pub wireless_panel: bool,
+    pub workspace_clipboard: bool,
+    pub workspace: lumi_core::event::WorkspacePreview,
+    pub(crate) shelf_drop_reaction: bool,
+    pub show_quota_tab: bool,
+    pub quota_show_remaining: bool,
+    pub show_device_tab: bool,
+    pub show_standby_devices: bool,
+    standby_icons: [Vec<StandbyIcon>; 2],
+    pub quota_enabled: bool,
+    pub devices_enabled: bool,
+    pub device_show_offline: bool,
+    pub device_show_earbuds_detail: bool,
+    pub(crate) device_page: usize,
+    pub(crate) device_filter: usize,
+    pub(crate) plugin_cards: Vec<PluginIslandCard>,
+    pub(crate) plugin_page: usize,
+    pub hovered_hit: Option<IslandHit>,
+    pub mini_bars: [f32; 8],
+    pub(crate) wave_bars: [f32; 5],
+    wave_phase: f32,
+    wave_peak: f32,
+    pub light_mode: bool,
+    theme_sweep: Option<(bool, f32)>,
+    pub show_peek_lyrics: bool,
+    pub show_panel_lyrics: bool,
+    lyrics_enabled: bool,
+    lyric_offset_ms: i32,
+    pub progress: Option<MediaProgress>,
+    seek_preview: Option<f32>,
+    pending_seek: Option<MediaProgress>,
+    use_local_seek_position: bool,
+    local_elapsed: Duration,
+    local_started_at: Option<Instant>,
+    timeline: Option<Arc<LyricTimeline>>,
+    active_lyric: Option<String>,
+    active_prev_lyric: Option<String>,
+    outgoing_lyric: Option<String>,
+    outgoing_prev_lyric: Option<String>,
+    lyric_anim: SpringSolver,
+    hover_allowed: bool,
+    edge_reveal: bool,
+    peek_blocked: bool,
+    click_expanded: bool,
+    panel_page: usize,
+    plugin_tabs: Vec<PluginTab>,
+    pub(crate) plugin_tab_row: usize,
+    pub(crate) panel_detail: Option<PanelDetail>,
+    pub(crate) mailbox: MailboxState,
+    page_offset: SpringSolver,
+    show_idle: bool,
+    pointer_inside: bool,
+    hover_deadline: Option<Instant>,
+    leave_grace: Duration,
+    pages: [usize; 2],
+    companion_style: RobotCompanionStyle,
+    chorus_energy_secs: f32,
+    music_cadence_secs: f32,
+    music_cadence_step: usize,
+    track_change_step: usize,
+    last_singing_at: Option<Instant>,
+    track_skip_times: VecDeque<Instant>,
+    salary_milestone: Option<u64>,
+    salary_offwork_done: bool,
+    fullscreen_since: Option<Instant>,
+    last_clipboard_top: Option<String>,
+    last_volume_pct: Option<u8>,
+}
+
+impl IslandState {
+    pub fn new(config: &Island) -> Self {
+        let edge = DockEdge::parse(&config.edge);
+        let notch = config.style == "notch";
+        let ear = if notch && edge == DockEdge::Top && config.show_idle {
+            2.0 * NOTCH_EAR
+        } else {
+            0.0
+        };
+        let (width, height) = if config.show_idle {
+            (IDLE_SIZE.0 + ear, IDLE_SIZE.1)
+        } else {
+            (60.0, 3.5)
+        };
+        let quota = Quota::default();
+        let devices = Devices::default();
+        let mut state = Self {
+            mode: IslandMode::Idle,
+            compact_source: IslandMode::Idle,
+            width: SpringSolver::new(width, 23.0, 8.0),
+            height: SpringSolver::new(height, 23.0, 8.0),
+            expanded_dimensions: config.expanded_dimensions(),
+            expanded_limit: [f32::INFINITY; 2],
+            edge,
+            notch,
+            anchor: JellySpring::new(0.5, 20.0, 0.72, 0.0004),
+            jelly_skew: JellySpring::new(0.0, 21.0, 0.46, 0.001),
+            jelly_stretch: JellySpring::new(0.0, 23.0, 0.48, 0.001),
+            jelly_dragging: false,
+            robot: RobotAnimator::default(),
+            presentation: Default::default(),
+            companion_mood: None,
+            gaze: [0.0; 2],
+            audio_energy: 0.0,
+            music_pulse: 0.0,
+            media: None,
+            previous_lyric: None,
+            audio_shortcuts: ["Alt+1".into(), "Alt+2".into()],
+            render_devices: Vec::new(),
+            capture_devices: Vec::new(),
+            toast: None,
+            slot_icons: BTreeMap::new(),
+            badge_phase: 0.0,
+            recent_toasts: std::collections::VecDeque::new(),
+            wireless_devices: Vec::new(),
+            otp: None,
+            weather_enabled: true,
+            weather_daily_tab: false,
+            weather_fahrenheit: false,
+            weather_wind_kmh: false,
+            weather_show_aqi: true,
+            salary: None,
+            salary_generation: None,
+            salary_fx: SalaryFx::default(),
+            show_weather_tab: config.show_overview_tab,
+            weather: None,
+            last_weather_face: None,
+            show_extensions_tab: config.show_overview_tab,
+            expanded_slots: config.expanded_slot_order(),
+            slots: SlotScheduler::default(),
+            blank_slot_preview: false,
+            last_slot_reaction: None,
+            show_lyric_controls: false,
+            quota: Vec::new(),
+            quota_page: 0,
+            wireless_panel: false,
+            workspace_clipboard: false,
+            shelf_drop_reaction: false,
+            workspace: Default::default(),
+            show_quota_tab: config.show_quota_tab,
+            quota_show_remaining: true,
+            show_device_tab: config.show_device_tab,
+            show_standby_devices: config.show_standby_devices,
+            standby_icons: config.standby_icons.clone(),
+            quota_enabled: quota.enabled,
+            devices_enabled: devices.enabled,
+            device_show_offline: devices.show_offline_devices,
+            device_show_earbuds_detail: devices.show_earbuds_detail,
+            device_page: 0,
+            device_filter: usize::from(!devices.show_offline_devices),
+            plugin_cards: Vec::new(),
+            plugin_page: 0,
+            hovered_hit: None,
+            mini_bars: [0.0; 8],
+            wave_bars: [0.0; 5],
+            wave_phase: 0.0,
+            wave_peak: 0.28,
+            light_mode: false,
+            theme_sweep: None,
+            show_peek_lyrics: true,
+            show_panel_lyrics: true,
+            lyrics_enabled: config.show_lyrics,
+            lyric_offset_ms: 0,
+            progress: None,
+            seek_preview: None,
+            pending_seek: None,
+            use_local_seek_position: false,
+            local_elapsed: Duration::ZERO,
+            local_started_at: None,
+            timeline: None,
+            active_lyric: None,
+            active_prev_lyric: None,
+            outgoing_lyric: None,
+            outgoing_prev_lyric: None,
+            lyric_anim: Self::lyric_spring(1.0),
+            hover_allowed: true,
+            edge_reveal: false,
+            peek_blocked: false,
+            click_expanded: false,
+            panel_page: 0,
+            plugin_tabs: Vec::new(),
+            plugin_tab_row: 0,
+            panel_detail: None,
+            mailbox: MailboxState::default(),
+            page_offset: SpringSolver::new(0.0, 20.0, 0.004),
+            show_idle: config.show_idle,
+            pointer_inside: false,
+            hover_deadline: None,
+            leave_grace: Duration::ZERO,
+            pages: [0; 2],
+            companion_style: config.companion_style(),
+            chorus_energy_secs: 0.0,
+            music_cadence_secs: 0.0,
+            music_cadence_step: 0,
+            track_change_step: 0,
+            last_singing_at: None,
+            track_skip_times: VecDeque::new(),
+            salary_milestone: None,
+            salary_offwork_done: false,
+            fullscreen_since: None,
+            last_clipboard_top: None,
+            last_volume_pct: None,
+        };
+        state.apply_timing(config);
+        state
+    }
+
+    pub fn apply_timing(&mut self, config: &Island) {
+        self.companion_style = config.companion_style();
+        self.robot.configure(config);
+        if !config.robot_expressions || !config.robot_companionship || self.companion_style == RobotCompanionStyle::Quiet {
+            self.companion_mood = None;
+        }
+        let frequency = angular_frequency_for_duration_ms(config.expand_duration_ms);
+        self.width.set_angular_frequency(frequency);
+        self.height.set_angular_frequency(frequency);
+        self.page_offset.set_angular_frequency(frequency);
+        let grace = Duration::from_millis(u64::from(config.leave_grace_ms));
+        if !self.pointer_inside && self.mode == IslandMode::Expanded
+            && let Some(deadline) = self.hover_deadline
+        {
+            self.hover_deadline = deadline.checked_sub(self.leave_grace).map(|left| left + grace);
+        }
+        self.leave_grace = grace;
+        if self.show_idle != config.show_idle {
+            self.show_idle = config.show_idle;
+            self.retarget_size();
+        }
+    }
+
+    pub fn apply_hover_dwell(&mut self, previous_ms: u32, current_ms: u32) {
+        if self.pointer_inside && self.mode != IslandMode::Expanded
+            && let Some(deadline) = self.hover_deadline
+        {
+            let previous = Duration::from_millis(u64::from(previous_ms));
+            let current = Duration::from_millis(u64::from(current_ms));
+            self.hover_deadline = deadline.checked_sub(previous).map(|entered| entered + current);
+        }
+    }
+
+    pub fn mode(&self) -> IslandMode {
+        self.mode
+    }
+
+    pub fn edge(&self) -> DockEdge {
+        self.edge
+    }
+
+    pub(crate) fn has_top_notch(&self) -> bool {
+        self.notch && self.edge == DockEdge::Top
+    }
+
+    pub fn set_dock(&mut self, edge: DockEdge, style: &str) {
+        let notch = style == "notch";
+        if self.edge == edge && self.notch == notch {
+            return;
+        }
+        self.edge = edge;
+        self.notch = notch;
+        self.set_mode(self.mode);
+    }
+
+    pub fn edge_anchor(&self) -> f32 {
+        self.anchor.position().clamp(0.0, 1.0)
+    }
+
+    pub fn reset_edge_anchor(&mut self) {
+        self.anchor.snap(0.5);
+    }
+
+    pub fn begin_drag(&mut self) {
+        self.jelly_dragging = true;
+        self.hover_deadline = None;
+        self.hovered_hit = None;
+        self.jelly_stretch.impulse(-0.40);
+    }
+
+    pub fn drag_move(
+        &mut self,
+        edge: DockEdge,
+        style: &str,
+        target_anchor: f32,
+        v_tan_dips: f32,
+        snap_anchor: bool,
+    ) {
+        let edge_changed = self.edge != edge || self.notch != (style == "notch");
+        if edge_changed {
+            self.set_dock(edge, style);
+        }
+        let clamped = target_anchor.clamp(0.0, 1.0);
+        if snap_anchor || edge_changed {
+            self.anchor.snap(clamped);
+        } else {
+            self.anchor.target(clamped);
+        }
+        let target_skew = -0.15 * (v_tan_dips / 780.0).tanh();
+        let target_stretch = 0.095 * (v_tan_dips.abs() / 960.0).tanh();
+        self.jelly_skew.target(target_skew);
+        self.jelly_stretch.target(target_stretch);
+    }
+
+    pub fn bounce_edge_wall(&mut self, direction: f32, speed_dips: f32) {
+        let stretch_hit = (speed_dips / 600.0).clamp(0.15, 0.95) * 1.0;
+        let skew_hit = (speed_dips / 720.0).clamp(0.12, 0.85) * 0.95;
+        self.jelly_stretch.impulse(-stretch_hit);
+        self.jelly_skew.impulse(direction.signum() * skew_hit);
+    }
+
+    pub fn end_drag(
+        &mut self,
+        edge: DockEdge,
+        style: &str,
+        final_anchor: f32,
+        release_v_tan_dips: f32,
+        edge_span_dips: f32,
+    ) {
+        self.jelly_dragging = false;
+        let edge_changed = self.edge != edge || self.notch != (style == "notch");
+        if edge_changed {
+            self.set_dock(edge, style);
+        }
+        let inertia = (release_v_tan_dips * 0.036) / edge_span_dips.max(200.0);
+        let mut target = (final_anchor + inertia).clamp(0.0, 1.0);
+        if (target - 0.5).abs() < 0.012 && release_v_tan_dips.abs() < 450.0 {
+            target = 0.5;
+        }
+        if edge_changed {
+            self.anchor.snap(target);
+        } else {
+            self.anchor.target(target);
+        }
+        self.jelly_skew.target(0.0);
+        self.jelly_stretch.target(0.0);
+        let speed_factor = (release_v_tan_dips / 780.0).clamp(-1.2, 1.2);
+        self.jelly_skew.impulse(speed_factor * 1.45);
+        let squash = (release_v_tan_dips.abs() / 780.0).clamp(0.20, 1.1) * 1.2;
+        self.jelly_stretch.impulse(-squash);
+    }
+
+    pub fn cancel_drag(&mut self) {
+        self.jelly_dragging = false;
+        self.jelly_skew.target(0.0);
+        self.jelly_stretch.target(0.0);
+    }
+
+    pub fn is_jelly_active(&self) -> bool {
+        self.jelly_dragging
+            || self.jelly_skew.is_active()
+            || self.jelly_stretch.is_active()
+            || self.anchor.is_active()
+    }
+
+    pub(crate) fn surface_padding_dips(&self) -> (f32, f32, f32, f32) {
+        // The base surface includes the soft shadow. The dragged surface also
+        // accommodates the wider jelly deformation.
+        let attached = if self.notch { 0.0 } else { 10.0 };
+        if self.is_jelly_active() {
+            return match self.edge {
+                DockEdge::Top => (JELLY_PAD_MAIN, attached, JELLY_PAD_MAIN, 26.0),
+                DockEdge::Bottom => (JELLY_PAD_MAIN, JELLY_PAD_CROSS, JELLY_PAD_MAIN, attached),
+                DockEdge::Left => (attached, JELLY_PAD_MAIN, JELLY_PAD_CROSS, JELLY_PAD_MAIN),
+                DockEdge::Right => (JELLY_PAD_CROSS, JELLY_PAD_MAIN, attached, JELLY_PAD_MAIN),
+            };
+        }
+        match self.edge {
+            DockEdge::Top => (10.0, attached, 10.0, 20.0),
+            DockEdge::Bottom => (10.0, 10.0, 10.0, attached),
+            DockEdge::Left => (attached, 10.0, 10.0, 20.0),
+            DockEdge::Right => (10.0, 10.0, attached, 20.0),
+        }
+    }
+
+    pub(crate) fn jelly_transform_params(
+        &self,
+        width: f32,
+        height: f32,
+    ) -> Option<(f32, f32, f32, f32, f32, f32)> {
+        let raw_skew = self.jelly_skew.position().clamp(-0.18, 0.18);
+        let stretch = self.jelly_stretch.position().clamp(-0.09, 0.12);
+        if raw_skew.abs() < 1e-4 && stretch.abs() < 1e-4 {
+            return None;
+        }
+        let main_scale = 1.0 + stretch;
+        let cross_scale = (1.0 / main_scale.sqrt()).clamp(0.90, 1.10);
+        Some(match self.edge {
+            DockEdge::Top => {
+                let skew = raw_skew * (40.0 / height.max(29.0)).clamp(0.32, 1.0);
+                (width / 2.0, 0.0, main_scale, cross_scale, skew, 0.0)
+            }
+            DockEdge::Bottom => {
+                let skew = -raw_skew * (40.0 / height.max(29.0)).clamp(0.32, 1.0);
+                (width / 2.0, height, main_scale, cross_scale, skew, 0.0)
+            }
+            DockEdge::Left => {
+                let skew = raw_skew * (40.0 / width.max(29.0)).clamp(0.32, 1.0);
+                (0.0, height / 2.0, cross_scale, main_scale, 0.0, skew)
+            }
+            DockEdge::Right => {
+                let skew = -raw_skew * (40.0 / width.max(29.0)).clamp(0.32, 1.0);
+                (width, height / 2.0, cross_scale, main_scale, 0.0, skew)
+            }
+        })
+    }
+
+    pub fn set_mode(&mut self, mode: IslandMode) {
+        if self.mode != mode {
+            if matches!(mode, IslandMode::Idle | IslandMode::Peek) {
+                self.compact_source = mode;
+            } else if matches!(self.mode, IslandMode::Idle | IslandMode::Peek) {
+                self.compact_source = self.mode;
+            }
+            self.mode = mode;
+            self.hovered_hit = None;
+            if mode == IslandMode::Expanded
+                && self.current_page() == IslandPage::Companion
+                && self.salary.is_some()
+            {
+                self.salary_fx.trigger_shimmer();
+                self.salary_fx.odometer.trigger_pop();
+            }
+        }
+        if mode != IslandMode::Expanded {
+            self.close_panel_detail();
+            self.click_expanded = false;
+            self.shelf_drop_reaction = false;
+            self.cancel_seek();
+            self.page_offset.snap(self.panel_page as f32);
+        }
+        self.retarget_size();
+    }
+
+    fn retarget_size(&mut self) {
+        let (width, height) = self.target_size_dips();
+        self.width.target(width);
+        self.height.target(height);
+    }
+
+    pub fn panel_page(&self) -> usize {
+        self.panel_page
+    }
+
+    fn lyric_spring(progress: f32) -> SpringSolver {
+        SpringSolver::new(progress, 18.0, 0.005)
+    }
+
+    fn reset_lyric_transition(&mut self) {
+        self.active_lyric = None;
+        self.active_prev_lyric = None;
+        self.outgoing_lyric = None;
+        self.outgoing_prev_lyric = None;
+        self.lyric_anim = Self::lyric_spring(1.0);
+    }
+
+    pub fn sync_lyric_transition(&mut self, config: &Island) -> bool {
+        if !config.show_lyrics {
+            if self.active_lyric.is_some() || self.outgoing_lyric.is_some() {
+                self.reset_lyric_transition();
+            }
+            return false;
+        }
+        let (prev, current, _) = self.panel_lyrics();
+        let next_cur = current.map(str::to_owned);
+        let next_prev = prev.map(str::to_owned);
+        if self.active_lyric == next_cur {
+            self.active_prev_lyric = next_prev;
+            return false;
+        }
+        let prev_cur = std::mem::replace(&mut self.active_lyric, next_cur);
+        let prev_top = std::mem::replace(&mut self.active_prev_lyric, next_prev);
+        if self.is_scrubbing() || prev_cur.is_none() || self.active_lyric.is_none() {
+            self.outgoing_lyric = None;
+            self.outgoing_prev_lyric = None;
+            self.lyric_anim = Self::lyric_spring(1.0);
+            return false;
+        }
+        self.outgoing_lyric = prev_cur;
+        self.outgoing_prev_lyric = prev_top;
+        self.lyric_anim = Self::lyric_spring(0.0);
+        self.lyric_anim.target(1.0);
+        true
+    }
+
+    pub(crate) fn lyric_transition(&self) -> (f32, Option<&str>, Option<&str>) {
+        (
+            self.lyric_anim.position().clamp(0.0, 1.0),
+            self.outgoing_lyric.as_deref(),
+            self.outgoing_prev_lyric.as_deref(),
+        )
+    }
+
+    pub fn sync_monitor_settings(
+        &mut self, island: &Island, quota: &Quota, devices: &Devices, weather: &Weather,
+    ) {
+        let slots = island.expanded_slot_order();
+        let show_weather = island.show_overview_tab && weather.show_in_island;
+        let tabs_changed = self.show_quota_tab != island.show_quota_tab
+            || self.show_weather_tab != show_weather
+            || self.show_extensions_tab != island.show_overview_tab
+            || self.expanded_slots != slots;
+        let selected = self.current_page();
+        let plugin_tab = self.plugin_tab(self.panel_page).cloned();
+        self.expanded_slots = slots;
+        self.weather_enabled = weather.enabled;
+        self.weather_fahrenheit = weather.uses_fahrenheit();
+        self.weather_wind_kmh = weather.uses_kmh();
+        self.weather_show_aqi = weather.enable_aqi;
+        self.show_weather_tab = show_weather;
+        if !weather.enabled {
+            self.weather = None;
+        }
+        self.show_extensions_tab = island.show_overview_tab;
+        self.update_ambient_mode();
+        self.show_quota_tab = island.show_quota_tab;
+        self.show_device_tab = island.show_device_tab;
+        self.show_standby_devices = island.show_standby_devices;
+        self.standby_icons.clone_from(&island.standby_icons);
+        self.quota_enabled = quota.enabled;
+        self.quota_show_remaining = quota.show_remaining;
+        self.devices_enabled = devices.enabled;
+        self.device_show_earbuds_detail = devices.show_earbuds_detail;
+        if self.device_show_offline != devices.show_offline_devices {
+            self.device_show_offline = devices.show_offline_devices;
+            self.set_device_filter(usize::from(!devices.show_offline_devices));
+        }
+        if tabs_changed {
+            self.restore_tab(selected, plugin_tab.as_ref());
+        }
+        self.hovered_hit = None;
+        self.retarget_size();
+    }
+
+    pub fn update_weather(&mut self, snapshot: WeatherSnapshot) -> bool {
+        if !self.weather_enabled || self.weather.as_ref() == Some(&snapshot) {
+            return false;
+        }
+        let next_face = weather_expression(&snapshot);
+        let face_changed = next_face.is_some() && next_face != self.last_weather_face;
+        self.weather = Some(snapshot);
+        if let Some(expr) = next_face {
+            self.last_weather_face = Some(expr);
+            if face_changed && self.companion_style != RobotCompanionStyle::Quiet {
+                self.robot.react_with_priority(expr, 2.8, ReactionPriority::Ambient);
+            }
+        }
+        self.mode == IslandMode::Expanded && self.current_page() == IslandPage::Weather
+    }
+
+    pub fn current_weather_expression(&self) -> Option<Expression> {
+        self.weather.as_ref().and_then(weather_expression)
+    }
+
+    pub fn compact_slot(&self) -> Option<&lumi_sdk::slots::PublishedSlot> {
+        if self.otp.is_some() || self.toast.is_some()
+            || self.media.as_ref().is_some_and(|media| media.is_playing)
+        {
+            return None;
+        }
+        self.slots.compact_notice()
+    }
+
+    pub fn replace_slot_icons(&mut self, icons: BTreeMap<SlotKey, Arc<lumi_core::event::ArtworkBitmap>>) -> bool {
+        if self.slot_icons == icons {
+            return false;
+        }
+        self.slot_icons = icons;
+        true
+    }
+
+    pub(crate) fn side_badges(&self) -> impl Iterator<Item = &PublishedSlot> {
+        self.slots.on_surface(lumi_sdk::SlotSurface::NotchSide).filter(|item| {
+            self.edge == DockEdge::Top && self.mode != IslandMode::Hidden
+                && self.presentation.squeeze.is_none() && matches!(item.content, SlotContent::Badge(_))
+        })
+    }
+
+    fn badge_pulsing(&self) -> bool {
+        self.robot.motion_enabled() && self.side_badges().any(|item| {
+            matches!(&item.content, SlotContent::Badge(badge) if badge.pulse)
+        })
+    }
+
+    pub fn replace_slots(&mut self, mut items: Vec<PublishedSlot>, now: Instant) -> bool {
+        let mut salary = None;
+        items.retain(|item| {
+            if item.key.plugin_id == "salary" && item.key.address.slot_id == "summary"
+                && item.key.address.item_id == "salary"
+            {
+                let snapshot = match &item.content {
+                    SlotContent::Salary(snapshot) => Some(snapshot.clone()),
+                    SlotContent::Metric(metric) => Some(SalarySnapshot {
+                        amount: metric.value,
+                        rate: metric.rate.as_ref().map_or(0.0, |rate| rate.value),
+                        progress: metric.progress.unwrap_or(0.0),
+                        status: metric.detail.clone(),
+                        per_minute: metric.rate.as_ref().is_some_and(|rate| rate.interval_seconds == 60),
+                        show_compact: metric.show_compact,
+                        config_revision: metric.revision,
+                    }),
+                    _ => None,
+                };
+                if let Some(snapshot) = snapshot {
+                    salary = Some((item.key.generation, snapshot));
+                    return false;
+                }
+            }
+            true
+        });
+        let salary_changed = self.update_salary(salary);
+        let changed = self.slots.replace(items, now);
+        if changed {
+            self.update_plugin_tabs();
+            let next = self.current_slot_expression();
+            if let Some(expr) = next
+                && self.last_slot_reaction != next
+                && self.companion_style != RobotCompanionStyle::Quiet
+            {
+                self.robot.react_with_priority(expr, 2.8, ReactionPriority::Ambient);
+            }
+            self.last_slot_reaction = next;
+            self.update_ambient_mode();
+        }
+        changed || salary_changed
+    }
+
+    pub fn current_slot_expression(&self) -> Option<Expression> {
+        use lumi_sdk::slots::AmbientReaction;
+        if self.mode != IslandMode::Expanded {
+            return None;
+        }
+        Some(match self.slots.ambient_reaction()? {
+            AmbientReaction::Thunder => Expression::Thunder,
+            AmbientReaction::Snow => Expression::Snow,
+            AmbientReaction::Hot => Expression::Hot,
+            AmbientReaction::Cold => Expression::Cold,
+            AmbientReaction::Rainy => Expression::Rainy,
+            AmbientReaction::Night => Expression::Night,
+            AmbientReaction::Sunny => Expression::Sunny,
+        })
+    }
+
+    pub fn tick_slots(&mut self, now: Instant) {
+        self.slots.tick(now);
+        self.update_plugin_tabs();
+        self.update_ambient_mode();
+    }
+
+    pub fn visible_pages(&self) -> Vec<IslandPage> {
+        self.pages_iter().chain(self.plugin_tabs.iter().map(|_| IslandPage::Extensions)).collect()
+    }
+
+    pub(crate) fn plugin_tab(&self, page: usize) -> Option<&PluginTab> {
+        self.plugin_tabs.get(page.checked_sub(self.pages_iter().count())?)
+    }
+
+    pub(crate) fn plugin_tab_items(&self, page: usize) -> impl Iterator<Item = &PublishedSlot> {
+        let tab = self.plugin_tab(page);
+        self.slots.on_surface(lumi_sdk::SlotSurface::PanelTab).filter(move |item| {
+            item.spec.surface.is_some() && tab.is_some_and(|tab| {
+                item.key.plugin_id == tab.plugin_id && item.spec.group == tab.group
+            })
+        })
+    }
+
+    fn update_plugin_tabs(&mut self) {
+        let mut seen = std::collections::BTreeSet::new();
+        let next: Vec<_> = self.slots.on_surface(lumi_sdk::SlotSurface::PanelTab)
+            .filter(|item| item.spec.surface.is_some())
+            .filter(|item| seen.insert((&item.key.plugin_id, &item.spec.group)))
+            .map(|item| PluginTab {
+                plugin_id: item.key.plugin_id.clone(),
+                group: item.spec.group.clone(),
+                title: item.spec.tab_title.clone().unwrap_or_else(|| item.spec.group.clone()),
+            })
+            .collect();
+        if self.plugin_tabs != next {
+            let selected = self.current_page();
+            let plugin_tab = self.plugin_tab(self.panel_page).cloned();
+            self.plugin_tabs = next;
+            self.restore_tab(selected, plugin_tab.as_ref());
+        }
+    }
+
+    fn restore_tab(&mut self, page: IslandPage, selected: Option<&PluginTab>) {
+        let dynamic = selected.and_then(|selected| {
+            self.plugin_tabs.iter().position(|tab| tab.plugin_id == selected.plugin_id && tab.group == selected.group)
+        });
+        let builtin = self.pages_iter().position(|visible| visible == page);
+        self.panel_page = dynamic.map(|index| self.pages_iter().count() + index)
+            .or(builtin).unwrap_or(0);
+        self.page_offset.snap(self.panel_page as f32);
+    }
+
+    fn pages_iter(&self) -> impl Iterator<Item = IslandPage> {
+        self.expanded_slots.iter().copied().filter(|page| match page {
+            IslandPage::Weather => self.show_weather_tab,
+            IslandPage::Quota => self.show_quota_tab,
+            IslandPage::Extensions => self.show_extensions_tab,
+            _ => true,
+        })
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.pages_iter().count() + self.plugin_tabs.len()
+    }
+
+    pub fn current_page(&self) -> IslandPage {
+        if self.plugin_tab(self.panel_page).is_some() {
+            IslandPage::Extensions
+        } else {
+            self.pages_iter().nth(self.panel_page).unwrap_or(IslandPage::Mail)
+        }
+    }
+
+    pub fn select_page(&mut self, page: IslandPage) {
+        let index = self.pages_iter().position(|visible| visible == page);
+        if let Some(index) = index {
+            self.select_panel_page(index);
+        }
+    }
+
+    pub fn page_offset(&self) -> f32 {
+        self.page_offset.position().clamp(0.0, (self.page_count() - 1) as f32)
+    }
+
+    pub fn switch_panel_page(&mut self) {
+        self.set_panel_page(true);
+    }
+
+    pub fn set_panel_page(&mut self, forward: bool) {
+        let count = self.page_count();
+        let delta = if forward { 1 } else { count - 1 };
+        self.select_panel_page((self.panel_page + delta) % count);
+    }
+
+    pub fn select_panel_page(&mut self, page: usize) {
+        self.close_panel_detail();
+        self.plugin_tab_row = 0;
+        self.panel_page = page.min(self.page_count() - 1);
+        self.cancel_page_swipe();
+        self.retarget_size();
+    }
+
+    pub fn open_notice_detail(&mut self, index: usize) {
+        if self.mode == IslandMode::Expanded
+            && self.current_page() == IslandPage::Companion
+            && let Some(notice) = self.recent_toasts.get(index)
+        {
+            self.panel_detail = Some(PanelDetail::Notice(notice.clone()));
+            self.hovered_hit = None;
+        }
+    }
+
+    pub fn close_panel_detail(&mut self) {
+        if self.panel_detail.take().is_some() {
+            self.hovered_hit = None;
+        }
+    }
+
+    pub fn sync_mailbox_visibility(&mut self, window_visible: bool, now: Instant) -> Option<usize> {
+        self.mailbox.on_visibility(
+            window_visible && self.mode == IslandMode::Expanded && self.current_page() == IslandPage::Mail,
+            now,
+        )
+    }
+
+    pub fn refresh_mailbox(&mut self, next_account: bool) -> Option<usize> {
+        let snapshot = &self.mailbox.snapshot;
+        let account = if next_account {
+            (snapshot.account_index + 1) % snapshot.accounts.len().max(1)
+        } else {
+            snapshot.account_index
+        };
+        self.mailbox.refresh(account)
+    }
+
+    pub fn update_mailbox(&mut self, snapshot: MailboxPreview, now: Instant) -> bool {
+        self.mailbox.update(snapshot, now);
+        self.current_page() == IslandPage::Mail && self.mode == IslandMode::Expanded
+    }
+
+    pub fn select_mail_filter(&mut self, filter: MailFilter) {
+        self.mailbox.select_filter(filter);
+    }
+
+    pub fn select_mail_list_page(&mut self, page: usize) {
+        self.mailbox.page = page;
+    }
+
+    pub fn open_mail(&mut self, key: &str) -> bool {
+        if self.mode != IslandMode::Expanded || self.current_page() != IslandPage::Mail
+            || self.mailbox.loading
+        {
+            return false;
+        }
+        let Some(summary) = self.mailbox.snapshot.entries.iter().find(|entry| entry.key == key) else {
+            return false;
+        };
+        self.panel_detail = Some(PanelDetail::Mail(MailDetail {
+            summary: summary.clone(),
+            body: MailBody::Loading,
+        }));
+        self.hovered_hit = None;
+        true
+    }
+
+    pub fn update_mail_detail(&mut self, key: &str, body: Option<String>) -> bool {
+        if let Some(PanelDetail::Mail(detail)) = &mut self.panel_detail
+            && detail.summary.key == key
+        {
+            detail.body = body.map_or(MailBody::Unavailable, MailBody::Text);
+            return true;
+        }
+        false
+    }
+
+    pub fn cancel_page_swipe(&mut self) {
+        self.page_offset.target(self.panel_page as f32);
+        self.hovered_hit = None;
+    }
+
+    pub fn scrub_page(&mut self, offset: f32) {
+        self.page_offset.snap(offset.clamp(0.0, (self.page_count() - 1) as f32));
+        self.hovered_hit = None;
+    }
+
+    pub fn settle_page(&mut self, delta: f32) {
+        let page = if delta.abs() >= 0.18 {
+            (self.panel_page as i32 + delta.signum() as i32).clamp(0, (self.page_count() - 1) as i32) as usize
+        } else {
+            self.page_offset().round() as usize
+        };
+        if page == self.panel_page {
+            self.cancel_page_swipe();
+        } else {
+            self.select_panel_page(page);
+        }
+    }
+
+    pub(crate) fn expanded_size_dips(&self) -> (f32, f32) {
+        let ear = if self.has_top_notch() { 2.0 * NOTCH_EAR } else { 0.0 };
+        let [width, height] = self.expanded_dimensions.map(|value| value as f32);
+        let [standard_width, standard_height] = Island::STANDARD_EXPANDED_SIZE.map(|value| value as f32);
+        (
+            (width + ear).min(self.expanded_limit[0].max(standard_width + ear)),
+            height.min(self.expanded_limit[1].max(standard_height)),
+        )
+    }
+
+    pub fn set_expanded_dimensions(&mut self, config: &Island) {
+        let size = config.expanded_dimensions();
+        if self.expanded_dimensions != size {
+            self.expanded_dimensions = size;
+            self.retarget_size();
+        }
+    }
+
+    pub fn fit_expanded_to_monitor(&mut self, monitor: RECT, dpi: u32) {
+        let before = self.expanded_size_dips();
+        let to_dips = 96.0 / dpi as f32;
+        self.expanded_limit = [
+            (monitor.right - monitor.left) as f32 * to_dips,
+            (monitor.bottom - monitor.top) as f32 * to_dips,
+        ];
+        if self.expanded_size_dips() != before {
+            self.retarget_size();
+        }
+    }
+
+    pub fn standby_bar(&self) -> bool {
+        self.mode == IslandMode::Idle && self.idle_uses_standby_bar()
+    }
+
+    fn idle_uses_standby_bar(&self) -> bool {
+        !self.show_idle && !self.pointer_inside && self.hover_deadline.is_none()
+    }
+
+    pub fn standby_on_hover(&self) -> bool {
+        !self.show_idle
+    }
+
+    pub fn update_plugin_cards(&mut self, cards: Vec<PluginIslandCard>) -> bool {
+        if self.plugin_cards == cards {
+            return false;
+        }
+        self.plugin_cards = cards;
+        self.plugin_page = self.plugin_page.min(self.plugin_cards.len().div_ceil(2).saturating_sub(1));
+        if self.mode == IslandMode::Expanded {
+            return true;
+        }
+        false
+    }
+
+    pub fn next_plugin_page(&mut self) {
+        self.plugin_page = (self.plugin_page + 1) % self.plugin_cards.len().div_ceil(2).max(1);
+    }
+
+    pub fn update_quota(&mut self, quota: Vec<QuotaSnapshot>) -> bool {
+        if self.quota == quota {
+            return false;
+        }
+        let selected = self.quota.get(self.quota_page);
+        self.quota_page = selected
+            .and_then(|selected| quota.iter().position(|item| crate::quota_windows::same_group(item, selected)))
+            .or_else(|| quota.iter().position(|item| !matches!(item.status, QuotaStatus::Error(_))))
+            .unwrap_or(0);
+        self.quota = quota;
+        let has_error = self.quota.iter().any(|item| matches!(item.status, QuotaStatus::Error(_)));
+        let low_quota = self.quota.iter().any(|item| {
+            item.limit > 0.0
+                && !matches!(item.status, QuotaStatus::Error(_))
+                && ((item.limit - item.used) / item.limit) < 0.10
+        });
+        if has_error {
+            self.robot.react_with_priority(Expression::Error, 1.8, ReactionPriority::Event);
+        } else if low_quota {
+            self.robot.react_with_priority(Expression::LowAlert, 1.8, ReactionPriority::Alert);
+        } else {
+            self.robot.think();
+        }
+        self.retarget_size();
+        self.mode == IslandMode::Expanded
+            || (self.mode == IslandMode::Idle && self.standby_icons.iter().flatten().any(|icon| *icon == StandbyIcon::Quota))
+    }
+
+    pub fn step_quota(&mut self, forward: bool) {
+        let groups = self.quota_groups();
+        if let Some(selected) = self.quota.get(self.quota_page)
+            && let Some(current) = groups.iter().position(|&index| {
+                crate::quota_windows::same_group(&self.quota[index], selected)
+            })
+        {
+            let count = groups.len();
+            self.quota_page = groups[(current + if forward { 1 } else { count - 1 }) % count];
+        }
+    }
+
+    pub(crate) fn quota_groups(&self) -> Vec<usize> {
+        let mut groups = Vec::new();
+        for (index, item) in self.quota.iter().enumerate() {
+            if !groups.iter().any(|&index| crate::quota_windows::same_group(&self.quota[index], item)) {
+                groups.push(index);
+            }
+        }
+        groups
+    }
+
+    fn update_salary(&mut self, update: Option<(u64, SalarySnapshot)>) -> bool {
+        let (generation, next) = match update {
+            Some((generation, snapshot)) => (Some(generation), Some(snapshot)),
+            None => (None, None),
+        };
+        if self.salary == next && self.salary_generation == generation {
+            return false;
+        }
+
+        let was_visible = self.salary_visible();
+        let was_compact = self.compact_salary_active();
+        let revision = |salary: &Option<SalarySnapshot>| salary.as_ref().map(|value| value.config_revision);
+        if self.salary_generation != generation || revision(&self.salary) != revision(&next) {
+            self.salary_fx.reset_tracking();
+            self.salary_milestone = None;
+            self.salary_offwork_done = false;
+        }
+        self.salary = next;
+        self.salary_generation = generation;
+        if self.salary.is_none() {
+            self.salary_fx.clear_salary_effects();
+            if matches!(
+                self.hovered_hit,
+                Some(IslandHit::OpenSalarySettings | IslandHit::SalaryCoinRain)
+            ) {
+                self.hovered_hit = None;
+            }
+        }
+        self.sync_salary_fx();
+        if was_compact != self.compact_salary_active() {
+            self.retarget_size();
+        }
+        was_visible || self.salary_visible()
+    }
+
+    pub fn compact_salary_active(&self) -> bool {
+        self.mode == IslandMode::Idle
+            && !self.standby_bar()
+            && self.salary.as_ref().is_some_and(|salary| salary.show_compact)
+    }
+
+    pub(crate) fn hovered_dashboard_targets(&self) -> (Option<usize>, Option<usize>, bool) {
+        if self.mode != IslandMode::Expanded || self.current_page() != IslandPage::Companion {
+            return (None, None, false);
+        }
+        let card = match self.hovered_hit {
+            Some(IslandHit::PokeRobot) => Some(0),
+            Some(
+                IslandHit::OpenPage(IslandPage::Quota)
+                | IslandHit::OpenDevicePage
+                | IslandHit::DashboardRing { .. },
+            ) => Some(1),
+            Some(IslandHit::OpenNoticeDetail(_)) => Some(2),
+            Some(IslandHit::OpenSalarySettings | IslandHit::SalaryCoinRain) => Some(3),
+            _ => None,
+        };
+        let ring = match self.hovered_hit {
+            Some(IslandHit::DashboardRing { index, .. }) => Some(index),
+            _ => None,
+        };
+        let coin_button = matches!(self.hovered_hit, Some(IslandHit::SalaryCoinRain));
+        (card, ring, coin_button)
+    }
+
+    fn sync_salary_fx(&mut self) {
+        let Some(earned) = &self.salary else { return };
+        let origin = crate::view::salary_fx_origin(self, false);
+        let (ox, oy) = origin.unwrap_or_default();
+        let celebration = self.salary_fx.sync_earnings(
+            earned.amount, ox, oy, origin.is_some() && earned.progress > 0.0,
+        );
+        match celebration {
+            SalaryCelebration::WholeYuan => self.robot.celebrate(),
+            SalaryCelebration::Milestone(_) => {
+                self.robot.event_react(Expression::Money, 2.2);
+                self.robot.trigger_poke_fx();
+            }
+            SalaryCelebration::None | SalaryCelebration::Tenth => {}
+        }
+    }
+
+    pub fn trigger_coin_rain(&mut self) {
+        let Some((ox, oy)) = crate::view::salary_fx_origin(self, true) else {
+            return;
+        };
+        self.robot.celebrate();
+        self.robot.trigger_poke_fx();
+        self.salary_fx.trigger_coin_rain(ox, oy);
+    }
+
+    pub fn trigger_poke_burst(&mut self) {
+        let (w, h) = self.current_size_dips();
+        let (ox, oy) = if self.mode == IslandMode::Expanded {
+            (w * 0.22, h * 0.48)
+        } else {
+            (w * 0.24, h * 0.50)
+        };
+        if self.salary_coins_active() {
+            self.salary_fx.spawn_coin_burst(ox, oy, 1.1, 0);
+        } else {
+            self.salary_fx.spawn_mini_sparkles(ox, oy);
+        }
+    }
+
+    pub(crate) fn salary_visible(&self) -> bool {
+        self.compact_salary_active()
+            || (self.salary.is_some()
+                && self.mode == IslandMode::Expanded
+                && self.current_page() == IslandPage::Companion)
+    }
+
+    pub(crate) fn salary_coins_active(&self) -> bool {
+        self.salary_visible() && self.in_work_hours()
+    }
+
+    pub fn select_quota(&mut self, index: usize) {
+        if index < self.quota.len() {
+            self.quota_page = index;
+        }
+    }
+
+    pub fn show_otp(&mut self, alert: OtpAlert, now: Instant) {
+        let deadline = now + Duration::from_secs(u64::from(alert.expires_secs));
+        self.otp = Some((alert, deadline));
+        self.robot.trigger_happy(0.9);
+        self.robot.react(lumi_core::expressions::Expression::Notify, 1.3);
+        self.update_ambient_mode();
+    }
+
+    pub fn pending_otp(&self, now: Instant) -> Option<&OtpAlert> {
+        let (alert, deadline) = self.otp.as_ref()?;
+        (now < *deadline).then_some(alert)
+    }
+
+    pub fn clear_otp(&mut self) -> bool {
+        if self.otp.take().is_some() {
+            self.update_ambient_mode();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn companion_timer_ms(&self) -> Option<u32> {
+        if self.otp.is_some() {
+            Some(1_000)
+        } else {
+            None
+        }
+    }
+
+    pub fn update_wireless_devices(&mut self, devices: Vec<WirelessDevice>) -> bool {
+        if self.wireless_devices == devices {
+            return false;
+        }
+        self.wireless_devices = devices;
+        self.device_page = self.device_page.min(self.device_page_count().saturating_sub(1));
+        let (width, height) = self.target_size_dips();
+        self.width.target(width);
+        self.height.target(height);
+        true
+    }
+
+    pub fn next_device_page(&mut self) {
+        self.device_page = (self.device_page + 1) % self.device_page_count().max(1);
+    }
+
+    pub fn toggle_device_filter(&mut self) {
+        self.set_device_filter(1 - self.device_filter);
+    }
+
+    pub fn set_device_filter(&mut self, filter: usize) {
+        let filter = filter.min(1);
+        if self.device_filter != filter {
+            self.device_filter = filter;
+            self.device_page = 0;
+        }
+    }
+
+    pub(crate) fn device_page_count(&self) -> usize {
+        self.wireless_devices.iter()
+            .filter(|device| device.online || self.device_filter == 0)
+            .count()
+            .div_ceil(MONITOR_PAGE_SIZE)
+    }
+
+    pub(crate) fn filtered_wireless_devices(&self) -> Vec<&WirelessDevice> {
+        self.wireless_devices.iter().filter(|device| device.online)
+            .chain(self.wireless_devices.iter().filter(|device| !device.online && self.device_filter == 0))
+            .collect()
+    }
+
+    pub(crate) fn standby_statuses(&self) -> [Vec<StandbyStatus<'_>>; 2] {
+        let plugin_quota = self.slots.overview_slot("ai-quota", "rotation").and_then(|item| {
+            match item.content {
+                lumi_sdk::slots::SlotContent::Progress { fraction, .. } => Some(fraction),
+                _ => None,
+            }
+        });
+        let mut automatic = self.online_device_summary().filter(|device| {
+            self.show_standby_devices && !self.standby_icons.iter().flatten().any(|icon| {
+                matches!(icon, StandbyIcon::Device { id, .. } if id == &device.id)
+            })
+        });
+        let mut icons = self.standby_icons.each_ref().map(|slot| {
+            slot.iter()
+                .filter_map(|icon| (match icon {
+                    StandbyIcon::AutoDevice => automatic.next().map(StandbyStatus::Device),
+                    StandbyIcon::Device { id, .. } => self.wireless_devices.iter()
+                        .find(|device| self.devices_enabled && device.online && &device.id == id)
+                        .map(StandbyStatus::Device),
+                    StandbyIcon::Quota => self.quota.get(self.quota_page)
+                        .filter(|item| self.quota_enabled && !matches!(item.status, QuotaStatus::Error(_)))
+                        .map(StandbyStatus::Quota)
+                        .or_else(|| plugin_quota.map(StandbyStatus::PluginQuota)),
+                    StandbyIcon::Hidden => None,
+                    StandbyIcon::Empty => Some(StandbyStatus::Empty),
+                }).or_else(|| (self.blank_slot_preview && *icon != StandbyIcon::Hidden).then_some(StandbyStatus::Empty)))
+                .collect::<Vec<_>>()
+        });
+        if self.standby_icons.iter().all(|slot| slot.as_slice() == [StandbyIcon::AutoDevice])
+            && icons[1].is_empty()
+            && !icons[0].is_empty()
+        {
+            icons.swap(0, 1);
+        }
+        icons
+    }
+
+    pub(crate) fn online_device_summary(&self) -> impl Iterator<Item = &WirelessDevice> {
+        use lumi_core::event::DeviceKind;
+        let online = || self.wireless_devices.iter().filter(|device| device.online);
+        online().filter(|device| device.kind == DeviceKind::Keyboard)
+            .chain(online().filter(|device| device.kind == DeviceKind::Mouse))
+            .chain(online().filter(|device| !matches!(device.kind, DeviceKind::Keyboard | DeviceKind::Mouse)))
+            .take(2)
+    }
+
+    pub(crate) fn low_battery(&self) -> bool {
+        self.standby_statuses().into_iter().flatten().any(|icon| {
+            matches!(icon, StandbyStatus::Device(device)
+                if device.lowest_battery().is_some_and(|battery| battery.percent < 20))
+        })
+    }
+
+    pub fn update_hover(&mut self, inside: bool, now: Instant, dwell: Duration) -> bool {
+        let was_bar = self.standby_bar();
+        if self.pointer_inside != inside {
+            self.pointer_inside = inside;
+            self.hover_deadline = match (inside, self.mode == IslandMode::Expanded) {
+                (true, false)
+                    if self.hover_allowed && (self.mode != IslandMode::Hidden || self.edge_reveal) =>
+                {
+                    Some(now + dwell)
+                }
+                (false, true) => Some(now + self.leave_grace),
+                (false, false) if !self.show_idle && self.mode == IslandMode::Idle => Some(now + self.leave_grace),
+                _ => None,
+            };
+        }
+        if self.hover_deadline.is_some_and(|deadline| now >= deadline) {
+            self.hover_deadline = None;
+            if inside {
+                if self.playing() && !self.video_playing() {
+                    self.select_page(IslandPage::Media);
+                    self.page_offset.snap(self.panel_page as f32);
+                }
+                self.set_mode(IslandMode::Expanded);
+            } else {
+                self.set_mode(self.ambient_mode());
+            }
+            return true;
+        }
+        if was_bar != self.standby_bar() {
+            self.retarget_size();
+            return true;
+        }
+        false
+    }
+
+    pub fn hover_deadline(&self) -> Option<Instant> {
+        self.hover_deadline
+    }
+
+    pub fn set_interaction(&mut self, visible: bool, hover_allowed: bool) {
+        self.set_edge_interaction(visible, hover_allowed, false);
+    }
+
+    /// 前台隐藏时保留边缘悬停计时，离开面板后回到隐藏态。
+    pub fn set_edge_interaction(&mut self, available: bool, hover_allowed: bool, edge_reveal: bool) {
+        let edge_reveal = available && edge_reveal;
+        let reveal_changed = self.edge_reveal != edge_reveal;
+        if !available
+            || reveal_changed
+            || (self.hover_allowed != hover_allowed && !self.click_expanded)
+        {
+            self.hover_deadline = None;
+            self.pointer_inside = false;
+        }
+        self.hover_allowed = available && hover_allowed;
+        self.edge_reveal = edge_reveal;
+        if !available {
+            self.set_mode(IslandMode::Hidden);
+        } else if reveal_changed
+            || (self.mode == IslandMode::Hidden && !edge_reveal)
+            || (self.mode == IslandMode::Expanded && !self.hover_allowed && !self.click_expanded)
+        {
+            self.set_mode(self.ambient_mode());
+        }
+    }
+
+    pub fn is_click_expanded(&self) -> bool {
+        self.click_expanded
+    }
+
+    pub fn toggle_expand(&mut self) {
+        match self.mode {
+            IslandMode::Hidden => {}
+            IslandMode::Idle | IslandMode::Peek => {
+                self.hover_deadline = None;
+                self.pointer_inside = true;
+                self.click_expanded = true;
+                if self.playing() && !self.video_playing() {
+                    self.select_page(IslandPage::Media);
+                    self.page_offset.snap(self.panel_page as f32);
+                }
+                self.set_mode(IslandMode::Expanded);
+            }
+            IslandMode::Expanded => self.collapse(),
+        }
+    }
+
+    pub fn show_collected_files(&mut self) -> bool {
+        if self.mode == IslandMode::Hidden {
+            return false;
+        }
+        self.hover_deadline = None;
+        self.click_expanded = true;
+        self.workspace_clipboard = false;
+        self.select_page(IslandPage::Workspace);
+        self.page_offset.snap(self.panel_page as f32);
+        self.set_mode(IslandMode::Expanded);
+        self.shelf_drop_reaction = true;
+        self.robot.celebrate();
+        true
+    }
+
+    pub fn collapse(&mut self) {
+        self.hover_deadline = None;
+        self.set_mode(self.ambient_mode());
+    }
+
+    pub fn track_key(&self) -> Option<TrackKey> {
+        track_of(self.media.as_ref()).map(|(title, artist)| TrackKey {
+            title: title.into(),
+            artist: artist.into(),
+        })
+    }
+
+    pub fn lyric_query(&self) -> Option<LyricQuery> {
+        let media = self.media.as_ref()?;
+        let track = self.track_key()?;
+        let duration_secs = self
+            .progress
+            .map(|p| p.duration_seconds)
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .unwrap_or(0.0);
+        Some(LyricQuery {
+            track,
+            source_app: media.source_app.clone(),
+            duration_secs,
+            song_id: media.song_id,
+            manual: false,
+        })
+    }
+
+    pub fn set_lyrics(&mut self, track: &TrackKey, timeline: Option<Arc<LyricTimeline>>) -> bool {
+        if track_of(self.media.as_ref()) != Some((&track.title, &track.artist))
+            || self.timeline == timeline
+        {
+            return false;
+        }
+        self.timeline = timeline;
+        true
+    }
+
+    pub fn clear_lyrics(&mut self) {
+        self.timeline = None;
+        self.reset_lyric_transition();
+    }
+
+    pub(crate) fn local_elapsed_secs(&self, now: Instant) -> f64 {
+        let running = self
+            .local_started_at
+            .map_or(Duration::ZERO, |start| now.saturating_duration_since(start));
+        (self.local_elapsed + running).as_secs_f64()
+    }
+
+    pub(crate) fn last_lyric_timestamp(&self) -> Option<f32> {
+        self.timeline.as_ref()?.last_timestamp()
+    }
+
+    pub fn seek_duration(&self) -> Option<f64> {
+        if let Some(progress) = self.progress
+            && progress.duration_seconds.is_finite()
+            && progress.duration_seconds > 0.0
+        {
+            return Some(progress.duration_seconds);
+        }
+        self.media.as_ref()?;
+        self.last_lyric_timestamp()
+            .map(f64::from)
+            .filter(|&duration| duration.is_finite() && duration > 0.0)
+    }
+
+    pub fn preview_seek(&mut self, fraction: f32) -> bool {
+        let preview = self.seek_duration().map(|_| fraction.clamp(0.0, 1.0));
+        std::mem::replace(&mut self.seek_preview, preview) != preview
+    }
+
+    pub(crate) fn is_scrubbing(&self) -> bool {
+        self.seek_preview.is_some()
+    }
+
+    pub fn cancel_seek(&mut self) {
+        self.seek_preview = None;
+    }
+
+    pub fn commit_seek(&mut self, now: Instant) -> Option<f64> {
+        let fraction = self.seek_preview.take()?;
+        let duration_seconds = self.seek_duration()?;
+        let position_seconds = f64::from(fraction) * duration_seconds;
+        if let Some(previous) = self.progress {
+            self.progress = Some(MediaProgress {
+                position_seconds,
+                duration_seconds,
+                sampled_at: now,
+            });
+            self.pending_seek.get_or_insert(previous);
+        }
+        self.local_elapsed = Duration::from_secs_f64(position_seconds);
+        self.local_started_at = self.playing().then_some(now);
+        Some(position_seconds)
+    }
+
+    pub fn finish_seek(&mut self, accepted: bool) {
+        self.use_local_seek_position = !accepted;
+        if !accepted && let Some(previous) = self.pending_seek.take() {
+            self.progress = Some(previous);
+        }
+    }
+
+    pub fn reset_media_progress(&mut self) {
+        self.clear_media_progress();
+        self.local_started_at = self.playing().then(Instant::now);
+    }
+
+    fn clear_media_progress(&mut self) {
+        self.progress = None;
+        self.pending_seek = None;
+        self.use_local_seek_position = false;
+        self.cancel_seek();
+        self.local_elapsed = Duration::ZERO;
+        self.local_started_at = None;
+    }
+
+    pub fn update_progress(&mut self, progress: Option<MediaProgress>) -> bool {
+        if self.pending_seek.is_some()
+            && let Some(local) = self.progress
+        {
+            if let Some(sample) = progress {
+                if sample.sampled_at < local.sampled_at {
+                    return false;
+                }
+                let elapsed = sample
+                    .sampled_at
+                    .duration_since(local.sampled_at)
+                    .as_secs_f64();
+                let expected = (local.position_seconds
+                    + if self.playing() { elapsed } else { 0.0 })
+                .min(local.duration_seconds);
+                if elapsed < 1.5 && (sample.position_seconds - expected).abs() > 1.0 {
+                    return false;
+                }
+            } else if local.sampled_at.elapsed() < Duration::from_millis(1500) {
+                return false;
+            }
+        }
+        self.pending_seek = None;
+        if self.progress == progress {
+            return false;
+        }
+        self.progress = progress;
+        if progress.is_none() {
+            self.cancel_seek();
+        }
+        true
+    }
+
+    pub(crate) fn progress_position(&self, now: Instant, playing: bool) -> Option<(f64, f64)> {
+        let duration = self.seek_duration()?;
+        if let Some(fraction) = self.seek_preview {
+            return Some((duration * f64::from(fraction), duration));
+        }
+        let Some(progress) = self.progress.filter(|_| !self.use_local_seek_position) else {
+            return Some((self.local_elapsed_secs(now).min(duration), duration));
+        };
+        let elapsed = if playing {
+            now.saturating_duration_since(progress.sampled_at)
+                .as_secs_f64()
+        } else {
+            0.0
+        };
+        let position = progress.position_seconds + elapsed;
+        position
+            .is_finite()
+            .then_some((position.clamp(0.0, duration), duration))
+    }
+
+    pub fn set_lyrics_enabled(&mut self, enabled: bool) {
+        self.lyrics_enabled = enabled;
+    }
+
+    pub fn adjust_lyric_offset(&mut self, delta_ms: i32) {
+        self.lyric_offset_ms = self.lyric_offset_ms.saturating_add(delta_ms).clamp(-30_000, 30_000);
+    }
+
+    pub fn reset_lyric_offset(&mut self) {
+        self.lyric_offset_ms = 0;
+    }
+
+    pub fn lyric_offset_secs(&self) -> f32 {
+        self.lyric_offset_ms as f32 / 1000.0
+    }
+
+    fn lyric_position(&self, now: Instant, playing: bool) -> Option<f32> {
+        self.media.as_ref()?;
+        let position = if self.progress.is_some() || self.seek_preview.is_some() {
+            self.progress_position(now, playing)
+                .map_or_else(|| self.local_elapsed_secs(now), |(position, _)| position)
+        } else {
+            self.local_elapsed_secs(now)
+        };
+        Some(position as f32 + self.lyric_offset_secs())
+    }
+
+    fn playing(&self) -> bool {
+        self.media.as_ref().is_some_and(|media| media.is_playing)
+    }
+
+    fn smtc_lines(&self) -> impl Iterator<Item = &str> {
+        self.media
+            .as_ref()
+            .and_then(|media| media.lyric.as_deref())
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+    }
+
+    pub fn peek_lyric(&self, config: &Island) -> Option<&str> {
+        if !config.show_lyrics || !self.show_peek_lyrics {
+            return None;
+        }
+        self.timeline
+            .as_ref()
+            .filter(|timeline| timeline.is_synced())
+            .and_then(|timeline| {
+                self.lyric_position(Instant::now(), self.playing())
+                    .and_then(|position| timeline.lines_at(position).1)
+            })
+            .or_else(|| self.smtc_lines().next())
+    }
+
+    pub(crate) fn panel_lyrics(&self) -> (Option<&str>, Option<&str>, Option<&str>) {
+        let mut lines = self.smtc_lines();
+        let current = lines.next();
+        if let Some(timeline) = &self.timeline {
+            if timeline.is_synced() {
+                if let Some(position) = self.lyric_position(Instant::now(), self.playing()) {
+                    let (prev, lyric, next) = timeline.lines_at(position);
+                    return (prev, lyric.or(current), next);
+                }
+            } else if current.is_none() {
+                return timeline.lines_at(0.0);
+            }
+        }
+        (
+            self.previous_lyric
+                .as_deref()
+                .filter(|prev| Some(*prev) != current),
+            current,
+            lines.next(),
+        )
+    }
+
+    pub fn shows_synced_lyrics(&self, config: &Island) -> bool {
+        config.show_lyrics
+            && self
+                .timeline
+                .as_ref()
+                .is_some_and(|timeline| timeline.is_synced())
+            && match self.mode {
+                IslandMode::Peek => self.show_peek_lyrics && self.toast.is_none(),
+                IslandMode::Expanded => self.current_page() == IslandPage::Media && self.show_panel_lyrics,
+                _ => false,
+            }
+    }
+
+    pub fn lyric_refresh_delay(&self, config: &Island, now: Instant) -> Option<Duration> {
+        if !self.shows_synced_lyrics(config) || !self.playing() || self.is_scrubbing() {
+            return None;
+        }
+        let timeline = self.timeline.as_ref()?;
+        let position = self.lyric_position(now, true)?;
+        let next = timeline.next_boundary(position)?;
+        if self
+            .progress
+            .is_some_and(|progress| f64::from(next - self.lyric_offset_secs()) > progress.duration_seconds)
+        {
+            return None;
+        }
+        Some(Duration::from_secs_f32(next - position))
+    }
+
+    pub fn show_toast(&mut self, toast: IslandToast) {
+        self.recent_toasts.push_front(toast.clone());
+        self.recent_toasts.truncate(6);
+        self.toast = Some(toast);
+        self.robot.trigger_happy(0.8);
+        self.robot.react(lumi_core::expressions::Expression::Notify, 1.1);
+        self.update_ambient_mode();
+    }
+
+    pub fn update_media(&mut self, media: Option<MediaSessionInfo>) -> bool {
+        self.update_media_at(media, Instant::now())
+    }
+
+    fn update_media_at(&mut self, media: Option<MediaSessionInfo>, now: Instant) -> bool {
+        if self.media == media {
+            return false;
+        }
+        let was_playing = self.playing();
+        let track_changed = track_of(self.media.as_ref()) != track_of(media.as_ref());
+        match self.media.as_ref().zip(media.as_ref()) {
+            Some((old, new))
+                if (&old.source_app, &old.title, &old.artist, &old.album)
+                    == (&new.source_app, &new.title, &new.artist, &new.album) =>
+            {
+                if old.lyric != new.lyric {
+                    self.previous_lyric = old
+                        .lyric
+                        .as_deref()
+                        .and_then(|lyric| {
+                            lyric.lines().map(str::trim).find(|line| !line.is_empty())
+                        })
+                        .map(str::to_owned);
+                }
+            }
+            _ => self.previous_lyric = None,
+        }
+        self.media = media;
+        if track_changed {
+            self.reset_lyric_offset();
+            self.clear_lyrics();
+            self.clear_media_progress();
+            self.chorus_energy_secs = 0.0;
+            if self.playing() && !self.video_playing() && self.companion_style == RobotCompanionStyle::Playful {
+                while self.track_skip_times.front().is_some_and(|at| now.saturating_duration_since(*at) > Duration::from_secs(6)) {
+                    self.track_skip_times.pop_front();
+                }
+                self.track_skip_times.push_back(now);
+                if self.track_skip_times.len() >= 3 {
+                    self.track_skip_times.clear();
+                    self.robot.react_with_priority(Expression::Thinking, 2.0, ReactionPriority::Event);
+                } else {
+                    const TRACK_OPENERS: [Expression; 4] = [
+                        Expression::Wink,
+                        Expression::Happy,
+                        Expression::Done,
+                        Expression::Peek,
+                    ];
+                    let expr = TRACK_OPENERS[self.track_change_step % TRACK_OPENERS.len()];
+                    self.track_change_step = self.track_change_step.wrapping_add(1);
+                    self.robot.react_with_priority(expr, 2.0, ReactionPriority::Ambient);
+                }
+            }
+        }
+        if self.playing() {
+            self.local_started_at.get_or_insert(now);
+            if !was_playing && !self.shelf_drop_reaction {
+                self.select_page(IslandPage::Media);
+                if self.mode != IslandMode::Expanded {
+                    self.page_offset.snap(self.panel_page as f32);
+                }
+            }
+        } else {
+            self.audio_energy = 0.0;
+            if let Some(start) = self.local_started_at.take() {
+                self.local_elapsed += now.saturating_duration_since(start);
+            }
+        }
+        self.update_ambient_mode();
+        true
+    }
+
+    pub fn update_spectrum(&mut self, bars: [f32; 64]) {
+        for (mini, band) in self.mini_bars.iter_mut().zip(bars.as_chunks::<8>().0) {
+            *mini = band.iter().copied().fold(0.0, f32::max).clamp(0.0, 1.0);
+        }
+        const BANDS: [(usize, usize, f32); 5] = [
+            (0, 6, 1.00),
+            (6, 14, 1.12),
+            (14, 24, 1.24),
+            (24, 38, 1.38),
+            (38, 56, 1.56),
+        ];
+        let mut raw = [0.0_f32; 5];
+        let mut frame_max = 0.0_f32;
+        for (slot, &(start, end, gain)) in raw.iter_mut().zip(&BANDS) {
+            let peak = bars[start..end].iter().copied().fold(0.0, f32::max);
+            let value = (peak * gain).clamp(0.0, 1.5);
+            *slot = value;
+            frame_max = frame_max.max(value);
+        }
+        self.wave_peak = (self.wave_peak * 0.96).max(frame_max).max(0.32);
+        self.wave_phase = (self.wave_phase + 0.16) % std::f32::consts::TAU;
+        let energy = (frame_max / self.wave_peak).clamp(0.0, 1.0);
+        for (index, (bar, raw_val)) in self.wave_bars.iter_mut().zip(raw).enumerate() {
+            let normalized = (raw_val / self.wave_peak).clamp(0.0, 1.0);
+            let shaped = normalized.powf(0.68);
+            let ripple = if energy > 0.05 {
+                0.07 * (self.wave_phase + index as f32 * 1.22).sin().abs() * energy
+            } else {
+                0.0
+            };
+            let target = (shaped + ripple).clamp(0.0, 1.0);
+            let alpha = if target > *bar { 0.62 } else { 0.24 };
+            *bar += (target - *bar) * alpha;
+            if *bar < 0.004 {
+                *bar = 0.0;
+            }
+        }
+    }
+
+    pub fn clear_spectrum(&mut self) {
+        self.mini_bars.fill(0.0);
+        self.wave_bars.fill(0.0);
+        self.wave_peak = 0.32;
+    }
+
+    pub fn update_endpoints(&mut self, flow: AudioFlow, devices: Vec<AudioEndpoint>) -> bool {
+        let current = self.devices_mut(flow);
+        if *current == devices {
+            return false;
+        }
+        if current
+            .iter()
+            .map(|device| &device.id)
+            .ne(devices.iter().map(|device| &device.id))
+        {
+            self.pages[flow_index(flow)] = 0;
+            self.hovered_hit = None;
+        }
+        *self.devices_mut(flow) = devices;
+        true
+    }
+
+    pub fn devices(&self, flow: AudioFlow) -> &[AudioEndpoint] {
+        match flow {
+            AudioFlow::Render => &self.render_devices,
+            AudioFlow::Capture => &self.capture_devices,
+        }
+    }
+
+    pub fn devices_mut(&mut self, flow: AudioFlow) -> &mut Vec<AudioEndpoint> {
+        match flow {
+            AudioFlow::Render => &mut self.render_devices,
+            AudioFlow::Capture => &mut self.capture_devices,
+        }
+    }
+
+    pub fn page(&self, flow: AudioFlow) -> usize {
+        self.pages[flow_index(flow)]
+    }
+
+    pub fn next_page(&mut self, flow: AudioFlow) {
+        self.pages[flow_index(flow)] = self.page(flow).wrapping_add(1);
+        self.hovered_hit = None;
+    }
+
+    pub fn advance(&mut self, dt: Duration) -> bool {
+        let before = (
+            self.current_size_dips(),
+            self.page_offset(),
+            self.anchor.position(),
+            self.jelly_skew.position(),
+            self.jelly_stretch.position(),
+            self.lyric_anim.position(),
+        );
+        self.width.advance(dt);
+        self.height.advance(dt);
+        self.page_offset.advance(dt);
+        self.anchor.advance(dt);
+        self.jelly_skew.advance(dt);
+        self.jelly_stretch.advance(dt);
+        self.lyric_anim.advance(dt);
+        if !self.lyric_anim.is_active() {
+            self.outgoing_lyric = None;
+            self.outgoing_prev_lyric = None;
+        }
+        let badge_changed = self.badge_pulsing();
+        if badge_changed {
+            self.badge_phase = (self.badge_phase + dt.as_secs_f32() / 1.6).fract();
+        } else {
+            self.badge_phase = 0.0;
+        }
+        let robot_changed = self.advance_robot(dt);
+        let theme_changed = if let Some((from_light, progress)) = self.theme_sweep {
+            let next = progress + dt.as_secs_f32() / 0.56;
+            self.theme_sweep = (next < 1.0).then_some((from_light, next));
+            true
+        } else {
+            false
+        };
+        let (hc, hr, hm) = self.hovered_dashboard_targets();
+        let fx_changed = self.salary_fx.advance(dt.as_secs_f32(), hc, hr, hm);
+        robot_changed
+            || badge_changed
+            || theme_changed
+            || fx_changed
+            || before
+            != (
+                self.current_size_dips(),
+                self.page_offset(),
+                self.anchor.position(),
+                self.jelly_skew.position(),
+                self.jelly_stretch.position(),
+                self.lyric_anim.position(),
+            )
+    }
+
+    pub fn set_light_mode(&mut self, light: bool, animate: bool) -> bool {
+        if self.light_mode == light {
+            return false;
+        }
+        let from_light = self.light_mode;
+        self.light_mode = light;
+        if animate {
+            self.theme_sweep = Some((from_light, 0.0));
+            let expr = if light { Expression::Sunny } else { Expression::Wink };
+            self.robot.event_react(expr, 2.4);
+        } else {
+            self.theme_sweep = None;
+        }
+        true
+    }
+
+    pub(crate) fn theme_sweep(&self) -> Option<(bool, f32)> {
+        self.theme_sweep
+    }
+
+    pub fn set_companion_mood(&mut self, mood: Option<RobotMood>) {
+        self.companion_mood = mood;
+    }
+
+    pub fn video_playing(&self) -> bool {
+        self.media.as_ref().is_some_and(|media| media.is_playing && media.is_video)
+    }
+
+    pub fn in_work_hours(&self) -> bool {
+        self.salary.as_ref().is_some_and(|salary| salary.progress > 0.0 && salary.progress < 1.0)
+    }
+
+    pub fn poll_salary_reactions(&mut self) -> bool {
+        let Some(earned) = &self.salary else { return false };
+        if self.companion_style == RobotCompanionStyle::Quiet {
+            return false;
+        }
+        let mut triggered = false;
+        let step = if self.companion_style == RobotCompanionStyle::Playful { 10.0 } else { 100.0 };
+        let milestone = (earned.amount / step).floor() as u64;
+        if let Some(prev) = self.salary_milestone {
+            if milestone > prev {
+                self.robot.event_react(Expression::Money, 2.6);
+                triggered = true;
+            }
+        }
+        self.salary_milestone = Some(milestone);
+        if earned.progress >= 1.0 && !self.salary_offwork_done {
+            self.salary_offwork_done = true;
+            self.robot.event_react(Expression::Offwork, 3.8);
+            triggered = true;
+        } else if earned.progress < 0.95 {
+            self.salary_offwork_done = false;
+        }
+        triggered
+    }
+
+    pub fn on_workspace_updated(&mut self, preview: lumi_core::event::WorkspacePreview) -> bool {
+        let new_top = preview.clipboard.first().map(|item| item.text.clone());
+        let clipboard_changed = self.last_clipboard_top.is_some()
+            && new_top.is_some()
+            && new_top != self.last_clipboard_top;
+        self.last_clipboard_top = new_top;
+        self.workspace = preview;
+        if clipboard_changed && self.companion_style == RobotCompanionStyle::Playful {
+            self.robot.react_with_priority(Expression::Done, 1.6, ReactionPriority::Event);
+            return true;
+        }
+        self.mode == IslandMode::Expanded
+            && matches!(self.current_page(), IslandPage::Workspace | IslandPage::Companion)
+    }
+
+    pub fn on_volume_indicator(&mut self, percent: u8, muted: bool) {
+        let prev = self.last_volume_pct.replace(percent);
+        if self.companion_style != RobotCompanionStyle::Playful {
+            return;
+        }
+        if muted {
+            self.robot.react_with_priority(Expression::Shy, 1.6, ReactionPriority::Event);
+        } else if let Some(old) = prev
+            && ((percent >= 85 && old < 85) || percent.saturating_sub(old) >= 20)
+        {
+            self.robot.react_with_priority(Expression::Shocked, 1.8, ReactionPriority::Event);
+        }
+    }
+
+    pub fn on_wallpaper_applied(&mut self) {
+        if self.companion_style == RobotCompanionStyle::Playful {
+            self.robot.event_react(Expression::Happy, 1.6);
+        }
+    }
+
+    pub fn on_device_alert(&mut self, kind: DeviceAlertKind) {
+        match kind {
+            DeviceAlertKind::LowBattery { .. } => self.robot.alert_low_battery(),
+            DeviceAlertKind::ChargingStarted { .. } | DeviceAlertKind::FullyCharged => {
+                if self.companion_style != RobotCompanionStyle::Quiet {
+                    self.robot.event_react(Expression::Charging, 2.2);
+                }
+            }
+            DeviceAlertKind::Disconnected | DeviceAlertKind::Offline => {
+                if self.companion_style != RobotCompanionStyle::Quiet {
+                    self.robot.event_react(Expression::Sad, 1.8);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn on_file_drag_hover(&mut self, hovering: bool) -> bool {
+        let was_hovering = self.robot.is_drag_hover();
+        let changed = self.robot.set_drag_hover(hovering);
+        if was_hovering && !hovering && self.companion_style == RobotCompanionStyle::Playful {
+            self.robot.event_react(Expression::Sad, 1.5);
+        }
+        changed
+    }
+
+    pub fn on_fullscreen_changed(&mut self, fullscreen: bool) -> bool {
+        let now = Instant::now();
+        if fullscreen {
+            self.fullscreen_since.get_or_insert(now);
+            false
+        } else if let Some(since) = self.fullscreen_since.take() {
+            let min_away = match self.companion_style {
+                RobotCompanionStyle::Playful => Duration::from_secs(300),
+                RobotCompanionStyle::Balanced => Duration::from_secs(600),
+                RobotCompanionStyle::Quiet => return false,
+            };
+            if now.saturating_duration_since(since) >= min_away {
+                self.robot.event_react(Expression::Happy, 2.0);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
+    pub fn advance_robot(&mut self, dt: Duration) -> bool {
+        if self.mode == IslandMode::Hidden {
+            return false;
+        }
+        let music_active = self.playing() && !self.video_playing();
+        if music_active && self.companion_style != RobotCompanionStyle::Quiet {
+            let seconds = dt.as_secs_f32();
+            let now = Instant::now();
+            if self.audio_energy >= 0.42 {
+                self.chorus_energy_secs += seconds;
+                let (hold_secs, cooldown) = match self.companion_style {
+                    RobotCompanionStyle::Playful => (1.2, Duration::from_secs(10)),
+                    RobotCompanionStyle::Balanced => (2.2, Duration::from_secs(22)),
+                    RobotCompanionStyle::Quiet => (999.0, Duration::from_secs(999)),
+                };
+                let ready = self.last_singing_at.is_none_or(|at| now.saturating_duration_since(at) >= cooldown);
+                if self.chorus_energy_secs >= hold_secs && ready {
+                    self.chorus_energy_secs = 0.0;
+                    self.music_cadence_secs = 0.0;
+                    self.last_singing_at = Some(now);
+                    self.robot.react_with_priority(Expression::Singing, 3.6, ReactionPriority::Ambient);
+                }
+            } else {
+                self.chorus_energy_secs = (self.chorus_energy_secs - seconds * 0.6).max(0.0);
+            }
+            if self.companion_style == RobotCompanionStyle::Playful {
+                self.music_cadence_secs += seconds;
+                if self.music_cadence_secs >= 11.0 {
+                    self.music_cadence_secs = 0.0;
+                    const MUSIC_POOL: [Expression; 6] = [
+                        Expression::Singing,
+                        Expression::Chill,
+                        Expression::Rock,
+                        Expression::DJ,
+                        Expression::Bass,
+                        Expression::Wink,
+                    ];
+                    let expr = MUSIC_POOL[self.music_cadence_step % MUSIC_POOL.len()];
+                    self.music_cadence_step = self.music_cadence_step.wrapping_add(1);
+                    self.robot.react_with_priority(expr, 3.2, ReactionPriority::Ambient);
+                }
+            }
+        } else {
+            self.chorus_energy_secs = 0.0;
+            self.music_cadence_secs = 0.0;
+        }
+        let mood = if music_active {
+            match self.companion_mood {
+                Some(mood @ (RobotMood::Sleeping | RobotMood::Face(Expression::Working))) => mood,
+                _ => RobotMood::MusicBeat,
+            }
+        } else {
+            self.companion_mood.unwrap_or(RobotMood::Idle)
+        };
+        let seconds = dt.as_secs_f32();
+        let pulse_target = if music_active { self.audio_energy.clamp(0.0, 1.0) } else { 0.0 };
+        let pulse_rate = if pulse_target > self.music_pulse { 7.5 } else { 3.8 };
+        let prev_pulse = self.music_pulse;
+        if seconds > 0.0 {
+            let blend = 1.0 - (-pulse_rate * seconds).exp();
+            self.music_pulse += (pulse_target - self.music_pulse) * blend;
+            if pulse_target == 0.0 && self.music_pulse < 0.002 {
+                self.music_pulse = 0.0;
+            }
+        }
+        let [x, y] = self.gaze;
+        let changed = self.robot.update(dt, mood, x, y, self.music_pulse);
+        self.shelf_drop_reaction &= self.robot.star_time > 0.0;
+        changed
+            || (self.music_pulse - prev_pulse).abs() > 1e-4
+            || (!dt.is_zero() && self.mode == IslandMode::Idle && !self.standby_bar() && self.low_battery())
+    }
+
+    pub(crate) fn music_pulse(&self) -> f32 {
+        self.music_pulse
+    }
+
+    pub fn expire_toast(&mut self, now: Instant) -> bool {
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|toast| now >= toast.expires_at)
+        {
+            self.toast = None;
+            self.update_ambient_mode();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn target_size_dips(&self) -> (f32, f32) {
+        self.size_dips_for_mode(self.mode)
+    }
+
+    fn size_dips_for_mode(&self, mode: IslandMode) -> (f32, f32) {
+        let ear = if self.has_top_notch() {
+            2.0 * NOTCH_EAR
+        } else {
+            0.0
+        };
+        let (width, height) = match mode {
+            IslandMode::Hidden => return (0.0, 0.0),
+            IslandMode::Idle if self.idle_uses_standby_bar() => {
+                return match self.edge {
+                    DockEdge::Top | DockEdge::Bottom => (60.0, 3.5),
+                    DockEdge::Left | DockEdge::Right => (3.5, 60.0),
+                };
+            }
+            IslandMode::Idle if self.salary.as_ref().is_some_and(|salary| salary.show_compact) => {
+                (216.0, 36.0)
+            }
+            IslandMode::Idle => {
+                let [left, right] = self.standby_statuses();
+                let width = match (left.len(), right.len()) {
+                    (0, 0) => 104.0,
+                    (1, 0) | (0, 1) => 132.0,
+                    (l, r) => {
+                        let side = |n: usize| if n == 0 { 0.0 } else { 36.0 + (n - 1) as f32 * 28.0 };
+                        104.0 + side(l) + side(r)
+                    }
+                };
+                (width, 36.0)
+            }
+            IslandMode::Peek if self.otp.is_some() => (318.0, 40.0),
+            IslandMode::Peek => match self.toast.as_ref().map(|toast| toast.title.as_str()) {
+                Some("外设电量低") => (304.0, 40.0),
+                Some("壁纸已切换") => (264.0, 40.0),
+                Some(_) => (354.0, 40.0),
+                None => PEEK_SIZE,
+            },
+            IslandMode::Expanded => return self.expanded_size_dips(),
+        };
+        (width + ear, height)
+    }
+
+    pub fn current_size_dips(&self) -> (f32, f32) {
+        (self.width.position(), self.height.position())
+    }
+
+    pub(crate) fn is_size_animating(&self) -> bool {
+        self.width.is_active() || self.height.is_active()
+    }
+
+    pub fn is_animating(&self) -> bool {
+        let (hc, hr, hm) = self.hovered_dashboard_targets();
+        self.is_size_animating()
+            || self.badge_pulsing()
+            || self.page_offset.is_active()
+            || self.is_jelly_active()
+            || self.lyric_anim.is_active()
+            || self.theme_sweep.is_some()
+            || self.salary_fx.is_animating(hc, hr, hm)
+            || (self.mode == IslandMode::Idle && !self.standby_bar() && self.low_battery())
+            || (self.mode != IslandMode::Hidden && self.robot.is_animating())
+    }
+
+    pub fn compute_bounds(&self, monitor_rect: RECT, dpi: u32) -> RECT {
+        self.bounds_for_size(monitor_rect, dpi, self.current_size_dips())
+    }
+
+    pub fn target_bounds(&self, monitor_rect: RECT, dpi: u32) -> RECT {
+        self.bounds_for_size(monitor_rect, dpi, self.target_size_dips())
+    }
+
+    /// 避让计算需要同时知道提示胶囊和待机胶囊的尺寸，以便空位恢复时重新展示提示。
+    pub fn peek_avoidance_bounds(&self, monitor: RECT, dpi: u32) -> Option<(RECT, RECT)> {
+        let wants_peek = self.mode == IslandMode::Peek
+            || (self.mode == IslandMode::Idle && self.peek_blocked && self.wants_peek());
+        wants_peek.then(|| {
+            let bounds = |mode| self.bounds_for_size(monitor, dpi, self.size_dips_for_mode(mode));
+            (bounds(IslandMode::Peek), bounds(IslandMode::Idle))
+        })
+    }
+
+    pub fn set_peek_blocked(&mut self, blocked: bool) -> bool {
+        if self.peek_blocked == blocked {
+            return false;
+        }
+        self.peek_blocked = blocked;
+        let previous = self.mode;
+        self.update_ambient_mode();
+        self.mode != previous
+    }
+
+    pub fn surface_bounds(&self, monitor_rect: RECT, dpi: u32) -> RECT {
+        self.surface_geometry(monitor_rect, dpi).0
+    }
+
+    pub fn sync_squeeze(
+        &mut self,
+        reason: Option<(crate::motion::SqueezeLevel, bool)>,
+        config: &Island,
+    ) -> bool {
+        let reason = if self.mode == IslandMode::Expanded {
+            if let Some(squeeze) = self.presentation.squeeze {
+                let (width, height) = self.squeeze_size(squeeze);
+                self.width.snap(width);
+                self.height.snap(height);
+                self.retarget_size();
+            }
+            None
+        } else {
+            reason
+        };
+        self.presentation.set_squeeze(reason, config)
+    }
+
+    fn squeeze_size(&self, squeeze: crate::motion::Squeeze) -> (f32, f32) {
+        let (span, depth) = (squeeze.span(), squeeze.depth());
+        match self.edge {
+            DockEdge::Top | DockEdge::Bottom => (span, depth),
+            DockEdge::Left | DockEdge::Right => (depth, span),
+        }
+    }
+
+    pub fn play_entrance(&mut self, config: &Island) {
+        self.robot.finish_climb();
+        self.presentation.play_entrance(config);
+    }
+
+    pub fn presentation_is_animating(&self) -> bool {
+        self.presentation.is_animating()
+    }
+
+    pub fn advance_presentation(&mut self, dt: Duration) -> bool {
+        self.presentation.advance(dt)
+    }
+
+    pub(crate) fn surface_geometry(&self, monitor_rect: RECT, dpi: u32) -> (RECT, RECT) {
+        if let Some(squeeze) = self.presentation.squeeze {
+            let size = self.squeeze_size(squeeze);
+            let mut strip = self.bounds_for_size(monitor_rect, dpi, size);
+            let (width, height) = (strip.right - strip.left, strip.bottom - strip.top);
+            match self.edge {
+                DockEdge::Top => { strip.top = monitor_rect.top; strip.bottom = strip.top + height; }
+                DockEdge::Bottom => { strip.bottom = monitor_rect.bottom; strip.top = strip.bottom - height; }
+                DockEdge::Left => { strip.left = monitor_rect.left; strip.right = strip.left + width; }
+                DockEdge::Right => { strip.right = monitor_rect.right; strip.left = strip.right - width; }
+            }
+            return (strip, strip);
+        }
+        let content = self.compute_bounds(monitor_rect, dpi);
+        let base = if self.is_size_animating() {
+            // Reserve room for retargeting while keeping any larger spring size visible.
+            let (expanded_w, expanded_h) = self.expanded_size_dips();
+            let envelope = self.bounds_for_size(monitor_rect, dpi, (expanded_w, expanded_h.max(242.0)));
+            RECT {
+                left: envelope.left.min(content.left),
+                top: envelope.top.min(content.top),
+                right: envelope.right.max(content.right),
+                bottom: envelope.bottom.max(content.bottom),
+            }
+        } else {
+            content
+        };
+        let (pad_left, pad_top, pad_right, pad_bottom) = self.surface_padding_dips();
+        let mut surface = RECT {
+            left: base.left - to_pixels(pad_left, dpi),
+            top: base.top - to_pixels(pad_top, dpi),
+            right: base.right + to_pixels(pad_right, dpi),
+            bottom: base.bottom + to_pixels(pad_bottom, dpi),
+        };
+        let badges = self.side_badges().count();
+        if badges != 0 {
+            let width = SIDE_BADGE_GAP + SIDE_BADGE_SIZE + (badges - 1) as f32 * SIDE_BADGE_STEP;
+            let right = content.right + to_pixels(width, dpi);
+            surface.right = surface.right.max(right.min(monitor_rect.right));
+            surface.bottom = surface.bottom.max(content.top + to_pixels(64.0, dpi));
+        }
+        (surface, content)
+    }
+
+    pub fn anchor_center_pixels(&self, monitor_rect: RECT, dpi: u32) -> (i32, i32) {
+        let bounds = self.compute_bounds(monitor_rect, dpi);
+        (
+            bounds.left + (bounds.right - bounds.left) / 2,
+            bounds.top + (bounds.bottom - bounds.top) / 2,
+        )
+    }
+
+    fn bounds_for_size(&self, monitor_rect: RECT, dpi: u32, (width, height): (f32, f32)) -> RECT {
+        let monitor_width = (monitor_rect.right - monitor_rect.left).max(1);
+        let monitor_height = (monitor_rect.bottom - monitor_rect.top).max(1);
+        let width = to_pixels(width, dpi).clamp(1, monitor_width);
+        let height = to_pixels(height, dpi).clamp(1, monitor_height);
+        let margin = if self.notch || self.standby_bar() { 0 } else { to_pixels(12.0, dpi) };
+        let inset_x = margin.min((monitor_width - width) / 2);
+        let inset_y = margin.min((monitor_height - height) / 2);
+        let anchor = self.edge_anchor();
+        let min_left = monitor_rect.left + inset_x;
+        let max_left = (monitor_rect.right - width - inset_x).max(min_left);
+        let ideal_left = if (anchor - 0.5).abs() < 1e-6 {
+            monitor_rect.left + (monitor_width - width) / 2
+        } else {
+            monitor_rect.left + (monitor_width as f32 * anchor).round() as i32 - width / 2
+        };
+        let anchored_x = ideal_left.clamp(min_left, max_left);
+
+        let min_top = monitor_rect.top + inset_y;
+        let max_top = (monitor_rect.bottom - height - inset_y).max(min_top);
+        let ideal_top = if (anchor - 0.5).abs() < 1e-6 {
+            monitor_rect.top + (monitor_height - height) / 2
+        } else {
+            monitor_rect.top + (monitor_height as f32 * anchor).round() as i32 - height / 2
+        };
+        let anchored_y = ideal_top.clamp(min_top, max_top);
+
+        let (left, top) = match self.edge {
+            DockEdge::Top => (anchored_x, monitor_rect.top + inset_y),
+            DockEdge::Bottom => (anchored_x, monitor_rect.bottom - height - inset_y),
+            DockEdge::Left => (monitor_rect.left + inset_x, anchored_y),
+            DockEdge::Right => (monitor_rect.right - width - inset_x, anchored_y),
+        };
+        RECT {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        }
+    }
+
+    fn ambient_mode(&self) -> IslandMode {
+        if self.edge_reveal {
+            IslandMode::Hidden
+        } else if !self.peek_blocked && self.wants_peek() {
+            IslandMode::Peek
+        } else {
+            IslandMode::Idle
+        }
+    }
+
+    fn wants_peek(&self) -> bool {
+        self.otp.is_some()
+            || self.toast.is_some()
+            || self.media.as_ref().is_some_and(|media| media.is_playing)
+            || self.compact_slot().is_some()
+    }
+
+    fn update_ambient_mode(&mut self) {
+        if matches!(self.mode, IslandMode::Idle | IslandMode::Peek) {
+            self.set_mode(self.ambient_mode());
+        }
+    }
+}
+
+fn track_of(media: Option<&MediaSessionInfo>) -> Option<(&str, &str)> {
+    let media = media?;
+    let title = media.title.trim();
+    (!title.is_empty()).then_some((title, media.artist.trim()))
+}
+
+fn weather_expression(snapshot: &WeatherSnapshot) -> Option<Expression> {
+    if snapshot.error.is_some() {
+        return None;
+    }
+    if matches!(snapshot.code, 95..=99) || snapshot.condition.contains('雷') {
+        return Some(Expression::Thunder);
+    }
+    if matches!(snapshot.code, 71..=77 | 85..=86) || snapshot.condition.contains('雪') {
+        return Some(Expression::Snow);
+    }
+    if snapshot.temp_c >= 34.0 {
+        return Some(Expression::Hot);
+    }
+    if snapshot.temp_c <= 8.0 {
+        return Some(Expression::Cold);
+    }
+    let rainy_code = matches!(snapshot.code, 51..=67 | 80..=82);
+    if rainy_code || snapshot.condition.contains('雨') || snapshot.condition.contains('雷') {
+        return Some(Expression::Rainy);
+    }
+    if matches!(snapshot.code, 0..=1) || snapshot.condition.contains('晴') {
+        return Some(if snapshot.is_night { Expression::Night } else { Expression::Sunny });
+    }
+    None
+}
+
+fn flow_index(flow: AudioFlow) -> usize {
+    match flow {
+        AudioFlow::Render => 0,
+        AudioFlow::Capture => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timing_changes_live_without_snapping() {
+        let mut config = Island { expand_duration_ms: 600, leave_grace_ms: 300, ..Island::default() };
+        let mut state = IslandState::new(&config);
+        state.toggle_expand();
+        state.advance(Duration::from_millis(50));
+        let position = state.current_size_dips();
+        let mut slow = state.width;
+        let now = Instant::now();
+        assert!(!state.update_hover(false, now, Duration::ZERO));
+
+        config.expand_duration_ms = 150;
+        config.leave_grace_ms = 70;
+        state.apply_timing(&config);
+        assert_eq!(state.current_size_dips(), position);
+        state.advance(Duration::from_millis(50));
+        slow.advance(Duration::from_millis(50));
+        assert!(state.current_size_dips().0 > slow.position());
+        assert!(!state.update_hover(false, now + Duration::from_millis(69), Duration::ZERO));
+        assert!(state.update_hover(false, now + Duration::from_millis(70), Duration::ZERO));
+    }
+
+    #[test]
+    fn panel_page_spring_slides_and_settles_after_a_swipe() {
+        let mut state = IslandState::new(&Island::default());
+        state.set_mode(IslandMode::Expanded);
+        state.advance(Duration::from_secs(1));
+        state.set_panel_page(true);
+        assert_eq!(state.page_offset(), 0.0);
+        assert!(state.is_animating());
+        assert!(state.advance(Duration::from_millis(50)));
+        assert!((0.0..1.0).contains(&state.page_offset()));
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.page_offset(), 1.0);
+        assert!(!state.is_animating());
+
+        state.scrub_page(0.75);
+        assert_eq!(state.page_offset(), 0.75);
+        assert!(!state.is_animating());
+        state.settle_page(-0.25);
+        assert_eq!(state.panel_page(), 0);
+        assert!(state.is_animating());
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.page_offset(), 0.0);
+
+        state.scrub_page(0.1);
+        state.settle_page(0.1);
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.page_offset(), 0.0);
+        state.scrub_page(0.35);
+        state.settle_page(0.35);
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.page_offset(), 1.0);
+    }
+
+    #[test]
+    fn notice_detail_keeps_its_content_and_resets_when_navigating() {
+        let mut state = IslandState::new(&Island::default());
+        state.set_mode(IslandMode::Expanded);
+        state.select_page(IslandPage::Companion);
+        let notices = state.panel_page();
+        for title in ["First", "Second"] {
+            state.show_toast(IslandToast {
+                title: title.into(),
+                detail: String::new(),
+                expires_at: Instant::now(),
+            });
+            if title == "First" {
+                state.open_notice_detail(0);
+            }
+        }
+        assert!(matches!(&state.panel_detail, Some(PanelDetail::Notice(notice)) if notice.title == "First"));
+
+        state.select_panel_page(notices);
+        assert!(state.panel_detail.is_none());
+        state.open_notice_detail(0);
+        state.set_panel_page(true);
+        assert_ne!(state.current_page(), IslandPage::Companion);
+        assert!(state.panel_detail.is_none());
+
+        state.select_page(IslandPage::Companion);
+        state.open_notice_detail(0);
+        state.scrub_page(notices as f32 + 0.1);
+        state.settle_page(0.1);
+        assert!(state.panel_detail.is_some());
+        state.scrub_page(notices as f32 + 0.3);
+        state.settle_page(0.3);
+        assert_ne!(state.current_page(), IslandPage::Companion);
+        assert!(state.panel_detail.is_none());
+
+        state.select_page(IslandPage::Companion);
+        state.open_notice_detail(0);
+        state.collapse();
+        assert!(state.panel_detail.is_none());
+    }
+
+    #[test]
+    fn hover_dwell_and_leave_grace_retarget_without_bounce() {
+        let mut state = IslandState::new(&Island::default());
+        let now = Instant::now();
+        let dwell = Duration::from_millis(100);
+        let entered = now + dwell;
+        assert_eq!(state.mode(), IslandMode::Idle);
+        assert!(!state.update_hover(true, now, dwell));
+        assert!(!state.update_hover(true, entered - Duration::from_millis(1), dwell));
+        assert!(state.update_hover(true, entered, dwell));
+        assert_eq!(state.mode(), IslandMode::Expanded);
+        assert!(state.advance(Duration::from_millis(16)));
+        assert!((0.0..540.0).contains(&state.current_size_dips().0));
+        state.advance(Duration::from_millis(425));
+        assert_eq!(state.current_size_dips(), (540.0, 236.0));
+        assert!(!state.is_size_animating());
+
+        assert!(!state.update_hover(false, entered, dwell));
+        assert!(!state.update_hover(true, entered + dwell, dwell));
+        assert!(state.hover_deadline().is_none());
+        let left = entered + Duration::from_millis(u64::from(Island::default().leave_grace_ms));
+        assert!(!state.update_hover(false, left, dwell));
+        assert!(state.update_hover(false, left + Duration::from_millis(u64::from(Island::default().leave_grace_ms)), dwell));
+        state.advance(Duration::from_millis(440));
+        assert_eq!(state.mode(), IslandMode::Idle);
+        assert_eq!(state.current_size_dips(), (132.0, 36.0));
+    }
+
+    #[test]
+    fn standby_width_counts_only_two_online_devices() {
+        use lumi_core::event::{DeviceKind, DeviceTransport};
+
+        let mut state = IslandState::new(&Island::default());
+        let device = |id: &str, online| WirelessDevice {
+            id: id.into(),
+            name: id.into(),
+            kind: DeviceKind::Mouse,
+            transport: DeviceTransport::Bluetooth,
+            online,
+            battery: None,
+            left: None,
+            right: None,
+            case: None,
+        };
+        assert_eq!(state.current_size_dips().0, 132.0);
+        state.update_wireless_devices(vec![device("offline", false), device("mouse", true)]);
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.current_size_dips().0, 160.0);
+        state.update_wireless_devices(vec![device("mouse", true), device("keyboard", true), device("headset", true)]);
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.current_size_dips().0, 204.0);
+        state.update_wireless_devices(Vec::new());
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.current_size_dips().0, 132.0);
+
+        let mut config = Island::default();
+        config.standby_icons = [
+            vec![StandbyIcon::Quota],
+            vec![StandbyIcon::Device { id: "headset".into(), name: "Headset".into() }],
+        ];
+        state.sync_monitor_settings(&config, &Quota { enabled: true, ..Quota::default() },
+            &Devices { enabled: true, ..Devices::default() }, &Weather::default());
+        let mut quota = QuotaSnapshot {
+            provider: "codex".into(), source_account: "Work".into(), account_label: "Work".into(),
+            used: 20.0, limit: 100.0, unit: "%".into(), reset_at: None,
+            window_seconds: None,
+            balance_details: None,
+            status: QuotaStatus::Ok, accent_rgb: None,
+        };
+        assert!(state.update_quota(vec![quota.clone()]));
+        state.update_wireless_devices(vec![device("mouse", true), device("headset", true)]);
+        let [left, right] = state.standby_statuses();
+        assert!(matches!(left.as_slice(), [StandbyStatus::Quota(_)]));
+        assert!(matches!(right.as_slice(), [StandbyStatus::Device(device)] if device.id == "headset"));
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.current_size_dips().0, 204.0);
+
+        state.update_wireless_devices(vec![device("mouse", true), device("headset", false)]);
+        let [left, right] = state.standby_statuses();
+        assert!(matches!(left.as_slice(), [StandbyStatus::Quota(_)]));
+        assert!(right.is_empty());
+        quota.status = QuotaStatus::Error("Unavailable".into());
+        assert!(state.update_quota(vec![quota]));
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.current_size_dips().0, 132.0);
+    }
+
+    #[test]
+    fn custom_slot_order_retains_the_active_panel() {
+        let mut config = Island::default();
+        let mut state = IslandState::new(&config);
+        state.select_page(IslandPage::Mail);
+        config.expanded_slots = vec![IslandPage::Mail, IslandPage::Empty, IslandPage::Media, IslandPage::Mail];
+        config.standby_icons = [vec![StandbyIcon::Empty], vec![]];
+        state.sync_monitor_settings(&config, &Quota::default(), &Devices::default(), &Weather::default());
+        assert_eq!(state.current_page(), IslandPage::Mail);
+        assert_eq!(state.panel_page(), 0);
+        assert_eq!(&state.visible_pages()[..3], &[IslandPage::Mail, IslandPage::Empty, IslandPage::Media]);
+        assert_eq!(state.page_count(), IslandPage::DEFAULT_ORDER.len() + 1);
+        assert!(matches!(state.standby_statuses()[0].as_slice(), [StandbyStatus::Empty]));
+    }
+
+    #[test]
+    fn device_filter_orders_online_first_and_clamps_pages() {
+        use lumi_core::event::{DeviceKind, DeviceTransport};
+
+        let island = Island::default();
+        let mut state = IslandState::new(&island);
+        let devices: Vec<_> = (0..6)
+            .map(|index| WirelessDevice {
+                id: index.to_string(),
+                name: index.to_string(),
+                kind: DeviceKind::Mouse,
+                transport: DeviceTransport::Bluetooth,
+                online: index % 2 == 1,
+                battery: None,
+                left: None,
+                right: None,
+                case: None,
+            })
+            .collect();
+        state.update_wireless_devices(devices.clone());
+        let ids: Vec<_> = state.filtered_wireless_devices().into_iter()
+            .map(|device| device.id.as_str()).collect();
+        assert_eq!(ids, ["1", "3", "5", "0", "2", "4"]);
+
+        state.next_device_page();
+        assert_eq!(state.device_page, 1);
+        state.update_wireless_devices(devices[..4].to_vec());
+        assert_eq!(state.device_page, 0);
+
+        state.update_wireless_devices(devices);
+        state.next_device_page();
+        state.sync_monitor_settings(&island, &Quota::default(), &Devices {
+            show_offline_devices: false,
+            ..Devices::default()
+        }, &Weather::default());
+        assert_eq!(state.device_page, 0);
+        assert_eq!(state.device_filter, 1);
+        assert_eq!(state.filtered_wireless_devices().len(), 3);
+        state.toggle_device_filter();
+        assert_eq!(state.filtered_wireless_devices().len(), 6);
+    }
+
+    #[test]
+    fn music_selects_the_panel_when_playback_starts_or_resumes() {
+        let mut state = IslandState::new(&Island::default());
+        state.toggle_expand();
+        state.select_page(IslandPage::Companion);
+        let mut media = MediaSessionInfo { title: "Track".into(), ..Default::default() };
+        state.update_media(Some(media.clone()));
+        assert_eq!(state.current_page(), IslandPage::Companion);
+
+        media.is_playing = true;
+        state.update_media(Some(media.clone()));
+        assert_eq!(state.current_page(), IslandPage::Media);
+        assert_eq!(state.mode(), IslandMode::Expanded);
+
+        assert!(state.show_collected_files());
+        assert_eq!(state.current_page(), IslandPage::Workspace);
+        media.title = "Next track".into();
+        state.update_media(Some(media.clone()));
+        assert_eq!(state.current_page(), IslandPage::Workspace);
+        state.advance(Duration::from_secs(1));
+
+        media.is_playing = false;
+        state.update_media(Some(media.clone()));
+        media.is_playing = true;
+        state.update_media(Some(media));
+        assert_eq!(state.current_page(), IslandPage::Media);
+    }
+
+    #[test]
+    fn a_file_drop_expands_to_the_shelf_from_the_clipboard() {
+        let mut state = IslandState::new(&Island::default());
+        state.workspace_clipboard = true;
+        assert!(state.show_collected_files());
+        assert!(state.is_click_expanded());
+        assert_eq!(state.mode(), IslandMode::Expanded);
+        assert_eq!(state.current_page(), IslandPage::Workspace);
+        assert_eq!(state.page_offset(), state.panel_page() as f32);
+        assert!(!state.workspace_clipboard);
+        assert!(state.shelf_drop_reaction);
+        state.advance(Duration::from_secs(1));
+        assert!(!state.shelf_drop_reaction);
+    }
+
+    #[test]
+    fn paused_media_and_spectrum_keep_the_idle_robot() {
+        let config = Island::default();
+        let mut state = IslandState::new(&config);
+        state.update_spectrum([1.0; 64]);
+        assert_eq!(state.mode(), IslandMode::Idle);
+        let mut media = MediaSessionInfo {
+            title: "Track".into(),
+            artist: String::new(),
+            album: String::new(),
+            lyric: None,
+            is_playing: true,
+            can_seek: false,
+            accent_rgb: None,
+            artwork: None,
+            source_app: "Player".into(),
+            ..Default::default()
+        };
+        state.update_media(Some(media.clone()));
+        assert_eq!(state.mode(), IslandMode::Peek);
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.current_size_dips(), (376.0, 36.0));
+
+        media.lyric = Some("A lyric".into());
+        state.update_media(Some(media.clone()));
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.current_size_dips(), (376.0, 36.0));
+
+        state.show_peek_lyrics = false;
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.current_size_dips(), (376.0, 36.0));
+        media.is_playing = false;
+        state.update_media(Some(media));
+        assert_eq!(state.mode(), IslandMode::Idle);
+    }
+
+    #[test]
+    fn otp_expires_and_returns_to_ambient_mode() {
+        let now = Instant::now();
+        let mut state = IslandState::new(&Island::default());
+        state.show_otp(OtpAlert {
+            source: "fixture".into(),
+            code: "654321".into(),
+            subject: String::new(),
+            sender: String::new(),
+            expires_secs: 5,
+            account_label: "Test".into(),
+            uid: Some(7),
+        }, now);
+        assert_eq!(state.mode(), IslandMode::Peek);
+        assert_eq!(state.pending_otp(now).map(|alert| alert.code.as_str()), Some("654321"));
+        assert!(state.pending_otp(now + Duration::from_secs(5)).is_none());
+        assert!(state.clear_otp());
+        assert_eq!(state.mode(), IslandMode::Idle);
+        assert_eq!(state.companion_timer_ms(), None);
+    }
+
+    #[test]
+    fn blocked_peek_keeps_standby_geometry_until_space_returns_or_toast_expires() {
+        let mut state = IslandState::new(&Island::default());
+        let monitor = RECT { left: 0, top: 0, right: 1000, bottom: 800 };
+        let expires_at = Instant::now() + Duration::from_secs(2);
+        let toast = IslandToast {
+            title: "输入法".into(),
+            detail: "英文输入".into(),
+            expires_at,
+        };
+        let original = state.target_bounds(monitor, 96);
+        state.show_toast(toast.clone());
+        let (peek, standby) = state.peek_avoidance_bounds(monitor, 96).unwrap();
+        assert_eq!(standby, original);
+        assert_ne!(peek, standby);
+
+        assert!(state.set_peek_blocked(true));
+        assert_eq!(state.target_bounds(monitor, 96), standby);
+        state.show_toast(toast);
+        assert_eq!(state.mode(), IslandMode::Idle);
+        assert_eq!(state.peek_avoidance_bounds(monitor, 96), Some((peek, standby)));
+
+        assert!(state.set_peek_blocked(false));
+        assert_eq!(state.target_bounds(monitor, 96), peek);
+        assert!(state.set_peek_blocked(true));
+        assert!(state.expire_toast(expires_at));
+        assert_eq!(state.peek_avoidance_bounds(monitor, 96), None);
+        assert!(!state.set_peek_blocked(false));
+        assert_eq!(state.mode(), IslandMode::Idle);
+    }
+
+    #[test]
+    fn toast_returns_to_ambient_mode_without_closing_expanded_panel() {
+        let config = Island::default();
+        let mut state = IslandState::new(&config);
+        let now = Instant::now();
+        let expires_at = now + Duration::from_millis(2500);
+        let toast = IslandToast {
+            title: "播放设备".into(),
+            detail: "扬声器".into(),
+            expires_at,
+        };
+        state.show_toast(toast.clone());
+        assert_eq!(state.mode(), IslandMode::Peek);
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.current_size_dips(), (382.0, 40.0));
+        assert!(!state.expire_toast(now));
+        assert!(state.expire_toast(expires_at));
+        assert_eq!(state.mode(), IslandMode::Idle);
+        state.set_mode(IslandMode::Expanded);
+        state.show_toast(toast);
+        assert!(state.expire_toast(expires_at));
+        assert_eq!(state.mode(), IslandMode::Expanded);
+    }
+
+    #[test]
+    fn click_only_cancels_hover_and_preserves_explicit_expansion_until_leave() {
+        let mut state = IslandState::new(&Island::default());
+        let now = Instant::now();
+        let dwell = Duration::from_millis(120);
+        state.update_hover(true, now, dwell);
+        assert!(state.update_hover(true, now + dwell, dwell));
+        state.set_interaction(true, false);
+        assert_eq!(state.mode(), IslandMode::Idle);
+        assert!(!state.update_hover(true, now, dwell));
+        assert!(!state.update_hover(true, now + dwell, dwell));
+        assert!(state.hover_deadline().is_none());
+
+        state.toggle_expand();
+        assert_eq!(state.mode(), IslandMode::Expanded);
+        assert!(state.is_click_expanded());
+        state.set_interaction(true, false);
+        assert_eq!(state.mode(), IslandMode::Expanded);
+        assert!(!state.update_hover(false, now + dwell, dwell));
+        assert!(state.update_hover(false, now + dwell + Duration::from_millis(u64::from(Island::default().leave_grace_ms)), dwell));
+        assert_eq!(state.mode(), IslandMode::Idle);
+
+        state.toggle_expand();
+        state.set_interaction(false, false);
+        assert_eq!(state.mode(), IslandMode::Hidden);
+        state.set_interaction(true, false);
+        assert_eq!(state.mode(), IslandMode::Idle);
+    }
+
+    #[test]
+    fn edge_reveal_waits_for_hover_and_hides_again_after_leaving() {
+        let config = Island::default();
+        let mut state = IslandState::new(&config);
+        let now = Instant::now();
+        let dwell = Duration::from_millis(config.hover_dwell_ms.into());
+        let leave = Duration::from_millis(config.leave_grace_ms.into());
+        state.set_edge_interaction(true, true, true);
+        assert_eq!(state.mode(), IslandMode::Hidden);
+        assert!(!state.update_hover(true, now, dwell));
+        assert!(!state.update_hover(false, now, dwell));
+        assert!(!state.update_hover(false, now + dwell, dwell));
+        assert_eq!(state.mode(), IslandMode::Hidden);
+
+        assert!(!state.update_hover(true, now + dwell, dwell));
+        state.set_edge_interaction(true, true, true);
+        assert!(state.update_hover(true, now + 2 * dwell, dwell));
+        assert_eq!(state.mode(), IslandMode::Expanded);
+        assert!(!state.update_hover(false, now + 2 * dwell, dwell));
+        assert!(state.update_hover(false, now + 2 * dwell + leave, dwell));
+        assert_eq!(state.mode(), IslandMode::Hidden);
+        state.set_interaction(true, true);
+        assert_eq!(state.mode(), IslandMode::Idle);
+    }
+
+    #[test]
+    fn lyrics_follow_position_pause_seek_and_track_changes() {
+        let config = Island::default();
+        let mut state = IslandState::new(&config);
+        let mut media = MediaSessionInfo {
+            title: "Track".into(),
+            artist: "Artist".into(),
+            album: String::new(),
+            lyric: Some("SMTC fallback".into()),
+            is_playing: true,
+            can_seek: false,
+            accent_rgb: None,
+            artwork: None,
+            source_app: "Player".into(),
+            ..Default::default()
+        };
+        state.update_media(Some(media.clone()));
+        let now = Instant::now();
+        assert_eq!(state.peek_lyric(&config), Some("SMTC fallback"));
+        let key = state.track_key().unwrap();
+        let timeline = Arc::new(
+            LyricTimeline::parse(
+                "[00:01.00]First
+[00:04.00]Second
+[00:08.00]Third",
+            )
+            .unwrap(),
+        );
+        assert!(state.set_lyrics(&key, Some(timeline.clone())));
+        state.progress = Some(MediaProgress {
+            position_seconds: 2.0,
+            duration_seconds: 10.0,
+            sampled_at: now,
+        });
+        assert_eq!(state.peek_lyric(&config), Some("First"));
+        assert_eq!(
+            state.lyric_refresh_delay(&config, now),
+            Some(Duration::from_secs(2))
+        );
+        state.progress.as_mut().unwrap().position_seconds = 5.0;
+        assert_eq!(state.peek_lyric(&config), Some("Second"));
+        assert_eq!(
+            state.panel_lyrics(),
+            (Some("First"), Some("Second"), Some("Third"))
+        );
+
+        state.toggle_expand();
+        media.is_playing = false;
+        state.update_media(Some(media.clone()));
+        assert_eq!(state.panel_lyrics().1, Some("Second"));
+        assert_eq!(state.lyric_refresh_delay(&config, now), None);
+        assert!(state.preview_seek(0.875));
+        assert_eq!(state.progress_position(now, false), Some((8.75, 10.0)));
+        assert_eq!(state.panel_lyrics().1, Some("Third"));
+        assert_eq!(state.commit_seek(now), Some(8.75));
+        assert_eq!(state.local_elapsed_secs(now), 8.75);
+        assert!(!state.update_progress(Some(MediaProgress {
+            position_seconds: 5.0,
+            duration_seconds: 10.0,
+            sampled_at: now + Duration::from_millis(80),
+        })));
+        assert_eq!(state.panel_lyrics().1, Some("Third"));
+        state.finish_seek(false);
+        assert_eq!(state.panel_lyrics().1, Some("Third"));
+        assert!(state.update_progress(Some(MediaProgress {
+            position_seconds: 5.0,
+            duration_seconds: 10.0,
+            sampled_at: now + Duration::from_millis(80),
+        })));
+        assert_eq!(state.panel_lyrics().1, Some("Third"));
+
+        assert!(state.preview_seek(0.25));
+        assert_eq!(state.commit_seek(now), Some(2.5));
+        state.finish_seek(true);
+        assert!(state.update_progress(Some(MediaProgress {
+            position_seconds: 2.6,
+            duration_seconds: 10.0,
+            sampled_at: now + Duration::from_millis(80),
+        })));
+        assert_eq!(state.progress_position(now, false), Some((2.6, 10.0)));
+        assert_eq!(state.panel_lyrics().1, Some("First"));
+
+        media.title = "New track".into();
+        state.update_media(Some(media));
+        assert!(state.progress.is_none());
+        assert!(!state.set_lyrics(&key, Some(timeline)));
+        assert_eq!(state.panel_lyrics().1, Some("SMTC fallback"));
+    }
+
+    #[test]
+    fn seek_without_smtc_progress_keeps_local_position_after_rejection() {
+        let mut state = IslandState::new(&Island::default());
+        let now = Instant::now();
+        state.update_media_at(
+            Some(MediaSessionInfo {
+                title: "Track".into(),
+                artist: "Artist".into(),
+                album: String::new(),
+                lyric: None,
+                is_playing: true,
+                can_seek: false,
+                accent_rgb: None,
+                artwork: None,
+                source_app: "Player".into(),
+                ..Default::default()
+            }),
+            now,
+        );
+        let track = state.track_key().unwrap();
+        let timeline = Arc::new(
+            LyricTimeline::parse("[00:00.00]First\n[00:04.00]Second\n[00:08.00]Third").unwrap(),
+        );
+        assert!(state.set_lyrics(&track, Some(timeline)));
+        assert!(state.progress.is_none());
+        assert_eq!(state.seek_duration(), Some(8.0));
+        assert_eq!(state.progress_position(now, true), Some((0.0, 8.0)));
+        assert_eq!(state.panel_lyrics().1, Some("First"));
+
+        assert!(state.preview_seek(0.625));
+        assert_eq!(state.progress_position(now, true), Some((5.0, 8.0)));
+        assert_eq!(state.panel_lyrics().1, Some("Second"));
+        assert_eq!(state.commit_seek(now), Some(5.0));
+        assert!(state.progress.is_none());
+        assert_eq!(state.progress_position(now, true), Some((5.0, 8.0)));
+        assert_eq!(state.panel_lyrics().1, Some("Second"));
+
+        state.finish_seek(false);
+        assert_eq!(state.progress_position(now, true), Some((5.0, 8.0)));
+        assert_eq!(state.panel_lyrics().1, Some("Second"));
+        assert_eq!(
+            state.progress_position(now + Duration::from_secs(4), true),
+            Some((8.0, 8.0))
+        );
+    }
+
+    #[test]
+    fn synced_lyrics_follow_local_timer_without_smtc_progress() {
+        let config = Island::default();
+        let mut state = IslandState::new(&config);
+        let mut media = MediaSessionInfo {
+            title: "世界末日 (Live)".into(),
+            artist: "周杰伦".into(),
+            album: String::new(),
+            lyric: None,
+            is_playing: true,
+            can_seek: false,
+            accent_rgb: None,
+            artwork: None,
+            source_app: "Player".into(),
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let later = |seconds| start + Duration::from_secs(seconds);
+        state.update_media_at(Some(media.clone()), start);
+        let track = state.track_key().unwrap();
+        let timeline = Arc::new(
+            LyricTimeline::parse("[00:01.00]First\n[00:04.00]Second\n[00:08.00]Third").unwrap(),
+        );
+        assert!(state.set_lyrics(&track, Some(timeline)));
+        assert!(state.progress.is_none());
+        assert_eq!(state.peek_lyric(&config), Some("First"));
+        assert_eq!(state.panel_lyrics(), (None, Some("First"), Some("Second")));
+        assert_eq!(state.last_lyric_timestamp(), Some(8.0));
+        assert_eq!(
+            state.lyric_refresh_delay(&config, later(2)),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            state.lyric_refresh_delay(&config, later(5)),
+            Some(Duration::from_secs(3))
+        );
+
+        media.is_playing = false;
+        state.update_media_at(Some(media.clone()), later(5));
+        assert_eq!(state.panel_lyrics().1, Some("Second"));
+        assert_eq!(state.lyric_position(later(30), false), Some(5.0));
+        assert_eq!(state.lyric_refresh_delay(&config, later(30)), None);
+
+        media.is_playing = true;
+        state.update_media_at(Some(media.clone()), later(30));
+        assert_eq!(state.lyric_position(later(31), true), Some(6.0));
+        assert_eq!(
+            state.lyric_refresh_delay(&config, later(31)),
+            Some(Duration::from_secs(2))
+        );
+        media.is_playing = false;
+        state.update_media_at(Some(media.clone()), later(33));
+        assert_eq!(state.panel_lyrics().1, Some("Third"));
+
+        media.title = "Next track".into();
+        media.is_playing = true;
+        state.update_media_at(Some(media), later(40));
+        assert_eq!(state.lyric_position(later(40), true), Some(0.0));
+        assert_eq!(state.last_lyric_timestamp(), None);
+    }
+
+    #[test]
+    fn surface_bounds_stay_fixed_through_retargeting_and_snap_when_settled() {
+        let mut state = IslandState::new(&Island::default());
+        state.set_dock(DockEdge::Top, "notch");
+        let monitor = RECT {
+            left: -1600,
+            top: -200,
+            right: 0,
+            bottom: 700,
+        };
+        let idle = state.surface_bounds(monitor, 144);
+        state.set_mode(IslandMode::Peek);
+        let envelope = state.surface_bounds(monitor, 144);
+        assert_eq!(envelope.top, -200);
+        assert!(envelope.right - envelope.left > idle.right - idle.left);
+        assert!(envelope.bottom - envelope.top > idle.bottom - idle.top);
+        state.advance(Duration::from_millis(25));
+        assert_eq!(state.surface_bounds(monitor, 144), envelope);
+        state.set_mode(IslandMode::Expanded);
+        state.advance(Duration::from_millis(100));
+        assert!(state.is_animating());
+        assert_eq!(state.surface_bounds(monitor, 144), envelope);
+        state.set_mode(IslandMode::Idle);
+        state.advance(Duration::from_secs(2));
+        assert!(!state.is_animating());
+        assert_eq!(state.surface_bounds(monitor, 144), idle);
+    }
+
+    #[test]
+    fn squeezed_strip_hugs_each_monitor_edge_and_restores_normal_geometry() {
+        let config = Island::default();
+        let mut state = IslandState::new(&config);
+        let monitor = RECT { left: -1600, top: -900, right: 0, bottom: 0 };
+        for edge in [DockEdge::Top, DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+            state.set_dock(edge, "pill");
+            let normal = state.surface_geometry(monitor, 144);
+            state.sync_squeeze(Some((crate::motion::SqueezeLevel::Half, false)), &config);
+            state.advance_presentation(Duration::from_millis(200));
+            let (_, half_strip) = state.surface_geometry(monitor, 144);
+            let half_thickness = match edge {
+                DockEdge::Top | DockEdge::Bottom => half_strip.bottom - half_strip.top,
+                DockEdge::Left | DockEdge::Right => half_strip.right - half_strip.left,
+            };
+            assert_eq!(half_thickness, 30);
+            state.sync_squeeze(Some((crate::motion::SqueezeLevel::Full, true)), &config);
+            state.advance_presentation(Duration::from_millis(200));
+            let (surface, strip) = state.surface_geometry(monitor, 144);
+            assert_eq!(surface, strip);
+            let thickness = match edge {
+                DockEdge::Top => { assert_eq!(strip.top, monitor.top); strip.bottom - strip.top }
+                DockEdge::Bottom => { assert_eq!(strip.bottom, monitor.bottom); strip.bottom - strip.top }
+                DockEdge::Left => { assert_eq!(strip.left, monitor.left); strip.right - strip.left }
+                DockEdge::Right => { assert_eq!(strip.right, monitor.right); strip.right - strip.left }
+            };
+            assert_eq!(thickness, 15);
+            state.sync_squeeze(None, &config);
+            assert_eq!(state.surface_geometry(monitor, 144), normal);
+        }
+    }
+
+    #[test]
+    fn dock_bounds_scale_and_preserve_negative_monitor_coordinates() {
+        let mut state = IslandState::new(&Island::default());
+        let monitor = RECT {
+            left: -1600,
+            top: -200,
+            right: 0,
+            bottom: 700,
+        };
+        state.set_mode(IslandMode::Expanded);
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.compute_bounds(monitor, 144).top, -200);
+        state.set_dock(DockEdge::Left, "pill");
+        assert_eq!(state.compute_bounds(monitor, 144).left, -1582);
+        state.set_dock(DockEdge::Right, "notch");
+        let bounds = state.compute_bounds(monitor, 144);
+        assert_eq!(bounds.right, 0);
+        assert_eq!(bounds.right - bounds.left, 810);
+        state.advance(Duration::from_secs(1));
+        let bounds = state.compute_bounds(monitor, 144);
+        assert_eq!(bounds.right - bounds.left, 768);
+        state.set_dock(DockEdge::Bottom, "notch");
+        assert_eq!(state.compute_bounds(monitor, 144).bottom, 700);
+    }
+
+    #[test]
+    fn edge_drag_anchors_freely_and_wobbles_like_jelly_before_settling() {
+        let mut state = IslandState::new(&Island::default());
+        let monitor = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        state.begin_drag();
+        assert!(state.is_jelly_active());
+        state.drag_move(DockEdge::Top, "notch", 0.22, 900.0, false);
+        state.advance(Duration::from_millis(40));
+        let params = state
+            .jelly_transform_params(452.0, 40.0)
+            .expect("moving drag should deform the jelly transform");
+        assert!(params.2 > 1.0, "expected horizontal stretch, got {}", params.2);
+        assert!(params.3 < 1.0, "expected vertical squash, got {}", params.3);
+        assert!(params.4 < 0.0, "expected trailing skew, got {}", params.4);
+
+        state.end_drag(DockEdge::Top, "notch", 0.22, 400.0, 1920.0);
+        for _ in 0..240 {
+            state.advance(Duration::from_millis(16));
+        }
+        assert!(!state.is_jelly_active());
+        assert!(state.edge_anchor() < 0.35);
+        let docked = state.compute_bounds(monitor, 96);
+        assert!(docked.left < 500 && docked.left >= 0);
+        assert_eq!(docked.top, 0);
+    }
+
+    #[test]
+    fn lyric_switch_animates_outgoing_and_incoming_lines_and_settles() {
+        let config = Island::default();
+        let mut state = IslandState::new(&config);
+        let mut media = MediaSessionInfo {
+            title: "Track".into(),
+            artist: "Artist".into(),
+            album: String::new(),
+            lyric: Some("Line 1".into()),
+            is_playing: true,
+            can_seek: false,
+            accent_rgb: None,
+            artwork: None,
+            source_app: "Player".into(),
+            ..Default::default()
+        };
+        state.update_media(Some(media.clone()));
+        assert!(!state.sync_lyric_transition(&config));
+        assert_eq!(state.lyric_transition().0, 1.0);
+
+        media.lyric = Some("Line 2".into());
+        state.update_media(Some(media));
+        assert!(state.sync_lyric_transition(&config));
+        assert!(state.is_animating());
+        let (p, out, _) = state.lyric_transition();
+        assert_eq!(p, 0.0);
+        assert_eq!(out, Some("Line 1"));
+
+        state.advance(Duration::from_millis(60));
+        assert!((0.0..1.0).contains(&state.lyric_transition().0));
+
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.lyric_transition(), (1.0, None, None));
+    }
+}

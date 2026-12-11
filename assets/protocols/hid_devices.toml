@@ -1,0 +1,12 @@
+# Status-only read for the HP HyperX Cloud II Wireless receiver.
+# Protocol documented by HaloBattery (MIT), docs/protocols.md.
+[[Device]]
+Name = "HyperX Cloud II Wireless"
+Kind = "headset"
+VID = 0x03f0
+PID = 0x018b
+UsagePage = 0xff90
+Usage = 0x0303
+QueryBytes = [0x06, 0xff, 0xbb, 0x02, 0x00]
+ResponsePrefix = [0x06, 0xff, 0xbb, 0x02]
+BatteryByteOffset = 7

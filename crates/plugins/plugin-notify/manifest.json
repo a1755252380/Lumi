@@ -1,0 +1,130 @@
+{
+  "manifest_version": 1,
+  "id": "notify",
+  "name": "微信 / QQ / 飞书 / 企微",
+  "version": "0.4.1",
+  "kind": "data",
+  "entry": "plugin-notify.exe",
+  "protocol": {
+    "min": 1,
+    "max": 1
+  },
+  "capabilities": [
+    "ambient-reaction",
+    "surface-notch-side"
+  ],
+  "slots": [
+    {
+      "id": "alert",
+      "mode": "preemptive",
+      "group": "im-notify",
+      "priority": 80,
+      "surface": "notch_popup",
+      "template": "notice",
+      "ttl_ms": 4500,
+      "action": "open_chat",
+      "extra_actions": [
+        {
+          "id": "mark_read",
+          "label": "已读"
+        },
+        {
+          "id": "mute_30m",
+          "label": "静默30分"
+        }
+      ]
+    },
+    {
+      "id": "badge",
+      "mode": "preemptive",
+      "group": "im-badge",
+      "priority": 80,
+      "surface": "notch_side",
+      "template": "badge",
+      "action": "open_chat"
+    },
+    {
+      "id": "recent",
+      "mode": "grid",
+      "group": "recent-notify",
+      "priority": 50,
+      "surface": "companion_feed",
+      "template": "feed_item",
+      "action": "open_chat"
+    }
+  ],
+  "settings_schema": [
+    {
+      "key": "enabled",
+      "label": "启用消息提醒",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "watch_wechat",
+      "label": "监听微信消息",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "watch_qq",
+      "label": "监听 QQ 消息",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "watch_feishu",
+      "label": "监听飞书消息",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "watch_wecom",
+      "label": "监听企业微信消息",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "island_popup",
+      "label": "灵动岛弹窗提醒",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "sync_recent",
+      "label": "同步到最近通知",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "privacy_mode",
+      "label": "隐私模式（旁侧小图标，隐藏正文）",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "key": "fullscreen_downgrade",
+      "label": "全屏时自动降级为旁侧小图标",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "merge_window_sec",
+      "label": "连发消息合并窗口（秒）",
+      "type": "slider",
+      "min": 1.0,
+      "max": 15.0,
+      "step": 1.0,
+      "default": 4.0
+    },
+    {
+      "key": "popup_ttl_ms",
+      "label": "弹窗驻留时长（毫秒）",
+      "type": "slider",
+      "min": 2000.0,
+      "max": 10000.0,
+      "step": 500.0,
+      "default": 4500.0
+    }
+  ]
+}

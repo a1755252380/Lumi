@@ -1,0 +1,519 @@
+import { SettingsDrawerForm } from "../overlays.slint";
+import { SettingSelect } from "../setting-select.slint";
+import { FieldCard, FieldList } from "../fields.slint";
+import { QuietButton, SettingCard, SettingInput, JellyToggle, JellySegment } from "../components.slint";
+import { QuotaGroupRow, QuotaRingItem, Settings } from "../settings.slint";
+import { Theme } from "../theme.slint";
+
+component ConcentricRing inherits Rectangle {
+    in property <float> radius;
+    in property <length> stroke-size;
+    in property <float> fraction;
+    in property <color> ring-color;
+    width: 116px;
+    height: 116px;
+
+    // Background recessed track ring
+    Rectangle {
+        width: root.radius * 2px + root.stroke-size;
+        height: root.radius * 2px + root.stroke-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.width / 2;
+        border-width: root.stroke-size;
+        border-color: root.fraction >= 0.999 ? root.ring-color : Theme.bg-control;
+    }
+
+    if root.fraction > 0.001 && root.fraction < 0.999: Path {
+        width: 116px;
+        height: 116px;
+        viewbox-width: 116;
+        viewbox-height: 116;
+        stroke: root.ring-color;
+        stroke-width: root.stroke-size;
+        stroke-line-cap: round;
+        fill: transparent;
+        property <float> clamped: clamp(root.fraction, 0.005, 0.999);
+        property <float> start-y: 58 - root.radius;
+        property <float> end-x: 58 + root.radius * sin(self.clamped * 360deg);
+        property <float> end-y: 58 - root.radius * cos(self.clamped * 360deg);
+        property <int> large-arc: self.clamped > 0.5 ? 1 : 0;
+        commands: "M 58 \{self.start-y} A \{root.radius} \{root.radius} 0 \{self.large-arc} 1 \{self.end-x} \{self.end-y}";
+    }
+}
+
+component QuotaGroupCard inherits Rectangle {
+    in property <QuotaGroupRow> group;
+    private property <int> count: group.rings.length;
+    private property <length> ring-stroke: count <= 2 ? 10px : count == 3 ? 8px : 7px;
+    private property <float> r0: count <= 2 ? 48 : count == 3 ? 49 : 50;
+    private property <float> r1: count <= 2 ? 33 : count == 3 ? 38 : 40.5;
+    private property <float> r2: count == 3 ? 27 : 31;
+    private property <float> r3: 21.5;
+
+    border-radius: Theme.card-radius;
+    border-width: group.warning ? 1px : 0px;
+    border-color: Theme.danger.transparentize(0.60);
+    background: Theme.bg-card;
+    drop-shadow-color: Theme.card-shadow;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-blur: 13px;
+
+    HorizontalLayout {
+        padding: 18px;
+        spacing: 20px;
+
+        if root.count > 0: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 116px;
+                height: 116px;
+                if root.count >= 1: ConcentricRing {
+                    radius: root.r0;
+                    stroke-size: root.ring-stroke;
+                    fraction: clamp(root.group.rings[0].percent, 0, 1);
+                    ring-color: root.group.rings[0].ring-color;
+                }
+                if root.count >= 2: ConcentricRing {
+                    radius: root.r1;
+                    stroke-size: root.ring-stroke;
+                    fraction: clamp(root.group.rings[1].percent, 0, 1);
+                    ring-color: root.group.rings[1].ring-color;
+                }
+                if root.count >= 3: ConcentricRing {
+                    radius: root.r2;
+                    stroke-size: root.ring-stroke;
+                    fraction: clamp(root.group.rings[2].percent, 0, 1);
+                    ring-color: root.group.rings[2].ring-color;
+                }
+                if root.count >= 4: ConcentricRing {
+                    radius: root.r3;
+                    stroke-size: root.ring-stroke;
+                    fraction: clamp(root.group.rings[3].percent, 0, 1);
+                    ring-color: root.group.rings[3].ring-color;
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 8px;
+
+            Text {
+                text: root.group.account;
+                color: Theme.text-primary;
+                font-size: 15px;
+                font-weight: 700;
+                overflow: elide;
+            }
+
+            for ring in root.group.rings: VerticalLayout {
+                spacing: 2px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: ring.label;
+                        color: ring.ring-color;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: ring.detail;
+                        color: ring.ring-color;
+                        font-family: "Cascadia Mono";
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if ring.reset != "": Text {
+                    text: ring.reset;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+
+            for extra in root.group.extras: HorizontalLayout {
+                spacing: 6px;
+                if extra.label != "": Text {
+                    text: extra.label;
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: extra.detail;
+                    color: extra.warning ? Theme.danger : Theme.text-secondary;
+                    font-size: 12px;
+                    font-weight: extra.warning ? 600 : 400;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+export component QuotaPage inherits VerticalLayout {
+    private property <length> card-gap: 14px;
+    private property <int> card-columns: self.width >= 600px ? 2 : 1;
+    spacing: 14px;
+
+
+    Timer {
+        interval: max(1, Settings.quota-interval) * 1s;
+        running: Settings.quota-can-refresh;
+        triggered => { Settings.refresh-quota(); }
+    }
+
+    VerticalLayout {
+        spacing: 10px;
+
+        FieldCard {
+            HorizontalLayout {
+                height: Theme.row-height;
+                padding-left: Theme.row-inset; padding-right: Theme.row-inset; spacing: 12px;
+                Text { text: "AI 额度监控"; color: Theme.text-primary; font-size: 13px; font-weight: 500; vertical-alignment: center; }
+                JellyToggle {
+                    label: "AI 额度监控"; checked: Settings.fields[0].on;
+                    changed(on) => { Settings.edit(0, on ? 1 : 0); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    JellySegment {
+                        inline-control: true;
+                        width: 142px;
+                        selected: Settings.fields[1].on ? 0 : 1;
+                        options: [{ label: "显示剩余", enabled: true }, { label: "显示已用", enabled: true }];
+                        changed(value) => { Settings.edit(1, value == 0 ? 1 : 0); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        width: self.min-width; height: 28px;
+                        label: Settings.quota-busy ? "刷新中…" : "刷新";
+                        enabled: Settings.quota-can-refresh;
+                        activated => { Settings.refresh-quota(); }
+                    }
+                }
+            }
+        }
+        if Settings.quota-message != "": Text {
+            text: Settings.quota-message; color: Theme.text-secondary; font-size: 12px; wrap: word-wrap;
+        }
+
+        for row-idx in ceil(Settings.quota-groups.length / root.card-columns): HorizontalLayout {
+            spacing: root.card-gap;
+            for col-idx in root.card-columns: VerticalLayout {
+                horizontal-stretch: 1;
+                if row-idx * root.card-columns + col-idx < Settings.quota-groups.length: QuotaGroupCard {
+                    vertical-stretch: 1;
+                    group: Settings.quota-groups[row-idx * root.card-columns + col-idx];
+                }
+            }
+        }
+    }
+
+    if Settings.quota-accounts.length > 0: SettingCard {
+        heading: "已连接账号";
+        description: "已配置的自定义与远程额度账号（密钥仅保存在 Windows 凭据管理器）。";
+        for account[index] in Settings.quota-accounts: VerticalLayout {
+            spacing: 6px;
+            if index > 0: Rectangle { height: 1px; background: Theme.border-subtle; }
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: account.label + "  (" + account.provider + ")";
+                        color: Theme.text-primary;
+                        font-size: 13px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    if account.detail != "": Text {
+                        text: account.detail;
+                        color: Theme.text-secondary;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
+                    }
+                }
+                QuietButton {
+                    label: "移除";
+                    activated => { Settings.confirm("quota-remove", "移除数据源", "确定移除「" + account.label + "」？", index); }
+                }
+            }
+        }
+    }
+
+    FieldList { start: 2; }
+}
+
+export component QuotaConnectionForm inherits SettingsDrawerForm {
+    submit-label: Settings.quota-connecting ? "验证中…" : "验证并连接";
+    alternate-label: "直接保存";
+    submit-enabled: root.can-connect;
+    submitted => { root.connect(true); }
+    alternate => { root.connect(false); }
+    function connect(verify: bool) {
+        root.show-connect-status = true;
+        Settings.connect-quota(root.selected-provider, alias-input.text, root.endpoint-text, root.secret-text, verify);
+    }
+
+    property <int> selected-provider: platform-picker.value;
+    property <bool> show-connect-status: false;
+    property <bool> can-connect: root.selected-provider >= 0 && !Settings.quota-connecting
+        && (!root.needs-secret(root.selected-provider) || root.secret-text != "")
+        && (!root.needs-endpoint(root.selected-provider) || root.endpoint-text != "");
+    property <string> endpoint-text;
+    property <string> secret-text: "";
+    property <bool> show-guide: false;
+    property <int> connect-gen: Settings.quota-connect-generation;
+    changed connect-gen => {
+        alias-input.text = "";
+        root.endpoint-text = "";
+        root.secret-text = "";
+        if Settings.drawer == "quota" { Settings.drawer = ""; }
+    }
+
+    pure function needs-secret(idx: int) -> bool {
+        idx >= 0 && idx != 1 && idx != 12 && idx != 18 && idx < 22
+    }
+
+    pure function needs-endpoint(idx: int) -> bool {
+        (idx >= 13 && idx <= 17) || idx == 20 || idx == 21
+    }
+
+    pure function endpoint-placeholder(idx: int) -> string {
+        if idx == 1 { return "可选：agy.exe 绝对路径（留空自动查找）"; }
+        if idx == 3 { return "可选：Google 邮箱或账号序号（默认 0）"; }
+        if idx == 6 || idx == 7 { return "可选：cn 或 global（留空使用默认）"; }
+        if idx == 11 { return "可选：https://www.codebuddy.cn 或 workbuddy.cn"; }
+        if idx == 12 { return "可选：kiro-auth-token.json 路径（留空自动查找）"; }
+        if idx == 18 { return "可选：codex.exe 绝对路径（留空自动查找）"; }
+        if idx == 20 || idx == 21 { return "必填：关联的 Google Cloud 项目 ID"; }
+        if idx == 22 { return "可选：Claude 缓存文件路径（留空自动查找）"; }
+        if idx == 23 { return "可选：Codex 用量缓存路径（留空自动查找）"; }
+        if idx == 24 { return "可选：Gemini 缓存文件路径（留空自动查找）"; }
+        if idx == 25 { return "可选：Antigravity 缓存文件路径（留空自动查找）"; }
+        if idx >= 13 { return "必填：中转站或兼容接口的 HTTPS 地址"; }
+        return "可选：留空使用官方默认接口";
+    }
+
+    pure function secret-placeholder(idx: int) -> string {
+        if idx == 20 || idx == 21 { return "Google OAuth Access Token 或可刷新的凭据 JSON"; }
+        if idx == 2 { return "Access Token 或含 access_token / account_id 的 JSON"; }
+        if idx == 3 || idx == 9 { return "浏览器登录态 Cookie 请求头（加密存入 Windows 凭据）"; }
+        if idx == 11 { return "含 uid 与 access_token / cookie 的 JSON"; }
+        return "API Key / Token（仅加密存入 Windows 凭据管理器）";
+    }
+
+    pure function guide-url(idx: int) -> string {
+        if idx == 0 { return "https://platform.deepseek.com/api_keys"; }
+        if idx == 19 { return "https://openrouter.ai/settings/keys"; }
+        if idx == 1 { return "https://antigravity.google/download"; }
+        if idx == 3 { return "https://gemini.google.com/usage"; }
+        if idx == 4 { return "https://platform.moonshot.cn/console/api-keys"; }
+        if idx == 6 { return "https://open.bigmodel.cn/usercenter/apikeys"; }
+        if idx == 7 { return "https://platform.minimaxi.com/"; }
+        if idx == 9 { return "https://www.doubao.com/member/quota-management"; }
+        return "";
+    }
+
+    pure function guide-steps(idx: int) -> string {
+        if idx == 0 {
+            return "1. 点击右侧按钮打开 DeepSeek 开放平台并登录；\n2. 点击「创建 API key」，复制生成的 sk-... 密钥；\n3. 接口地址留空，将密钥粘贴到下方并点击「验证并连接」。";
+        }
+        if idx == 1 {
+            return "1. 从官方安装页安装 Windows 版 Antigravity CLI。已登录桌面端的账号通常可复用本机登录。\n2. 如需登录，在终端运行 agy，选择个人 Google 账号登录。\n3. 回到 Lumi，CLI 路径留空自动查找，然后点击「验证并连接」。";
+        }
+        if idx == 2 {
+            return "1. 登录 Codex CLI 后，打开本机 ~/.codex/auth.json；\n2. 复制其中的 access_token（或整段包含 access_token 与 account_id 的 JSON）；\n3. 粘贴到密钥框并点击「验证并连接」。如仅需读取本地缓存，请在平台列表中选择「Codex 本地缓存」。";
+        }
+        if idx == 3 {
+            return "1. 用浏览器打开 Gemini 用量页并登录；\n2. 按 F12 打开开发者工具 → Network（网络）→ 刷新页面；\n3. 点击任意发往 gemini.google.com 的请求 → Headers → Request Headers，复制 Cookie 的完整值（不含 Cookie: 前缀）粘贴到下方。";
+        }
+        if idx == 4 {
+            return "1. 打开 Moonshot 开放平台控制台并登录；\n2. 在「API Key 管理」中新建并复制 sk-... 密钥；\n3. 接口地址留空，粘贴密钥并点击「验证并连接」。";
+        }
+        if idx == 5 {
+            return "1. 登录 Kimi Coding CLI 后，打开本机凭据文件读取 access_token；\n2. 接口地址留空，将 Token 粘贴到密钥框并点击「验证并连接」。";
+        }
+        if idx == 6 {
+            return "1. 国内版打开智谱开放平台创建 API Key，接口地址填 cn（或留空）；\n2. 国际版（Z.AI）在海外控制台创建 Key，接口地址填 global；\n3. 粘贴密钥后点击「验证并连接」。";
+        }
+        if idx == 7 {
+            return "1. 国内版打开 MiniMax 开放平台 → 接口密钥创建 Key，接口地址填 cn（或留空）；\n2. 国际版在 MiniMax Global 控制台创建，接口地址填 global；\n3. 粘贴密钥后点击「验证并连接」。";
+        }
+        if idx == 8 {
+            return "1. 登录 OpenCode 账号控制台 → API Keys 页面生成并复制 Key；\n2. 接口地址留空，粘贴密钥并点击「验证并连接」。";
+        }
+        if idx == 9 {
+            return "1. 用浏览器打开豆包会员额度页并登录；\n2. 按 F12 → Network（网络）→ 刷新页面，选中任意 doubao.com 请求；\n3. 在 Request Headers 中复制 Cookie 完整值（不含 Cookie: 前缀）粘贴到下方。";
+        }
+        if idx == 10 {
+            return "1. 在 Grok Bot 控制台或客户端中获取你的访问令牌（Access Token）；\n2. 接口地址留空，粘贴令牌并点击「验证并连接」。";
+        }
+        if idx == 11 {
+            return "1. 准备包含 uid 与 access_token（或 cookie）的 JSON 字符串；\n2. 接口地址可选填 https://www.codebuddy.cn 或 https://www.workbuddy.cn；\n3. 粘贴 JSON 到密钥框并点击「验证并连接」。";
+        }
+        if idx == 12 {
+            return "1. 无需 API Key：确保本机已登录 Kiro；\n2. 路径留空自动查找 kiro-auth-token.json，或手动填写文件路径；\n3. 直接点击「验证并连接」。";
+        }
+        if idx == 18 {
+            return "1. 安装 Codex CLI，运行 codex login 并登录 ChatGPT；\n2. 如未自动找到 Codex，填写 codex.exe 的绝对路径；\n3. 点击「验证并连接」，读取当前 Codex CLI 登录账号的订阅额度。";
+        }
+        if idx == 19 {
+            return "在 OpenRouter 创建 API Key，粘贴后点击「验证并连接」。可查询密钥额度及账号余额，具体取决于密钥权限。";
+        }
+        if idx == 20 || idx == 21 {
+            return (idx == 20 ? "此入口使用已有 Google Cloud 项目及其授权凭据。个人账号请选择「Antigravity 本机登录」。" : "适用于有 Gemini Code Assist 访问权限的组织账号。个人账号请选 Gemini 网页订阅或 Antigravity。")
+                + "\n填写关联的 Google Cloud 项目 ID。可粘贴 Access Token，或提供含 refresh_token、client_id、client_secret 的 OAuth JSON 以便自动刷新。";
+        }
+        if idx >= 22 && idx <= 25 {
+            return "1. 无需 API Key 或 Cookie，直接读取本机已生成的本地额度缓存文件；\n2. 缓存路径留空将自动查找默认缓存位置，也可手动指定具体文件路径；\n3. 点击「验证并连接」立即检查本地缓存，或点击「直接保存」添加到监控列表。";
+        }
+        return "1. 登录你的中转站后台，进入「令牌管理 / API 令牌」新建或复制 sk-... 令牌；\n2. 接口地址填写中转站根地址（例如 https://api.example.com，不要带 /v1/chat/completions）；\n3. 将令牌粘贴到密钥框并点击「验证并连接」。";
+    }
+    VerticalLayout {
+        spacing: 12px;
+
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: "选择平台"; color: Theme.text-secondary; font-size: 12px; }
+            platform-picker := SettingSelect {
+                model: Settings.quota-providers;
+                initial-index: Settings.quota-default-index;
+                placeholder: "请选择平台";
+                label: "选择平台";
+                enabled: !Settings.quota-connecting;
+                selected(index) => {
+                    root.endpoint-text = "";
+                    root.secret-text = "";
+                    root.show-guide = false;
+                    root.show-connect-status = false;
+                }
+            }
+        }
+
+        if root.selected-provider == 1: HorizontalLayout {
+            spacing: 10px;
+            Text {
+                text: "使用 Antigravity 的本机登录读取额度。需要安装官方 CLI，无需开通 Google Cloud。";
+                color: Theme.text-secondary;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+            QuietButton {
+                label: "CLI 安装说明";
+                activated => { Settings.action("open-url:" + root.guide-url(1)); }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                Text { text: "账号别名（可选）"; color: Theme.text-primary; font-size: 12px; }
+                alias-input := SettingInput {
+                    placeholder-text: "例如：主力账号";
+                    input-label: "账号别名";
+                    enabled: !Settings.quota-connecting && root.selected-provider >= 0;
+                }
+            }
+            if root.selected-provider >= 0 && root.selected-provider != 19
+                && (root.needs-endpoint(root.selected-provider) || root.show-guide): VerticalLayout {
+                horizontal-stretch: 2;
+                spacing: 4px;
+                Text { text: root.selected-provider == 20 || root.selected-provider == 21 ? "Google Cloud 项目 ID" : root.selected-provider == 1 || root.selected-provider == 18 ? "CLI 路径（可选）" : root.selected-provider >= 22 && root.selected-provider <= 25 ? "缓存路径（可选）" : "接口地址 / 地区 / 路径"; color: Theme.text-primary; font-size: 12px; }
+                SettingInput {
+                    text <=> root.endpoint-text;
+                    placeholder-text: root.endpoint-placeholder(root.selected-provider);
+                    input-label: "接口地址或路径";
+                    enabled: !Settings.quota-connecting && root.selected-provider >= 0;
+                }
+            }
+        }
+
+        if root.needs-secret(root.selected-provider): VerticalLayout {
+            spacing: 4px;
+            Text { text: root.selected-provider == 20 || root.selected-provider == 21 ? "Google OAuth 凭据" : root.selected-provider == 3 ? "登录 Cookie" : "API Key / 凭据"; color: Theme.text-primary; font-size: 12px; }
+            SettingInput {
+                text <=> root.secret-text;
+                placeholder-text: root.secret-placeholder(root.selected-provider);
+                input-label: "凭据密钥";
+                input-type: InputType.password;
+                enabled: !Settings.quota-connecting && root.selected-provider >= 0;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            QuietButton {
+                label: root.show-guide ? "收起连接帮助" : "连接帮助";
+                enabled: root.selected-provider >= 0;
+                activated => { root.show-guide = !root.show-guide; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        if root.show-guide: Rectangle {
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            background: Theme.bg-control;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "获取步骤（随所选平台自动切换）";
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if root.guide-url(root.selected-provider) != "": QuietButton {
+                        label: "打开获取页面 ↗";
+                        activated => {
+                            Settings.action("open-url:" + root.guide-url(root.selected-provider));
+                        }
+                    }
+                }
+                Text {
+                    text: root.guide-steps(root.selected-provider);
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "安全说明：所有密钥与 Cookie 均通过 Windows 凭据管理器加密存储，不会写入明文 config.toml。";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if root.show-connect-status && Settings.quota-connect-status != "": Text {
+            text: Settings.quota-connect-status;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}

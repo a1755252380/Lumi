@@ -1,0 +1,75 @@
+[package]
+name = "lumi"
+version = "1.4.3"
+edition = "2024"
+
+[workspace]
+members = [
+    # Foundation
+    "crates/foundation/lumi-sdk",
+    "crates/foundation/lumi-core",
+    "crates/foundation/lumi-render",
+    # Providers
+    "crates/providers/lumi-audio",
+    "crates/providers/lumi-devices",
+    "crates/providers/lumi-mail",
+    "crates/providers/lumi-quota",
+    "crates/providers/lumi-weather",
+    "crates/providers/lumi-plugin-host",
+    # Modules
+    "crates/modules/lumi-island",
+    "crates/modules/lumi-visualizer",
+    "crates/modules/lumi-dock",
+    "crates/modules/lumi-taskbar",
+    # Apps
+    "crates/apps/lumi-settings",
+    "crates/apps/lumi-taskbar-tap",
+    # Executable plugins
+    "crates/plugins/plugin-salary",
+    "crates/plugins/plugin-wallpaper",
+    "crates/plugins/plugin-notify"
+]
+resolver = "3"
+
+[workspace.dependencies]
+windows = "0.58"
+windows-core = "0.58"
+
+[dependencies]
+# Foundation
+lumi-core = { path = "crates/foundation/lumi-core" }
+lumi-render = { path = "crates/foundation/lumi-render" }
+# Providers
+lumi-audio = { path = "crates/providers/lumi-audio" }
+lumi-devices = { path = "crates/providers/lumi-devices" }
+lumi-mail = { path = "crates/providers/lumi-mail" }
+lumi-quota = { path = "crates/providers/lumi-quota" }
+lumi-weather = { path = "crates/providers/lumi-weather" }
+lumi-plugin-host = { path = "crates/providers/lumi-plugin-host" }
+lumi-sdk = { path = "crates/foundation/lumi-sdk" }
+# Modules
+lumi-island = { path = "crates/modules/lumi-island" }
+lumi-visualizer = { path = "crates/modules/lumi-visualizer" }
+lumi-dock = { path = "crates/modules/lumi-dock" }
+lumi-taskbar = { path = "crates/modules/lumi-taskbar" }
+# Apps
+lumi-settings = { path = "crates/apps/lumi-settings" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+slint = "1.8"
+windows-core.workspace = true
+windows = { workspace = true, features = [
+    "implement", "Win32_Security_Cryptography", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell_Common",
+    "Win32_Graphics_Dwm", "Win32_System_Registry",
+    "Data_Json", "Win32_Networking_WinHttp", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_WinRT",
+    "Win32_Security", "Win32_Storage_Packaging_Appx", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
+] }
+
+[profile.release.package.lumi-taskbar-tap]
+opt-level = "z"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

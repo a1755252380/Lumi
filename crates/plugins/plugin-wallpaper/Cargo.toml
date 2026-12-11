@@ -1,0 +1,30 @@
+[package]
+name = "plugin-wallpaper"
+version = "1.0.2"
+metadata.lumi.package-source = "583c32bb0320cc6c179a62f6b18f1d9ec47c930e2ccf664f8960ca826e1e3a47"
+edition = "2024"
+
+[[bin]]
+name = "plugin-wallpaper"
+path = "src/main.rs"
+
+[dependencies]
+lumi-sdk = { path = "../../foundation/lumi-sdk" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+slint = "1.8"
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+slint-build = "1.8"

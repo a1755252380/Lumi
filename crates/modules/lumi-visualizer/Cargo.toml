@@ -1,0 +1,15 @@
+[package]
+name = "lumi-visualizer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+lumi-core = { path = "../../foundation/lumi-core" }
+lumi-render = { path = "../../foundation/lumi-render" }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+] }

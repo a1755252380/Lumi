@@ -1,0 +1,31 @@
+[package]
+name = "lumi-plugin-host"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+lumi-sdk = { path = "../../foundation/lumi-sdk" }
+flate2 = "1"
+getrandom = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+lumi-core = { path = "../../foundation/lumi-core" }
+notify = "8"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+sha2 = "0.10"
+toml = "0.9"
+windows = { workspace = true, features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
+    "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading",
+    "Win32_System_JobObjects",
+] }
+
+[dev-dependencies]
+windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+tempfile = "3"
+
+[[test]]
+name = "dev_host"
+harness = false

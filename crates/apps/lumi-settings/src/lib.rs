@@ -1,0 +1,131 @@
+mod controller;
+mod diagnostics;
+mod extensions;
+mod island_preview;
+mod mail;
+mod model;
+mod native;
+mod pages;
+mod quota;
+mod spectrum_canvas;
+mod weather;
+
+use std::error::Error;
+
+use lumi_audio::AudioNotifier;
+use lumi_core::{config::AppConfig, event::LumiEvent, hot_reload};
+use slint::ComponentHandle;
+use windows::{
+    Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
+    core::{PCWSTR, w},
+};
+
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+
+slint::include_modules!();
+
+struct UiComApartment(bool);
+
+impl UiComApartment {
+    fn enter() -> Self {
+        let status = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self(status.is_ok())
+    }
+}
+
+impl Drop for UiComApartment {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+fn run(open_salary: bool) -> Result<(), Box<dyn Error>> {
+    let _com = UiComApartment::enter();
+    let path = AppConfig::path()?;
+    let config = AppConfig::initialize(&path).unwrap_or_else(|error| {
+        eprintln!("Unable to read Lumi configuration: {error}");
+        AppConfig::default()
+    });
+    let audio = config.audio.clone();
+    let ui = SettingsCenter::new()?;
+    let controller = controller::Controller::new(config, path.clone(), native::MessageHost::new()?);
+    controller.bind(&ui);
+    let weak_controller = std::rc::Rc::downgrade(&controller);
+    let _extensions = extensions::bind(&ui, move |ui, message| {
+        if let Some(controller) = weak_controller.upgrade() {
+            controller.status(ui, message);
+        }
+    });
+    if open_salary {
+        open_salary_page(&ui);
+    }
+
+    let recipient = controller.ipc.hwnd.0 as usize;
+    let _watcher = hot_reload::watch(&path, move |event| {
+        if matches!(event, LumiEvent::ConfigChanged) {
+            native::post(recipient, native::CONFIG_CHANGED);
+        }
+    })?;
+    let _audio = AudioNotifier::new(&audio, Box::new(move |event| {
+        if matches!(event, LumiEvent::AudioEndpointsChanged | LumiEvent::AudioDefaultChanged { .. }) {
+            native::post(recipient, native::AUDIO_CHANGED);
+        }
+    })).map_err(|error| eprintln!("Unable to listen for audio device changes: {error}")).ok();
+
+    let weak_ui = ui.as_weak();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = weak_ui.upgrade() {
+            native::apply_rounded_corners(ui.window());
+        }
+    });
+
+    let result = ui.run();
+    controller.shutdown(&ui);
+    result?;
+    Ok(())
+}
+
+pub fn run_settings() {
+    let open_salary = std::env::args().any(|arg| arg == "--settings-salary");
+    let instance = native::Instance::acquire();
+    let result = match &instance {
+        Ok(Some(_)) => run(open_salary),
+        Ok(None) => {
+            if open_salary {
+                request_salary_page();
+            }
+            native::Instance::focus_existing();
+            return;
+        }
+        Err(error) => Err(error.clone().into()),
+    };
+    if let Err(error) = result {
+        eprintln!("lumi-settings: {error}");
+        let message = format!("Lumi 设置无法运行\n{error}").encode_utf16().chain([0]).collect::<Vec<_>>();
+        unsafe {
+            MessageBoxW(None, PCWSTR(message.as_ptr()), w!("Lumi 设置中心"), MB_OK | MB_ICONERROR);
+        }
+        std::process::exit(1);
+    }
+}
+
+fn open_salary_page(ui: &SettingsCenter) {
+    ui.global::<Settings>().invoke_navigate(pages::EXTENSIONS_TAB as i32);
+    let extensions = ui.global::<Extensions>();
+    extensions.set_active_tab(0);
+    extensions.invoke_request("open".into(), "salary".into());
+}
+
+pub fn request_salary_page() -> bool {
+    use lumi_core::settings_ipc::{OPEN_SALARY_SETTINGS, SETTINGS_MESSAGE_CLASS};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, RegisterWindowMessageW};
+    unsafe {
+        let message = RegisterWindowMessageW(OPEN_SALARY_SETTINGS);
+        message != 0 && FindWindowW(SETTINGS_MESSAGE_CLASS, None)
+            .and_then(|hwnd| PostMessageW(hwnd, message, WPARAM(0), LPARAM(0)))
+            .is_ok()
+    }
+}

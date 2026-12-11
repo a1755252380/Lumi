@@ -1,0 +1,204 @@
+import { SettingCard, LiveStage, MockDesktopWindow, MiniTaskbar, QuietButton, JellySegment, SettingInput } from "../components.slint";
+import { FieldCard, FieldList } from "../fields.slint";
+import { Settings } from "../settings.slint";
+import { Theme } from "../theme.slint";
+
+component WorkWindow inherits MockDesktopWindow {
+    x: 18px;
+    y: 40px;
+    width: 224px;
+    height: 105px;
+    label: "工作窗口";
+}
+
+export component SpectrumPage inherits VerticalLayout {
+    spacing: 16px;
+    property <int> section: 0;
+    property <string> saved-hex: Settings.spectrum-color-label;
+    property <string> color-draft: root.saved-hex;
+    changed saved-hex => { root.color-draft = root.saved-hex; }
+    property <length> shift-x;
+    property <length> shift-y;
+    property <length> origin-x;
+    property <length> origin-y;
+    property <bool> dragging;
+    property <bool> resetting;
+    property <bool> embedded: Settings.spectrum-mount == 2;
+    property <bool> is-expanded: !root.embedded && Settings.spectrum-coverage > 0;
+    property <int> position-revision: Settings.spectrum-position-revision;
+    changed position-revision => {
+        root.dragging = false;
+        root.resetting = Theme.anim-duration > 0ms;
+        root.shift-x = 0px;
+        root.shift-y = 0px;
+        reset-timer.restart();
+    }
+    changed embedded => {
+        root.dragging = false;
+        root.shift-x = 0px;
+        root.shift-y = 0px;
+    }
+    animate shift-x, shift-y {
+        duration: resetting ? 420ms : 0ms;
+        easing: cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    reset-timer := Timer {
+        interval: 420ms;
+        running: root.resetting;
+        triggered => { root.resetting = false; }
+    }
+
+    stage := LiveStage {
+        height: 140px;
+        if Settings.spectrum-mount != 0: WorkWindow {}
+        if !root.embedded: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 10px;
+            width: 118px;
+            height: 24px;
+            border-radius: 12px;
+            background: Theme.island-bg;
+            Rectangle { x: 9px; y: 8px; width: 8px; height: 8px; border-radius: 4px; background: Theme.coral; }
+            Text {
+                x: 24px;
+                height: parent.height;
+                text: "Lumi";
+                color: Theme.island-fg;
+                font-size: 10px;
+                vertical-alignment: center;
+            }
+        }
+        spectrum-box := Rectangle {
+            x: (parent.width - self.width) / 2 + (root.is-expanded ? 0px : root.shift-x);
+            y: root.embedded ? 10px :
+                (Settings.spectrum-alignment == 0 ? (parent.height - self.height) / 2 : parent.height - self.height - (Settings.spectrum-alignment == 1 ? 26px : 0px)) + root.shift-y;
+            width: root.embedded ? 168px : root.is-expanded ?
+                (Settings.spectrum-coverage == 2 ? parent.width : parent.width / 2) : min(320px, parent.width * 0.40);
+            height: root.embedded ? 28px : 78px;
+            border-radius: root.embedded ? 14px : 10px;
+            background: root.embedded ? Theme.island-bg : transparent;
+            border-width: Settings.spectrum-unlocked ? 1px : 0px;
+            border-color: Theme.accent-primary.transparentize(root.dragging ? 0.12 : 0.52);
+            Image {
+                x: 8px;
+                y: 3px;
+                width: parent.width - 16px;
+                height: parent.height - 6px;
+                source: Settings.spectrum-image;
+                image-fit: fill;
+            }
+        }
+        if Settings.spectrum-mount == 0: WorkWindow {}
+        MiniTaskbar { y: parent.height - self.height; width: parent.width; }
+
+        if !root.embedded && Settings.spectrum-unlocked: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 10px;
+            width: unlock-pill.preferred-width + 20px;
+            height: 24px;
+            border-radius: 12px;
+            background: Theme.accent-primary;
+            unlock-pill := Text {
+                width: parent.width;
+                height: parent.height;
+                text: "已解锁：可在桌面直接拖动位置与四角缩放";
+                color: #FFFFFF;
+                font-size: 11px;
+                font-weight: 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        if root.embedded || !Settings.spectrum-unlocked: Rectangle {
+            x: 12px;
+            y: 10px;
+            width: mode-pill.preferred-width + 18px;
+            height: 24px;
+            border-radius: 12px;
+            background: #090A13A0;
+            mode-pill := Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.embedded ? "灵动岛内嵌模式" : "桌面背景层 · 已固定";
+                color: #F3F4F6;
+                font-size: 11px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        TouchArea {
+            enabled: Settings.spectrum-unlocked;
+            property <bool> over-spectrum: self.mouse-x >= spectrum-box.x && self.mouse-x <= spectrum-box.x + spectrum-box.width &&
+                self.mouse-y >= spectrum-box.y && self.mouse-y <= spectrum-box.y + spectrum-box.height;
+            mouse-cursor: root.dragging || over-spectrum ? MouseCursor.move : MouseCursor.default;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && self.over-spectrum {
+                    root.resetting = false;
+                    root.origin-x = root.shift-x;
+                    root.origin-y = root.shift-y;
+                    root.dragging = true;
+                }
+            }
+            changed pressed => { if !self.pressed { root.dragging = false; } }
+            moved => {
+                if root.dragging && self.pressed {
+                    let horizontal-limit = max(0px, (stage.width - spectrum-box.width) / 2 - 4px);
+                    root.shift-x = max(-horizontal-limit, min(horizontal-limit, root.origin-x + self.mouse-x - self.pressed-x));
+                    root.shift-y = max(root.embedded ? -6px : -48px,
+                        min(root.embedded ? 144px : 28px, root.origin-y + self.mouse-y - self.pressed-y));
+                }
+            }
+        }
+    }
+    FieldList { end: Settings.spectrum-position-section; }
+    FieldList { start: Settings.spectrum-position-section + 1; end: Settings.spectrum-color-section; }
+    FieldList { start: Settings.spectrum-color-section + 1; }
+    FieldCard {
+        HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 10px;
+            Text {
+                text: "自定义频谱颜色";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 500;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if Settings.spectrum-has-color: Rectangle {
+                width: 22px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 11px;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                background: Settings.spectrum-color;
+            }
+            VerticalLayout {
+                alignment: center;
+                hex := SettingInput {
+                    width: 112px;
+                    horizontal-stretch: 0;
+                    text <=> root.color-draft;
+                    placeholder-text: "#9380ED";
+                    input-label: "HEX 颜色代码";
+                    accepted => { Settings.action("spectrum-color:" + self.text); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "应用";
+                    width: self.min-width;
+                    height: 30px;
+                    emphasized: true;
+                    enabled: hex.text != "";
+                    activated => { Settings.action("spectrum-color:" + hex.text); }
+                }
+            }
+        }
+    }
+}

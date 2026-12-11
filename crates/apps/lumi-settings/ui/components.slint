@@ -1,0 +1,714 @@
+import { Theme } from "theme.slint";
+
+export struct OptionItem { label: string, enabled: bool, selected: bool }
+
+export component QuietButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> label-visible: true;
+    in property <bool> enabled: true;
+    in property <bool> emphasized: false;
+    in property <bool> primary: emphasized;
+    in property <bool> danger: false;
+    in property <bool> ghost: false;
+    callback activated;
+    forward-focus: keyboard;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    min-width: max(58px, caption.preferred-width + 16px);
+    preferred-height: 32px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    Rectangle {
+        width: parent.width - (area.pressed ? 4px : 0px);
+        height: parent.height - (area.pressed ? 3px : 0px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.control-radius;
+        border-width: keyboard.has-focus ? 1px : 0px;
+        border-color: keyboard.has-focus ? Theme.accent-text : root.danger ? Theme.danger : root.primary ? Theme.accent-primary : Theme.border-subtle;
+        background: !root.enabled ? (root.ghost ? transparent : Theme.bg-control) : root.ghost ? (area.has-hover ? Theme.bg-card-hover : transparent) : root.danger ? Theme.danger.transparentize(area.has-hover ? 0.78 : 0.86) : root.primary ? (area.has-hover ? Theme.accent-hover : Theme.accent-primary) : (area.has-hover ? Theme.bg-card-hover : Theme.bg-card);
+        drop-shadow-color: root.ghost || !root.enabled || area.pressed ? transparent : Theme.card-shadow;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-blur: 6px;
+        animate width, height { duration: Theme.anim-duration; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    }
+
+    caption := Text {
+        visible: root.label-visible;
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.label;
+        color: !root.enabled ? Theme.text-muted : root.danger ? Theme.danger : root.primary ? #FFFFFF : root.ghost ? Theme.text-secondary : Theme.text-primary;
+        font-size: 13px;
+        font-weight: root.primary ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    keyboard := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.activated();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { keyboard.focus(); root.activated(); }
+    }
+}
+
+export component JellyToggle inherits Rectangle {
+    in property <bool> checked;
+    in property <string> label;
+    callback changed(bool);
+    width: 42px;
+    min-height: 24px;
+    preferred-height: 24px;
+    horizontal-stretch: 0;
+    property <bool> pulse;
+    changed checked => { root.pulse = Theme.anim-duration > 0ms; }
+    Timer { interval: 95ms; running: root.pulse; triggered => { root.pulse = false; } }
+    Rectangle {
+        width: 42px + (root.pulse ? 2px : 0px);
+        height: 24px - (root.pulse ? 2px : 0px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 12px;
+        background: root.checked ? Theme.accent-primary : Theme.bg-control;
+        border-width: keyboard.has-focus ? 1px : 0px;
+        border-color: Theme.accent-text;
+        animate background { duration: Theme.anim-duration; }
+        animate width, height { duration: Theme.anim-duration == 0ms ? 0ms : 115ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    }
+    accessible-role: checkbox;
+    accessible-label: label;
+    accessible-checked: checked;
+
+    Rectangle {
+        width: touch.pressed || root.pulse ? 23px : 18px;
+        height: touch.pressed || root.pulse ? 16px : 18px;
+        x: root.checked ? root.width - self.width - 3px : 3px;
+        y: (root.height - self.height) / 2;
+        border-radius: self.height / 2;
+        background: #FFFFFF;
+        drop-shadow-color: Theme.card-shadow;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-blur: 4px;
+        animate width, height { duration: Theme.anim-duration == 0ms ? 0ms : 120ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+        animate x { duration: Theme.anim-duration; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    }
+    keyboard := FocusScope {
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.changed(!root.checked);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { keyboard.focus(); root.changed(!root.checked); }
+    }
+}
+
+export component JellySegment inherits Rectangle {
+    in property <[OptionItem]> options;
+    in property <int> selected: -1;
+    callback changed(int);
+    in property <bool> inline-control: false;
+    preferred-height: inline-control ? 32px : 34px;
+    min-height: self.preferred-height;
+    max-height: self.preferred-height;
+    vertical-stretch: 0;
+    border-radius: inline-control ? 9px : 11px;
+    border-width: 0px;
+    border-color: Theme.border-subtle;
+    background: Theme.bg-control;
+    property <length> cell-width: max(0px, self.width - 6px) / max(1, options.length);
+    property <float> target: max(0, min(root.selected, root.options.length - 1));
+    // The two positions converge on the selected cell at different speeds.
+    property <float> leading: root.target;
+    property <float> trailing: root.target;
+    animate leading {
+        duration: Theme.anim-duration == 0ms ? 0ms : 205ms;
+        easing: cubic-bezier(0.18, 0.85, 0.32, 1);
+    }
+    animate trailing {
+        duration: Theme.anim-duration == 0ms ? 0ms : 270ms;
+        easing: cubic-bezier(0.38, 0.18, 0.45, 1);
+    }
+
+    Rectangle {
+        property <float> stretch: min(0.30, abs(root.leading - root.trailing));
+        property <float> center: (root.leading + root.trailing + 1) / 2;
+        visible: root.selected >= 0 && root.selected < root.options.length;
+        x: max(3px, min(root.width - self.width - 3px, 3px + root.cell-width * self.center - self.width / 2));
+        y: (root.height - self.height) / 2;
+        width: min(max(0px, root.width - 6px), root.cell-width * (1 + self.stretch));
+        height: (root.height - 6px) * (1 - self.stretch * 0.60);
+        border-radius: 9px;
+        background: Theme.bg-card;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-color: Theme.card-shadow;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-blur: 8px;
+    }
+    for option[index] in root.options: Rectangle {
+        x: 3px + index * root.cell-width;
+        y: 0px;
+        width: root.cell-width;
+        height: parent.height;
+        accessible-role: button;
+        accessible-label: option.label;
+        accessible-enabled: option.enabled;
+        border-radius: 9px;
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: option.label;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: !option.enabled ? Theme.text-muted : index == root.selected || segment-touch.has-hover ? Theme.text-primary : Theme.text-secondary;
+            font-weight: index == root.selected ? 600 : 400;
+            overflow: elide;
+            font-size: root.inline-control ? 12px : 12.5px;
+        }
+        focus := FocusScope {
+            enabled: option.enabled;
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == " " {
+                    root.changed(index);
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        segment-touch := TouchArea {
+            enabled: option.enabled;
+            mouse-cursor: pointer;
+            clicked => { focus.focus(); root.changed(index); }
+        }
+    }
+}
+
+export component SectionTabs inherits Rectangle {
+    in property <[string]> tabs;
+    in property <int> selected: 0;
+    callback changed(int);
+    preferred-height: 44px;
+    min-height: 44px;
+    background: transparent;
+    property <length> tab-width: 128px;
+    property <length> tab-gap: 8px;
+    property <int> clamped: max(0, min(root.selected, root.tabs.length - 1));
+
+    // Bottom hairline spanning the full content width.
+    Rectangle {
+        x: 0px;
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.border-subtle;
+    }
+
+    // Sliding accent underline indicator for the active tab.
+    Rectangle {
+        visible: root.tabs.length > 0;
+        x: root.clamped * (root.tab-width + root.tab-gap) + 18px;
+        y: parent.height - 3px;
+        width: root.tab-width - 36px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.accent-primary;
+        animate x {
+            duration: Theme.anim-duration == 0ms ? 0ms : 220ms;
+            easing: cubic-bezier(0.22, 1, 0.36, 1);
+        }
+    }
+
+    for label[index] in root.tabs: Rectangle {
+        property <bool> active: index == root.selected;
+        x: index * (root.tab-width + root.tab-gap);
+        y: 2px;
+        width: root.tab-width;
+        height: parent.height - 8px;
+        border-radius: 10px;
+        background: tab-touch.has-hover && !self.active ? Theme.bg-control : self.active ? Theme.accent-soft : transparent;
+        animate background { duration: Theme.anim-duration == 0ms ? 0ms : 150ms; }
+        accessible-role: tab;
+        accessible-label: label;
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: label;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: parent.active ? Theme.accent-text : tab-touch.has-hover ? Theme.text-primary : Theme.text-secondary;
+            font-size: 14px;
+            font-weight: parent.active ? 600 : 500;
+            overflow: elide;
+        }
+        tab-focus := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == " " {
+                    root.changed(index);
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        tab-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { tab-focus.focus(); root.changed(index); }
+        }
+    }
+}
+
+export component TactileSlider inherits VerticalLayout {
+    in property <int> value;
+    in property <int> minimum;
+    in property <int> maximum: 100;
+    in property <int> step: 1;
+    in property <string> unit;
+    in property <[int]> presets;
+    callback changed(int);
+    in property <bool> compact: false;
+    spacing: 8px;
+
+    HorizontalLayout {
+        spacing: 12px;
+        groove := Rectangle {
+            height: root.compact ? 26px : 34px;
+            vertical-stretch: 0;
+            horizontal-stretch: 1;
+            property <float> fraction: max(0, min(1, (root.value - root.minimum) / max(1, root.maximum - root.minimum)));
+            accessible-role: slider;
+            accessible-value: "\{root.value}\{root.unit}";
+
+            Rectangle {
+                x: 12px;
+                width: max(0px, parent.width - 24px);
+                height: 6px;
+                border-radius: 3px;
+                y: (parent.height - self.height) / 2;
+                background: Theme.bg-control;
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * groove.fraction;
+                    height: parent.height;
+                    border-radius: 3px;
+                    background: Theme.accent-primary;
+                }
+            }
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                x: 12px + groove.fraction * max(0px, groove.width - 24px) - self.width / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 17px;
+                background: Theme.accent-soft;
+                opacity: slider-touch.pressed || slider-focus.has-focus ? 1 : 0;
+                animate opacity { duration: Theme.anim-duration; }
+            }
+            Rectangle {
+                width: root.compact ? (slider-touch.has-hover || slider-touch.pressed ? 18px : 16px) : (slider-touch.pressed ? 23px : 18px);
+                height: root.compact ? (slider-touch.has-hover || slider-touch.pressed ? 18px : 16px) : (slider-touch.pressed ? 15px : 18px);
+                x: 12px + groove.fraction * max(0px, groove.width - 24px) - self.width / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: self.height / 2;
+                background: #FFFFFF;
+                border-width: root.compact ? 2.5px : 3.5px;
+                border-color: Theme.accent-primary;
+                drop-shadow-color: Theme.card-shadow;
+                drop-shadow-offset-y: 2px;
+                drop-shadow-blur: 6px;
+                animate width, height { duration: Theme.anim-duration; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+            }
+            slider-focus := FocusScope {
+                key-pressed(event) => {
+                    if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                        root.changed(max(root.minimum, min(root.maximum, root.value + (event.text == Key.LeftArrow ? -root.step : root.step))));
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            slider-touch := TouchArea {
+                mouse-cursor: pointer;
+                function update-value() {
+                    root.changed(max(root.minimum, min(root.maximum, root.minimum + round(max(0, min(1, (self.mouse-x - 12px) / max(1px, self.width - 24px))) * (root.maximum - root.minimum) / max(1, root.step)) * root.step)));
+                }
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                        slider-focus.focus();
+                        self.update-value();
+                    }
+                }
+                moved => { if self.pressed { self.update-value(); } }
+            }
+        }
+        Rectangle {
+            width: max(60px, value-label.preferred-width + 18px);
+            height: 26px;
+            border-radius: 999px;
+            y: 4px;
+            background: root.compact ? transparent : Theme.accent-soft;
+            value-label := Text {
+                width: parent.width;
+                height: parent.height;
+                text: "\{root.value}\{root.unit}";
+                color: root.compact ? Theme.text-secondary : Theme.accent-text;
+                font-family: root.compact ? "Cascadia Mono" : "";
+                horizontal-alignment: root.compact ? right : center;
+                vertical-alignment: center;
+                font-size: root.compact ? 12px : 13px;
+                font-weight: 600;
+            }
+        }
+    }
+    if root.presets.length > 0: HorizontalLayout {
+        spacing: 6px;
+        for value in root.presets: QuietButton {
+            label: "\{value}\{root.unit}";
+            emphasized: value == root.value;
+            activated => { root.changed(value); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+export component SettingCard inherits Rectangle {
+    in property <string> heading;
+    in property <string> description;
+    in property <bool> inline-control: false;
+    in property <bool> checked;
+    callback toggled(bool);
+    border-radius: Theme.card-radius;
+    background: Theme.bg-card;
+    drop-shadow-color: Theme.card-shadow;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-blur: 13px;
+    VerticalLayout {
+        padding-top: 16px;
+        padding-bottom: 16px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 9px;
+        VerticalLayout {
+            spacing: 4px;
+            padding-right: root.inline-control ? 70px : 0px;
+            Text { text: root.heading; color: Theme.text-primary; font-size: 15px; font-weight: 600; wrap: word-wrap; }
+            if root.description != "": Text {
+                text: root.description;
+                color: Theme.text-secondary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        @children
+    }
+    if root.inline-control: JellyToggle {
+        x: parent.width - self.width - 18px;
+        y: (parent.height - self.height) / 2;
+        checked: root.checked;
+        label: root.heading;
+        changed(on) => { root.toggled(on); }
+    }
+}
+
+export component MascotHeader inherits Rectangle {
+    callback drag-window;
+    callback toggle-maximized;
+    preferred-height: 76px;
+    property <int> squish;
+    property <bool> note-raised;
+    property <bool> note-visible;
+
+    Timer {
+        interval: 85ms;
+        running: root.squish > 0;
+        triggered => { root.squish = root.squish == 1 ? 2 : 0; }
+    }
+    Timer {
+        interval: 350ms;
+        running: root.note-visible;
+        triggered => { root.note-visible = false; }
+    }
+    Timer {
+        interval: 250ms;
+        running: root.note-raised && !root.note-visible;
+        triggered => { root.note-raised = false; }
+    }
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.drag-window();
+            }
+        }
+        double-clicked => { root.toggle-maximized(); }
+    }
+    Image {
+        x: 34px - self.width / 2;
+        y: 40px - self.height / 2;
+        width: mascot-touch.pressed || root.squish == 1 ? 51px : root.squish == 2 ? 40px : 44px;
+        height: mascot-touch.pressed || root.squish == 1 ? 36px : root.squish == 2 ? 49px : 44px;
+        source: @image-url("../../../../assets/Lumi_Glass_Icons/03_settings_center/lumi_settings_96x96.png");
+        image-fit: fill;
+        animate width, height {
+            duration: Theme.anim-duration == 0ms ? 0ms : 135ms;
+            easing: cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+    }
+    mascot-touch := TouchArea {
+        x: 12px;
+        y: 18px;
+        width: 44px;
+        height: 44px;
+        mouse-cursor: pointer;
+        clicked => {
+            if Theme.anim-duration > 0ms {
+                root.squish = 1;
+                root.note-visible = true;
+                root.note-raised = true;
+            }
+        }
+    }
+    Text {
+        x: root.note-raised ? 50px : 44px;
+        y: root.note-raised ? 1px : 25px;
+        opacity: root.note-visible ? 1 : 0;
+        text: "♪";
+        color: Theme.coral;
+        font-size: 16px;
+        font-weight: 700;
+        animate x, y { duration: 340ms; easing: ease-out; }
+        animate opacity { duration: 170ms; }
+    }
+    Text { x: 66px; y: 21px; text: "Lumi"; color: Theme.text-primary; font-weight: 700; font-size: 16px; }
+    Text { x: 66px; y: 43px; text: "微光 · 设置中心"; color: Theme.text-secondary; font-size: 11.5px; }
+}
+
+export component HotkeyRecorder inherits Rectangle {
+    in property <string> value;
+    property <bool> recording: false;
+    callback recorded(string);
+    height: 34px;
+    border-radius: 8px;
+    background: recording ? Theme.accent-soft : Theme.bg-control;
+    border-width: keyboard.has-focus ? 1px : 0px;
+    border-color: Theme.accent-primary;
+    accessible-role: button;
+    accessible-label: recording ? "按下快捷键" : value;
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.recording ? "按下快捷键 · Esc 取消" : root.value;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: root.recording ? Theme.accent-primary : Theme.text-primary;
+        font-size: 13px;
+    }
+    keyboard := FocusScope {
+        key-pressed(event) => {
+            if !root.recording {
+                if event.text == Key.Return || event.text == " " {
+                    root.recording = true;
+                    return accept;
+                }
+                return reject;
+            }
+            if event.text == Key.Escape {
+                root.recording = false;
+                return accept;
+            }
+            if event.text == "" || event.text == Key.Shift || event.text == Key.ShiftR ||
+                event.text == Key.Control || event.text == Key.ControlR || event.text == Key.Alt ||
+                event.text == Key.AltGr || event.text == Key.Meta || event.text == Key.MetaR {
+                return accept;
+            }
+            let key-name = event.text == Key.F1 ? "F1" : event.text == Key.F2 ? "F2" :
+                event.text == Key.F3 ? "F3" : event.text == Key.F4 ? "F4" : event.text == Key.F5 ? "F5" :
+                event.text == Key.F6 ? "F6" : event.text == Key.F7 ? "F7" : event.text == Key.F8 ? "F8" :
+                event.text == Key.F9 ? "F9" : event.text == Key.F10 ? "F10" :
+                event.text == Key.F11 ? "F11" : event.text == Key.F12 ? "F12" : event.text;
+            root.recorded((event.modifiers.control ? "Ctrl+" : "") + (event.modifiers.alt ? "Alt+" : "") +
+                (event.modifiers.shift ? "Shift+" : "") + (event.modifiers.meta ? "Win+" : "") + key-name);
+            root.recording = false;
+            return accept;
+        }
+        changed has-focus => { if !self.has-focus { root.recording = false; } }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { keyboard.focus(); root.recording = true; } }
+}
+
+export component LiveStage inherits Rectangle {
+    border-radius: 18px;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    background: @linear-gradient(135deg, Theme.stage-wall-start, Theme.stage-wall-mid, Theme.stage-wall-end);
+    clip: true;
+}
+
+export component MockDesktopWindow inherits Rectangle {
+    in property <string> label;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    background: Theme.mock-win-bg;
+    clip: true;
+    Rectangle {
+        y: 0px;
+        width: parent.width;
+        height: 25px;
+        background: Theme.mock-win-bar;
+        for dot in 3: Rectangle {
+            x: 10px + dot * 10px;
+            y: 9px;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: dot == 0 ? #FF605C : dot == 1 ? #FFBD44 : #00CA4E;
+        }
+        Text {
+            x: 43px;
+            width: parent.width - 48px;
+            height: parent.height;
+            text: root.label;
+            font-size: 11px;
+            vertical-alignment: center;
+            color: Theme.text-secondary;
+            overflow: elide;
+        }
+    }
+    for line in 3: Rectangle {
+        x: 12px;
+        y: 36px + line * 11px;
+        width: parent.width * (0.72 - line * 0.14);
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.bg-control;
+    }
+}
+
+export component MiniTaskbar inherits Rectangle {
+    height: 20px;
+    background: Theme.mock-win-bar.transparentize(0.12);
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    for app in 5: Rectangle {
+        width: 8px;
+        height: 8px;
+        x: parent.width / 2 - 30px + app * 13px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 2px;
+        background: app == 0 ? Theme.accent-primary : app == 1 ? Theme.violet : app == 2 ? Theme.mint : app == 3 ? Theme.coral : Theme.accent-text;
+    }
+}
+
+export component VisualCard inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback activated;
+
+    forward-focus: card-focus;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+
+    Rectangle {
+        width: parent.width - (card-touch.pressed ? 3px : 0px);
+        height: parent.height - (card-touch.pressed ? 2px : 0px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 12px;
+        border-width: root.active ? 1.5px : (card-focus.has-focus ? 1px : 1px);
+        border-color: root.active ? Theme.accent-primary
+            : (card-focus.has-focus ? Theme.accent-text : Theme.border-subtle);
+        background: !root.enabled ? Theme.bg-control
+            : root.active ? Theme.accent-soft
+            : (card-touch.has-hover ? Theme.visual-card-hover : Theme.visual-card-bg);
+        drop-shadow-color: !root.enabled || card-touch.pressed ? transparent
+            : (root.active ? Theme.accent-glow : Theme.card-shadow);
+        drop-shadow-offset-y: root.active ? 4px : 2px;
+        drop-shadow-blur: root.active ? 14px : 7px;
+        animate width, height { duration: Theme.anim-duration == 0ms ? 0ms : 150ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+        animate background, border-color { duration: Theme.anim-duration == 0ms ? 0ms : 160ms; }
+    }
+
+    @children
+
+    card-focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.activated();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    card-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.activated(); }
+    }
+}
+
+export component SettingInput inherits Rectangle {
+    callback accepted;
+    callback edited(string);
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder-text;
+    in property <string> input-label;
+    in property <InputType> input-type: InputType.text;
+    in property <bool> enabled: true;
+    forward-focus: input;
+    horizontal-stretch: 1;
+    min-width: 72px;
+    min-height: 34px;
+    vertical-stretch: 0;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent-primary : Theme.border-strong;
+    background: Theme.bg-control;
+
+    if root.text == "": Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.placeholder-text;
+        color: Theme.text-secondary;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    input := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        enabled: root.enabled;
+        input-type: root.input-type;
+        accessible-label: root.input-label;
+        accessible-placeholder-text: root.placeholder-text;
+        single-line: true;
+        accepted => { root.accepted(); }
+        edited => { root.edited(self.text); }
+        vertical-alignment: center;
+        color: root.enabled ? Theme.text-primary : Theme.text-muted;
+        selection-background-color: Theme.accent-primary;
+        selection-foreground-color: white;
+        font-size: 13px;
+    }
+}

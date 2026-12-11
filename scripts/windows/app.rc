@@ -1,0 +1,5 @@
+#define RT_MANIFEST 24
+1 RT_MANIFEST "scripts/windows/app.manifest"
+1 ICON "assets/Lumi_Glass_Icons/01_windows_app_icon/lumi.ico"
+2 ICON "assets/Lumi_Glass_Icons/02_taskbar_tray/lumi_tray.ico"
+3 ICON "assets/Lumi_Glass_Icons/02_taskbar_tray/lumi_tray.ico"

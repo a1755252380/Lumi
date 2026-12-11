@@ -1,0 +1,473 @@
+import { JellyToggle, QuietButton, SettingCard, SettingInput } from "../components.slint";
+import { FieldCard } from "../fields.slint";
+import { StringSelect } from "../setting-select.slint";
+import { Settings } from "../settings.slint";
+import { Slider } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export struct ExtensionEntry {
+    id: string,
+    title: string,
+    detail: string,
+    version: string,
+    kind: string,
+    state: string,
+    slots: string,
+    status-label: string,
+    diagnostic: string,
+    running: bool,
+    is-dev: bool,
+}
+
+export struct StorePluginEntry {
+    id: string,
+    title: string,
+    detail: string,
+    description: string,
+    version: string,
+    kind: string,
+    status-label: string,
+    action-label: string,
+    installed: bool,
+    updatable: bool,
+    is-dev: bool,
+}
+
+export struct ExtensionField {
+    key: string,
+    label: string,
+    kind: int,
+    value: string,
+    clock-hour: string,
+    clock-minute: string,
+    options: [string],
+    slide-min: float,
+    slide-step: float,
+    slide-max: float,
+    slide-index: float,
+}
+
+export global Extensions {
+    in-out property <int> active-tab;
+    in property <[ExtensionEntry]> entries;
+    in property <[StorePluginEntry]> store-entries;
+    in property <[ExtensionField]> fields;
+    in property <[string]> clock-hours;
+    in property <[string]> clock-minutes;
+    in property <string> diagnostic;
+    in property <string> store-diagnostic;
+    in-out property <string> registry-url;
+    in property <string> selected;
+    in property <string> pending-plugin;
+    in property <string> selected-title;
+    in property <string> schema;
+    in property <bool> busy;
+    in property <int> request-revision;
+    in property <bool> web-active;
+    in property <string> feature-id;
+    in property <string> feature-error;
+    callback request(string, string);
+    callback edit(string, string);
+    callback slide(string, float);
+    callback completed(string, string, string);
+}
+
+component PluginRow inherits Rectangle {
+    in property <string> title;
+    in property <string> version;
+    in property <string> badge;
+    in property <string> detail;
+    in property <string> diagnostic;
+    in property <bool> show-dot: true;
+    in property <bool> active-status;
+    border-radius: Theme.card-radius;
+    background: Theme.bg-card;
+    drop-shadow-color: Theme.card-shadow;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-blur: 13px;
+    HorizontalLayout {
+        padding: 16px;
+        spacing: 14px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 8px;
+                if root.show-dot: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: root.active-status ? Theme.mint : Theme.text-muted;
+                    }
+                }
+                Text {
+                    text: root.title;
+                    font-size: 13.5px;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+                if root.version != "": Text {
+                    text: "v" + root.version;
+                    font-family: "Cascadia Mono";
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                if root.badge != "": VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: badge-text.preferred-width + 14px;
+                        height: 20px;
+                        border-radius: 10px;
+                        background: Theme.bg-card-hover;
+                        badge-text := Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: root.badge;
+                            color: Theme.text-secondary;
+                            font-size: 10.5px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            if root.detail != "": Text {
+                text: root.detail;
+                font-size: 12px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+            if root.diagnostic != "": Text {
+                text: root.diagnostic;
+                font-size: 11.5px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            @children
+        }
+    }
+}
+
+export component FeatureForm inherits VerticalLayout {
+    spacing: 14px;
+    if Extensions.fields.length == 0: SettingCard {
+        heading: Extensions.selected-title;
+        description: "此插件未声明设置项。";
+    }
+    if Extensions.fields.length > 0: FieldCard {
+        for field[index] in Extensions.fields: VerticalLayout {
+            if index > 0: Rectangle {
+                height: 1px;
+                background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+            }
+            if field.kind == 0: HorizontalLayout {
+                height: Theme.row-height;
+                padding-left: Theme.row-inset;
+                padding-right: Theme.row-inset;
+                spacing: 12px;
+                Text {
+                    text: field.label;
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                JellyToggle {
+                    label: field.label;
+                    checked: field.value == "true";
+                    changed(on) => {
+                        if !Extensions.busy {
+                            Extensions.edit(field.key, on ? "true" : "false");
+                        }
+                    }
+                }
+            }
+            if field.kind == 8: HorizontalLayout {
+                height: Theme.row-height;
+                padding-left: Theme.row-inset;
+                padding-right: Theme.row-inset;
+                spacing: 12px;
+                Text {
+                    text: field.label;
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: field.value;
+                    color: Theme.text-secondary;
+                    font-family: "Cascadia Mono";
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+            }
+            if field.kind != 0 && field.kind != 8: VerticalLayout {
+                padding-left: Theme.row-inset;
+                padding-right: Theme.row-inset;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 8px;
+                Text {
+                    text: field.label;
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    font-weight: 500;
+                }
+                if field.kind == 1: StringSelect {
+                    label: field.label;
+                    model: field.options;
+                    current-value: field.value;
+                    enabled: !Extensions.busy;
+                    selected(_, value) => { Extensions.edit(field.key, value); }
+                }
+                if field.kind == 6: HorizontalLayout {
+                    spacing: 10px;
+                    slider := Slider {
+                        minimum: 0;
+                        maximum: field.slide-max;
+                        step: 1;
+                        value: field.slide-index;
+                        enabled: !Extensions.busy;
+                        accessible-label: field.label;
+                        changed(position) => { Extensions.slide(field.key, position); }
+                    }
+                    Text {
+                        width: 56px;
+                        text: "\{field.slide-min + field.slide-step * slider.value}";
+                        color: Theme.accent-text;
+                        font-family: "Cascadia Mono";
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+                if field.kind >= 2 && field.kind <= 5: SettingInput {
+                    input-label: field.label;
+                    input-type: field.kind == 4 ? InputType.password : field.kind == 3 ? InputType.decimal : InputType.text;
+                    placeholder-text: field.kind == 5 ? "JSON 数组" : field.kind == 4 ? "密钥引用 ID" : field.kind == 3 ? "数字" : "";
+                    text: field.value;
+                    enabled: !Extensions.busy;
+                    changed text => { Extensions.edit(field.key, self.text); }
+                }
+                if field.kind == 7: HorizontalLayout {
+                    spacing: 8px;
+                    StringSelect {
+                        horizontal-stretch: 1;
+                        label: field.label + "小时";
+                        model: Extensions.clock-hours;
+                        current-value: field.clock-hour;
+                        enabled: !Extensions.busy;
+                        selected(_, hour) => { Extensions.edit(field.key, hour + ":" + field.clock-minute); }
+                    }
+                    Text {
+                        text: ":";
+                        color: Theme.text-secondary;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    StringSelect {
+                        horizontal-stretch: 1;
+                        label: field.label + "分钟";
+                        model: Extensions.clock-minutes;
+                        current-value: field.clock-minute;
+                        enabled: !Extensions.busy;
+                        selected(_, minute) => { Extensions.edit(field.key, field.clock-hour + ":" + minute); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ExtensionsPage inherits VerticalLayout {
+    spacing: 14px;
+
+    if Extensions.active-tab == 0 && Extensions.diagnostic != "": SettingCard {
+        heading: Extensions.entries.length == 0 ? "已安装插件" : "扫描结果";
+        description: Extensions.diagnostic;
+    }
+
+    for entry in (Extensions.active-tab == 0 ? Extensions.entries : []): PluginRow {
+        title: entry.title;
+        version: entry.version;
+        badge: entry.is-dev ? "开发版" : entry.status-label;
+        detail: entry.detail;
+        diagnostic: entry.diagnostic;
+        active-status: entry.running;
+        if entry.id == "wallpaper": VerticalLayout {
+            alignment: center;
+            QuietButton {
+                label: "打开壁纸面板 ↗";
+                emphasized: true;
+                width: self.min-width;
+                height: 28px;
+                enabled: entry.running && !Extensions.busy;
+                activated => { Extensions.request("open_panel", entry.id); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            QuietButton {
+                label: "配置";
+                width: self.min-width;
+                height: 28px;
+                enabled: !Extensions.busy;
+                activated => { Extensions.request("read", entry.id); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            QuietButton {
+                label: "IPC 日志";
+                ghost: true;
+                width: self.min-width;
+                height: 28px;
+                activated => { Settings.action("diagnostics"); }
+            }
+        }
+        if !entry.is-dev: VerticalLayout {
+            alignment: center;
+            QuietButton {
+                label: "卸载";
+                danger: true;
+                width: self.min-width;
+                height: 28px;
+                enabled: !Extensions.busy;
+                activated => { Extensions.request("store_uninstall", entry.id); }
+            }
+        }
+        JellyToggle {
+            label: "启用 " + entry.title;
+            checked: entry.running;
+            changed(on) => {
+                if !Extensions.busy {
+                    Extensions.request(on ? "reload" : "stop", entry.id);
+                }
+            }
+        }
+    }
+
+    if Extensions.active-tab == 1: FieldCard {
+        HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 10px;
+            Text {
+                text: "检测源";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                SettingInput {
+                    input-label: "本地目录或插件索引地址";
+                    placeholder-text: "输入本地插件目录或索引地址（留空使用默认官方源）";
+                    text <=> Extensions.registry-url;
+                    enabled: !Extensions.busy;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "选择目录";
+                    ghost: true;
+                    width: self.min-width;
+                    height: 28px;
+                    enabled: !Extensions.busy;
+                    activated => { Settings.action("ext-pick-dir"); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "检测版本";
+                    emphasized: true;
+                    width: self.min-width;
+                    height: 28px;
+                    enabled: !Extensions.busy;
+                    activated => { Extensions.request("store_list", ""); }
+                }
+            }
+        }
+    }
+
+    if Extensions.active-tab == 1 && Extensions.store-diagnostic != "": Text {
+        text: Extensions.store-diagnostic;
+        color: Theme.text-secondary;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+
+    for item in (Extensions.active-tab == 1 ? Extensions.store-entries : []): PluginRow {
+        title: item.title;
+        version: item.version;
+        badge: item.status-label;
+        detail: item.description != "" ? item.description : item.detail;
+        show-dot: false;
+        active-status: item.installed;
+        if item.installed && !item.is-dev: VerticalLayout {
+            alignment: center;
+            QuietButton {
+                label: "卸载";
+                danger: true;
+                width: self.min-width;
+                height: 28px;
+                enabled: !Extensions.busy;
+                activated => { Extensions.request("store_uninstall", item.id); }
+            }
+        }
+        if item.installed: VerticalLayout {
+            alignment: center;
+            QuietButton {
+                label: "配置";
+                width: self.min-width;
+                height: 28px;
+                enabled: !Extensions.busy;
+                activated => { Extensions.request("read", item.id); }
+            }
+        }
+        if !item.installed || item.updatable: VerticalLayout {
+            alignment: center;
+            QuietButton {
+                label: item.action-label;
+                width: self.min-width;
+                height: 28px;
+                emphasized: true;
+                enabled: !Extensions.busy;
+                activated => { Extensions.request("store_install", item.id); }
+            }
+        }
+    }
+}
+
+export component BuiltinFeaturePage inherits VerticalLayout {
+    if Extensions.selected == Extensions.feature-id: FeatureForm {}
+    if Extensions.selected != Extensions.feature-id: SettingCard {
+        heading: Extensions.feature-error == "" ? "正在读取设置…" : "无法读取设置";
+        description: Extensions.feature-error;
+        if Extensions.feature-error != "": QuietButton {
+            label: "重试";
+            width: self.min-width;
+            enabled: !Extensions.busy;
+            activated => { Extensions.request("read", Extensions.feature-id); }
+        }
+    }
+}

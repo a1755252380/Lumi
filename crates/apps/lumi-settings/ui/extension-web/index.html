@@ -1,0 +1,1001 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lumi 微光 · 扩展中心</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
+  <style>/* BUNDLED STYLES */</style>
+  <style>
+    /* =========================================
+       Design Tokens: Light ("更白且重阴影") & Dark ("深邃克制")
+       ========================================= */
+    :root {
+      --studio-bg: #E9EEF5;
+      --window-bg: #EEF0F5;
+      --sidebar-bg: #F8F9FC;
+      --card-bg: #F8F9FC;
+      --card-hover-bg: #F8F9FC;
+      --surface-muted: #EEF2F6;
+      --surface-subtle: #F1F5F9;
+      --input-bg: #F8F9FC;
+      --border-subtle: rgba(15, 23, 42, 0.06);
+      --border-card: transparent;
+      --text-primary: #0F172A;
+      --text-secondary: #475569;
+      --text-muted: #94A3B8;
+      --accent: #9380ED;
+      --accent-hover: #A391F7;
+      --accent-soft: rgba(147, 128, 237, 0.16);
+      --window-shadow: 0 28px 70px rgba(15, 23, 42, 0.14), 0 4px 16px rgba(15, 23, 42, 0.06);
+      --card-shadow: 0 6px 20px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
+      --card-shadow-hover: 0 12px 28px rgba(15, 23, 42, 0.11), 0 3px 8px rgba(15, 23, 42, 0.06);
+      --pill-shadow: 0 2px 8px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
+      --dropdown-shadow: 0 16px 36px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+      --scrollbar-thumb: rgba(15, 23, 42, 0.15);
+      --scrollbar-thumb-hover: rgba(15, 23, 42, 0.28);
+      --spring: cubic-bezier(0.34, 1.45, 0.64, 1);
+      --ease-crisp: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    html.dark {
+      --studio-bg: #0B0D10;
+      --window-bg: #141519;
+      --sidebar-bg: #1A1B22;
+      --card-bg: #202128;
+      --card-hover-bg: #282A34;
+      --surface-muted: #262A34;
+      --surface-subtle: #1A1D24;
+      --input-bg: #1A1B22;
+      --border-subtle: rgba(255, 255, 255, 0.07);
+      --border-card: rgba(255, 255, 255, 0.07);
+      --text-primary: #F1F5F9;
+      --text-secondary: #94A3B8;
+      --text-muted: #64748B;
+      --accent: #9380ED;
+      --accent-hover: #A391F7;
+      --accent-soft: rgba(147, 128, 237, 0.16);
+      --window-shadow: 0 32px 80px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      --card-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+      --card-shadow-hover: 0 8px 22px rgba(0, 0, 0, 0.38);
+      --pill-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+      --dropdown-shadow: 0 18px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+      --scrollbar-thumb-hover: rgba(255, 255, 255, 0.26);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    html, body { width: 100%; height: 100%; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+      background: var(--window-bg);
+      color: var(--text-primary);
+      overflow: hidden;
+    }
+    #extensionCenter { width: 100%; height: 100%; }
+    #installedGrid, #marketGrid { grid-template-columns: minmax(0, 1fr); }
+    #installedGrid .ext-card, #marketGrid .ext-card {
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 76px;
+      gap: 16px;
+      padding: 16px;
+      border-radius: 15px;
+    }
+    .plugin-summary { flex: 1 1 auto; min-width: 0; }
+    .plugin-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+    .row-log-button {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 9px;
+      color: var(--text-secondary);
+      font-size: 12px;
+    }
+    .row-log-button:hover { background: var(--surface-muted); color: var(--text-primary); }
+    #view-installed, #view-marketplace { width: 100%; }
+    .plugin-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .plugin-title h3 { font-size: 13.5px; font-weight: 600; }
+    .plugin-summary p { margin-top: 4px; font-size: 12px; color: var(--text-secondary); }
+    @media (max-width: 635px) {
+      #installedGrid .ext-card, #marketGrid .ext-card { flex-wrap: wrap; }
+    }
+
+    .ext-card {
+      background-color: var(--card-bg);
+      border-radius: 14px;
+      border: 1px solid var(--border-card);
+      box-shadow: var(--card-shadow);
+      padding: 16px;
+      transition: transform 0.22s var(--ease-crisp), box-shadow 0.22s ease, background-color 0.22s ease, border-color 0.22s ease;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .ext-card:hover {
+      transform: translateY(-2px);
+      box-shadow: var(--card-shadow-hover);
+      background-color: var(--card-hover-bg);
+    }
+
+    /* Segmented Control with Jelly Slider */
+    .segmented-wrap {
+      position: relative;
+      display: inline-flex;
+      background-color: var(--surface-muted);
+      padding: 4px;
+      border-radius: 12px;
+      user-select: none;
+    }
+
+    .segmented-slider {
+      position: absolute;
+      top: 4px;
+      bottom: 4px;
+      left: 4px;
+      background-color: var(--card-bg);
+      border-radius: 9px;
+      box-shadow: var(--pill-shadow);
+      transition: transform 0.28s var(--spring), width 0.28s var(--spring);
+      z-index: 0;
+    }
+
+    .segmented-btn {
+      position: relative;
+      z-index: 1;
+      padding: 6px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      cursor: pointer;
+      border-radius: 9px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: color 0.18s ease;
+      background: transparent;
+      border: none;
+    }
+
+    .segmented-btn.active {
+      color: var(--text-primary);
+    }
+
+    /* Jelly Toggle Switch */
+    .jelly-toggle {
+      position: relative;
+      width: 42px;
+      height: 24px;
+      border-radius: 999px;
+      background-color: var(--surface-muted);
+      border: 1px solid var(--border-subtle);
+      cursor: pointer;
+      transition: background-color 0.22s ease, border-color 0.22s ease;
+      flex-shrink: 0;
+      padding: 0;
+    }
+
+    .jelly-toggle.on {
+      background-color: var(--accent);
+      border-color: transparent;
+    }
+
+    .jelly-toggle-thumb {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      background-color: #F8F9FC;
+      box-shadow: 0 2px 5px rgba(15, 23, 42, 0.22);
+      transition: transform 0.28s var(--spring), width 0.18s ease;
+    }
+
+    .jelly-toggle.on .jelly-toggle-thumb {
+      transform: translateX(18px);
+    }
+
+    .jelly-toggle:active .jelly-toggle-thumb {
+      width: 22px;
+    }
+
+    .jelly-toggle.on:active .jelly-toggle-thumb {
+      transform: translateX(14px);
+    }
+
+    /* Jelly Pop Animation for Install Button */
+    @keyframes jellyPop {
+      0% { transform: scale(0.92); }
+      55% { transform: scale(1.06); }
+      100% { transform: scale(1); }
+    }
+
+    .animate-jelly-pop {
+      animation: jellyPop 0.3s var(--spring);
+    }
+
+    .config-scrim {
+      position: absolute;
+      inset: 0;
+      z-index: 29;
+      border: 0;
+      background: rgba(0, 0, 0, 0.42);
+      backdrop-filter: blur(4px);
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity 250ms ease, visibility 250ms;
+    }
+    .config-scrim:has(+ .config-drawer.open) { opacity: 1; visibility: visible; }
+    [data-builtin] .config-scrim { display: none; }
+    [data-builtin] #configDrawer > :first-child,
+    [data-builtin] #cfgRestartBtn,
+    [data-builtin] #cfgSchemaBtn { display: none; }
+    [data-builtin] .config-drawer {
+      inset: 0;
+      width: auto;
+      border-radius: 0;
+      box-shadow: none;
+      transition: none;
+    }
+    .config-drawer {
+      position: absolute;
+      inset: 12px 12px 12px auto;
+      width: min(400px, calc(100% - 24px));
+      border-radius: 18px;
+      overflow: hidden;
+      background-color: var(--card-bg);
+      box-shadow: var(--dropdown-shadow);
+      z-index: 30;
+      display: flex;
+      flex-direction: column;
+      transform: translateX(calc(100% + 24px));
+      visibility: hidden;
+      transition: transform 340ms var(--ease-crisp), visibility 340ms;
+    }
+    .config-drawer.open { transform: translateX(0); visibility: visible; }
+    .secondary-modal { width: min(380px, 100%); }
+    .secondary-modal[data-viewer] { width: min(820px, 100%); max-height: min(560px, 100%); overflow: auto; }
+    @media (prefers-reduced-motion: reduce) {
+      .config-drawer, .config-scrim { transition: none; }
+    }
+
+    /* Line Clamp 2 */
+    .line-clamp-2 {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    /* Custom Scrollbar */
+    .custom-scroll::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .custom-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 999px;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb:hover {
+      background: var(--scrollbar-thumb-hover);
+    }
+
+    /* Tooltip */
+    .tooltip-trigger {
+      position: relative;
+    }
+    .tooltip-box {
+      position: absolute;
+      bottom: calc(100% + 8px);
+      left: 0;
+      background: #0F172A;
+      color: #F8FAFC;
+      font-size: 11.5px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      white-space: nowrap;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(4px);
+      transition: opacity 0.15s ease, transform 0.15s ease;
+      box-shadow: 0 8px 20px rgba(0,0,0,0.28);
+      z-index: 40;
+    }
+    .tooltip-trigger:hover .tooltip-box {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* Dropdown Menu */
+    .dropdown-menu {
+      position: absolute;
+      background-color: var(--card-bg);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      box-shadow: var(--dropdown-shadow);
+      padding: 6px;
+      min-width: 175px;
+      z-index: 50;
+      transform-origin: top right;
+      animation: dropIn 0.16s var(--ease-crisp);
+    }
+
+    @keyframes dropIn {
+      from { opacity: 0; transform: scale(0.95) translateY(-4px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+
+    .dropdown-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-primary);
+      background: transparent;
+      border: none;
+      cursor: pointer;
+      text-align: left;
+      transition: background-color 0.12s ease;
+    }
+
+    .dropdown-item:hover {
+      background-color: var(--surface-muted);
+    }
+
+    .dropdown-item.danger {
+      color: #EF4444;
+    }
+    .dropdown-item.danger:hover {
+      background-color: rgba(239, 68, 68, 0.1);
+    }
+
+    /* Spinner */
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    .animate-spin-fast {
+      animation: spin 0.8s linear infinite;
+    }
+
+    /* Toast Notification */
+    .toast-item {
+      background-color: #0F172A;
+      color: #F8FAFC;
+      padding: 10px 14px;
+      border-radius: 12px;
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.26);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      animation: toastIn 0.24s var(--spring);
+      max-width: 440px;
+    }
+    html.dark .toast-item {
+      background-color: #272C37;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    @keyframes toastIn {
+      from { opacity: 0; transform: translateY(-12px) scale(0.96); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    /* Range Slider */
+    input[type="range"] {
+      accent-color: var(--accent);
+    }
+    .native-field { display: flex; flex-direction: column; gap: 6px; color: var(--text-primary); font-size: 13px; }
+    .native-field input:not([type=checkbox]), .native-field select, .native-field textarea {
+      background: var(--surface-subtle); color: var(--text-primary); border: 1px solid var(--border-subtle);
+      border-radius: 9px; padding: 6px 11px; min-width: 0; width: 100%; font-size: 12.5px;
+      outline: none; transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+    }
+    .native-field input:not([type=checkbox]):focus, .native-field select:focus, .native-field textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(147, 128, 237, 0.25);
+    }
+    .native-field select {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 32px;
+      padding-right: 30px;
+      cursor: pointer;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 4.25L6 7.75L9.5 4.25' stroke='%2394A3B8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 10px center;
+      background-size: 12px 12px;
+    }
+    html.dark .native-field select option { background: #202128; color: #F1F5F9; }
+    .native-field input[type=range] { padding: 2px 0; }
+    html.dark .native-field input[type=time] { color-scheme: dark; }
+    .native-field textarea { resize: vertical; min-height: 70px; }
+    .native-form button:disabled { opacity: 0.45; cursor: default; }
+    .config-row { flex-direction: row; align-items: center; justify-content: space-between; gap: 14px;
+      padding: 12px 0; border-bottom: 1px solid var(--border-subtle); }
+    .config-row:first-child { padding-top: 0; }
+    .config-row:last-child { padding-bottom: 0; border-bottom: 0; }
+    .config-label { font-weight: 500; font-size: 13px; white-space: nowrap; flex-shrink: 0; }
+    .config-control { display: flex; align-items: center; justify-content: end; flex: 0 1 176px; gap: 8px; min-width: 0; }
+    .salary-work-hours { color: var(--text-secondary); text-align: right; font-variant-numeric: tabular-nums; }
+    .config-range-value { min-width: 50px; color: var(--accent); text-align: right; font-weight: 700; }
+    .config-tool { flex-shrink: 0; background: var(--surface-muted); padding: 6px 12px; border-radius: 12px;
+      font-size: 12px; font-weight: 600; cursor: pointer; }
+    .config-tool:hover { background: var(--surface-subtle); }
+  </style>
+</head>
+<body>
+    <main id="extensionCenter" class="flex flex-col min-w-0 relative overflow-hidden">
+
+      <!-- Toast Container -->
+      <div id="toastContainer" class="absolute top-4 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 pointer-events-none"></div>
+
+      <!-- Sticky Top Bar -->
+      <header class="shrink-0 px-6 py-4 flex flex-wrap items-center justify-between gap-3 border-b z-20"
+              style="background-color: var(--window-bg); border-color: var(--border-subtle);">
+        <!-- Left: Segmented Control -->
+        <div class="segmented-wrap" id="segmentedControl">
+          <div class="segmented-slider" id="segmentedSlider"></div>
+          <button class="segmented-btn active" data-tab="installed">
+            已安装
+            <span id="installedCountBadge" class="text-[11px] px-1.5 py-0.2 rounded-full font-semibold"
+                  style="background: var(--accent-soft); color: var(--accent);">0</span>
+          </button>
+          <button class="segmented-btn" data-tab="marketplace">探索市场</button>
+        </div>
+
+        <!-- Right: Search + Check Updates + More Menu -->
+        <div class="flex items-center gap-2">
+          <!-- Compact Search -->
+          <div class="relative">
+            <svg class="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style="color: var(--text-muted);" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
+            </svg>
+            <input id="searchInput" type="text" placeholder="搜索插件..."
+                   class="pl-8 pr-3 py-1.5 text-[12.5px] rounded-xl w-40 sm:w-48 outline-none transition-all"
+                   style="background: var(--input-bg); color: var(--text-primary); border: 1px solid var(--border-subtle);" />
+          </div>
+
+          <!-- Check Updates Button -->
+          <button id="checkUpdatesBtn" title="检查更新"
+                  class="relative p-2 rounded-xl transition-colors cursor-pointer"
+                  style="background: var(--card-bg); border: 1px solid var(--border-subtle); color: var(--text-secondary);">
+            <svg id="checkUpdatesIcon" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+              <path d="M3 3v5h5"></path>
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
+              <path d="M16 16h5v5"></path>
+            </svg>
+            <span id="updateBadge" class="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center shadow-sm hidden">0</span>
+          </button>
+
+          <!-- More Menu (...) -->
+          <div class="relative">
+            <button id="topMoreBtn" title="更多操作"
+                    class="p-2 rounded-xl transition-colors cursor-pointer"
+                    style="background: var(--card-bg); border: 1px solid var(--border-subtle); color: var(--text-secondary);">
+              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle>
+              </svg>
+            </button>
+            <div id="topMoreMenu" class="dropdown-menu hidden right-0 mt-2">
+              <button class="dropdown-item" data-action="local-zip">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                本地安装 .zip 包
+              </button>
+              <button class="dropdown-item" data-action="local-dir-check">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="2.5"/><path d="m14 15 1.8 1.8"/></svg>
+                本地目录检测版本
+              </button>
+              <button class="dropdown-item" data-action="hot-reload">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                开发模式热重载
+              </button>
+              <button class="dropdown-item" data-action="open-dir">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                打开插件目录
+              </button>
+              <div class="my-1 border-t" style="border-color: var(--border-subtle);"></div>
+              <button class="dropdown-item" data-action="toggle-offline">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+                <span id="offlineMenuLabel">插件索引地址</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- Scrollable View Container -->
+      <div class="flex-1 overflow-y-auto custom-scroll px-6 py-5" id="mainScrollArea">
+        <!-- View 1: 已安装 -->
+        <section id="view-installed" class="space-y-4">
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <div class="flex items-center gap-1.5" id="installedFilters">
+              <!-- Filter Pills -->
+            </div>
+            <div class="text-[12px]" style="color: var(--text-muted);" id="installedSummary"></div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-[14px]" id="installedGrid">
+            <!-- Plugin Cards -->
+          </div>
+        </section>
+
+        <!-- View 2: 探索市场 -->
+        <section id="view-marketplace" class="space-y-4 hidden">
+          <!-- Offline Banner -->
+          <div id="offlineBanner" class="hidden rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-[12.5px]"
+               style="background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.28); color: #D97706;">
+            <div class="flex items-center gap-2 font-medium">
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              <span><span id="marketError">无法获取插件市场索引。</span></span>
+            </div>
+            <button id="retryNetworkBtn" class="px-3 py-1 rounded-lg text-[12px] font-semibold cursor-pointer shrink-0"
+                    style="background: #F59E0B; color: #F8F9FC;">重试连接</button>
+          </div>
+
+          <div class="flex items-center gap-1.5 overflow-x-auto pb-1" id="marketFilters">
+            <!-- Category Pills -->
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-[14px]" id="marketGrid">
+            <!-- Market Cards -->
+          </div>
+        </section>
+
+      </div>
+
+      <!-- Secondary View: Slide-In Plugin Config Drawer -->
+      <button id="configScrim" class="config-scrim" type="button" tabindex="-1" aria-label="关闭插件配置"></button>
+      <div id="configDrawer" class="config-drawer" role="dialog" aria-labelledby="configBreadcrumbName">
+        <!-- Sticky Breadcrumb Header -->
+        <div class="shrink-0 px-6 py-4 flex items-center justify-between border-b"
+             style="background-color: var(--window-bg); border-color: var(--border-subtle);">
+          <div class="flex items-center gap-2 text-[14px]">
+            <button id="closeConfigBtn" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl font-semibold transition-colors cursor-pointer"
+                    style="background: var(--surface-muted); color: var(--text-primary);">
+              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m15 18-6-6 6-6"/></svg>
+              关闭
+            </button>
+            <span style="color: var(--text-muted);">/</span>
+            <span id="configBreadcrumbName" class="font-bold" style="color: var(--text-primary);">插件配置</span>
+          </div>
+
+          <!-- Real-time Sync Pill -->
+          <div id="syncStatusPill" class="opacity-0 transition-opacity duration-200 flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-semibold"
+               style="background: rgba(16, 185, 129, 0.14); color: #10B981;">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+            配置已保存
+          </div>
+        </div>
+
+        <!-- Config Scroll Content -->
+        <div class="flex-1 overflow-y-auto custom-scroll px-6 py-5 space-y-5" id="configContent">
+          <!-- Populated dynamically -->
+        </div>
+
+        <!-- Sticky Bottom Save Bar (shown when text/secret dirty) -->
+        <div id="configSaveBar" class="hidden shrink-0 px-6 py-3.5 border-t flex items-center justify-between"
+             style="background-color: var(--card-bg); border-color: var(--border-subtle);">
+          <span class="text-[12.5px] font-medium" style="color: var(--text-secondary);">保存后应用设置</span>
+          <div class="flex items-center gap-2">
+            <button id="discardTextChangesBtn" class="px-3.5 py-1.5 rounded-xl text-[12.5px] font-semibold cursor-pointer"
+                    style="background: var(--surface-muted); color: var(--text-primary);">放弃</button>
+            <button id="saveTextChangesBtn" class="px-4 py-1.5 rounded-xl text-[12.5px] font-semibold text-white cursor-pointer shadow-sm"
+                    style="background: var(--accent);">保存并应用</button>
+          </div>
+        </div>
+      </div>
+
+    </main>
+
+  <!-- Modal Backdrop (IPC Logs & Uninstall Confirm) -->
+  <div id="modalBackdrop" class="fixed inset-0 z-50 hidden items-center justify-center p-4"
+       style="background: rgba(0, 0, 0, 0.52); backdrop-filter: blur(6px);">
+    <div id="modalCard" class="secondary-modal rounded-2xl p-5 shadow-2xl" role="dialog" aria-modal="true" tabindex="-1"
+         style="background: var(--card-bg); border: 1px solid var(--border-subtle);">
+      <!-- Dynamic modal content -->
+    </div>
+  </div>
+
+  <script>
+    /* =========================================
+       Inline SVG Icons Registry
+       ========================================= */
+    const ICONS = {
+      salary: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9 8l3 4 3-4"/><path d="M12 12v6"/><path d="M9 14h6"/><path d="M9 11h6"/></svg>`,
+      ai: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a4 4 0 0 1 4 4v2a4 4 0 0 1-8 0V6a4 4 0 0 1 4-4z"/><path d="M16 14H8a4 4 0 0 0-4 4v2h16v-2a4 4 0 0 0-4-4z"/><circle cx="12" cy="6" r="1"/></svg>`,
+      weather: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>`,
+      mail: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`,
+      wallpaper: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>`,
+      pomodoro: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><path d="M12 2v3"/></svg>`,
+      github: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>`,
+      stock: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>`,
+      net: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>`,
+      audio: `<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`
+    };
+
+    /* =========================================
+       Application State
+       ========================================= */
+    const state = {
+      darkMode: false,
+      activeTab: 'installed',
+      installedFilter: 'all', // all | island | sidecar
+      marketFilter: 'all',    // all | info | ai | desktop
+      searchQuery: '',
+      offlineMode: false,
+      activeConfigId: null,
+      textDirty: false,
+      showManifestJson: false,
+
+      installedPlugins: [],
+      marketplacePlugins: [],
+    };
+
+    /* =========================================
+       Toast Helper
+       ========================================= */
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toastContainer');
+      const el = document.createElement('div');
+      el.className = 'toast-item pointer-events-auto';
+      let icon = `<svg class="w-4 h-4 text-blue-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>`;
+      if (type === 'success') {
+        icon = `<svg class="w-4 h-4 text-emerald-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>`;
+      } else if (type === 'error') {
+        icon = `<svg class="w-4 h-4 text-rose-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>`;
+      }
+      container.replaceChildren();
+      el.innerHTML = icon;
+      const text = document.createElement('span');
+      text.textContent = message;
+      el.appendChild(text);
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transform = 'translateY(-8px)';
+        el.style.transition = 'all 0.2s ease';
+        setTimeout(() => el.remove(), 220);
+      }, 2180);
+    }
+
+    function updateThemeUI() {
+      document.documentElement.classList.toggle('dark', state.darkMode);
+    }
+
+    /* =========================================
+       Segmented Control & Tab Switching
+       ========================================= */
+    function positionSlider() {
+      const wrap = document.getElementById('segmentedControl');
+      const slider = document.getElementById('segmentedSlider');
+      const activeBtn = wrap.querySelector(`.segmented-btn[data-tab="${state.activeTab}"]`);
+      if (!activeBtn) return;
+      slider.style.width = `${activeBtn.offsetWidth}px`;
+      slider.style.transform = `translateX(${activeBtn.offsetLeft - 4}px)`;
+    }
+
+    function switchTab(tab) {
+      if (tab === 'marketplace' && !marketLoaded) requestNative('store_list');
+      state.activeTab = tab;
+      document.querySelectorAll('.segmented-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tab === tab);
+      });
+      positionSlider();
+      ['installed', 'marketplace'].forEach(v => {
+        document.getElementById(`view-${v}`).classList.toggle('hidden', v !== tab);
+      });
+    }
+
+    document.querySelectorAll('.segmented-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+    window.addEventListener('resize', positionSlider);
+
+    /* =========================================
+       View 1: Installed Plugins
+       ========================================= */
+    function renderInstalled() {
+      // Update counts
+      document.getElementById('installedCountBadge').textContent = state.installedPlugins.length;
+      const updateCount = state.installedPlugins.filter(p => p.latestVersion).length;
+      const badge = document.getElementById('updateBadge');
+      badge.textContent = updateCount;
+      badge.classList.toggle('hidden', updateCount === 0);
+
+      // Filter pills
+      const filters = [
+        { id: 'all', label: '全部' },
+        { id: 'island', label: '岛内组件' },
+        { id: 'sidecar', label: '独立面板' }
+      ];
+      const filterEl = document.getElementById('installedFilters');
+      filterEl.innerHTML = filters.map(f => `
+        <button data-filter="${f.id}" class="px-3 py-1.5 rounded-xl text-[12.5px] font-semibold transition-all cursor-pointer"
+                style="background: ${state.installedFilter === f.id ? 'var(--accent)' : 'var(--card-bg)'};
+                       color: ${state.installedFilter === f.id ? '#F8F9FC' : 'var(--text-secondary)'};
+                       border: 1px solid ${state.installedFilter === f.id ? 'transparent' : 'var(--border-subtle)'};">
+          ${f.label}
+        </button>
+      `).join('');
+      filterEl.querySelectorAll('button').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.installedFilter = btn.dataset.filter;
+          renderInstalled();
+        });
+      });
+
+      // Filter list
+      const q = state.searchQuery.trim().toLowerCase();
+      const list = state.installedPlugins.filter(p => {
+        if (state.installedFilter !== 'all' && p.form !== state.installedFilter) return false;
+        if (q && !p.name.toLowerCase().includes(q) && !p.description.toLowerCase().includes(q) && !p.id.toLowerCase().includes(q)) return false;
+        return true;
+      });
+
+      const runningCount = state.installedPlugins.filter(p => p.enabled && p.health === 'running').length;
+      document.getElementById('installedSummary').textContent = `共 ${state.installedPlugins.length} 个已安装 · ${runningCount} 个进程运行中`;
+
+      const grid = document.getElementById('installedGrid');
+      if (list.length === 0) {
+        grid.innerHTML = `<div class="col-span-full py-12 text-center text-[13px]" style="color: var(--text-muted);">未找到匹配的已安装插件</div>`;
+        return;
+      }
+
+      grid.innerHTML = list.map(p => {
+        const statusDot =
+          p.health === 'running' ? `<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span><span class="text-emerald-600 dark:text-emerald-400">运行中</span>` :
+          p.health === 'reloading' ? `<span class="w-2.5 h-2.5 border-2 border-amber-500 border-t-transparent rounded-full animate-spin-fast"></span><span class="text-amber-500">重载中</span>` :
+          p.health === 'crashed' ? `<span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span><span class="text-rose-500 font-semibold">连接中断</span>` :
+          `<span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span><span style="color: var(--text-muted);">已停用</span>`;
+
+        const updatePill = p.latestVersion
+          ? `<button class="update-plugin-btn text-[10.5px] font-bold px-1.5 py-0.5 rounded-md bg-blue-600 text-white hover:bg-blue-700 transition-colors cursor-pointer" data-id="${p.id}">${p.latestVersion} ↑</button>`
+          : '';
+
+        const primaryActionBtn = p.health === 'crashed'
+          ? `<button class="restart-btn px-3 py-1.5 rounded-xl text-[12px] font-semibold text-white bg-rose-500 hover:bg-rose-600 transition-colors cursor-pointer shadow-sm" data-id="${p.id}">一键重启</button>`
+          : `<button class="config-btn px-3 py-1.5 rounded-xl text-[12px] font-semibold transition-colors cursor-pointer" data-id="${p.id}" style="background: var(--surface-muted); color: var(--text-primary);">配置</button>`;
+
+        return `
+          <div class="ext-card" data-plugin-id="${p.id}">
+            <div class="plugin-summary">
+              <div class="plugin-title">
+                <div class="tooltip-trigger inline-flex items-center gap-1.5 font-medium cursor-default">
+                  ${statusDot}<div class="tooltip-box">${p.healthMsg}</div>
+                </div>
+                <h3 class="truncate">${p.name}</h3>
+                <span class="text-[11px] font-mono" style="color: var(--text-muted);">${p.version}</span>
+                ${updatePill}
+              </div>
+              <p class="truncate">${p.description}</p>
+            </div>
+            <div class="plugin-actions">
+              ${primaryActionBtn}
+              <button class="row-log-button" data-card-action="logs" data-id="${p.id}">IPC 日志</button>
+              <div class="relative">
+                <button class="card-more-btn p-1.5 rounded-xl transition-colors cursor-pointer" data-id="${p.id}" aria-label="更多操作">
+                  <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>
+                  </svg>
+                </button>
+                <div class="card-more-menu dropdown-menu hidden right-0 top-full" data-menu-id="${p.id}">
+                  <button class="dropdown-item" data-card-action="restart" data-id="${p.id}">重启进程</button>
+                  <button class="dropdown-item danger" data-card-action="uninstall" data-id="${p.id}">卸载插件</button>
+                </div>
+              </div>
+
+              <button class="jelly-toggle ${p.enabled ? 'on' : ''}" data-id="${p.id}" aria-label="开关 ${p.name}">
+                <span class="jelly-toggle-thumb"></span>
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      // Bind card events
+      grid.querySelectorAll('.jelly-toggle').forEach(btn => {
+        btn.addEventListener('click', () => togglePlugin(btn.dataset.id));
+      });
+      grid.querySelectorAll('.config-btn').forEach(btn => {
+        btn.addEventListener('click', () => openConfigDrawer(btn.dataset.id));
+      });
+      grid.querySelectorAll('.restart-btn').forEach(btn => {
+        btn.addEventListener('click', () => restartPlugin(btn.dataset.id));
+      });
+      grid.querySelectorAll('.update-plugin-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          runInPlaceUpdate(btn.dataset.id, btn);
+        });
+      });
+      grid.querySelectorAll('.card-more-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          closeAllDropdowns();
+          const menu = grid.querySelector(`.card-more-menu[data-menu-id="${btn.dataset.id}"]`);
+          if (menu) menu.classList.toggle('hidden');
+        });
+      });
+      grid.querySelectorAll('[data-card-action]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          closeAllDropdowns();
+          const { cardAction, id } = btn.dataset;
+          if (cardAction === 'restart') restartPlugin(id);
+          if (cardAction === 'logs') openLogsModal(id);
+          if (cardAction === 'uninstall') openUninstallModal(id);
+        });
+      });
+    }
+
+    /* =========================================
+       View 2: Marketplace
+       ========================================= */
+    function renderMarketplace() {
+      document.getElementById('marketError').textContent = marketDiagnostic;
+      document.getElementById('offlineBanner').classList.toggle('hidden', !state.offlineMode);
+
+      const cats = [
+        { id: 'all', label: '全部' },
+        { id: 'info', label: '信息聚合' },
+        { id: 'ai', label: 'AI 与效率' },
+        { id: 'desktop', label: '桌面美化' }
+      ];
+      const filterEl = document.getElementById('marketFilters');
+      filterEl.innerHTML = cats.map(c => `
+        <button data-cat="${c.id}" class="px-3 py-1.5 rounded-xl text-[12.5px] font-semibold transition-all cursor-pointer shrink-0"
+                style="background: ${state.marketFilter === c.id ? 'var(--accent)' : 'var(--card-bg)'};
+                       color: ${state.marketFilter === c.id ? '#F8F9FC' : 'var(--text-secondary)'};
+                       border: 1px solid ${state.marketFilter === c.id ? 'transparent' : 'var(--border-subtle)'};">
+          ${c.label}
+        </button>
+      `).join('');
+      filterEl.querySelectorAll('button').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.marketFilter = btn.dataset.cat;
+          renderMarketplace();
+        });
+      });
+
+      const q = state.searchQuery.trim().toLowerCase();
+      const list = state.marketplacePlugins.filter(p => {
+        if (state.marketFilter !== 'all' && p.category !== state.marketFilter) return false;
+        if (q && !p.name.toLowerCase().includes(q) && !p.description.toLowerCase().includes(q)) return false;
+        return true;
+      });
+
+      const grid = document.getElementById('marketGrid');
+      if (list.length === 0) {
+        grid.innerHTML = `<div class="col-span-full py-12 text-center text-[13px]" style="color: var(--text-muted);">未找到匹配的市场插件</div>`;
+        return;
+      }
+
+      grid.innerHTML = list.map(p => {
+        const isInstalled = state.installedPlugins.some(x => x.id === p.id);
+        if (isInstalled && !p.updatable && p.installState === 'idle') p.installState = 'installed';
+
+        let btnHtml = '';
+        if (p.installState === 'installed') {
+          btnHtml = `<button class="market-open-cfg px-3.5 py-1.5 rounded-full text-[12px] font-semibold cursor-pointer animate-jelly-pop" data-id="${p.id}"
+                             style="background: rgba(16,185,129,0.14); color: #10B981;">已启用</button>`;
+        } else if (p.installState === 'downloading') {
+          btnHtml = `
+            <div class="relative overflow-hidden px-3.5 py-1.5 rounded-full text-[12px] font-semibold min-w-[104px] text-center"
+                 style="background: var(--surface-muted); color: var(--text-primary);">
+              <div class="absolute inset-y-0 left-0 transition-all duration-150" style="width: ${p.progress}%; background: var(--accent-soft);"></div>
+              <span class="relative z-10">下载中 ${p.progress}%</span>
+            </div>`;
+        } else if (p.installState === 'verifying') {
+          btnHtml = `<div class="px-3.5 py-1.5 rounded-full text-[12px] font-semibold animate-pulse"
+                          style="background: rgba(245,158,11,0.15); color: #D97706;">SHA-256 校验</div>`;
+        } else if (p.installState === 'installing') {
+          btnHtml = `<div class="px-3.5 py-1.5 rounded-full text-[12px] font-semibold animate-pulse"
+                          style="background: var(--accent-soft); color: var(--accent);">安装中...</div>`;
+        } else if (p.installState === 'error') {
+          btnHtml = `<button class="market-install-btn px-3.5 py-1.5 rounded-full text-[12px] font-semibold cursor-pointer" data-id="${p.id}"
+                             style="background: rgba(239,68,68,0.14); color: #EF4444;">重试</button>`;
+        } else {
+          btnHtml = `<button class="market-install-btn px-4 py-1.5 rounded-full text-[12px] font-semibold text-white transition-all cursor-pointer ${state.offlineMode ? 'opacity-40 cursor-not-allowed' : 'hover:opacity-90'}"
+                             data-id="${p.id}" ${state.offlineMode ? 'disabled' : ''}
+                             style="background: var(--accent);">${p.updatable ? '更新' : '获取'}</button>`;
+        }
+
+        return `
+          <div class="ext-card">
+            <div class="plugin-summary">
+              <div class="plugin-title">
+                <h3 class="truncate">${p.name}</h3>
+                <span class="text-[11px] font-mono" style="color: var(--text-muted);">${p.version}</span>
+                <span class="text-[11px] px-2 py-0.5 rounded-full" style="background: var(--surface-muted); color: var(--text-secondary);">${p.form === 'sidecar' ? '独立面板' : '岛内组件'}</span>
+              </div>
+              <p class="line-clamp-2">${p.description}</p>
+            </div>
+            <div class="plugin-actions">${btnHtml}</div>
+          </div>
+        `;
+      }).join('');
+
+      grid.querySelectorAll('.market-install-btn').forEach(btn => {
+        btn.addEventListener('click', () => startMarketInstall(btn.dataset.id));
+      });
+      grid.querySelectorAll('.market-open-cfg').forEach(btn => {
+        btn.addEventListener('click', () => openConfigDrawer(btn.dataset.id));
+      });
+    }
+
+    /* =========================================
+       Secondary View: Slide-In Config Drawer
+       ========================================= */
+    let modalTrigger = null;
+    function openModal(html, viewer = false) {
+      const backdrop = document.getElementById('modalBackdrop');
+      const card = document.getElementById('modalCard');
+      modalTrigger = document.activeElement;
+      card.toggleAttribute('data-viewer', viewer);
+      card.innerHTML = html;
+      backdrop.classList.remove('hidden');
+      backdrop.classList.add('flex');
+      (card.querySelector('button') || card).focus();
+    }
+
+    function closeModal() {
+      const backdrop = document.getElementById('modalBackdrop');
+      backdrop.classList.add('hidden');
+      backdrop.classList.remove('flex');
+      modalTrigger?.focus();
+      modalTrigger = null;
+    }
+
+    document.getElementById('modalBackdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'modalBackdrop') closeModal();
+    });
+
+    function closeAllDropdowns() {
+      document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.add('hidden'));
+    }
+    document.addEventListener('click', closeAllDropdowns);
+
+    document.getElementById('topMoreBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const menu = document.getElementById('topMoreMenu');
+      const isHidden = menu.classList.contains('hidden');
+      closeAllDropdowns();
+      if (isHidden) menu.classList.remove('hidden');
+    });
+
+    document.getElementById('searchInput').addEventListener('input', (e) => {
+      state.searchQuery = e.target.value;
+      renderInstalled();
+      renderMarketplace();
+    });
+
+    /* =========================================
+       Bootstrap
+       ========================================= */
+    /* NATIVE BRIDGE */
+    window.addEventListener('DOMContentLoaded', () => {
+      updateThemeUI();
+      renderInstalled();
+      renderMarketplace();
+      setTimeout(positionSlider, 30);
+      sendNative('ready');
+      requestNative('list');
+    });
+  </script>
+</body>
+</html>

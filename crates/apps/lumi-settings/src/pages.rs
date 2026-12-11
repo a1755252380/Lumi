@@ -1,0 +1,1616 @@
+use std::sync::LazyLock;
+
+use lumi_core::config::{
+    AppConfig, Dock, DockAutoHideSpeed, DockBarConfig, DockContainerConfig, DockEdge, DockEdgeHintStyle, DockHideMode, DockMaterial,
+    Island, IslandExpandedSize, IslandPanelSlot, MAX_SPECTRUM_BARS,
+};
+
+/// An unfiltered audio endpoint supplied by the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioDeviceEntry {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+impl AudioDeviceEntry {
+    fn matches(&self, entry: &str) -> bool {
+        let entry = entry.to_lowercase();
+        entry == self.id.to_lowercase() || entry == self.name.to_lowercase()
+    }
+
+    pub(super) fn is_hidden(&self, config: &AppConfig) -> bool {
+        config
+            .audio
+            .hidden_devices
+            .iter()
+            .any(|entry| self.matches(entry))
+    }
+
+    pub(super) fn set_hidden(&self, config: &mut AppConfig, hidden: bool) {
+        let entries = &mut config.audio.hidden_devices;
+        entries.retain(|entry| !self.matches(entry));
+        if hidden {
+            entries.push(self.name.clone());
+        }
+    }
+}
+
+pub(super) const ISLAND_LOOK_TAB: usize = 1;
+pub(super) const DOCK_TAB: usize = 4;
+pub(super) const AUDIO_TAB: usize = 5;
+pub(super) const DEVICES_TAB: usize = 6;
+pub(super) const DEVICES_ENABLED_ROW: usize = 1;
+#[cfg(test)]
+const COMPANION_TAB: usize = 7;
+static DEFAULT_DOCK: LazyLock<Dock> = LazyLock::new(Dock::default);
+
+fn bar(config: &AppConfig, dock: usize) -> &DockBarConfig {
+    config
+        .dock
+        .bars
+        .get(dock)
+        .unwrap_or_else(|| &DEFAULT_DOCK.bars[0])
+}
+
+fn bar_mut(config: &mut AppConfig, dock: usize) -> &mut DockBarConfig {
+    if config.dock.bars.is_empty() {
+        config.dock.bars.push(DEFAULT_DOCK.bars[0].clone());
+    }
+    &mut config.dock.bars[dock]
+}
+
+fn container(config: &AppConfig, dock: usize) -> &DockContainerConfig {
+    bar(config, dock)
+        .containers
+        .first()
+        .unwrap_or_else(|| &DEFAULT_DOCK.bars[0].containers[0])
+}
+
+fn container_mut(config: &mut AppConfig, dock: usize) -> &mut DockContainerConfig {
+    let bar = bar_mut(config, dock);
+    if bar.containers.is_empty() {
+        bar.containers
+            .push(DEFAULT_DOCK.bars[0].containers[0].clone());
+    }
+    &mut bar.containers[0]
+}
+
+fn set_dock_edge(config: &mut AppConfig, dock: usize, edge: DockEdge) {
+    let bar = bar_mut(config, dock);
+    if edge == DockEdge::Floating && bar.edge != DockEdge::Floating {
+        bar.position = None;
+    }
+    bar.edge = edge;
+}
+
+fn set_dock_material(config: &mut AppConfig, dock: usize, material: DockMaterial) {
+    let style = container_mut(config, dock);
+    style.material = material;
+    style.opacity = 0.0;
+    if matches!(material, DockMaterial::FrostedIsland | DockMaterial::PrismGlass | DockMaterial::AmbientAura) {
+        style.reflection = false;
+    }
+    match material {
+        DockMaterial::Transparent => {
+            style.glass = 0.0;
+            style.border = 0.0;
+        }
+        DockMaterial::AppleGlass
+        | DockMaterial::ModularPills
+        | DockMaterial::FrostedIsland
+        | DockMaterial::PrismGlass
+        | DockMaterial::MultiGrid => {
+            style.glass = 0.7;
+            style.corner_radius = 22.0;
+            style.border = 1.0;
+            if material == DockMaterial::MultiGrid && style.rows == 1 {
+                style.rows = 2;
+                style.columns.get_or_insert(style.slot_count.unwrap_or(6));
+            }
+        }
+        DockMaterial::AmbientAura => {
+            style.glass = 0.0;
+            style.border = 0.0;
+        }
+    }
+}
+
+fn set_dock_hide_mode(config: &mut AppConfig, dock: usize, mode: DockHideMode) {
+    bar_mut(config, dock).hide_mode = mode;
+}
+
+pub(super) struct Binding<T> {
+    read: fn(&AppConfig, usize) -> &T,
+    write: fn(&mut AppConfig, usize) -> &mut T,
+}
+
+impl<T> Binding<T> {
+    pub fn read<'a>(&self, config: &'a AppConfig, dock: usize) -> &'a T {
+        (self.read)(config, dock)
+    }
+
+    pub fn write(&self, config: &mut AppConfig, dock: usize, value: T) {
+        *(self.write)(config, dock) = value;
+    }
+
+    fn reset(&self, config: &mut AppConfig, dock: usize, defaults: &AppConfig)
+    where
+        T: Clone,
+    {
+        self.write(config, dock, self.read(defaults, 0).clone());
+    }
+}
+
+pub(super) struct Slider {
+    binding: SliderBinding,
+    pub min: u32,
+    pub max: u32,
+    pub step: u32,
+    pub unit: &'static str,
+}
+
+enum SliderBinding {
+    Integer(Binding<u32>),
+    IslandDimension(usize),
+    Decimal(Binding<f32>, f32),
+    DockColumns,
+    DockRows,
+}
+
+impl Slider {
+    pub fn read(&self, config: &AppConfig, dock: usize) -> u32 {
+        match &self.binding {
+            SliderBinding::Integer(binding) => *binding.read(config, dock),
+            SliderBinding::IslandDimension(axis) => config.island.expanded_dimensions()[*axis],
+            SliderBinding::Decimal(binding, scale) => {
+                (binding.read(config, dock) * scale).round() as u32
+            }
+            SliderBinding::DockColumns => {
+                let c = container(config, dock);
+                c.columns.or(c.slot_count).unwrap_or(0)
+            }
+            SliderBinding::DockRows => container(config, dock).rows.max(1),
+        }
+    }
+
+    pub fn write(&self, config: &mut AppConfig, dock: usize, value: u32) {
+        let value = value.clamp(self.min, self.max);
+        match &self.binding {
+            SliderBinding::Integer(binding) => binding.write(config, dock, value),
+            SliderBinding::IslandDimension(axis) => {
+                let mut dimensions = config.island.expanded_dimensions();
+                dimensions[*axis] = value;
+                config.island.custom_expanded_size = dimensions;
+                config.island.expanded_size = IslandExpandedSize::Custom;
+            }
+            SliderBinding::Decimal(binding, scale) => {
+                binding.write(config, dock, value as f32 / scale)
+            }
+            SliderBinding::DockColumns => {
+                let c = container_mut(config, dock);
+                let cols = (value != 0).then_some(value);
+                c.columns = cols;
+                c.slot_count = cols;
+            }
+            SliderBinding::DockRows => {
+                container_mut(config, dock).rows = value.max(1);
+            }
+        }
+    }
+
+    fn reset(&self, config: &mut AppConfig, dock: usize, defaults: &AppConfig) {
+        match &self.binding {
+            SliderBinding::Integer(binding) => binding.reset(config, dock, defaults),
+            SliderBinding::IslandDimension(axis) => {
+                config.island.custom_expanded_size[*axis] = defaults.island.custom_expanded_size[*axis];
+            }
+            SliderBinding::Decimal(binding, _) => binding.reset(config, dock, defaults),
+            SliderBinding::DockColumns => {
+                let c = container_mut(config, dock);
+                c.columns = None;
+                c.slot_count = None;
+            }
+            SliderBinding::DockRows => container_mut(config, dock).rows = 1,
+        }
+    }
+
+}
+
+pub(super) enum Control {
+    Toggle(Binding<bool>),
+    Slider(Slider),
+    Choices(Choices),
+    StandbyIcon(usize),
+    Hotkey(Binding<String>),
+    OpenDiagnostics,
+    OpenDataDirectory,
+    ExpressionPreviews(&'static str),
+    Section,
+    ResetAll,
+    Info,
+}
+
+pub(super) struct Choices {
+    pub labels: &'static [&'static str],
+    pub selected: fn(&AppConfig, usize) -> Option<usize>,
+    pub write: fn(&mut AppConfig, usize, usize),
+    pub enabled: fn(&AppConfig, usize, usize) -> bool,
+}
+
+pub(super) struct Row {
+    pub title: &'static str,
+    pub description: &'static str,
+    pub control: Control,
+    pub presets: bool,
+}
+
+macro_rules! binding {
+    ($section:ident.$field:ident) => {
+        Binding {
+            read: |config, _| &config.$section.$field,
+            write: |config, _| &mut config.$section.$field,
+        }
+    };
+}
+
+macro_rules! toggle {
+    ($title:literal, $desc:literal, $section:ident.$field:ident) => {
+        Row {
+            title: $title,
+            description: $desc,
+            control: Control::Toggle(binding!($section.$field)),
+            presets: false,
+        }
+    };
+}
+
+macro_rules! slider {
+    ($title:literal, $desc:literal, $section:ident.$field:ident, $min:literal, $max:expr, $step:literal, $unit:literal, $presets:literal) => {
+        Row {
+            title: $title,
+            description: $desc,
+            control: Control::Slider(Slider {
+                binding: SliderBinding::Integer(binding!($section.$field)),
+                min: $min,
+                max: $max,
+                step: $step,
+                unit: $unit,
+            }),
+            presets: $presets,
+        }
+    };
+}
+
+macro_rules! choice_row {
+    ($title:literal, $desc:literal, |$config:ident, $dock:tt| $read:expr, $write:expr, $enabled:expr, [$(($label:literal, $value:expr)),+ $(,)?]) => {
+        Row {
+            title: $title,
+            description: $desc,
+            control: Control::Choices(Choices {
+                labels: &[$($label),+],
+                selected: |$config, $dock| {
+                    let current = $read;
+                    [$($value),+].iter().position(|value| current == *value)
+                },
+                write: |config, dock, choice| {
+                    ($write)(config, dock, [$($value),+][choice].into());
+                },
+                enabled: $enabled,
+            }),
+            presets: false,
+        }
+    };
+}
+
+macro_rules! choices {
+    ($title:literal, $desc:literal, $section:ident.$field:ident, &[$(($label:literal, $value:expr)),+ $(,)?]) => {
+        choice_row!(
+            $title, $desc,
+            |config, _| config.$section.$field.as_str(),
+            |config: &mut AppConfig, _, value| config.$section.$field = value,
+            |_, _, _| true,
+            [$(($label, $value)),+]
+        )
+    };
+    ($title:literal, $desc:literal, taskbar.$field:ident, TASKBAR_MODES) => {
+        choices!($title, $desc, taskbar.$field, &[
+            ("全透明", "clear"), ("毛玻璃", "blur"), ("亚克力", "acrylic"), ("系统默认", "normal")
+        ])
+    };
+}
+
+macro_rules! percent_slider {
+    ($title:literal, $desc:literal, $field:ident, $min:literal, $max:literal, $step:literal, $scale:literal, $unit:literal) => {
+        Row {
+            title: $title,
+            description: $desc,
+            control: Control::Slider(Slider {
+                binding: SliderBinding::Decimal(binding!(visualizer.$field), $scale),
+                min: $min, max: $max, step: $step, unit: $unit,
+            }),
+            presets: false,
+        }
+    };
+}
+
+const fn section(title: &'static str) -> Row {
+    Row { title, description: "", control: Control::Section, presets: false }
+}
+
+const fn island_dimension(title: &'static str, axis: usize) -> Row {
+    Row {
+        title,
+        description: "",
+        control: Control::Slider(Slider {
+            binding: SliderBinding::IslandDimension(axis),
+            min: Island::STANDARD_EXPANDED_SIZE[axis],
+            max: Island::MAX_EXPANDED_SIZE[axis],
+            step: 1,
+            unit: "px",
+        }),
+        presets: false,
+    }
+}
+
+macro_rules! dock_slider {
+    ($title:literal, $desc:literal, $read:ident, $mut:ident, $field:ident, $min:literal, $max:literal, $step:literal, $unit:literal, $scale:literal) => {
+        Row {
+            title: $title,
+            description: $desc,
+            control: Control::Slider(Slider {
+                binding: SliderBinding::Decimal(
+                    Binding {
+                        read: |config, dock| &$read(config, dock).$field,
+                        write: |config, dock| &mut $mut(config, dock).$field,
+                    },
+                    $scale,
+                ),
+                min: $min,
+                max: $max,
+                step: $step,
+                unit: $unit,
+            }),
+            presets: false,
+        }
+    };
+}
+
+const fn expression_previews(group: &'static str) -> Row {
+    Row { title: group, description: "", control: Control::ExpressionPreviews(group), presets: false }
+}
+
+pub(super) struct Tab {
+    pub nav: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub rows: &'static [Row],
+}
+
+impl Tab {
+    pub fn reset(&self, config: &mut AppConfig, dock: usize) {
+        let defaults = AppConfig::default();
+        for row in self.rows {
+            match &row.control {
+                Control::Toggle(binding) => binding.reset(config, dock, &defaults),
+                Control::Slider(slider) => slider.reset(config, dock, &defaults),
+                Control::Choices(choices) => {
+                    if let Some(index) = (choices.selected)(&defaults, 0) {
+                        (choices.write)(config, dock, index);
+                    }
+                }
+                Control::StandbyIcon(slot) => {
+                    config.island.standby_icons[*slot] = defaults.island.standby_icons[*slot].clone();
+                }
+                Control::Hotkey(binding) => binding.reset(config, dock, &defaults),
+                Control::OpenDiagnostics
+                | Control::OpenDataDirectory
+                | Control::ResetAll
+                | Control::ExpressionPreviews(_)
+                | Control::Section
+                | Control::Info => {}
+            }
+        }
+    }
+}
+
+pub(super) fn reset_tab(tab: usize, config: &mut AppConfig, dock: usize) {
+    TABS[tab].reset(config, dock);
+    if tab == ISLAND_LOOK_TAB {
+        config.island.expanded_slots = IslandPanelSlot::DEFAULT_ORDER.to_vec();
+    }
+    if tab == AUDIO_TAB {
+        config.audio.hidden_devices = AppConfig::default().audio.hidden_devices;
+    }
+}
+
+pub(super) const MAIL_TAB: usize = 8;
+pub(super) const QUOTA_TAB: usize = 9;
+#[cfg(test)]
+const PROGRAM_TAB: usize = 10;
+pub(super) const EXTENSIONS_TAB: usize = 11;
+
+pub(super) const TABS: [Tab; 12] = [
+    Tab {
+        nav: "灵动岛交互",
+        title: "灵动岛 · 交互与动效",
+        description: "调节灵动岛的展开速度、触发灵敏度以及遇到全屏应用时的处理方式。",
+        rows: &[
+            slider!(
+                "展开与收起速度",
+                "调节灵动岛弹出和缩回的动画快慢。",
+                island.expand_duration_ms,
+                100,
+                600,
+                10,
+                " ms",
+                true
+            ),
+            slider!(
+                "鼠标悬停等待",
+                "鼠标停在灵动岛上多久后再展开，防止划过误触。",
+                island.hover_dwell_ms,
+                0,
+                800,
+                10,
+                " ms",
+                false
+            ),
+            slider!(
+                "移开后收起延迟",
+                "鼠标离开灵动岛后，等待多久再自动收起。",
+                island.leave_grace_ms,
+                50,
+                1000,
+                10,
+                " ms",
+                false
+            ),
+            slider!(
+                "轻量提示停留时间",
+                "音量调节、切歌等小提示自动消失前的显示时长。",
+                island.toast_duration_ms,
+                1000,
+                6000,
+                100,
+                " ms",
+                false
+            ),
+            choices!(
+                "应用在前台时",
+                "点击展开保留状态条，沉到桌面会放到应用窗口后方，隐藏后可悬停原停靠位置唤回。",
+                island.app_open_policy,
+                &[
+                    ("点击展开", "click_only"),
+                    ("沉到桌面", "demote"),
+                    ("隐藏", "hide")
+                ]
+            ),
+            toggle!("自动避让", "无全屏应用时，灵动岛会在所有模式下沿停靠边避开窗口。", island.auto_avoidance),
+            toggle!("启用挤压态", "仅在点击展开模式下生效。窗口挡住灵动岛且没有侧移空间时，显示可点击的挤压状态。", island.squeeze_enabled),
+            choices!("挤压表情", "自动模式会根据最大化或窗口重叠选择表情。", island.squeeze_style,
+                &[("自动", "auto"), ("探头偷看", "peek"), ("压扁挣扎", "struggle"),
+                    ("努力顶出", "push"), ("委屈被挤", "pout")]),
+            slider!("挤压厚度", "", island.squeeze_thickness, 6, 14, 1, " DIP", false),
+            choices!("出场动画", "灵动岛出现或解除挤压时播放。", island.entrance_animation,
+                &[("机器人拉出", "robot_pull"), ("探头滑出", "peek_slide"),
+                    ("液态滴落", "liquid_drop"), ("弹性蹦出", "spring_pop"),
+                    ("扫描开机", "cyber_scan"), ("光缝传送", "portal_warp"), ("关闭", "off")]),
+        ],
+    },
+    Tab {
+        nav: "灵动岛外观",
+        title: "灵动岛 · 外观与显示",
+        description: "设置灵动岛的停靠位置、造型和展示的信息内容。",
+        rows: &[
+            toggle!("开启灵动岛", "在屏幕边缘显示灵动岛状态栏。", island.enabled),
+            choice_row!(
+                "待机显示", "空闲时常驻，或移到屏幕边缘呼出。",
+                |config, _| config.island.show_idle,
+                |config: &mut AppConfig, _, value| config.island.show_idle = value,
+                |_, _, _| true,
+                [("常驻显示", true), ("悬停呼出", false)]
+            ),
+            choices!(
+                "灵动岛配色", "可随壁纸顶部亮度调整，也可固定配色。",
+                island.theme_mode,
+                &[("跟随壁纸", "auto"), ("深色", "dark"), ("浅色", "light")]
+            ),
+            choices!(
+                "停靠位置",
+                "选择灵动岛吸附在屏幕的哪一条边。",
+                island.edge,
+                &[
+                    ("顶部", "top"),
+                    ("底部", "bottom"),
+                    ("左侧", "left"),
+                    ("右侧", "right")
+                ]
+            ),
+            choices!(
+                "外观造型",
+                "贴合顶部时可使用刘海样式，其余位置为悬浮胶囊。",
+                island.style,
+                &[("顶部刘海", "notch"), ("悬浮胶囊", "pill")]
+            ),
+            choice_row!(
+                "展开尺寸",
+                "调整宽度或高度会切换到自定义。",
+                |config, _| config.island.expanded_size,
+                |config: &mut AppConfig, _, value| config.island.expanded_size = value,
+                |_, _, _| true,
+                [
+                    ("标准", IslandExpandedSize::Standard),
+                    ("大", IslandExpandedSize::Large),
+                    ("特大", IslandExpandedSize::ExtraLarge),
+                    ("自定义", IslandExpandedSize::Custom),
+                ]
+            ),
+            island_dimension("展开宽度", 0),
+            island_dimension("展开高度", 1),
+            toggle!(
+                "显示实时歌词",
+                "播放音乐时在灵动岛上滚动显示歌词。",
+                island.show_lyrics
+            ),
+            toggle!(
+                "显示系统状态提示",
+                "调节音量或切换设备时弹出轻量提示。",
+                island.show_system_indicators
+            ),
+            toggle!("显示额度监控页", "在灵动岛展开面板中显示「额度」独立标签页。", island.show_quota_tab),
+            toggle!("显示无线外设", "在灵动岛「设备音频」中显示无线外设和电量。", island.show_device_tab),
+            section("表情"),
+            toggle!("状态表情", "机器人随音乐、交互和系统事件切换表情。", island.robot_expressions),
+            toggle!("桌面陪伴", "根据闲置、持续输入和系统报告的视频播放改变表情。输入判断仅使用本机活动时间和鼠标位置。", island.robot_companionship),
+            choices!(
+                "陪伴性格",
+                "控制表情联动和趣味彩蛋频率，戏精搭子开启全套互动与场景反馈。",
+                island.robot_companion_style,
+                &[("安静", "quiet"), ("克制陪伴", "balanced"), ("戏精搭子", "playful")]
+            ),
+            toggle!("表情动效", "开启眨眼、视线跟随和节拍动作。", island.robot_face_motion),
+            toggle!("手势联动", "根据表情自动挥手、鼓掌、比心或做出其他手势。", island.robot_gestures),
+            expression_previews("日常"),
+            expression_previews("陪伴"),
+            expression_previews("音乐"),
+            expression_previews("工作"),
+            expression_previews("工资"),
+            expression_previews("天气"),
+            expression_previews("系统"),
+            expression_previews("AI"),
+            expression_previews("避让"),
+            expression_previews("游戏"),
+            expression_previews("彩蛋"),
+            toggle!("自动显示外设电量", "为选中「自动外设」的位置显示电量。", island.show_standby_devices),
+            Row { title: "左侧图标", description: "", control: Control::StandbyIcon(0), presets: false },
+            Row { title: "右侧图标", description: "", control: Control::StandbyIcon(1), presets: false },
+        ],
+    },
+    Tab {
+        nav: "桌面频谱",
+        title: "桌面音乐频谱",
+        description: "随电脑播放的声音实时跳动，支持移动、缩放和自定义配色。",
+        rows: &[
+            toggle!(
+                "开启桌面频谱",
+                "播放音乐或视频时在桌面显示律动频谱。",
+                visualizer.enabled
+            ),
+            choice_row!(
+                "波形样式",
+                "选择你喜欢的音乐律动风格。",
+                |config, _| match config.visualizer.style.as_str() {
+                    "neon_bars" => "neon_glow",
+                    "wave" => "aurora_wave",
+                    style => style,
+                },
+                |config: &mut AppConfig, _, value| {
+                    if config.visualizer.style != value {
+                        config.visualizer.style = value;
+                        config.visualizer.anchor = "floating".into();
+                        config.visualizer.size_mode = Default::default();
+                        config.visualizer.position = None;
+                        config.visualizer.size = None;
+                    }
+                },
+                |_, _, _| true,
+                [
+                    ("经典柱状", "bars"),
+                    ("霓虹光柱", "neon_glow"),
+                    ("LED 点阵", "led_matrix"),
+                    ("极光曲线", "aurora_wave"),
+                    ("悬浮倒影", "floating_bars"),
+                    ("极简光柱阵", "minimal_bars"),
+                    ("呼吸光晕带", "breathing_halo"),
+                    ("极光雾面潮汐", "aurora_tide"),
+                    ("浮光沙丘粒子", "dune_particles"),
+                    ("双生流线丝带", "twin_ribbons"),
+                    ("双层镜像柱", "mirror_bars"),
+                    ("双层镜像点阵", "mirror_dots"),
+                    ("双层镜像丝带", "mirror_ribbon"),
+                ]
+            ),
+            toggle!(
+                "静音时呼吸",
+                "无声时轻微律动，关闭后保持静止。",
+                visualizer.idle_breathing
+            ),
+            slider!(
+                "频谱柱数量",
+                "数量越多波形越细腻，数量越少律动越饱满。",
+                visualizer.bar_count,
+                8,
+                MAX_SPECTRUM_BARS,
+                2,
+                " 根",
+                false
+            ),
+            percent_slider!("响应灵敏度", "调整频谱对音量变化的响应强度。", sensitivity, 50, 250, 5, 100.0, "%"),
+            percent_slider!("边缘羽化", "向频谱两端渐隐，让波形融入桌面。", edge_feather_ratio, 0, 40, 1, 100.0, "%"),
+            percent_slider!("频谱不透明度", "调整无边框效果的整体亮度。", opacity, 20, 100, 1, 100.0, "%"),
+            section("位置"),
+            choice_row!(
+                "显示位置",
+                "桌面频谱位于普通窗口后方。",
+                |config, _| match config.visualizer.mount.as_str() {
+                    "floating" => "desktop_workerw",
+                    mount => mount,
+                },
+                |config: &mut AppConfig, _, value| config.visualizer.mount = value,
+                |_, _, _| true,
+                [("桌面背景层", "desktop_workerw"), ("仅在灵动岛内", "embedded_only")]
+            ),
+            choices!(
+                "对齐位置",
+                "自由悬浮可以移动和缩放，自动对齐会将频谱居中贴在所选边缘。",
+                visualizer.anchor,
+                &[("自由悬浮", "floating"), ("任务栏上方", "above_taskbar"), ("屏幕底部", "screen_bottom")]
+            ),
+            choice_row!(
+                "铺展宽度",
+                "半宽和全宽以屏幕宽度为准，高度和垂直位置保持不变。",
+                |config, _| config.visualizer.size_mode,
+                |config: &mut AppConfig, _, mode| config.visualizer.size_mode = mode,
+                |config, _, _| config.visualizer.mount != "embedded_only",
+                [
+                    ("标准", lumi_core::config::SpectrumSizeMode::Standard),
+                    ("半宽", lumi_core::config::SpectrumSizeMode::HalfWidth),
+                    ("全宽", lumi_core::config::SpectrumSizeMode::FullWidth),
+                ]
+            ),
+            percent_slider!("默认高度", "恢复默认布局时使用的高度。", height_px, 80, 360, 10, 1.0, " px"),
+            toggle!(
+                "解锁位置与大小",
+                "在自由悬浮时，拖动框内移动频谱，拖动边缘或四角缩放。",
+                visualizer.drag_unlocked
+            ),
+            choice_row!(
+                "恢复默认布局",
+                "恢复当前样式的默认位置和大小。",
+                |config, _| config.visualizer.position.is_some() || config.visualizer.size.is_some()
+                    || config.visualizer.size_mode != lumi_core::config::SpectrumSizeMode::Standard,
+                |config: &mut AppConfig, _, _: bool| {
+                    config.visualizer.position = None;
+                    config.visualizer.size = None;
+                    config.visualizer.size_mode = Default::default();
+                },
+                |_, _, _| true,
+                [("恢复默认", false)]
+            ),
+            section("颜色"),
+            choice_row!(
+                "频谱配色",
+                "选择配色会清除已应用的自定义颜色。",
+                |config, _| if config.visualizer.color_rgb.is_none() { config.visualizer.palette.as_str() } else { "" },
+                |config: &mut AppConfig, _, value| {
+                    config.visualizer.palette = value;
+                    config.visualizer.color_rgb = None;
+                },
+                |_, _, _| true,
+                [
+                    ("自动配色", "auto"),
+                    ("冰蓝极光", "ice_aurora"),
+                    ("暖橘暮光", "warm_twilight"),
+                    ("薄荷清风", "mint_breeze"),
+                    ("紫罗兰微光", "violet_mist"),
+                ]
+            ),
+            toggle!("跟随歌曲封面配色", "自动配色时使用当前歌曲封面的主色。", visualizer.sync_album_color),
+        ],
+    },
+    Tab {
+        nav: "任务栏",
+        title: "任务栏",
+        description: "设置 Windows 任务栏在桌面和窗口最大化时的外观。",
+        rows: &[
+            toggle!(
+                "美化系统任务栏",
+                "自动将系统任务栏设为透明、毛玻璃或亚克力效果。",
+                taskbar.enabled
+            ),
+            toggle!(
+                "Win11 原生透明引擎",
+                "推荐开启；如遇兼容问题可关闭切换为传统模式。",
+                taskbar.use_win11_tap
+            ),
+            choices!(
+                "在桌面时的任务栏",
+                "没有最大化窗口时，任务栏呈现的外观效果。",
+                taskbar.desktop_mode,
+                TASKBAR_MODES
+            ),
+            choices!(
+                "窗口最大化时的任务栏",
+                "有应用全屏或最大化时，任务栏呈现的外观效果。",
+                taskbar.maximized_mode,
+                TASKBAR_MODES
+            ),
+        ],
+    },
+    Tab {
+        nav: "Dock容器",
+        title: "Dock容器",
+        description: "把常用程序直接拖到 Dock 容器即可固定；拖动边缘可按图标大小自由调整行列。",
+        rows: &[
+            toggle!("开启 Dock 容器", "在桌面上显示快捷 Dock 容器。", dock.enabled),
+            choice_row!(
+                "容器材质",
+                "让图标直接浮在桌面上，或用柔和的玻璃背景衬托。",
+                |config, dock| container(config, dock).material,
+                set_dock_material,
+                |_, _, _| true,
+                [
+                    ("纯透明", DockMaterial::Transparent),
+                    ("苹果玻璃", DockMaterial::AppleGlass),
+                    ("模块化胶囊", DockMaterial::ModularPills),
+                    ("雾面悬浮岛", DockMaterial::FrostedIsland),
+                    ("液态棱镜胶囊", DockMaterial::PrismGlass),
+                    ("无界极光", DockMaterial::AmbientAura),
+                    ("多行矩阵", DockMaterial::MultiGrid),
+                ]
+            ),
+            choice_row!(
+                "停靠位置",
+                "快速定位到屏幕对应边缘；贴边后仍可直接拖动或用下方滑块自由调整沿边缘位置。",
+                |config, dock| bar(config, dock).edge,
+                set_dock_edge,
+                |_, _, _| true,
+                [
+                    ("底部", DockEdge::Bottom),
+                    ("顶部", DockEdge::Top),
+                    ("左侧", DockEdge::Left),
+                    ("右侧", DockEdge::Right),
+                    ("自由悬浮", DockEdge::Floating)
+                ]
+            ),
+            dock_slider!(
+                "沿边缘位置",
+                "贴边停靠时自由调节位置（0% 靠左上，50% 居中，100% 靠右下）；也可直接拖动 Dock 沿边缘滑动。",
+                bar,
+                bar_mut,
+                edge_align,
+                0,
+                100,
+                2,
+                "%",
+                100.0
+            ),
+            choice_row!(
+                "显示方式",
+                "自动避让在前台窗口靠近时收起。自动隐藏模式下，鼠标移到停靠边缘或悬浮 Dock 的原位置即可展开，移开后收起。",
+                |config, dock| bar(config, dock).hide_mode,
+                set_dock_hide_mode,
+                |_, _, _| true,
+                [
+                    ("桌面常驻", DockHideMode::AlwaysVisible),
+                    ("自动避让", DockHideMode::AutoHide),
+                    ("自动隐藏", DockHideMode::AlwaysHide)
+                ]
+            ),
+            choice_row!(
+                "自动隐藏响应速度",
+                "调整鼠标移入后展开和移开后收起的速度。",
+                |config, dock| bar(config, dock).auto_hide_speed,
+                |config: &mut AppConfig, dock, speed| bar_mut(config, dock).auto_hide_speed = speed,
+                |_, _, _| true,
+                [
+                    ("极速", DockAutoHideSpeed::UltraFast),
+                    ("更快", DockAutoHideSpeed::VeryFast),
+                    ("快", DockAutoHideSpeed::Fast),
+                    ("中", DockAutoHideSpeed::Normal),
+                    ("慢", DockAutoHideSpeed::Slow)
+                ]
+            ),
+            Row {
+                title: "同屏窗口最大化时收起",
+                description: "贴边 Dock 可从屏幕边缘唤出。自由悬浮 Dock 会在窗口退出最大化后恢复，自动隐藏模式也可从原位置唤出。",
+                control: Control::Toggle(Binding {
+                    read: |config, dock| &bar(config, dock).hide_on_maximized,
+                    write: |config, dock| &mut bar_mut(config, dock).hide_on_maximized,
+                }),
+                presets: false,
+            },
+            dock_slider!(
+                "图标大小",
+                "调整快捷图标的显示尺寸，拖拽栏大小时也会按此步距对齐。",
+                bar,
+                bar_mut,
+                icon_size,
+                24,
+                80,
+                2,
+                " 像素",
+                1.0
+            ),
+            Row {
+                title: "每行图标数（列数）",
+                description: "设为 0 表示按图标数量自动伸缩；也可直接拖动图标栏左右边缘调整。",
+                control: Control::Slider(Slider {
+                    binding: SliderBinding::DockColumns,
+                    min: 0,
+                    max: 24,
+                    step: 1,
+                    unit: " 列",
+                }),
+                presets: false,
+            },
+            Row {
+                title: "网格行数",
+                description: "设为 2 行以上即可排成 3×3、4×4 等桌面快捷面板；也可拖动上下边缘调整。",
+                control: Control::Slider(Slider {
+                    binding: SliderBinding::DockRows,
+                    min: 1,
+                    max: 12,
+                    step: 1,
+                    unit: " 行",
+                }),
+                presets: false,
+            },
+            dock_slider!(
+                "鼠标悬停放大",
+                "鼠标滑过图标时的放大倍数，100% 表示不放大。",
+                bar,
+                bar_mut,
+                magnification,
+                100,
+                200,
+                5,
+                "%",
+                100.0
+            ),
+            dock_slider!(
+                "离屏幕边缘距离",
+                "调整图标栏与屏幕边缘之间的留白间距。",
+                bar,
+                bar_mut,
+                offset,
+                0,
+                96,
+                2,
+                " 像素",
+                1.0
+            ),
+            dock_slider!(
+                "背景透明度",
+                "0% 为完全透明（仅显示干净图标），调高可显示半透明底板。",
+                container,
+                container_mut,
+                opacity,
+                0,
+                100,
+                2,
+                "%",
+                100.0
+            ),
+            dock_slider!(
+                "毛玻璃模糊",
+                "调整玻璃材质的底色浓度。",
+                container,
+                container_mut,
+                glass,
+                0,
+                100,
+                5,
+                "%",
+                100.0
+            ),
+            dock_slider!(
+                "背景圆角",
+                "开启底板或毛玻璃时，调整四个角的圆润程度。",
+                container,
+                container_mut,
+                corner_radius,
+                0,
+                48,
+                2,
+                " 像素",
+                1.0
+            ),
+            dock_slider!(
+                "图标间距",
+                "调整相邻两个图标之间的空隙大小。",
+                container,
+                container_mut,
+                spacing,
+                0,
+                32,
+                2,
+                " 像素",
+                1.0
+            ),
+            Row {
+                title: "图标底部倒影",
+                description: "单行模式下在每个图标正下方绘制柔和的镜面倒影。",
+                control: Control::Toggle(Binding {
+                    read: |config, dock| &container(config, dock).reflection,
+                    write: |config, dock| &mut container_mut(config, dock).reflection,
+                }),
+                presets: false,
+            },
+            Row {
+                title: "显示图标文件名",
+                description: "在 Dock 图标下方显示应用或文件名称。",
+                control: Control::Toggle(Binding {
+                    read: |config, dock| &bar(config, dock).show_labels,
+                    write: |config, dock| &mut bar_mut(config, dock).show_labels,
+                }),
+                presets: false,
+            },
+            choice_row!(
+                "边缘提示样式",
+                "",
+                |config, dock| bar(config, dock).edge_hint_style,
+                |config, dock, style| bar_mut(config, dock).edge_hint_style = style,
+                |config, dock, _| bar(config, dock).edge_hint && bar(config, dock).edge != DockEdge::Floating,
+                [
+                    ("光条", DockEdgeHintStyle::Pill),
+                    ("折射线", DockEdgeHintStyle::Glow),
+                    ("微弧耳标", DockEdgeHintStyle::Notch),
+                    ("微缩色点", DockEdgeHintStyle::Dots),
+                ]
+            ),
+        ],
+    },
+    Tab {
+        nav: "音频快捷键",
+        title: "音频设备与快捷键",
+        description: "设置一键切换耳机/音箱或麦克风的全局快捷键，并隐藏不需要的设备。",
+        rows: &[
+            Row {
+                title: "切换播放设备快捷键",
+                description: "点击输入框后按下想要的组合键（例如 Alt+1）。",
+                control: Control::Hotkey(binding!(audio.hotkey_cycle_output)),
+                presets: false,
+            },
+            Row {
+                title: "切换麦克风快捷键",
+                description: "点击输入框后按下想要的组合键（例如 Alt+2）。",
+                control: Control::Hotkey(binding!(audio.hotkey_cycle_input)),
+                presets: false,
+            },
+        ],
+    },
+    Tab {
+        nav: "蓝牙与外设",
+        title: "蓝牙与无线外设",
+        description: "管理蓝牙与 2.4G 外设电量监控、手动扫描状态，并查看当前已适配的设备型号。",
+        rows: &[
+            section("监控配置"),
+            toggle!(
+                "无线外设电量监控",
+                "监测蓝牙耳机、AirPods 与 2.4G 键鼠电量，并在低电时提醒。",
+                devices.enabled
+            ),
+            slider!(
+                "外设轮询间隔",
+                "温和查询外设电量的周期，间隔越长越省电。",
+                devices.poll_interval_secs,
+                60,
+                600,
+                30,
+                "秒",
+                false
+            ),
+            slider!(
+                "低电量告警阈值",
+                "外设电量低于该百分比时弹出提醒。",
+                devices.low_battery_threshold,
+                5,
+                50,
+                5,
+                "%",
+                false
+            ),
+            toggle!("显示离线外设", "在设备列表中保留近期曾连接但当前离线的外设。", devices.show_offline_devices),
+            toggle!("真无线耳机分项电量", "为 AirPods 等耳机分别显示左耳、右耳与充电盒电量。", devices.show_earbuds_detail),
+        ],
+    },
+    Tab {
+        nav: "伴侣与天气",
+        title: "伴侣与天气",
+        description: "管理灵动岛天气与扩展页面显示；壁纸联动已迁移至扩展中心。",
+        rows: &[
+            section("天气"),
+            toggle!("显示天气与扩展页", "在灵动岛中显示独立的「天气」页与扩展内容。", island.show_overview_tab),
+            toggle!("天气监控", "在「天气」页显示当前天气和逐时预报。", weather.enabled),
+            slider!("天气刷新间隔", "自动刷新天气数据的周期。", weather.refresh_interval_mins, 10, 120, 10, "分钟", false),
+        ],
+    },
+    Tab {
+        nav: "待办与邮箱",
+        title: "待办与邮箱",
+        description: "管理剪贴板记录、邮箱验证码监控和灵动岛「邮箱」页使用的关联账户。",
+        rows: &[
+            section("待办与置物"),
+            toggle!("剪贴板历史记录", "在本机保留最近 30 条文字和固定内容，关闭后停止记录。", clipboard.enabled),
+            section("天气"),
+            toggle!("显示天气与扩展页", "在灵动岛中显示独立的「天气」页与扩展内容。", island.show_overview_tab),
+            toggle!("天气监控", "在「天气」页显示当前天气和逐时预报。", weather.enabled),
+            slider!("天气刷新间隔", "自动刷新天气数据的周期。", weather.refresh_interval_mins, 10, 120, 10, " 分钟", false),
+            section("邮箱监控与整理"),
+            toggle!(
+                "后台邮箱验证码监控",
+                "自动监听已启用的关联邮箱，收到验证码时在灵动岛弹出并支持一键复制。",
+                mail.enabled
+            ),
+            toggle!("仅提醒验证码", "只对识别出一次性验证码的新邮件弹出提醒。", mail.otp_only_notify),
+            toggle!(
+                "同步邮件操作到邮箱",
+                "开启后，收件箱中的标为已读/移入回收站会安全同步到 IMAP 服务器；关闭时仅在本机记录。",
+                mail.sync_actions
+            ),
+            slider!(
+                "验证码自动遮罩时间",
+                "验证码卡片显示后自动遮罩并隐藏的秒数（若邮件写了更短有效期则以更短者为准）。",
+                mail.otp_auto_hide_secs,
+                15,
+                180,
+                15,
+                "秒",
+                false
+            ),
+            slider!(
+                "后台检查间隔",
+                "后台轮询新邮件验证码的时间间隔。",
+                mail.poll_interval_secs,
+                30,
+                300,
+                30,
+                "秒",
+                false
+            ),
+        ],
+    },
+    Tab {
+        nav: "额度监控",
+        title: "额度监控 · AI 额度与数据源",
+        description: "设置 AI 额度的显示方式与刷新间隔，并管理已添加的额度监控。",
+        rows: &[
+            toggle!(
+                "AI 额度监控",
+                "按需轮询已添加的 AI 额度监控数据源（默认关闭）。",
+                quota.enabled
+            ),
+            toggle!(
+                "显示剩余额度",
+                "开启时显示剩余额度，关闭时显示已用额度。",
+                quota.show_remaining
+            ),
+            slider!(
+                "AI 额度轮询间隔",
+                "刷新外部 AI 额度接口的周期。",
+                quota.poll_interval_secs,
+                60,
+                900,
+                60,
+                "秒",
+                false
+            ),
+        ],
+    },
+    Tab {
+        nav: "扩展与程序",
+        title: "扩展与程序",
+        description: "管理程序启动、隐私保护、扩展联动以及数据与日志维护。",
+        rows: &[
+            section("程序"),
+            toggle!(
+                "开机自动启动",
+                "登录 Windows 后在后台启动 Lumi（微光）。",
+                general.autostart
+            ),
+            toggle!(
+                "防截屏与录屏保护",
+                "截屏、录屏或共享屏幕时自动隐藏 Lumi 悬浮组件。",
+                general.exclude_from_capture
+            ),
+            toggle!(
+                "OLED 屏幕防烧屏",
+                "定期微移组件，减少 OLED 屏幕上的静态残影。",
+                general.oled_pixel_shift
+            ),
+            toggle!(
+                "全屏游戏时暂停动画",
+                "全屏游戏时暂停桌面特效，减少资源占用。",
+                general.game_mode_suspend
+            ),
+            section("扩展联动"),
+            toggle!(
+                "开启扩展联动",
+                "允许外部小组件或浏览器扩展向 Lumi 发送状态信息。",
+                plugins.enabled
+            ),
+            toggle!(
+                "本机程序联动通道",
+                "允许本机其他工具通过系统内部通道发送通知到灵动岛。",
+                plugins.pipe_server
+            ),
+            toggle!(
+                "浏览器网页音乐同步",
+                "配合浏览器扩展，自动获取网页播放的歌名、封面与歌词。",
+                plugins.wnp_enabled
+            ),
+            choice_row!(
+                "网页音乐同步端口",
+                "与浏览器插件配对的本机端口，如无冲突保持 8974 即可。",
+                |config, _| config.plugins.wnp_port,
+                |config: &mut AppConfig, _, value| config.plugins.wnp_port = value,
+                |_, _, _| true,
+                [
+                    ("8974 (默认)", 8974_u16),
+                    ("8975", 8975_u16),
+                    ("9000", 9000_u16),
+                    ("9863", 9863_u16)
+                ]
+            ),
+            section("数据与维护"),
+            Row {
+                title: "数据目录",
+                description: "",
+                control: Control::OpenDataDirectory,
+                presets: false,
+            },
+            Row {
+                title: "查看运行日志",
+                description: "在设置中心查看已有的运行日志。",
+                control: Control::OpenDiagnostics,
+                presets: false,
+            },
+            Row {
+                title: "恢复全部主配置默认",
+                description: "重置灵动岛、频谱、任务栏和通用设置。",
+                control: Control::ResetAll,
+                presets: false,
+            },
+            Row {
+                title: concat!("Lumi 微光 v", env!("CARGO_PKG_VERSION")),
+                description: "",
+                control: Control::Info,
+                presets: false,
+            },
+        ],
+    },
+    Tab {
+        nav: "扩展中心",
+        title: "扩展中心",
+        description: "",
+        rows: &[],
+    },
+];
+
+pub(super) const PRESETS: [(&str, u32); 4] = [
+    ("极速 150ms", 150),
+    ("灵敏 200ms", 200),
+    ("标准 260ms", 260),
+    ("舒缓 380ms", 380),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn island_size_controls_apply_presets_and_preserve_custom_dimensions() {
+        let mut config = AppConfig::default();
+        let page = &TABS[ISLAND_LOOK_TAB];
+        let control = |title| &page.rows.iter().find(|row| row.title == title).unwrap().control;
+        let Control::Choices(size) = control("展开尺寸") else { panic!("expected size presets"); };
+        let Control::Slider(width) = control("展开宽度") else { panic!("expected width slider"); };
+        let Control::Slider(height) = control("展开高度") else { panic!("expected height slider"); };
+
+        (size.write)(&mut config, 0, 1);
+        assert_eq!([width.read(&config, 0), height.read(&config, 0)], [640, 300]);
+        (size.write)(&mut config, 0, 2);
+        assert_eq!([width.read(&config, 0), height.read(&config, 0)], [768, 360]);
+        width.write(&mut config, 0, 800);
+        assert_eq!((size.selected)(&config, 0), Some(3));
+        assert_eq!(config.island.expanded_dimensions(), [800, 360]);
+        (size.write)(&mut config, 0, 0);
+        (size.write)(&mut config, 0, 3);
+        assert_eq!(config.island.expanded_dimensions(), [800, 360]);
+
+        page.reset(&mut config, 0);
+        assert_eq!(config.island, Island::default());
+    }
+
+    #[test]
+    fn program_page_edits_autostart_and_resets_it_independently_of_taskbar() {
+        let mut config = AppConfig::default();
+        let program = PROGRAM_TAB;
+        let Control::Toggle(autostart) = &TABS[program].rows[1].control else {
+            panic!("expected the program page's autostart toggle");
+        };
+        autostart.write(&mut config, 0, true);
+        reset_tab(3, &mut config, 0);
+        assert!(config.general.autostart);
+        assert!(*autostart.read(&config, 0));
+
+        config.taskbar.enabled = !AppConfig::default().taskbar.enabled;
+        let taskbar = config.taskbar.clone();
+        reset_tab(program, &mut config, 0);
+        assert!(!config.general.autostart);
+        assert_eq!(config.taskbar, taskbar);
+    }
+
+    #[test]
+    fn island_interaction_setting_can_disable_auto_avoidance() {
+        let tab = TABS.iter().position(|tab| tab.nav == "灵动岛交互").unwrap();
+        let row = TABS[tab].rows.iter().find(|row| row.title == "自动避让").unwrap();
+        let Control::Toggle(binding) = &row.control else {
+            panic!("expected auto avoidance toggle");
+        };
+        let mut config = AppConfig::default();
+        assert!(*binding.read(&config, 0));
+        binding.write(&mut config, 0, false);
+        assert!(!config.island.auto_avoidance);
+        reset_tab(tab, &mut config, 0);
+        assert!(config.island.auto_avoidance);
+    }
+
+    #[test]
+    fn island_motion_controls_match_the_slint_rows() {
+        let rows = TABS[0].rows;
+        let mut config = AppConfig::default();
+        let Control::Choices(policy) = &rows[4].control else { panic!("missing foreground policy") };
+        let Control::Toggle(avoidance) = &rows[5].control else { panic!("missing avoidance toggle") };
+        let Control::Toggle(squeeze) = &rows[6].control else { panic!("missing squeeze toggle") };
+        let Control::Choices(expression) = &rows[7].control else { panic!("missing squeeze expressions") };
+        let Control::Slider(thickness) = &rows[8].control else { panic!("missing squeeze thickness") };
+        let Control::Choices(entrance) = &rows[9].control else { panic!("missing entrance choices") };
+
+        (policy.write)(&mut config, 0, 0);
+        avoidance.write(&mut config, 0, false);
+        squeeze.write(&mut config, 0, true);
+        assert!(config.island.foreground_squeeze_enabled());
+        assert!(!config.island.auto_avoidance);
+        assert_eq!(expression.labels[0], "自动");
+        thickness.write(&mut config, 0, 12);
+        assert_eq!(config.island.squeeze_thickness, 12);
+        assert_eq!(entrance.labels[0], "机器人拉出");
+        (policy.write)(&mut config, 0, 1);
+        assert!(!config.island.foreground_squeeze_enabled());
+    }
+
+    #[test]
+    fn dock_hide_modes_support_always_visible_smart_dodge_and_always_hide() {
+        let mut config = AppConfig::default();
+        set_dock_edge(&mut config, 0, DockEdge::Floating);
+
+        let Control::Choices(choices) = &TABS[DOCK_TAB].rows[4].control else {
+            panic!("expected Dock hide modes");
+        };
+        assert!((choices.enabled)(&config, 0, 0));
+        assert!((choices.enabled)(&config, 0, 1));
+        assert!((choices.enabled)(&config, 0, 2));
+        (choices.write)(&mut config, 0, 1);
+        assert_eq!((choices.selected)(&config, 0), Some(1));
+        assert_eq!(bar(&config, 0).hide_mode, DockHideMode::AutoHide);
+        (choices.write)(&mut config, 0, 2);
+        assert_eq!((choices.selected)(&config, 0), Some(2));
+        assert_eq!(bar(&config, 0).hide_mode, DockHideMode::AlwaysHide);
+        set_dock_edge(&mut config, 0, DockEdge::Left);
+        assert_eq!(bar(&config, 0).hide_mode, DockHideMode::AlwaysHide);
+
+        let speed = TABS[DOCK_TAB].rows.iter().find(|row| row.title == "自动隐藏响应速度").unwrap();
+        let Control::Choices(speed) = &speed.control else {
+            panic!("expected Dock speed choices");
+        };
+        assert_eq!((speed.selected)(&config, 0), Some(1));
+        assert_eq!(speed.labels, ["极速", "更快", "快", "中", "慢"]);
+        for (index, preset) in [
+            DockAutoHideSpeed::UltraFast,
+            DockAutoHideSpeed::VeryFast,
+            DockAutoHideSpeed::Fast,
+            DockAutoHideSpeed::Normal,
+            DockAutoHideSpeed::Slow,
+        ].into_iter().enumerate() {
+            (speed.write)(&mut config, 0, index);
+            assert_eq!(bar(&config, 0).auto_hide_speed, preset);
+            assert_eq!((speed.selected)(&config, 0), Some(index));
+        }
+    }
+
+    #[test]
+    fn missing_dock_bar_and_container_are_initialized_by_edits() {
+        let mut config = AppConfig::default();
+        config.dock.bars.clear();
+        assert_eq!(bar(&config, 0).icon_size, DEFAULT_DOCK.bars[0].icon_size);
+        assert!(config.dock.bars.is_empty());
+        set_dock_edge(&mut config, 0, DockEdge::Floating);
+        assert_eq!(config.dock.bars[0].edge, DockEdge::Floating);
+
+        config.dock.bars[0].containers.clear();
+        let row = TABS[DOCK_TAB].rows.iter().find(|row| row.title == "背景透明度").unwrap();
+        let Control::Slider(opacity) = &row.control else {
+            panic!("expected opacity slider")
+        };
+        assert_eq!(opacity.read(&config, 0), 0);
+        opacity.write(&mut config, 0, 70);
+        assert_eq!(config.dock.bars[0].containers[0].opacity, 0.7);
+        assert_eq!(config.dock.bars[0].edge, DockEdge::Floating);
+    }
+
+    #[test]
+    fn selected_dock_uses_fixed_slots_reflection_and_zero_opacity() {
+        let mut config = AppConfig::default();
+        config.dock.bars.push(DockBarConfig {
+            id: "dock-2".into(),
+            ..Default::default()
+        });
+        let control = |title| &TABS[DOCK_TAB].rows.iter().find(|row| row.title == title).unwrap().control;
+        let Control::Slider(cols) = control("每行图标数（列数）") else {
+            panic!("missing columns")
+        };
+        let Control::Slider(grid_rows) = control("网格行数") else {
+            panic!("missing rows")
+        };
+        let Control::Slider(opacity) = control("背景透明度") else {
+            panic!("missing opacity")
+        };
+        let Control::Toggle(reflection) = control("图标底部倒影") else {
+            panic!("missing reflection")
+        };
+        let Control::Toggle(show_labels) = control("显示图标文件名") else {
+            panic!("missing show_labels")
+        };
+        let first_bar = config.dock.bars[0].clone();
+        cols.write(&mut config, 1, 24);
+        assert_eq!(container(&config, 1).columns, Some(24));
+        cols.write(&mut config, 1, 0);
+        assert_eq!(container(&config, 1).columns, None);
+        grid_rows.write(&mut config, 1, 3);
+        assert_eq!(container(&config, 1).rows, 3);
+        opacity.write(&mut config, 1, 80);
+        opacity.write(&mut config, 1, 0);
+        reflection.write(&mut config, 1, false);
+        show_labels.write(&mut config, 1, true);
+        assert_eq!(container(&config, 1).opacity, 0.0);
+        assert!(!container(&config, 1).reflection);
+        assert!(bar(&config, 1).show_labels);
+        assert_eq!(first_bar, config.dock.bars[0]);
+    }
+
+    #[test]
+    fn edge_hint_style_applies_only_to_the_selected_dock() {
+        let mut config = AppConfig::default();
+        config.dock.bars.push(DockBarConfig {
+            id: "side".into(),
+            edge: DockEdge::Left,
+            edge_hint: true,
+            ..Default::default()
+        });
+        let row = TABS[DOCK_TAB].rows.iter().find(|row| row.title == "边缘提示样式").unwrap();
+        let Control::Choices(choices) = &row.control else {
+            panic!("missing edge hint styles");
+        };
+        assert_eq!(choices.labels, ["光条", "折射线", "微弧耳标", "微缩色点"]);
+        assert!((choices.enabled)(&config, 1, 3));
+        (choices.write)(&mut config, 1, 3);
+        assert_eq!(bar(&config, 1).edge_hint_style, DockEdgeHintStyle::Dots);
+        assert_eq!(bar(&config, 0).edge_hint_style, DockEdgeHintStyle::Pill);
+        set_dock_edge(&mut config, 1, DockEdge::Floating);
+        assert!(!(choices.enabled)(&config, 1, 3));
+    }
+
+    #[test]
+    fn dock_material_choice_applies_the_preset_to_the_selected_bar() {
+        let mut config = AppConfig::default();
+        let mut bar = DockBarConfig {
+            id: "dock-2".into(),
+            ..Default::default()
+        };
+        bar.containers[0].columns = Some(6);
+        config.dock.bars.push(bar);
+        let Control::Choices(material) = &TABS[DOCK_TAB].rows[1].control else {
+            panic!("missing material choice");
+        };
+
+        (material.write)(&mut config, 1, 1);
+        let style = container(&config, 1);
+        assert_eq!(style.material, DockMaterial::AppleGlass);
+        assert_eq!(
+            (
+                style.opacity,
+                style.glass,
+                style.corner_radius,
+                style.border
+            ),
+            (0.0, 0.7, 22.0, 1.0)
+        );
+        assert_eq!(style.columns, Some(6));
+        assert_eq!(container(&config, 0).material, DockMaterial::ModularPills);
+
+        (material.write)(&mut config, 1, 0);
+        let style = container(&config, 1);
+        assert_eq!(style.material, DockMaterial::Transparent);
+        assert_eq!((style.opacity, style.glass, style.border), (0.0, 0.0, 0.0));
+        assert_eq!(style.columns, Some(6));
+    }
+
+    #[test]
+    fn dock_material_choices_include_native_styles_and_grid_presets() {
+        let mut config = AppConfig::default();
+        let Control::Choices(material) = &TABS[DOCK_TAB].rows[1].control else {
+            panic!("missing material choice");
+        };
+        for (index, expected) in [
+            DockMaterial::ModularPills,
+            DockMaterial::FrostedIsland,
+            DockMaterial::PrismGlass,
+            DockMaterial::AmbientAura,
+            DockMaterial::MultiGrid,
+        ].into_iter().enumerate() {
+            (material.write)(&mut config, 0, index + 2);
+            assert_eq!(container(&config, 0).material, expected);
+        }
+        assert_eq!((container(&config, 0).rows, container(&config, 0).columns), (2, Some(6)));
+        container_mut(&mut config, 0).rows = 3;
+        container_mut(&mut config, 0).columns = Some(4);
+        (material.write)(&mut config, 0, 6);
+        assert_eq!((container(&config, 0).rows, container(&config, 0).columns), (3, Some(4)));
+
+        container_mut(&mut config, 0).rows = 1;
+        (material.write)(&mut config, 0, 6);
+        assert_eq!((container(&config, 0).rows, container(&config, 0).columns), (2, Some(4)));
+    }
+
+    #[test]
+    fn visualizer_choices_write_borderless_styles_and_palettes() {
+        let mut config = AppConfig::default();
+        let tab = TABS.iter().find(|tab| tab.title == "桌面音乐频谱").unwrap();
+        let choices = |title| {
+            let row = tab.rows.iter().find(|row| row.title == title).unwrap();
+            let Control::Choices(choices) = &row.control else {
+                panic!("missing choices");
+            };
+            choices
+        };
+        for (index, expected) in ["minimal_bars", "breathing_halo", "aurora_tide", "dune_particles", "twin_ribbons"]
+            .into_iter().enumerate()
+        {
+            config.visualizer.anchor = "screen_bottom".into();
+            config.visualizer.position = Some([10.0, 20.0]);
+            config.visualizer.size = Some([640.0, 240.0]);
+            (choices("波形样式").write)(&mut config, 0, index + 5);
+            assert_eq!(config.visualizer.style, expected);
+            assert!(config.visualizer.is_floating());
+            assert!(config.visualizer.position.is_none());
+            assert!(config.visualizer.size.is_none());
+        }
+        for (index, expected) in ["auto", "ice_aurora", "warm_twilight", "mint_breeze", "violet_mist"]
+            .into_iter().enumerate()
+        {
+            (choices("频谱配色").write)(&mut config, 0, index);
+            assert_eq!(config.visualizer.palette, expected);
+        }
+        (choices("对齐位置").write)(&mut config, 0, 2);
+        assert_eq!(config.visualizer.anchor, "screen_bottom");
+        let size_modes = choices("铺展宽度");
+        for (index, expected) in ["standard", "half_width", "full_width"].into_iter().enumerate() {
+            (size_modes.write)(&mut config, 0, index);
+            assert_eq!((size_modes.selected)(&config, 0), Some(index));
+            let saved = format!("[visualizer]\nsize_mode = '{expected}'");
+            assert_eq!(AppConfig::parse(&saved).unwrap().visualizer.size_mode, config.visualizer.size_mode);
+        }
+        assert_eq!(AppConfig::parse("[visualizer]\nsize_mode = 'half_screen'").unwrap().visualizer.size_mode,
+            lumi_core::config::SpectrumSizeMode::HalfWidth);
+        assert_eq!(AppConfig::parse("[visualizer]\nsize_mode = 'full_screen'").unwrap().visualizer.size_mode,
+            lumi_core::config::SpectrumSizeMode::FullWidth);
+    }
+
+    #[test]
+    fn companion_reset_preserves_unlisted_fields_and_other_tabs() {
+        let mut config = AppConfig::default();
+        config.island.show_overview_tab = false;
+        config.weather.enabled = false;
+        config.clipboard.enabled = false;
+        config.visualizer.style = "twin_ribbons".into();
+        config.visualizer.edge_feather_ratio = 0.4;
+        assert!(!config.weather.enabled);
+        assert_eq!(config.visualizer.edge_feather_ratio, 0.4);
+        reset_tab(COMPANION_TAB, &mut config, 0);
+        assert!(config.island.show_overview_tab);
+        assert!(config.weather.enabled);
+        assert!(!config.clipboard.enabled);
+        assert_eq!(config.visualizer.style, "twin_ribbons");
+    }
+
+    #[test]
+    fn audio_device_visibility_removes_case_insensitive_names_and_ids() {
+        let mut config = AppConfig::default();
+        config.audio.hidden_devices = vec!["DEVICE-ID".into(), "hÉADSET".into(), "Other".into()];
+        let device = AudioDeviceEntry {
+            id: "device-id".into(),
+            name: "Héadset".into(),
+            is_default: true,
+        };
+        assert!(device.is_hidden(&config));
+
+        device.set_hidden(&mut config, false);
+        assert!(!device.is_hidden(&config));
+        assert_eq!(config.audio.hidden_devices, ["Other"]);
+        device.set_hidden(&mut config, true);
+        device.set_hidden(&mut config, true);
+        assert!(device.is_hidden(&config));
+        assert_eq!(config.audio.hidden_devices, ["Other", "Héadset"]);
+    }
+
+    #[test]
+    fn phase_two_tab_resets_preserve_other_tabs_and_unlisted_fields() {
+        let defaults = AppConfig::default();
+        let mut config = defaults.clone();
+        config.dock.bars.push(DockBarConfig {
+            id: "secondary".into(),
+            ..Default::default()
+        });
+        config.dock.bars[0].monitor = "secondary".into();
+        config.dock.bars[0].containers[0].glass = 0.85;
+        config.dock.bars[0].containers[0].border = 3.0;
+        config.dock.bars[0].containers[0].tint_rgb = Some([25, 50, 75]);
+        set_dock_edge(&mut config, 0, DockEdge::Floating);
+        config.audio.hotkey_cycle_output = "Ctrl+A".into();
+        config.audio.hidden_devices = vec!["Headset".into()];
+        config.plugins.wnp_port = 9000;
+
+        reset_tab(4, &mut config, 0);
+        assert_eq!(bar(&config, 0).edge, defaults.dock.bars[0].edge);
+        assert_eq!(bar(&config, 0).monitor, "secondary");
+        assert_eq!(
+            container(&config, 0).glass,
+            defaults.dock.bars[0].containers[0].glass
+        );
+        assert_eq!(container(&config, 0).border, defaults.dock.bars[0].containers[0].border);
+        assert_eq!(container(&config, 0).tint_rgb, Some([25, 50, 75]));
+        assert_eq!(config.dock.bars[1].id, "secondary");
+        assert_eq!(config.audio.hotkey_cycle_output, "Ctrl+A");
+        assert_eq!(config.plugins.wnp_port, 9000);
+
+        reset_tab(AUDIO_TAB, &mut config, 0);
+        assert_eq!(config.audio, defaults.audio);
+        assert_eq!(config.plugins.wnp_port, 9000);
+        assert_eq!(bar(&config, 0).monitor, "secondary");
+
+        config.audio.hotkey_cycle_input = "Ctrl+B".into();
+        reset_tab(PROGRAM_TAB, &mut config, 0);
+        assert_eq!(config.plugins.wnp_port, defaults.plugins.wnp_port);
+        assert_eq!(config.audio.hotkey_cycle_input, "Ctrl+B");
+        assert_eq!(bar(&config, 0).monitor, "secondary");
+    }
+
+    #[test]
+    fn tab_reset_preserves_other_tabs_and_unlisted_matching_section_fields() {
+        let mut config = AppConfig::default();
+        config.island.expand_duration_ms = 380;
+        config.island.leave_grace_ms = 400;
+        config.island.edge = "left".into();
+        config.island.monitor = "secondary".into();
+        config.visualizer.bar_count = 16;
+        TABS[0].reset(&mut config, 0);
+        assert_eq!(config.island.expand_duration_ms, 260);
+        assert_eq!(config.island.leave_grace_ms, 260);
+        assert_eq!(config.island.edge, "left");
+        assert_eq!(config.island.monitor, "secondary");
+        assert_eq!(config.visualizer.bar_count, 16);
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "plugin-salary"
+version = "0.1.7"
+metadata.lumi.package-source = "ac442b6d488321457bc4636bb152303b6621c7a3aefbfbfc0ea51bc36563da0c"
+edition = "2024"
+
+[[bin]]
+name = "plugin-salary"
+path = "src/main.rs"
+
+[dependencies]
+lumi-sdk = { path = "../../foundation/lumi-sdk" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
