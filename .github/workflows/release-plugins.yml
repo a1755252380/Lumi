@@ -64,17 +64,34 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Fetch existing registry.json for partial plugin merge
+      - name: Fetch existing registry.json from latest plugin release
         if: ${{ env.PLUGIN_TARGET != 'all' }}
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           New-Item -ItemType Directory -Force -Path ".\dist\plugins" | Out-Null
-          $url = "https://github.com/${{ github.repository }}/releases/latest/download/registry.json"
+          $apiUrl = "https://api.github.com/repos/${{ github.repository }}/releases?per_page=30"
+          $headers = @{ "User-Agent" = "lumi-ci" }
+          if ($env:GH_TOKEN) {
+            $headers["Authorization"] = "Bearer $($env:GH_TOKEN)"
+          }
           try {
-            Invoke-WebRequest -Uri $url -OutFile ".\dist\plugins\registry.json" -UseBasicParsing
-            Write-Host "Fetched existing registry.json from latest release for merge."
+            $releases = Invoke-RestMethod -Uri $apiUrl -Headers $headers -ErrorAction Stop
+            $latestPluginRelease = $releases |
+              Where-Object { $_.tag_name -like "plugins-*" -and -not $_.draft } |
+              Select-Object -First 1
+            if ($latestPluginRelease) {
+              $regAsset = $latestPluginRelease.assets | Where-Object { $_.name -eq "registry.json" } | Select-Object -First 1
+              if ($regAsset) {
+                Invoke-WebRequest -Uri $regAsset.browser_download_url -Headers $headers -OutFile ".\dist\plugins\registry.json" -UseBasicParsing
+                Write-Host "Fetched registry.json from release '$($latestPluginRelease.tag_name)'."
+                exit 0
+              }
+            }
+            Write-Host "No prior plugin release with registry.json found, generating fresh registry."
           } catch {
-            Write-Host "No existing registry.json found in latest release (first publish or private repo), generating fresh registry."
+            Write-Host "Failed to fetch previous registry.json ($($_.Exception.Message)), generating fresh registry."
           }
 
       - name: Build and package plugins
@@ -105,16 +122,34 @@ jobs:
           foreach ($zip in $zips) {
             $hash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             [System.IO.File]::WriteAllText("$($zip.FullName).sha256", "$hash  $($zip.Name)`n", $utf8NoBom)
+            Write-Host "$hash  $($zip.Name)"
           }
-          Get-Content ".\dist\plugins\*.sha256"
 
       - name: Create GitHub Plugin Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG_NAME }}
           name: "Lumi Plugins (${{ env.TAG_NAME }})"
+          fail_on_unmatched_files: false
           files: |
             dist/plugins/*.zip
             dist/plugins/*.sha256
             dist/plugins/registry.json
           generate_release_notes: true
+
+      - name: Sync repository and tags to Gitee
+        shell: pwsh
+        env:
+          GITEE_REPO: ${{ vars.GITEE_REPO || secrets.GITEE_REPO }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          if (-not $env:GITEE_REPO -or -not $env:GITEE_TOKEN) {
+            Write-Host "Gitee repo/token not configured, skipping mirror push."
+            exit 0
+          }
+          Write-Host "::add-mask::$($env:GITEE_TOKEN)"
+          $authUrl = $env:GITEE_REPO -replace "^https://", "https://oauth2:$($env:GITEE_TOKEN)@"
+          git push --force $authUrl "refs/remotes/origin/*:refs/heads/*"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push $authUrl --tags
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

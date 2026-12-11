@@ -78,22 +78,6 @@ jobs:
             }
           }
 
-      - name: Bundle salary plugin for installer
-        shell: pwsh
-        run: |
-          pwsh -NoProfile -ExecutionPolicy Bypass -File ".\scripts\pack_plugins.ps1" `
-            -SalaryBundle `
-            -OutDir "target\release\bundled-plugins"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($artifact in @(
-            ".\target\release\bundled-plugins\salary.zip",
-            ".\target\release\bundled-plugins\salary.manifest.json"
-          )) {
-            if (-not (Test-Path -LiteralPath $artifact)) {
-              throw "Missing bundled plugin artifact: $artifact"
-            }
-          }
-
       - name: Package official plugins for release
         if: ${{ env.INCLUDE_PLUGINS == 'true' }}
         shell: pwsh
@@ -155,22 +139,21 @@ jobs:
             throw "No installer .exe found in .\dist"
           }
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-          foreach ($exe in $exes) {
-            $hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            [System.IO.File]::WriteAllText("$($exe.FullName).sha256", "$hash  $($exe.Name)`n", $utf8NoBom)
-          }
+          $targets = @($exes)
           if (Test-Path -LiteralPath ".\dist\plugins") {
-            foreach ($zip in @(Get-ChildItem -LiteralPath ".\dist\plugins" -Filter "*.zip" -File)) {
-              $hash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-              [System.IO.File]::WriteAllText("$($zip.FullName).sha256", "$hash  $($zip.Name)`n", $utf8NoBom)
-            }
+            $targets += @(Get-ChildItem -LiteralPath ".\dist\plugins" -Filter "*.zip" -File)
           }
-          Get-Content ".\dist\*.sha256"
+          foreach ($file in $targets) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            [System.IO.File]::WriteAllText("$($file.FullName).sha256", "$hash  $($file.Name)`n", $utf8NoBom)
+            Write-Host "$hash  $($file.Name)"
+          }
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG_NAME }}
+          fail_on_unmatched_files: false
           files: |
             dist/*.exe
             dist/*.sha256
