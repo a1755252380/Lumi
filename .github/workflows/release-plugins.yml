@@ -1,0 +1,120 @@
+name: Release Lumi Plugins
+
+on:
+  push:
+    tags:
+      - "plugins-v*"
+      - "plugins-salary-v*"
+      - "plugins-wallpaper-v*"
+      - "plugins-notify-v*"
+  workflow_dispatch:
+    inputs:
+      plugins:
+        description: "Plugins to build and publish"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - salary
+          - wallpaper
+          - notify
+      tag_name:
+        description: "Release tag (e.g. plugins-v20261212 or plugins-wallpaper-v1.0.3)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release-plugins:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve plugin target and release tag
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag_name }}".Trim()
+            $target = "${{ inputs.plugins }}".Trim()
+          } else {
+            $tag = "${{ github.ref_name }}".Trim()
+            if ($tag -match '^plugins-(salary|wallpaper|notify)-v') {
+              $target = $Matches[1]
+            } else {
+              $target = "all"
+            }
+          }
+          if (-not $tag) {
+            throw "Release tag is empty."
+          }
+
+          "TAG_NAME=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PLUGIN_TARGET=$target" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Resolved TAG_NAME=$tag, PLUGIN_TARGET=$target"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Fetch existing registry.json for partial plugin merge
+        if: ${{ env.PLUGIN_TARGET != 'all' }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ".\dist\plugins" | Out-Null
+          $url = "https://github.com/${{ github.repository }}/releases/latest/download/registry.json"
+          try {
+            Invoke-WebRequest -Uri $url -OutFile ".\dist\plugins\registry.json" -UseBasicParsing
+            Write-Host "Fetched existing registry.json from latest release for merge."
+          } catch {
+            Write-Host "No existing registry.json found in latest release (first publish or private repo), generating fresh registry."
+          }
+
+      - name: Build and package plugins
+        shell: pwsh
+        run: |
+          $tagBase = "https://github.com/${{ github.repository }}/releases/download/$env:TAG_NAME"
+          $latestBase = "https://github.com/${{ github.repository }}/releases/latest/download"
+          $packArgs = @(
+            "-PrimaryBaseUrl", $tagBase,
+            "-FallbackBaseUrl", $latestBase,
+            "-OutDir", "dist\plugins"
+          )
+          if ($env:PLUGIN_TARGET -ne "all") {
+            $packArgs += @("-PluginId", $env:PLUGIN_TARGET)
+          }
+
+          pwsh -NoProfile -ExecutionPolicy Bypass -File ".\scripts\pack_plugins.ps1" @packArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $zips = @(Get-ChildItem -LiteralPath ".\dist\plugins" -Filter "*.zip" -File)
+          if ($zips.Count -eq 0) {
+            throw "No plugin .zip artifacts found in .\dist\plugins"
+          }
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          foreach ($zip in $zips) {
+            $hash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            [System.IO.File]::WriteAllText("$($zip.FullName).sha256", "$hash  $($zip.Name)`n", $utf8NoBom)
+          }
+          Get-Content ".\dist\plugins\*.sha256"
+
+      - name: Create GitHub Plugin Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG_NAME }}
+          name: "Lumi Plugins (${{ env.TAG_NAME }})"
+          files: |
+            dist/plugins/*.zip
+            dist/plugins/*.sha256
+            dist/plugins/registry.json
+          generate_release_notes: true

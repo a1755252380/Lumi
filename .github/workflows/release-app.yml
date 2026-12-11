@@ -1,4 +1,4 @@
-name: Release AetherBar
+name: Release Lumi App
 
 on:
   push:
@@ -10,6 +10,11 @@ on:
         description: "Release tag (e.g. v1.4.3)"
         required: true
         type: string
+      include_plugins:
+        description: "Also package official plugins (salary, wallpaper, notify) and registry.json"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -23,59 +28,170 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Resolve release tag and version
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag_name }}".Trim()
+          } else {
+            "${{ github.ref_name }}".Trim()
+          }
+          if (-not $tag) {
+            throw "Release tag is empty."
+          }
+
+          $version = $tag -replace '^v', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+') {
+            $cargo = Get-Content -LiteralPath ".\Cargo.toml" -Raw -Encoding UTF8
+            $m = [regex]::Match($cargo, '(?m)^version\s*=\s*"([^"]+)"')
+            if (-not $m.Success) {
+              throw "Unable to resolve version from tag '$tag' or Cargo.toml."
+            }
+            $version = $m.Groups[1].Value
+          }
+
+          $includePlugins = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.include_plugins }}"
+          } else {
+            "true"
+          }
+
+          "TAG_NAME=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "INCLUDE_PLUGINS=$includePlugins" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Resolved TAG_NAME=$tag, APP_VERSION=$version, INCLUDE_PLUGINS=$includePlugins"
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release binary
+      - name: Build release binaries
         shell: pwsh
         run: |
-          cargo build --release -p lumi
+          cargo build --release -p lumi -p lumi-taskbar-tap
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($artifact in @(".\target\release\lumi.exe", ".\target\release\lumi_taskbar_tap.dll")) {
+            if (-not (Test-Path -LiteralPath $artifact)) {
+              throw "Missing build artifact: $artifact"
+            }
+          }
+
+      - name: Bundle salary plugin for installer
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File ".\scripts\pack_plugins.ps1" `
+            -SalaryBundle `
+            -OutDir "target\release\bundled-plugins"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($artifact in @(
+            ".\target\release\bundled-plugins\salary.zip",
+            ".\target\release\bundled-plugins\salary.manifest.json"
+          )) {
+            if (-not (Test-Path -LiteralPath $artifact)) {
+              throw "Missing bundled plugin artifact: $artifact"
+            }
+          }
+
+      - name: Package official plugins for release
+        if: ${{ env.INCLUDE_PLUGINS == 'true' }}
+        shell: pwsh
+        run: |
+          $tagBase = "https://github.com/${{ github.repository }}/releases/download/$env:TAG_NAME"
+          $latestBase = "https://github.com/${{ github.repository }}/releases/latest/download"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File ".\scripts\pack_plugins.ps1" `
+            -PrimaryBaseUrl $tagBase `
+            -FallbackBaseUrl $latestBase `
+            -OutDir "dist\plugins"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build installer with Inno Setup
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path ".\dist" | Out-Null
-          $iscc = "C:\Program Files (x86)\Inno Setup 7\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+
+          function Find-Iscc {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            $candidates = @(
+              "C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
+              "C:\Program Files\Inno Setup 7\ISCC.exe",
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )
+            foreach ($p in $candidates) {
+              if (Test-Path -LiteralPath $p) { return $p }
+            }
+            return $null
           }
+
+          $iscc = Find-Iscc
           if (-not $iscc) {
             choco install innosetup -y
-            $iscc = "C:\Program Files (x86)\Inno Setup 7\ISCC.exe"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $iscc = Find-Iscc
           }
-          & $iscc "/O.\dist" ".\installer\setup.iss"
+          if (-not $iscc) {
+            throw "ISCC.exe not found after installing Inno Setup."
+          }
+
+          $isccArgs = @("/DAppVersion=$env:APP_VERSION", "/O.\dist")
+          $isccDir = Split-Path -Parent $iscc
+          if (Test-Path -LiteralPath (Join-Path $isccDir "Languages\ChineseSimplified.isl")) {
+            $isccArgs += "/DHasChineseIsl=1"
+          }
+          $isccArgs += ".\installer\Lumi.iss"
+
+          Write-Host "Running: $iscc $($isccArgs -join ' ')"
+          & $iscc @isccArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Generate SHA-256 checksums
         shell: pwsh
         run: |
-          Get-ChildItem ".\dist\*.exe" | ForEach-Object {
-            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$hash  $($_.Name)" | Out-File -FilePath "$($_.FullName).sha256" -Encoding utf8
+          $exes = @(Get-ChildItem -LiteralPath ".\dist" -Filter "*.exe" -File)
+          if ($exes.Count -eq 0) {
+            throw "No installer .exe found in .\dist"
+          }
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          foreach ($exe in $exes) {
+            $hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            [System.IO.File]::WriteAllText("$($exe.FullName).sha256", "$hash  $($exe.Name)`n", $utf8NoBom)
+          }
+          if (Test-Path -LiteralPath ".\dist\plugins") {
+            foreach ($zip in @(Get-ChildItem -LiteralPath ".\dist\plugins" -Filter "*.zip" -File)) {
+              $hash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              [System.IO.File]::WriteAllText("$($zip.FullName).sha256", "$hash  $($zip.Name)`n", $utf8NoBom)
+            }
           }
           Get-Content ".\dist\*.sha256"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
+          tag_name: ${{ env.TAG_NAME }}
           files: |
             dist/*.exe
             dist/*.sha256
+            dist/plugins/*.zip
+            dist/plugins/*.sha256
+            dist/plugins/registry.json
           generate_release_notes: true
 
       - name: Sync repository and tags to Gitee
-        if: ${{ vars.GITEE_REPO != '' || secrets.GITEE_REPO != '' }}
         shell: pwsh
         env:
-          GITEE_REPO: ${{ secrets.GITEE_REPO }}
+          GITEE_REPO: ${{ vars.GITEE_REPO || secrets.GITEE_REPO }}
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: |
           if (-not $env:GITEE_REPO -or -not $env:GITEE_TOKEN) {
-            Write-Host "Gitee secrets not configured, skipping mirror push."
+            Write-Host "Gitee repo/token not configured, skipping mirror push."
             exit 0
           }
+          Write-Host "::add-mask::$($env:GITEE_TOKEN)"
           $authUrl = $env:GITEE_REPO -replace "^https://", "https://oauth2:$($env:GITEE_TOKEN)@"
-          git push --mirror $authUrl
+          git push --force $authUrl "refs/remotes/origin/*:refs/heads/*"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push $authUrl --tags
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
