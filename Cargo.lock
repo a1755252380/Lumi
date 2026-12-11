@@ -2974,7 +2974,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lumi"
-version = "1.4.3"
+version = "1.4.4"
 dependencies = [
  "lumi-audio",
  "lumi-core",
@@ -4151,7 +4151,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plugin-notify"
-version = "0.4.1"
+version = "1.0.0"
 dependencies = [
  "lumi-sdk",
  "serde",
@@ -4161,7 +4161,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-salary"
-version = "0.1.7"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "lumi-sdk",
@@ -4171,7 +4171,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-wallpaper"
-version = "1.0.2"
+version = "2.0.0"
 dependencies = [
  "image",
  "lumi-sdk",
