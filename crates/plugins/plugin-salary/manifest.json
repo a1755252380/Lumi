@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "salary",
   "name": "实时工资",
-  "version": "0.1.7",
+  "version": "1.0.0",
   "kind": "data",
   "entry": "plugin-salary.exe",
   "protocol": {
