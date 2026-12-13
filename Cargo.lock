@@ -3139,6 +3139,7 @@ dependencies = [
  "lumi-devices",
  "lumi-island",
  "lumi-mail",
+ "lumi-plugin-host",
  "lumi-quota",
  "lumi-render",
  "lumi-sdk",
@@ -4173,7 +4174,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-wallpaper"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "image",
  "lumi-sdk",

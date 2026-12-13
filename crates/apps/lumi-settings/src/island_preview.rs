@@ -139,6 +139,9 @@ impl IslandPreview {
                     Some(IslandHit::WeatherTab(daily)) => {
                         self.state.weather_daily_tab = daily;
                     }
+                    Some(IslandHit::WeatherPage(page)) => {
+                        self.state.set_weather_page(page);
+                    }
                     Some(IslandHit::PokeRobot) => self.state.trigger_poke_burst(),
                     None if !self.slot_page
                         && !frame.contains(x, y)

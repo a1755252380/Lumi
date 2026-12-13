@@ -78,3 +78,11 @@ pub fn open_config_directory(path: &Path) {
 pub fn open_settings() {
     super::panels::open_panel(SETTINGS_TITLE, "--settings");
 }
+
+pub fn open_update_settings() {
+    super::panels::open_panel(SETTINGS_TITLE, "--settings-update");
+}
+
+pub fn open_update_dialog() {
+    super::panels::open_panel(windows::core::w!("Lumi 发现新版本"), "--update-dialog");
+}

@@ -362,6 +362,19 @@ impl Controller {
 
         let ctl = Rc::downgrade(self);
         let weak = ui.as_weak();
+        settings.on_move_island_slot(move |track, from, to| {
+            if let (Some(ctl), Some(ui), Ok(from), Ok(to)) = (
+                ctl.upgrade(),
+                weak.upgrade(),
+                usize::try_from(from),
+                usize::try_from(to),
+            ) {
+                ctl.move_island_slot(&ui, track, from, to);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
         settings.on_record_hotkey(move |row, value| {
             if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
                 && let Ok(row) = usize::try_from(row)
@@ -393,6 +406,19 @@ impl Controller {
             if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
                 ctl.state.borrow_mut().devices_filter = usize::from(filter != 0);
                 ctl.sync_device_models(&ui);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_move_wireless_device(move |from, to| {
+            if let (Some(ctl), Some(ui), Ok(from), Ok(to)) = (
+                ctl.upgrade(),
+                weak.upgrade(),
+                usize::try_from(from),
+                usize::try_from(to),
+            ) {
+                ctl.move_wireless_device(&ui, from, to);
             }
         });
 
@@ -794,6 +820,68 @@ impl Controller {
         };
         drop(state);
         self.apply(ui, change);
+    }
+
+    fn move_island_slot(self: &Rc<Self>, ui: &SettingsCenter, track: i32, from: usize, to: usize) {
+        if from == to {
+            return;
+        }
+        let state = self.state.borrow();
+        if state.page != ISLAND_LOOK_TAB {
+            return;
+        }
+        let island = &state.file.config.island;
+        let change = match track {
+            0 => {
+                let mut slots = island.expanded_slot_order();
+                if !move_slot_order(&mut slots, from, to) {
+                    return;
+                }
+                Change::IslandSlots(slots)
+            }
+            1 | 2 => {
+                let side = (track - 1) as usize;
+                let mut icons = island.standby_icons[side].clone();
+                if !move_slot_order(&mut icons, from, to) {
+                    return;
+                }
+                Change::StandbySlots { side, icons }
+            }
+            _ => return,
+        };
+        drop(state);
+        self.apply(ui, change);
+    }
+
+    fn move_wireless_device(self: &Rc<Self>, ui: &SettingsCenter, from: usize, to: usize) {
+        if from == to {
+            return;
+        }
+        let next_order = {
+            let state = self.state.borrow();
+            let mut sorted = state.wireless_devices.clone();
+            state.file.config.devices.sort_devices(&mut sorted);
+            let visible_ids: Vec<String> = sorted
+                .iter()
+                .filter(|d| d.online || state.devices_filter == 0)
+                .map(|d| d.id.clone())
+                .collect();
+            let Some(from_id) = visible_ids.get(from) else {
+                return;
+            };
+            let Some(to_id) = visible_ids.get(to) else {
+                return;
+            };
+            reorder_device_ids(
+                &state.file.config.devices.device_order,
+                &sorted,
+                from_id,
+                to_id,
+            )
+        };
+        if let Some(order) = next_order {
+            self.apply(ui, Change::DeviceOrder(order));
+        }
     }
 
     fn flush(&self, ui: &SettingsCenter) -> bool {
@@ -1398,7 +1486,9 @@ impl Controller {
             config, state.page == ISLAND_LOOK_TAB,
         ));
         if state.page == ISLAND_LOOK_TAB {
-            preview.update_devices(&state.wireless_devices);
+            let mut ordered = state.wireless_devices.clone();
+            config.devices.sort_devices(&mut ordered);
+            preview.update_devices(&ordered);
         }
         if preview.draw(&settings, config).is_err() {
             settings.set_island_preview_image(Default::default());
@@ -1518,15 +1608,16 @@ impl Controller {
         let enabled = state.file.config.devices.enabled;
         let show_earbuds = state.file.config.devices.show_earbuds_detail;
         let filter = state.devices_filter;
-        let online_count = state.wireless_devices.iter().filter(|d| d.online).count();
-        let total_count = state.wireless_devices.len();
+        let mut ordered_devices = state.wireless_devices.clone();
+        state.file.config.devices.sort_devices(&mut ordered_devices);
+        let online_count = ordered_devices.iter().filter(|d| d.online).count();
+        let total_count = ordered_devices.len();
         let summary = if enabled {
             format!("● 在线 {online_count} / 共 {total_count}")
         } else {
             "○ 监控已关闭".into()
         };
-        let rows: Vec<WirelessDeviceRow> = state
-            .wireless_devices
+        let rows: Vec<WirelessDeviceRow> = ordered_devices
             .iter()
             .filter(|d| d.online || filter == 0)
             .map(|device| {
@@ -1613,6 +1704,43 @@ fn edit_slot_order<T: PartialEq>(slots: &mut Vec<T>, index: usize, operation: i3
     }
 }
 
+fn move_slot_order<T>(slots: &mut Vec<T>, from: usize, to: usize) -> bool {
+    if from >= slots.len() || to >= slots.len() || from == to {
+        return false;
+    }
+    let item = slots.remove(from);
+    slots.insert(to, item);
+    true
+}
+
+fn reorder_device_ids(
+    saved_order: &[String],
+    current_devices: &[WirelessDevice],
+    from_id: &str,
+    to_id: &str,
+) -> Option<Vec<String>> {
+    if from_id == to_id {
+        return None;
+    }
+    let mut order: Vec<String> = Vec::with_capacity(saved_order.len() + current_devices.len());
+    for id in saved_order {
+        if !order.iter().any(|existing| existing == id) {
+            order.push(id.clone());
+        }
+    }
+    for device in current_devices {
+        if !order.iter().any(|existing| existing == &device.id) {
+            order.push(device.id.clone());
+        }
+    }
+    let from = order.iter().position(|id| id == from_id)?;
+    let to = order.iter().position(|id| id == to_id)?;
+    if !move_slot_order(&mut order, from, to) {
+        return None;
+    }
+    Some(order)
+}
+
 pub(crate) fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(rows))
 }
@@ -1648,5 +1776,37 @@ mod tests {
         let (rows, status) = dock_display_rows(&bar, &[]);
         assert!(!status.is_empty() && !rows[0].selected);
         assert_eq!(bar.monitor_device_id.as_deref(), Some("ONLINE-ID"));
+    }
+
+    #[test]
+    fn move_slot_order_moves_item_to_target_index() {
+        let mut slots = vec!["a", "b", "c", "d"];
+        assert!(move_slot_order(&mut slots, 0, 2));
+        assert_eq!(slots, vec!["b", "c", "a", "d"]);
+        assert!(move_slot_order(&mut slots, 3, 1));
+        assert_eq!(slots, vec!["b", "d", "c", "a"]);
+        assert!(!move_slot_order(&mut slots, 2, 2));
+        assert!(!move_slot_order(&mut slots, 10, 1));
+    }
+
+    #[test]
+    fn reorder_device_ids_preserves_unlisted_and_moves_target() {
+        let make = |id: &str, online: bool| WirelessDevice {
+            id: id.into(),
+            name: id.into(),
+            kind: DeviceKind::Mouse,
+            transport: DeviceTransport::Bluetooth,
+            online,
+            battery: None,
+            left: None,
+            right: None,
+            case: None,
+        };
+        let devices = vec![make("m1", true), make("k1", false), make("h1", true)];
+        let order = reorder_device_ids(&[], &devices, "h1", "m1").unwrap();
+        assert_eq!(order, vec!["h1", "m1", "k1"]);
+
+        let next = reorder_device_ids(&order, &devices, "h1", "k1").unwrap();
+        assert_eq!(next, vec!["m1", "k1", "h1"]);
     }
 }

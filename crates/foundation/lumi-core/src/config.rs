@@ -560,6 +560,8 @@ pub struct Devices {
     pub low_battery_threshold: u32,
     pub show_offline_devices: bool,
     pub show_earbuds_detail: bool,
+    /// 用户自定义无线外设显示顺序（按设备 ID 排列，未列出的设备保持原有顺序排在后面）。
+    pub device_order: Vec<String>,
 }
 impl Default for Devices {
     fn default() -> Self {
@@ -569,8 +571,32 @@ impl Default for Devices {
             enabled: true,
             poll_interval_secs: 240,
             low_battery_threshold: 20,
+            device_order: Vec::new(),
         }
     }
+}
+
+impl Devices {
+    /// 按用户自定义顺序对无线外设列表稳定排序。
+    pub fn sort_devices(&self, devices: &mut [crate::event::WirelessDevice]) {
+        sort_wireless_devices_by_order(devices, &self.device_order);
+    }
+}
+
+/// 按指定的设备 ID 顺序对无线外设列表稳定排序；未命中的设备保持相对顺序排在后面。
+pub fn sort_wireless_devices_by_order(
+    devices: &mut [crate::event::WirelessDevice],
+    order: &[String],
+) {
+    if order.is_empty() {
+        return;
+    }
+    devices.sort_by_key(|device| {
+        order
+            .iter()
+            .position(|id| id == &device.id)
+            .unwrap_or(usize::MAX)
+    });
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -893,7 +919,18 @@ pub struct DockBarConfig {
     pub monitor_device_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub edge_hint: bool,
+    #[serde(default)]
     pub edge_hint_style: DockEdgeHintStyle,
+    #[serde(default)]
+    pub edge_hint_color: DockEdgeHintColor,
+    #[serde(default = "default_edge_hint_length")]
+    pub edge_hint_length: f32,
+    #[serde(default = "default_edge_hint_thickness")]
+    pub edge_hint_thickness: f32,
+    #[serde(default = "default_edge_hint_offset")]
+    pub edge_hint_offset: f32,
+    #[serde(default = "default_edge_hint_idle_opacity")]
+    pub edge_hint_idle_opacity: f32,
     pub edge: DockEdge,
     /// Normalized alignment along the docked edge: 0.0 (top/left) ..= 1.0 (bottom/right).
     #[serde(default = "default_half")]
@@ -936,6 +973,11 @@ impl Default for DockBarConfig {
             monitor_device_id: None,
             edge_hint: true,
             edge_hint_style: DockEdgeHintStyle::default(),
+            edge_hint_color: DockEdgeHintColor::default(),
+            edge_hint_length: default_edge_hint_length(),
+            edge_hint_thickness: default_edge_hint_thickness(),
+            edge_hint_offset: default_edge_hint_offset(),
+            edge_hint_idle_opacity: default_edge_hint_idle_opacity(),
             edge: DockEdge::Floating,
             edge_align: 0.5,
             hide_mode: DockHideMode::AlwaysVisible,
@@ -965,14 +1007,109 @@ pub enum DockMaterial {
     MultiGrid,
 }
 
+/// 每种 Dock 边缘提示样式的默认几何与透明度预设。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DockEdgeHintPreset {
+    pub length: f32,
+    pub thickness: f32,
+    pub offset: f32,
+    pub idle_opacity: f32,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DockEdgeHintStyle {
+    /// 1. 液态棱镜胶囊（默认）
     #[default]
-    Pill,
-    Glow,
-    Notch,
+    #[serde(alias = "pill")]
+    Capsule,
+    /// 2. 极光微光带
+    #[serde(alias = "glow")]
+    Aurora,
+    /// 3. 呼吸光点阵
     Dots,
+    /// 4. 月牙磁吸耳翼
+    #[serde(alias = "notch")]
+    Crescent,
+    /// 5. 棱镜流光针
+    Needle,
+    /// 6. 自适应反色细轨
+    Hairline,
+}
+
+impl DockEdgeHintStyle {
+    /// 返回与视觉设计稿一致的默认长度、厚度、贴边距离与常态透明度。
+    pub const fn preset(self) -> DockEdgeHintPreset {
+        match self {
+            Self::Capsule => DockEdgeHintPreset {
+                length: 72.0,
+                thickness: 4.0,
+                offset: 5.0,
+                idle_opacity: 0.35,
+            },
+            Self::Aurora => DockEdgeHintPreset {
+                length: 148.0,
+                thickness: 3.0,
+                offset: 0.0,
+                idle_opacity: 0.25,
+            },
+            Self::Dots => DockEdgeHintPreset {
+                length: 68.0,
+                thickness: 4.0,
+                offset: 6.0,
+                idle_opacity: 0.35,
+            },
+            Self::Crescent => DockEdgeHintPreset {
+                length: 68.0,
+                thickness: 4.5,
+                offset: 0.0,
+                idle_opacity: 0.38,
+            },
+            Self::Needle => DockEdgeHintPreset {
+                length: 112.0,
+                thickness: 2.0,
+                offset: 4.0,
+                idle_opacity: 0.32,
+            },
+            Self::Hairline => DockEdgeHintPreset {
+                length: 56.0,
+                thickness: 2.5,
+                offset: 5.0,
+                idle_opacity: 0.42,
+            },
+        }
+    }
+}
+
+/// Dock 边缘提示主题色 / 光效色。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockEdgeHintColor {
+    /// 自动冷白（默认，根据明暗主题自动适配对比度）
+    #[default]
+    White,
+    /// 极光青蓝
+    Cyan,
+    /// 琥珀暖金
+    Amber,
+    /// 虹彩紫粉
+    Prism,
+}
+
+fn default_edge_hint_length() -> f32 {
+    DockEdgeHintStyle::Capsule.preset().length
+}
+
+fn default_edge_hint_thickness() -> f32 {
+    DockEdgeHintStyle::Capsule.preset().thickness
+}
+
+fn default_edge_hint_offset() -> f32 {
+    DockEdgeHintStyle::Capsule.preset().offset
+}
+
+fn default_edge_hint_idle_opacity() -> f32 {
+    DockEdgeHintStyle::Capsule.preset().idle_opacity
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -1113,6 +1250,10 @@ impl Dock {
                 || !(1.0..=2.0).contains(&bar.magnification)
                 || !(0.0..=96.0).contains(&bar.offset)
                 || !(0.0..=1.0).contains(&bar.edge_align)
+                || !(40.0..=180.0).contains(&bar.edge_hint_length)
+                || !(1.5..=8.0).contains(&bar.edge_hint_thickness)
+                || !(0.0..=12.0).contains(&bar.edge_hint_offset)
+                || !(0.05..=0.80).contains(&bar.edge_hint_idle_opacity)
                 || bar.position.is_some_and(|position| {
                     position
                         .iter()
@@ -2187,7 +2328,12 @@ pause_fullscreen = false
 
         legacy.monitor_device_id = Some(r"\\?\DISPLAY#ACM1234#instance".into());
         legacy.edge_hint = true;
-        legacy.edge_hint_style = DockEdgeHintStyle::Notch;
+        legacy.edge_hint_style = DockEdgeHintStyle::Crescent;
+        legacy.edge_hint_color = DockEdgeHintColor::Cyan;
+        legacy.edge_hint_length = 96.0;
+        legacy.edge_hint_thickness = 3.5;
+        legacy.edge_hint_offset = 4.0;
+        legacy.edge_hint_idle_opacity = 0.40;
         let mut config = AppConfig::default();
         config.dock.bars = vec![legacy.clone()];
         let dir = TestConfigDir::new("dock-monitor-device-id");

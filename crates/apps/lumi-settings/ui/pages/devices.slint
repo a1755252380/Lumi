@@ -1,12 +1,23 @@
 import { FieldList, FieldCard } from "../fields.slint";
 import { SettingsDrawerForm } from "../overlays.slint";
-import { QuietButton, SettingCard, JellyToggle, JellySegment } from "../components.slint";
+import { QuietButton, OrderArrowButton, DragGripIcon, SettingCard, JellyToggle, JellySegment } from "../components.slint";
 import { Settings, WirelessDeviceRow, SupportedDeviceRow } from "../settings.slint";
 import { Theme } from "../theme.slint";
 
 component WirelessDeviceCard inherits Rectangle {
     in property <WirelessDeviceRow> device;
     in property <length> size;
+    in property <bool> can-move-up: false;
+    in property <bool> can-move-down: false;
+    in property <bool> can-drag: false;
+    in property <bool> dragging: false;
+    in property <bool> drop-target: false;
+    in property <bool> ghost: false;
+    callback move-up;
+    callback move-down;
+    callback drag-started(length, length);
+    callback drag-moved(length, length);
+    callback drag-ended(bool);
     private property <float> fraction: clamp(root.device.battery-percent / 100.0, 0, 1);
     private property <color> ring-color: !root.device.online || root.device.battery-percent < 0
         ? Theme.text-muted
@@ -17,86 +28,142 @@ component WirelessDeviceCard inherits Rectangle {
                 : Theme.mint;
 
     width: root.size;
-    min-height: 86px;
+    height: 90px;
     border-radius: 16px;
-    border-width: 1px;
-    border-color: root.device.online ? root.ring-color.transparentize(0.76) : Theme.border-subtle;
-    background: Theme.bg-card;
-    opacity: root.device.online ? 1 : 0.6;
-    drop-shadow-color: Theme.card-shadow;
-    drop-shadow-offset-y: 4px;
-    drop-shadow-blur: 14px;
+    border-width: root.drop-target || root.ghost ? 2px : 1px;
+    border-color: root.drop-target || root.ghost
+        ? Theme.accent-primary
+        : root.device.online
+            ? root.ring-color.transparentize(0.76)
+            : Theme.border-subtle;
+    background: root.drop-target ? Theme.bg-card-hover : Theme.bg-card;
+    opacity: root.dragging ? 0.4 : root.device.online || root.ghost ? 1 : 0.6;
+    drop-shadow-color: root.ghost ? Theme.panel-shadow : Theme.card-shadow;
+    drop-shadow-offset-y: root.ghost ? 8px : 4px;
+    drop-shadow-blur: root.ghost ? 20px : 14px;
 
     HorizontalLayout {
-        padding: 16px;
-        spacing: 14px;
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 10px;
 
-        VerticalLayout {
+        Rectangle {
             horizontal-stretch: 1;
-            alignment: center;
-            spacing: 5px;
+            background: transparent;
+
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 10px;
+
+                VerticalLayout {
+                    alignment: center;
+                    DragGripIcon {
+                        active: root.dragging || root.ghost;
+                        hovered: card-drag.has-hover;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 5px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: root.device.online ? Theme.mint : Theme.text-muted;
+                            }
+                        }
+                        Text {
+                            color: Theme.text-primary;
+                            text: root.device.name;
+                            font-size: 13.5px;
+                            font-weight: 600;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Text {
+                        color: Theme.text-secondary;
+                        text: root.device.subtitle;
+                        font-size: 11.5px;
+                        overflow: elide;
+                    }
+                }
+
                 VerticalLayout {
                     alignment: center;
                     Rectangle {
-                        width: 8px;
-                        height: 8px;
-                        border-radius: 4px;
-                        background: root.device.online ? Theme.mint : Theme.text-muted;
+                        width: 52px;
+                        height: 52px;
+                        border-radius: 26px;
+                        border-width: 4.5px;
+                        border-color: root.device.battery-percent >= 100 ? root.ring-color : Theme.bg-control;
+                        background: root.ring-color.transparentize(0.91);
+                        if root.device.battery-percent > 0 && root.device.battery-percent < 100: Path {
+                            width: 52px;
+                            height: 52px;
+                            viewbox-width: 52;
+                            viewbox-height: 52;
+                            stroke: root.ring-color;
+                            stroke-width: 4.5px;
+                            fill: transparent;
+                            property <float> end-x: 26 + 23.75 * sin(root.fraction * 360deg);
+                            property <float> end-y: 26 - 23.75 * cos(root.fraction * 360deg);
+                            property <int> large-arc: root.fraction > 0.5 ? 1 : 0;
+                            commands: "M 26 2.25 A 23.75 23.75 0 \{self.large-arc} 1 \{self.end-x} \{self.end-y}";
+                        }
+                        Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: root.device.battery-percent < 0 ? root.device.status : "\{root.device.battery-percent}%";
+                            color: root.ring-color;
+                            font-family: "Cascadia Mono";
+                            font-size: root.device.battery-percent < 0 ? 11px : 12.5px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                     }
                 }
-                Text {
-                    color: Theme.text-primary;
-                    text: root.device.name;
-                    font-size: 13.5px;
-                    font-weight: 600;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                }
             }
-            Text {
-                color: Theme.text-secondary;
-                text: root.device.subtitle;
-                font-size: 11.5px;
-                wrap: word-wrap;
+
+            card-drag := TouchArea {
+                enabled: root.can-drag && !root.ghost;
+                mouse-cursor: !root.can-drag || root.ghost ? default : self.pressed ? grabbing : grab;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                        root.drag-started(self.mouse-x, self.mouse-y);
+                    } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                        root.drag-ended(event.kind == PointerEventKind.up);
+                    }
+                }
+                moved => {
+                    if self.pressed {
+                        root.drag-moved(self.mouse-x, self.mouse-y);
+                    }
+                }
             }
         }
 
-        VerticalLayout {
+        if !root.ghost: VerticalLayout {
             alignment: center;
-            Rectangle {
-                width: 54px;
-                height: 54px;
-                border-radius: 27px;
-                border-width: 4.5px;
-                border-color: root.device.battery-percent >= 100 ? root.ring-color : Theme.bg-control;
-                background: root.ring-color.transparentize(0.91);
-                if root.device.battery-percent > 0 && root.device.battery-percent < 100: Path {
-                    width: 54px;
-                    height: 54px;
-                    viewbox-width: 54;
-                    viewbox-height: 54;
-                    stroke: root.ring-color;
-                    stroke-width: 4.5px;
-                    fill: transparent;
-                    property <float> end-x: 27 + 24.75 * sin(root.fraction * 360deg);
-                    property <float> end-y: 27 - 24.75 * cos(root.fraction * 360deg);
-                    property <int> large-arc: root.fraction > 0.5 ? 1 : 0;
-                    commands: "M 27 2.25 A 24.75 24.75 0 \{self.large-arc} 1 \{self.end-x} \{self.end-y}";
-                }
-                Text {
-                    width: parent.width;
-                    height: parent.height;
-                    text: root.device.battery-percent < 0 ? root.device.status : "\{root.device.battery-percent}%";
-                    color: root.ring-color;
-                    font-family: "Cascadia Mono";
-                    font-size: root.device.battery-percent < 0 ? 11px : 13px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+            spacing: 2px;
+            OrderArrowButton {
+                up: true;
+                enabled: root.can-move-up;
+                activated => { root.move-up(); }
+            }
+            OrderArrowButton {
+                up: false;
+                enabled: root.can-move-down;
+                activated => { root.move-down(); }
             }
         }
     }
@@ -174,8 +241,18 @@ export component SupportedDevicesDrawerContent inherits SettingsDrawerForm {
 
 export component DevicesPage inherits VerticalLayout {
     private property <length> device-gap: 14px;
+    private property <length> card-height: 90px;
     private property <int> device-columns: self.width >= 530px ? 2 : 1;
     private property <length> device-size: (self.width - (device-columns - 1) * device-gap) / device-columns;
+    private property <length> col-step: device-size + device-gap;
+    private property <length> row-step: card-height + device-gap;
+    private property <int> device-rows: ceil(Settings.wireless-devices.length / max(1, device-columns));
+    private property <int> drag-from: -1;
+    private property <int> drag-to: -1;
+    private property <length> drag-start-x: 0px;
+    private property <length> drag-start-y: 0px;
+    private property <length> drag-offset-x: 0px;
+    private property <length> drag-offset-y: 0px;
     spacing: Theme.section-gap;
     FieldCard {
         HorizontalLayout {
@@ -216,12 +293,63 @@ export component DevicesPage inherits VerticalLayout {
             heading: "暂未检测到无线外设";
             description: "确认蓝牙设备已连接或 2.4G 接收器已插入后，可点击上方“扫描”立即刷新。";
         }
-        for row in ceil(Settings.wireless-devices.length / root.device-columns): HorizontalLayout {
-            spacing: root.device-gap;
-            alignment: start;
-            for column in min(root.device-columns, Settings.wireless-devices.length - row * root.device-columns): WirelessDeviceCard {
+        if Settings.wireless-devices.length > 0: Rectangle {
+            height: root.device-rows * root.card-height + max(0, root.device-rows - 1) * root.device-gap;
+            background: transparent;
+
+            for device[idx] in Settings.wireless-devices: WirelessDeviceCard {
+                private property <int> grid-col: mod(idx, root.device-columns);
+                private property <int> grid-row: floor(idx / root.device-columns);
+                x: self.grid-col * root.col-step;
+                y: self.grid-row * root.row-step;
                 size: root.device-size;
-                device: Settings.wireless-devices[row * root.device-columns + column];
+                device: device;
+                can-move-up: idx > 0;
+                can-move-down: idx + 1 < Settings.wireless-devices.length;
+                can-drag: Settings.wireless-devices.length > 1;
+                dragging: root.drag-from == idx;
+                drop-target: root.drag-from >= 0 && root.drag-to == idx && root.drag-to != root.drag-from;
+                move-up => { Settings.move-wireless-device(idx, idx - 1); }
+                move-down => { Settings.move-wireless-device(idx, idx + 1); }
+                drag-started(mx, my) => {
+                    root.drag-from = idx;
+                    root.drag-to = idx;
+                    root.drag-start-x = mx;
+                    root.drag-start-y = my;
+                    root.drag-offset-x = 0px;
+                    root.drag-offset-y = 0px;
+                }
+                drag-moved(mx, my) => {
+                    if root.drag-from == idx {
+                        root.drag-offset-x = mx - root.drag-start-x;
+                        root.drag-offset-y = my - root.drag-start-y;
+                        root.drag-to = clamp(
+                            clamp(self.grid-row + round(root.drag-offset-y / max(1px, root.row-step)), 0, max(0, root.device-rows - 1)) * root.device-columns
+                                + clamp(self.grid-col + round(root.drag-offset-x / max(1px, root.col-step)), 0, root.device-columns - 1),
+                            0,
+                            max(0, Settings.wireless-devices.length - 1)
+                        );
+                    }
+                }
+                drag-ended(committed) => {
+                    if root.drag-from == idx {
+                        if committed && root.drag-to >= 0 && root.drag-to != root.drag-from {
+                            Settings.move-wireless-device(root.drag-from, root.drag-to);
+                        }
+                        root.drag-from = -1;
+                        root.drag-to = -1;
+                        root.drag-offset-x = 0px;
+                        root.drag-offset-y = 0px;
+                    }
+                }
+            }
+
+            if root.drag-from >= 0 && root.drag-from < Settings.wireless-devices.length: WirelessDeviceCard {
+                x: clamp(mod(root.drag-from, root.device-columns) * root.col-step + root.drag-offset-x, 0px, max(0px, parent.width - root.device-size));
+                y: clamp(floor(root.drag-from / root.device-columns) * root.row-step + root.drag-offset-y, 0px, max(0px, parent.height - root.card-height));
+                size: root.device-size;
+                device: Settings.wireless-devices[root.drag-from];
+                ghost: true;
             }
         }
     }

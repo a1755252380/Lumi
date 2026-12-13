@@ -292,7 +292,7 @@ export component TactileSlider inherits VerticalLayout {
             horizontal-stretch: 1;
             property <float> fraction: max(0, min(1, (root.value - root.minimum) / max(1, root.maximum - root.minimum)));
             accessible-role: slider;
-            accessible-value: root.unit == "decimal" ? "\{root.value / 100.0}" : "\{root.value}\{root.unit}";
+            accessible-value: root.unit == "decimal" ? "\{root.value / 100.0}" : root.unit == "tenths_px" ? "\{root.value / 10.0} px" : "\{root.value}\{root.unit}";
 
             Rectangle {
                 x: 12px;
@@ -366,7 +366,7 @@ export component TactileSlider inherits VerticalLayout {
             value-label := Text {
                 width: parent.width;
                 height: parent.height;
-                text: root.unit == "decimal" ? "\{root.value / 100.0}" : "\{root.value}\{root.unit}";
+                text: root.unit == "decimal" ? "\{root.value / 100.0}" : root.unit == "tenths_px" ? "\{root.value / 10.0} px" : "\{root.value}\{root.unit}";
                 color: root.compact ? Theme.text-secondary : Theme.accent-text;
                 font-family: root.compact ? "Cascadia Mono" : "";
                 horizontal-alignment: root.compact ? right : center;
@@ -710,5 +710,105 @@ export component SettingInput inherits Rectangle {
         selection-background-color: Theme.accent-primary;
         selection-foreground-color: white;
         font-size: 13px;
+    }
+}
+
+export component OrderArrowButton inherits Rectangle {
+    in property <bool> up: true;
+    in property <bool> enabled: true;
+    callback activated;
+    width: 28px;
+    height: 28px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.up ? "上移" : "下移";
+    accessible-enabled: root.enabled;
+
+    Rectangle {
+        width: parent.width - (area.pressed ? 3px : 0px);
+        height: parent.height - (area.pressed ? 3px : 0px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 7px;
+        border-width: keyboard.has-focus ? 1px : 0px;
+        border-color: Theme.accent-text;
+        background: !root.enabled
+            ? transparent
+            : area.pressed
+                ? Theme.bg-control
+                : area.has-hover
+                    ? Theme.bg-card-hover
+                    : transparent;
+        animate width, height { duration: Theme.anim-duration == 0ms ? 0ms : 140ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    }
+
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: !root.enabled
+            ? Theme.text-muted
+            : area.has-hover
+                ? Theme.text-primary
+                : Theme.text-secondary;
+        stroke-width: 2px;
+        opacity: root.enabled ? 1 : 0.38;
+        commands: root.up
+            ? "M 12 18 V 6 M 6.5 11.5 L 12 6 L 17.5 11.5"
+            : "M 12 6 V 18 M 6.5 12.5 L 12 18 L 17.5 12.5";
+    }
+
+    keyboard := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.activated();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { keyboard.focus(); root.activated(); }
+    }
+}
+
+export component DragGripIcon inherits Rectangle {
+    in property <bool> active: false;
+    in property <bool> hovered: false;
+    width: 12px;
+    height: 16px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    background: transparent;
+    private property <color> dot-color: root.active
+        ? Theme.accent-primary
+        : root.hovered
+            ? Theme.text-secondary
+            : Theme.text-muted;
+    opacity: root.active || root.hovered ? 0.95 : 0.6;
+
+    for row in 3: Rectangle {
+        x: 2px;
+        y: 2px + row * 5px;
+        width: 2.5px;
+        height: 2.5px;
+        border-radius: 1.25px;
+        background: root.dot-color;
+    }
+    for row in 3: Rectangle {
+        x: 7.5px;
+        y: 2px + row * 5px;
+        width: 2.5px;
+        height: 2.5px;
+        border-radius: 1.25px;
+        background: root.dot-color;
     }
 }

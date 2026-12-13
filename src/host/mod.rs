@@ -8,7 +8,9 @@ pub mod panels;
 pub mod tray;
 pub mod window;
 
-pub use config_store::{ConfigFile, open_config_directory, open_settings};
+pub use config_store::{
+    ConfigFile, open_config_directory, open_settings, open_update_dialog, open_update_settings,
+};
 #[cfg(test)]
 pub use config_store::SAVE_DELAY;
 pub use hooks::{

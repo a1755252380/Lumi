@@ -13,7 +13,13 @@ use windows::{
 use host::Instance;
 
 fn main() {
-    if std::env::args().any(|arg| matches!(arg.as_str(), "--settings" | "--settings-salary")) {
+    if std::env::args().any(|arg| arg == "--update-dialog") {
+        lumi_settings::run_update_dialog();
+        return;
+    }
+    if std::env::args().any(|arg| {
+        matches!(arg.as_str(), "--settings" | "--settings-salary" | "--settings-update")
+    }) {
         lumi_settings::run_settings();
         return;
     }

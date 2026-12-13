@@ -15,9 +15,14 @@ use sha2::{Digest, Sha256};
 
 use crate::dev_config::{MAX_MANIFEST_BYTES, random_suffix};
 
-pub const DEFAULT_PRIMARY_REGISTRY: &str = "https://plugins.lumi.dev/plugins/registry.json";
+pub const DEFAULT_PRIMARY_REGISTRY: &str =
+    "https://raw.githubusercontent.com/a1755252380/Lumi-plugins/main/registry.json";
 pub const DEFAULT_FALLBACK_REGISTRY: &str =
-    "https://github.com/Lumi/Lumi/releases/latest/download/registry.json";
+    "https://github.com/a1755252380/Lumi-plugins/releases/latest/download/registry.json";
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const REGISTRY_TIMEOUT: Duration = Duration::from_secs(20);
+const PACKAGE_TIMEOUT: Duration = Duration::from_secs(120);
 
 const MAX_REGISTRY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: usize = 64 * 1024 * 1024;
@@ -124,7 +129,7 @@ pub fn fetch_registry(sources: &[String]) -> io::Result<RegistryIndex> {
                 }
             }
         }
-        match fetch_bytes(source, MAX_REGISTRY_BYTES) {
+        match fetch_bytes(source, MAX_REGISTRY_BYTES, REGISTRY_TIMEOUT) {
             Ok(bytes) => match serde_json::from_slice::<RegistryIndex>(&bytes) {
                 Ok(index) => {
                     validate_registry(&index)?;
@@ -458,40 +463,214 @@ fn read_zip_manifest(data: &[u8]) -> io::Result<Manifest> {
     Err(invalid("plugin package is missing manifest.json at archive root"))
 }
 
-fn fetch_bytes(source: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+/// 读取 Windows 系统手动 HTTP 代理（HKCU Internet Settings），供 reqwest 访问 GitHub Releases 使用。
+pub(crate) fn system_http_proxy() -> Option<String> {
+    use windows::{
+        Win32::System::Registry::{HKEY_CURRENT_USER, RegGetValueW, RRF_RT_REG_DWORD, RRF_RT_REG_SZ},
+        core::{PCWSTR, w},
+    };
+
+    fn read_dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
+        let mut data: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                subkey,
+                value,
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&mut data as *mut u32).cast()),
+                Some(&mut size),
+            )
+        };
+        (status.0 == 0).then_some(data)
+    }
+
+    fn read_sz(subkey: PCWSTR, value: PCWSTR) -> Option<String> {
+        let mut size: u32 = 0;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                subkey,
+                value,
+                RRF_RT_REG_SZ,
+                None,
+                None,
+                Some(&mut size),
+            )
+        };
+        if status.0 != 0 || size < 2 {
+            return None;
+        }
+        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                subkey,
+                value,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        };
+        if status.0 != 0 {
+            return None;
+        }
+        let len = buf.iter().position(|&ch| ch == 0).unwrap_or(buf.len());
+        let text = String::from_utf16_lossy(&buf[..len]);
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    let subkey = w!(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    if read_dword(subkey, w!("ProxyEnable")).unwrap_or(0) == 0 {
+        return None;
+    }
+    let server = read_sz(subkey, w!("ProxyServer"))?;
+    let candidate = if server.contains('=') {
+        let mut https_val = None;
+        let mut http_val = None;
+        for part in server.split(';') {
+            let Some((scheme, addr)) = part.trim().split_once('=') else {
+                continue;
+            };
+            let scheme = scheme.trim();
+            let addr = addr.trim();
+            if scheme.eq_ignore_ascii_case("https") && !addr.is_empty() {
+                https_val = Some(addr);
+            } else if scheme.eq_ignore_ascii_case("http") && !addr.is_empty() {
+                http_val = Some(addr);
+            }
+        }
+        https_val.or(http_val)?
+    } else {
+        server.as_str()
+    };
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("://") {
+        Some(trimmed.to_owned())
+    } else {
+        Some(format!("http://{trimmed}"))
+    }
+}
+
+pub(crate) fn format_reqwest_error(err: &reqwest::Error) -> String {
+    use std::error::Error;
+    let mut msg = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        msg.push_str(": ");
+        msg.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    msg
+}
+
+/// 插件安装/更新进度快照，写入 `<root>/temp/install-progress.json` 供设置中心实时展示进度条。
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct InstallProgress {
+    pub id: String,
+    pub stage: String,
+    pub percent: f32,
+    pub downloaded: u64,
+    pub total: u64,
+}
+
+pub fn install_progress_path(root: &Path) -> PathBuf {
+    root.join("temp").join("install-progress.json")
+}
+
+pub fn write_install_progress(root: &Path, progress: &InstallProgress) {
+    let temp_dir = root.join("temp");
+    let _ = fs::create_dir_all(&temp_dir);
+    if let Ok(bytes) = serde_json::to_vec(progress) {
+        let _ = fs::write(install_progress_path(root), bytes);
+    }
+}
+
+pub fn clear_install_progress(root: &Path) {
+    let _ = fs::remove_file(install_progress_path(root));
+}
+
+fn fetch_bytes(source: &str, max_bytes: usize, timeout: Duration) -> io::Result<Vec<u8>> {
+    fetch_bytes_with_progress(source, max_bytes, timeout, |_, _| {})
+}
+
+fn fetch_bytes_with_progress(
+    source: &str,
+    max_bytes: usize,
+    timeout: Duration,
+    mut on_progress: impl FnMut(u64, u64),
+) -> io::Result<Vec<u8>> {
     if let Some(path) = local_path_from_source(source) {
         let file = File::open(&path)?;
+        let total = file.metadata().map(|m| m.len()).unwrap_or(0);
         let mut bytes = Vec::new();
         file.take((max_bytes + 1) as u64).read_to_end(&mut bytes)?;
         if bytes.len() > max_bytes {
             return Err(invalid("downloaded file exceeds size limit"));
         }
+        on_progress(bytes.len() as u64, total.max(bytes.len() as u64));
         return Ok(bytes);
     }
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .user_agent("Lumi-PluginHost/0.1")
+    let mut builder = reqwest::blocking::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(timeout)
+        .user_agent("Lumi-PluginHost/0.1");
+    if let Some(proxy_url) = system_http_proxy()
+        && let Ok(proxy) = reqwest::Proxy::all(&proxy_url)
+    {
+        builder = builder.proxy(proxy);
+    }
+    let client = builder
         .build()
-        .map_err(io::Error::other)?;
-    let response = client
+        .map_err(|e| io::Error::other(format_reqwest_error(&e)))?;
+    let mut response = client
         .get(source)
         .send()
-        .map_err(io::Error::other)?
+        .map_err(|e| io::Error::other(format_reqwest_error(&e)))?
         .error_for_status()
-        .map_err(io::Error::other)?;
-    let mut bytes = Vec::new();
-    response
-        .take((max_bytes + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > max_bytes {
-        return Err(invalid("downloaded file exceeds size limit"));
+        .map_err(|e| io::Error::other(format_reqwest_error(&e)))?;
+    let total = response.content_length().unwrap_or(0);
+    on_progress(0, total);
+    let mut bytes = Vec::with_capacity((total as usize).min(max_bytes));
+    let mut buf = [0u8; 32 * 1024];
+    let mut last_report = std::time::Instant::now();
+    loop {
+        let n = response.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if bytes.len() + n > max_bytes {
+            return Err(invalid("downloaded file exceeds size limit"));
+        }
+        bytes.extend_from_slice(&buf[..n]);
+        if last_report.elapsed() >= Duration::from_millis(80) {
+            on_progress(bytes.len() as u64, total);
+            last_report = std::time::Instant::now();
+        }
     }
+    on_progress(bytes.len() as u64, total.max(bytes.len() as u64));
     Ok(bytes)
 }
 
 /// Downloads the plugin package into `<root>/temp/` with fallback URL support and verifies SHA-256.
 pub fn download_and_verify(root: &Path, plugin: &RegistryPlugin) -> io::Result<PathBuf> {
+    download_and_verify_with_progress(root, plugin, |_, _| {})
+}
+
+/// Downloads the plugin package with byte-level progress callback and verifies SHA-256.
+pub fn download_and_verify_with_progress(
+    root: &Path,
+    plugin: &RegistryPlugin,
+    mut on_progress: impl FnMut(u64, u64),
+) -> io::Result<PathBuf> {
     if !valid_id(&plugin.id) || !is_valid_sha256(&plugin.sha256) {
         return Err(invalid("invalid plugin metadata or sha256"));
     }
@@ -512,7 +691,7 @@ pub fn download_and_verify(root: &Path, plugin: &RegistryPlugin) -> io::Result<P
     let mut last_err = None;
     let mut downloaded = None;
     for url in urls {
-        match fetch_bytes(url, MAX_PACKAGE_BYTES) {
+        match fetch_bytes_with_progress(url, MAX_PACKAGE_BYTES, PACKAGE_TIMEOUT, &mut on_progress) {
             Ok(bytes) => {
                 downloaded = Some(bytes);
                 break;

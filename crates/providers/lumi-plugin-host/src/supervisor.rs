@@ -594,6 +594,24 @@ impl Manager {
 
     fn store_install(&mut self, params: &Value) -> io::Result<Value> {
         let id = request_id(params)?.to_owned();
+        struct ProgressGuard(std::path::PathBuf);
+        impl Drop for ProgressGuard {
+            fn drop(&mut self) {
+                store::clear_install_progress(&self.0);
+            }
+        }
+        let _guard = ProgressGuard(self.root.clone());
+        store::write_install_progress(
+            &self.root,
+            &store::InstallProgress {
+                id: id.clone(),
+                stage: "preparing".into(),
+                percent: 0.05,
+                downloaded: 0,
+                total: 0,
+            },
+        );
+
         let override_url = params.get("url").and_then(Value::as_str);
         let sources = store::registry_sources(&self.root, override_url);
         let index = store::fetch_registry(&sources)?;
@@ -603,11 +621,50 @@ impl Manager {
             .find(|item| item.id == id)
             .ok_or_else(|| invalid(format!("plugin '{id}' not found in registry")))?;
 
-        let zip_path = store::download_and_verify(&self.root, &plugin)?;
+        let root_for_progress = self.root.clone();
+        let id_for_progress = id.clone();
+        let zip_path = store::download_and_verify_with_progress(&self.root, &plugin, |downloaded, total| {
+            let ratio = if total > 0 {
+                (downloaded as f32 / total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            store::write_install_progress(
+                &root_for_progress,
+                &store::InstallProgress {
+                    id: id_for_progress.clone(),
+                    stage: "downloading".into(),
+                    percent: 0.08 + ratio * 0.77,
+                    downloaded,
+                    total,
+                },
+            );
+        })?;
+
+        store::write_install_progress(
+            &self.root,
+            &store::InstallProgress {
+                id: id.clone(),
+                stage: "installing".into(),
+                percent: 0.90,
+                downloaded: 0,
+                total: 0,
+            },
+        );
         let stage_res = store::stage_package(&self.root, &id, &zip_path);
         let _ = std::fs::remove_file(&zip_path);
         let staging = stage_res?;
 
+        store::write_install_progress(
+            &self.root,
+            &store::InstallProgress {
+                id: id.clone(),
+                stage: "reloading".into(),
+                percent: 0.96,
+                downloaded: 0,
+                total: 0,
+            },
+        );
         self.install_staged_plugin(&id, &staging)
     }
 

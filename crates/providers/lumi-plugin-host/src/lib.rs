@@ -1,3 +1,4 @@
+pub mod app_update;
 mod bundled;
 pub use bundled::install_bundled_plugins;
 mod child;

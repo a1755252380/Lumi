@@ -44,6 +44,7 @@ pub enum Change {
     StandbyIcon { slot: usize, icon: Option<StandbyIcon> },
     IslandSlots(Vec<IslandPanelSlot>),
     StandbySlots { side: usize, icons: Vec<StandbyIcon> },
+    DeviceOrder(Vec<String>),
     DockDisplay(Option<String>),
     DockEdgeHint(bool),
     Theme(usize),
@@ -151,6 +152,7 @@ impl Edit {
             }
             Change::IslandSlots(ref slots) => config.island.expanded_slots.clone_from(slots),
             Change::StandbySlots { side, ref icons } => config.island.standby_icons[side].clone_from(icons),
+            Change::DeviceOrder(ref order) => config.devices.device_order.clone_from(order),
             Change::Theme(index) => config.general.settings_theme = THEMES[index].into(),
             Change::SettingsAccent(index) => config.general.settings_accent = SETTINGS_ACCENTS[index].into(),
             Change::SettingsAnimations(enabled) => config.general.settings_animations = enabled,

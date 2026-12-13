@@ -9,8 +9,8 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$PrimaryBaseUrl = "https://plugins.lumi.dev/plugins",
-    [string]$FallbackBaseUrl = "https://github.com/Lumi/Lumi/releases/latest/download",
+    [string]$PrimaryBaseUrl = "https://github.com/a1755252380/Lumi-plugins/releases/latest/download",
+    [string]$FallbackBaseUrl = "https://github.com/a1755252380/Lumi-plugins/releases/latest/download",
     [string]$MinHostVersion = "0.1.0",
     [string]$OutDir = "dist/plugins",
     [switch]$SkipBuild,

@@ -99,6 +99,16 @@ export global Settings {
     in property <[Field]> fields;
     in property <[int]> section-offsets;
     in property <string> status;
+    in property <string> app-version;
+    in property <bool> app-update-available;
+    in property <string> app-update-version;
+    in property <string> app-update-notes;
+    in property <bool> app-update-checking;
+    in property <bool> app-update-downloading;
+    in property <float> app-update-progress;
+    in property <string> app-update-status;
+    in-out property <bool> app-update-modal-open;
+    in-out property <int> jump-section: -1;
     in property <int> theme-mode;
     in property <bool> animations-enabled: true;
     in property <int> dock;
@@ -204,10 +214,12 @@ export global Settings {
     callback navigate(int);
     callback island-preview-input(string, float, float);
     callback edit-island-slot(int, int, int);
+    callback move-island-slot(int, int, int);
     callback edit(int, int);
     callback record-hotkey(int, string);
     callback change-device(bool, int, bool);
     callback set-devices-filter(int);
+    callback move-wireless-device(int, int);
     callback select-dock(int);
     callback select-dock-display(string);
     callback toggle-dock-edge-hint(bool);
@@ -225,4 +237,8 @@ export global Settings {
     callback open-mail-help(int);
     callback refresh-mail();
     callback save-mail-rules(string, string);
+    callback check-app-update();
+    callback install-app-update();
+    callback open-app-release();
+    callback notify-status(string);
 }

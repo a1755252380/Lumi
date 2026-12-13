@@ -22,6 +22,7 @@ pub const TOGGLE_DEVICES: usize = 10;
 pub const TOGGLE_CAPTURE_PRIVACY: usize = 12;
 pub const TOGGLE_AUTOSTART: usize = 13;
 pub const OPEN_MAIL: usize = 16;
+pub const CHECK_UPDATE: usize = 17;
 
 pub struct Tray(NOTIFYICONDATAW);
 
@@ -98,7 +99,12 @@ impl Tray {
         Ok(())
     }
 
-    pub fn menu(&self, windows_visible: bool, config: &AppConfig) -> Result<usize> {
+    pub fn menu(
+        &self,
+        windows_visible: bool,
+        config: &AppConfig,
+        available_update: Option<&str>,
+    ) -> Result<usize> {
         struct Menu(HMENU);
         impl Drop for Menu {
             fn drop(&mut self) {
@@ -116,6 +122,14 @@ impl Tray {
             let menu = Menu(CreatePopupMenu()?);
             AppendMenuW(menu.0, MF_STRING, OPEN_SETTINGS, w!("打开设置…"))?;
             AppendMenuW(menu.0, MF_STRING, OPEN_MAIL, w!("收件箱…"))?;
+            let update_label: Vec<u16> = match available_update {
+                Some(version) => format!("发现新版本 v{version} · 立即更新…"),
+                None => "检查更新…".to_owned(),
+            }
+            .encode_utf16()
+            .chain([0])
+            .collect();
+            AppendMenuW(menu.0, MF_STRING, CHECK_UPDATE, PCWSTR(update_label.as_ptr()))?;
             AppendMenuW(menu.0, MF_SEPARATOR, 0, None)?;
             AppendMenuW(menu.0, checked(config.island.enabled), TOGGLE_ISLAND, w!("灵动抬头岛"))?;
             AppendMenuW(menu.0, checked(config.dock.enabled), TOGGLE_DOCK, w!("桌面 Dock 栏"))?;

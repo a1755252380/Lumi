@@ -7,7 +7,7 @@ use std::{
 
 use lumi_core::{
     avoidance::{ForegroundState, ForegroundWindow, foreground_window},
-    config::{AppConfig, DockAutoHideSpeed, DockBarConfig, DockEdge, DockEdgeHintStyle, DockHideMode, DockItemConfig, DockWidgetKind},
+    config::{AppConfig, DockAutoHideSpeed, DockBarConfig, DockEdge, DockHideMode, DockItemConfig, DockWidgetKind},
     display::{Monitor, ScreenEdge, primary_monitor, to_pixels, topology},
     event::PluginDockWidget,
     spring::SpringSolver,
@@ -45,7 +45,7 @@ use windows::{
 
 use crate::{
     container::{DockLayout, ItemPosition, DrawData, Insertion, ResizeEdges, SHADOW_PAD, is_vertical},
-    edge_hint::{EdgeHint, Placement},
+    edge_hint::{EdgeHint, HintParams, Placement},
     icons::{Icons, RETRY_DELAY},
     shell::{self, DropQueue, DropRegistration, RunningWindow, WindowTracker},
     widgets::{self, VolumeMonitor, Widgets},
@@ -996,6 +996,7 @@ impl Runtime {
         let mut visibility_changed = false;
         for bar in &mut self.bars {
             if let Some(hint) = &mut bar.edge_hint {
+                hint.update_pointer(point);
                 hint.advance(dt);
             }
             if !bar.animating() {
@@ -1055,21 +1056,8 @@ impl Runtime {
                     bar.edge_hint = Some(EdgeHint::new(self.host, placement)?);
                 }
                 let hint = bar.edge_hint.as_mut().unwrap();
-                let near = point.is_some_and(|point| in_rect(placement.proximity, point));
-                let style = bar.config.edge_hint_style;
-                hint.update(placement, style, near, self.light, self.capture)?;
-                if style == DockEdgeHintStyle::Dots {
-                    let colors = bar.layout.containers.iter().flat_map(|container| &container.items)
-                        .filter_map(|item| {
-                            let DockItemConfig::App { target, .. } = &item.config else { return None };
-                            item.running(&self.windows)?;
-                            Some(self.icons.as_ref().and_then(|icons| icons.dominant_rgb(target))
-                                .unwrap_or([56, 189, 248]))
-                        })
-                        .take(12)
-                        .collect();
-                    hint.set_colors(colors);
-                }
+                let params = HintParams::from_config(&bar.config);
+                hint.update(placement, params, point, self.light, self.capture)?;
                 if hint.needs_draw() {
                     if device.is_none() {
                         *device = Some(Device::new()?);
@@ -1334,7 +1322,14 @@ impl DockBar {
         let work_edge = self.reveal_sensor(self.monitor.work);
         let work_edge = (work_edge != primary).then_some(work_edge);
         let hint_trigger = (!self.promoted && self.has_edge_hint())
-            .then(|| Placement::for_dock(self.wake_edge(), self.bounds, &self.monitor))
+            .then(|| {
+                Placement::for_dock_with_length(
+                    self.wake_edge(),
+                    self.bounds,
+                    &self.monitor,
+                    self.config.edge_hint_length,
+                )
+            })
             .flatten()
             .map(|hint| hint.trigger);
         std::iter::once(primary).chain(work_edge).chain(hint_trigger)
@@ -1348,7 +1343,12 @@ impl DockBar {
         if self.shown || self.suspended || !self.has_edge_hint() {
             return None;
         }
-        Placement::for_dock(self.wake_edge(), self.bounds, &self.monitor)
+        Placement::for_dock_with_length(
+            self.wake_edge(),
+            self.bounds,
+            &self.monitor,
+            self.config.edge_hint_length,
+        )
     }
 
     fn reveal_sensor(&self, edge_area: RECT) -> RECT {

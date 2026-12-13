@@ -9,6 +9,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 lumi-audio = { path = "../../providers/lumi-audio" }
 lumi-core = { path = "../../foundation/lumi-core" }
+lumi-plugin-host = { path = "../../providers/lumi-plugin-host" }
 lumi-devices = { path = "../../providers/lumi-devices" }
 lumi-quota = { path = "../../providers/lumi-quota" }
 lumi-weather = { path = "../../providers/lumi-weather" }

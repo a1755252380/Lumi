@@ -187,9 +187,19 @@ export component DockPage inherits VerticalLayout {
                 }
             }
         }
-        if root.supports-edge-hint && Settings.dock-edge-hint && Settings.dock-hint-style-row >= 0: FieldRow {
-            index: Settings.dock-hint-style-row;
-            segment-width: 268px;
+        if root.supports-edge-hint && Settings.dock-edge-hint && Settings.dock-hint-style-row >= 0: VerticalLayout {
+            FieldRow {
+                index: Settings.dock-hint-style-row;
+                grid-columns: 3;
+            }
+            FieldRow {
+                index: Settings.dock-hint-style-row + 1;
+                segment-width: 288px;
+            }
+            FieldRow { index: Settings.dock-hint-style-row + 2; }
+            FieldRow { index: Settings.dock-hint-style-row + 3; }
+            FieldRow { index: Settings.dock-hint-style-row + 4; }
+            FieldRow { index: Settings.dock-hint-style-row + 5; }
         }
         if !root.is-floating: FieldRow { index: 3; }
     }

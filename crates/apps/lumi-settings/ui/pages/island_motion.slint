@@ -1,5 +1,5 @@
 import { FieldCard, FieldRow, FieldList } from "../fields.slint";
-import { JellySegment, QuietButton, SettingCard, LiveStage, MockDesktopWindow } from "../components.slint";
+import { JellySegment, QuietButton, OrderArrowButton, DragGripIcon, SettingCard, LiveStage, MockDesktopWindow } from "../components.slint";
 import { IslandSlotPosition, Settings } from "../settings.slint";
 import { Theme } from "../theme.slint";
 
@@ -122,6 +122,12 @@ component SlotOrder inherits FieldCard {
     in property <[IslandSlotPosition]> slots;
     in property <int> track;
     in property <bool> can-add;
+    private property <length> row-step: Theme.row-height + 1px;
+    private property <int> drag-from: -1;
+    private property <int> drag-to: -1;
+    private property <length> drag-start-y: 0px;
+    private property <length> drag-offset-y: 0px;
+
     HorizontalLayout {
         height: 44px;
         padding-left: Theme.row-inset;
@@ -146,68 +152,187 @@ component SlotOrder inherits FieldCard {
             }
         }
     }
-    for slot[index] in root.slots: VerticalLayout {
-        Rectangle {
-            height: 1px;
-            background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+    Rectangle {
+        height: root.slots.length * root.row-step;
+        background: transparent;
+
+        for slot[index] in root.slots: Rectangle {
+            private property <bool> dragging: root.drag-from == index;
+            private property <bool> drop-before: root.drag-from >= 0 && root.drag-to == index && root.drag-to < root.drag-from;
+            private property <bool> drop-after: root.drag-from >= 0 && root.drag-to == index && root.drag-to > root.drag-from;
+            x: 0px;
+            y: index * root.row-step;
+            width: parent.width;
+            height: root.row-step;
+            background: self.dragging ? Theme.accent-soft : transparent;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: 1px;
+                background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+            }
+
+            if self.drop-before: Rectangle {
+                x: Theme.row-inset;
+                y: 0px;
+                width: parent.width - Theme.row-inset * 2;
+                height: 2px;
+                border-radius: 1px;
+                background: Theme.accent-primary;
+            }
+
+            if self.drop-after: Rectangle {
+                x: Theme.row-inset;
+                y: parent.height - 2px;
+                width: parent.width - Theme.row-inset * 2;
+                height: 2px;
+                border-radius: 1px;
+                background: Theme.accent-primary;
+            }
+
+            HorizontalLayout {
+                y: 1px;
+                height: Theme.row-height;
+                padding-left: Theme.row-inset;
+                padding-right: Theme.row-inset;
+                spacing: 6px;
+                opacity: parent.dragging ? 0.45 : 1;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: parent.height;
+                    background: transparent;
+
+                    HorizontalLayout {
+                        height: parent.height;
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            DragGripIcon {
+                                active: root.drag-from == index;
+                                hovered: drag-area.has-hover;
+                            }
+                        }
+                        Text {
+                            width: 18px;
+                            text: "\{index + 1}";
+                            color: Theme.text-muted;
+                            font-family: "Cascadia Mono";
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                        if slot.empty: Rectangle {
+                            width: 14px; height: 10px; border-radius: 5px;
+                            border-width: 1px; border-color: Theme.border-strong; background: Theme.bg-control;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: slot.label;
+                            color: Theme.text-primary;
+                            font-size: 13px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    drag-area := TouchArea {
+                        enabled: root.slots.length > 1;
+                        mouse-cursor: root.slots.length <= 1 ? default : self.pressed ? grabbing : grab;
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                root.drag-from = index;
+                                root.drag-to = index;
+                                root.drag-start-y = self.mouse-y;
+                                root.drag-offset-y = 0px;
+                            } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) && root.drag-from == index {
+                                if event.kind == PointerEventKind.up && root.drag-to >= 0 && root.drag-to != root.drag-from {
+                                    Settings.move-island-slot(root.track, root.drag-from, root.drag-to);
+                                }
+                                root.drag-from = -1;
+                                root.drag-to = -1;
+                                root.drag-offset-y = 0px;
+                            }
+                        }
+                        moved => {
+                            if self.pressed && root.drag-from == index {
+                                root.drag-offset-y = self.mouse-y - root.drag-start-y;
+                                root.drag-to = max(0, min(root.slots.length - 1, index + round(root.drag-offset-y / root.row-step)));
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    OrderArrowButton {
+                        up: true;
+                        enabled: index > 0;
+                        activated => { Settings.edit-island-slot(root.track, index, -1); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    OrderArrowButton {
+                        up: false;
+                        enabled: index + 1 < root.slots.length;
+                        activated => { Settings.edit-island-slot(root.track, index, 1); }
+                    }
+                }
+                if slot.empty: VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "移除";
+                        danger: true;
+                        width: self.min-width;
+                        height: 28px;
+                        activated => { Settings.edit-island-slot(root.track, index, 0); }
+                    }
+                }
+            }
         }
-        HorizontalLayout {
-            height: Theme.row-height;
-            padding-left: Theme.row-inset;
-            padding-right: Theme.row-inset;
-            spacing: 10px;
-            Text {
-                width: 18px;
-                text: "\{index + 1}";
-                color: Theme.text-muted;
-                font-family: "Cascadia Mono";
-                font-size: 11px;
-                vertical-alignment: center;
-            }
-            if slot.empty: Rectangle {
-                width: 14px; height: 10px; border-radius: 5px;
-                border-width: 1px; border-color: Theme.border-strong; background: Theme.bg-control;
-                y: (parent.height - self.height) / 2;
-            }
-            Text {
-                horizontal-stretch: 1;
-                text: slot.label;
-                color: Theme.text-primary;
-                font-size: 13px;
-                font-weight: 500;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            VerticalLayout {
-                alignment: center;
-                QuietButton {
-                    label: "↑";
-                    ghost: true;
-                    width: 28px;
-                    height: 28px;
-                    enabled: index > 0;
-                    activated => { Settings.edit-island-slot(root.track, index, -1); }
+
+        if root.drag-from >= 0 && root.drag-from < root.slots.length: Rectangle {
+            x: 8px;
+            y: clamp(root.drag-from * root.row-step + root.drag-offset-y + 1px, 2px, max(2px, parent.height - Theme.row-height - 2px));
+            width: parent.width - 16px;
+            height: Theme.row-height - 2px;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.accent-primary;
+            background: Theme.bg-card;
+            drop-shadow-color: Theme.panel-shadow;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-blur: 16px;
+
+            HorizontalLayout {
+                padding-left: Theme.row-inset - 8px;
+                padding-right: Theme.row-inset - 8px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    DragGripIcon { active: true; }
                 }
-            }
-            VerticalLayout {
-                alignment: center;
-                QuietButton {
-                    label: "↓";
-                    ghost: true;
-                    width: 28px;
-                    height: 28px;
-                    enabled: index + 1 < root.slots.length;
-                    activated => { Settings.edit-island-slot(root.track, index, 1); }
+                Text {
+                    width: 18px;
+                    text: "\{root.drag-to + 1}";
+                    color: Theme.accent-text;
+                    font-family: "Cascadia Mono";
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
                 }
-            }
-            if slot.empty: VerticalLayout {
-                alignment: center;
-                QuietButton {
-                    label: "移除";
-                    danger: true;
-                    width: self.min-width;
-                    height: 28px;
-                    activated => { Settings.edit-island-slot(root.track, index, 0); }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.slots[root.drag-from].label;
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
             }
         }
@@ -250,7 +375,7 @@ export component IslandSlotsSection inherits VerticalLayout {
         }
     }
     if root.mode == 0: SlotOrder {
-        heading: "展开态插槽（上下调整显示顺序）";
+        heading: "展开态插槽（拖动或上下调整显示顺序）";
         slots: Settings.expanded-slots;
         can-add: Settings.can-add-expanded-slot;
     }

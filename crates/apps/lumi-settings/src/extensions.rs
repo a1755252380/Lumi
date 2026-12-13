@@ -273,9 +273,47 @@ fn model<T: Clone + 'static>(values: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(values))
 }
 
+#[derive(Deserialize)]
+struct InstallProgressFile {
+    id: String,
+    stage: String,
+    percent: f32,
+    downloaded: u64,
+    total: u64,
+}
+
+fn format_bytes_mb(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.0} KB", (bytes as f64 / 1024.0).max(1.0))
+    }
+}
+
+fn format_install_progress(p: &InstallProgressFile) -> (f32, String) {
+    let pct = p.percent.clamp(0.0, 1.0);
+    let label = match p.stage.as_str() {
+        "preparing" => "正在获取插件信息…".to_owned(),
+        "downloading" => {
+            if p.total > 0 {
+                format!("正在下载 {} / {}", format_bytes_mb(p.downloaded), format_bytes_mb(p.total))
+            } else if p.downloaded > 0 {
+                format!("正在下载 {}", format_bytes_mb(p.downloaded))
+            } else {
+                "正在连接下载服务器…".to_owned()
+            }
+        }
+        "installing" => "正在校验并解压插件…".to_owned(),
+        "reloading" => "正在重启插件服务…".to_owned(),
+        _ => "正在更新插件…".to_owned(),
+    };
+    (pct, label)
+}
+
 pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) + 'static) -> Timer {
     let draft = Rc::new(RefCell::new(None::<Draft>));
     let status = Rc::new(status);
+    let progress_timer = Rc::new(Timer::default());
     let global = ui.global::<Extensions>();
     global.set_clock_hours(model((0..24).map(|hour| format!("{hour:02}").into()).collect()));
     global.set_clock_minutes(model((0..60).map(|minute| format!("{minute:02}").into()).collect()));
@@ -336,6 +374,7 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
     let weak = ui.as_weak();
     let request_draft = Rc::clone(&draft);
     let request_status = Rc::clone(&status);
+    let req_progress_timer = Rc::clone(&progress_timer);
     global.on_request(move |operation, id| {
         let Some(ui) = weak.upgrade() else { return };
         let global = ui.global::<Extensions>();
@@ -406,6 +445,35 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
             _ => json!({"id": id.as_str()}),
         };
         global.set_busy(true);
+        global.set_busy_operation(operation.clone());
+        if operation == "store_install" {
+            global.set_updating_plugin(id.clone());
+            global.set_update_progress(0.04);
+            global.set_update_status("正在连接插件源…".into());
+            let poll_ui = ui.as_weak();
+            let target_id = id.to_string();
+            let progress_path = std::env::var_os("APPDATA")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(lumi_core::config::AppConfig::data_dir)
+                .join("Lumi")
+                .join("temp")
+                .join("install-progress.json");
+            req_progress_timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
+                let Some(ui) = poll_ui.upgrade() else { return };
+                let ext = ui.global::<Extensions>();
+                if ext.get_updating_plugin() != target_id.as_str() {
+                    return;
+                }
+                if let Ok(bytes) = std::fs::read(&progress_path)
+                    && let Ok(progress) = serde_json::from_slice::<InstallProgressFile>(&bytes)
+                    && progress.id == target_id
+                {
+                    let (pct, label) = format_install_progress(&progress);
+                    ext.set_update_progress(pct);
+                    ext.set_update_status(label.into());
+                }
+            });
+        }
         let weak = ui.as_weak();
         thread::spawn(move || {
             let result = request(operation.as_str(), params).map(|result| result.to_string());
@@ -423,10 +491,16 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
         });
     });
     let weak = ui.as_weak();
+    let done_progress_timer = Rc::clone(&progress_timer);
     global.on_completed(move |operation, id, payload| {
         let Some(ui) = weak.upgrade() else { return };
         let global = ui.global::<Extensions>();
+        done_progress_timer.stop();
         global.set_busy(false);
+        global.set_busy_operation("".into());
+        global.set_updating_plugin("".into());
+        global.set_update_progress(0.0);
+        global.set_update_status("".into());
         global.set_request_revision(global.get_request_revision().wrapping_add(1));
         let result = serde_json::from_str::<Value>(payload.as_str()).and_then(|result| {
             if let Some(error) = result["error"].as_str() {
@@ -703,7 +777,7 @@ pub(crate) fn request(operation: &str, params: Value) -> io::Result<Value> {
         "read" => ("config.read", Duration::from_secs(6)),
         "save" | "reset_settings" => ("config.write", Duration::from_secs(6)),
         "store_list" => ("store.list", Duration::from_secs(20)),
-        "store_install" => ("store.install", Duration::from_secs(45)),
+        "store_install" => ("store.install", Duration::from_secs(150)),
         "store_install_local" => ("store.install_local", Duration::from_secs(20)),
         "slots_inspect" => ("slots.inspect", Duration::from_secs(2)),
         "store_uninstall" => ("store.uninstall", Duration::from_secs(10)),

@@ -8,6 +8,7 @@ mod native;
 mod pages;
 mod quota;
 mod spectrum_canvas;
+mod updater;
 mod weather;
 
 use std::error::Error;
@@ -41,7 +42,7 @@ impl Drop for UiComApartment {
     }
 }
 
-fn run(open_salary: bool) -> Result<(), Box<dyn Error>> {
+fn run(open_salary: bool, open_update: bool) -> Result<(), Box<dyn Error>> {
     let _com = UiComApartment::enter();
     let path = AppConfig::path()?;
     let config = AppConfig::initialize(&path).unwrap_or_else(|error| {
@@ -58,8 +59,16 @@ fn run(open_salary: bool) -> Result<(), Box<dyn Error>> {
             controller.status(ui, message);
         }
     });
+    let weak_controller = std::rc::Rc::downgrade(&controller);
+    updater::bind(&ui, move |ui, message| {
+        if let Some(controller) = weak_controller.upgrade() {
+            controller.status(ui, message);
+        }
+    });
     if open_salary {
         open_salary_page(&ui);
+    } else if open_update {
+        open_update_page(&ui);
     }
 
     let recipient = controller.ipc.hwnd.0 as usize;
@@ -87,11 +96,19 @@ fn run(open_salary: bool) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+pub fn run_update_dialog() {
+    let _com = UiComApartment::enter();
+    if let Err(error) = updater::run_standalone_dialog() {
+        eprintln!("lumi-update-dialog: {error}");
+    }
+}
+
 pub fn run_settings() {
     let open_salary = std::env::args().any(|arg| arg == "--settings-salary");
+    let open_update = std::env::args().any(|arg| arg == "--settings-update");
     let instance = native::Instance::acquire();
     let result = match &instance {
-        Ok(Some(_)) => run(open_salary),
+        Ok(Some(_)) => run(open_salary, open_update),
         Ok(None) => {
             if open_salary {
                 request_salary_page();
@@ -116,6 +133,13 @@ fn open_salary_page(ui: &SettingsCenter) {
     let extensions = ui.global::<Extensions>();
     extensions.set_active_tab(0);
     extensions.invoke_request("open".into(), "salary".into());
+}
+
+fn open_update_page(ui: &SettingsCenter) {
+    let settings = ui.global::<Settings>();
+    settings.set_jump_section(3);
+    settings.invoke_navigate(10);
+    settings.invoke_check_app_update();
 }
 
 pub fn request_salary_page() -> bool {

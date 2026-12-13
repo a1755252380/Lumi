@@ -131,6 +131,8 @@ pub struct IslandState {
     pub(crate) otp: Option<(OtpAlert, Instant)>,
     pub weather_enabled: bool,
     pub weather_daily_tab: bool,
+    weather_page: usize,
+    weather_page_offset: SpringSolver,
     pub weather_fahrenheit: bool,
     pub weather_wind_kmh: bool,
     pub weather_show_aqi: bool,
@@ -165,6 +167,7 @@ pub struct IslandState {
     pub devices_enabled: bool,
     pub device_show_offline: bool,
     pub device_show_earbuds_detail: bool,
+    pub device_order: Vec<String>,
     pub(crate) device_page: usize,
     pub(crate) device_filter: usize,
     pub(crate) plugin_cards: Vec<PluginIslandCard>,
@@ -274,6 +277,8 @@ impl IslandState {
             otp: None,
             weather_enabled: true,
             weather_daily_tab: false,
+            weather_page: 0,
+            weather_page_offset: SpringSolver::new(0.0, 22.0, 0.004),
             weather_fahrenheit: false,
             weather_wind_kmh: false,
             weather_show_aqi: true,
@@ -308,6 +313,7 @@ impl IslandState {
             devices_enabled: devices.enabled,
             device_show_offline: devices.show_offline_devices,
             device_show_earbuds_detail: devices.show_earbuds_detail,
+            device_order: devices.device_order.clone(),
             device_page: 0,
             device_filter: usize::from(!devices.show_offline_devices),
             plugin_cards: Vec::new(),
@@ -400,6 +406,7 @@ impl IslandState {
         self.width.set_angular_frequency(frequency);
         self.height.set_angular_frequency(frequency);
         self.page_offset.set_angular_frequency(frequency);
+        self.weather_page_offset.set_angular_frequency(frequency);
         let grace = Duration::from_millis(u64::from(config.leave_grace_ms));
         if !self.pointer_inside && self.mode == IslandMode::Expanded
             && let Some(deadline) = self.hover_deadline
@@ -703,6 +710,13 @@ impl IslandState {
         self.quota_show_remaining = quota.show_remaining;
         self.devices_enabled = devices.enabled;
         self.device_show_earbuds_detail = devices.show_earbuds_detail;
+        if self.device_order != devices.device_order {
+            self.device_order.clone_from(&devices.device_order);
+            lumi_core::config::sort_wireless_devices_by_order(
+                &mut self.wireless_devices,
+                &self.device_order,
+            );
+        }
         if self.device_show_offline != devices.show_offline_devices {
             self.device_show_offline = devices.show_offline_devices;
             self.set_device_filter(usize::from(!devices.show_offline_devices));
@@ -913,6 +927,21 @@ impl IslandState {
 
     pub fn page_offset(&self) -> f32 {
         self.page_offset.position().clamp(0.0, (self.page_count() - 1) as f32)
+    }
+
+    pub fn weather_page(&self) -> usize {
+        self.weather_page.min(1)
+    }
+
+    pub fn weather_page_offset(&self) -> f32 {
+        self.weather_page_offset.position().clamp(0.0, 1.0)
+    }
+
+    pub fn set_weather_page(&mut self, page: usize) {
+        let target = page.min(1);
+        self.weather_page = target;
+        self.weather_page_offset.target(target as f32);
+        self.hovered_hit = None;
     }
 
     pub fn switch_panel_page(&mut self) {
@@ -1338,7 +1367,8 @@ impl IslandState {
         }
     }
 
-    pub fn update_wireless_devices(&mut self, devices: Vec<WirelessDevice>) -> bool {
+    pub fn update_wireless_devices(&mut self, mut devices: Vec<WirelessDevice>) -> bool {
+        lumi_core::config::sort_wireless_devices_by_order(&mut devices, &self.device_order);
         if self.wireless_devices == devices {
             return false;
         }
@@ -1418,10 +1448,21 @@ impl IslandState {
 
     pub(crate) fn online_device_summary(&self) -> impl Iterator<Item = &WirelessDevice> {
         use lumi_core::event::DeviceKind;
+        let has_custom_order = !self.device_order.is_empty();
         let online = || self.wireless_devices.iter().filter(|device| device.online);
-        online().filter(|device| device.kind == DeviceKind::Keyboard)
-            .chain(online().filter(|device| device.kind == DeviceKind::Mouse))
-            .chain(online().filter(|device| !matches!(device.kind, DeviceKind::Keyboard | DeviceKind::Mouse)))
+        let in_custom = move |device: &&WirelessDevice| {
+            has_custom_order && self.device_order.iter().any(|id| id == &device.id)
+        };
+        let ordered = online().filter(in_custom);
+        let fallback_keyboard = online().filter(move |device| !in_custom(device) && device.kind == DeviceKind::Keyboard);
+        let fallback_mouse = online().filter(move |device| !in_custom(device) && device.kind == DeviceKind::Mouse);
+        let fallback_other = online().filter(move |device| {
+            !in_custom(device) && !matches!(device.kind, DeviceKind::Keyboard | DeviceKind::Mouse)
+        });
+        ordered
+            .chain(fallback_keyboard)
+            .chain(fallback_mouse)
+            .chain(fallback_other)
             .take(2)
     }
 
@@ -2002,6 +2043,7 @@ impl IslandState {
         let before = (
             self.current_size_dips(),
             self.page_offset(),
+            self.weather_page_offset(),
             self.anchor.position(),
             self.jelly_skew.position(),
             self.jelly_stretch.position(),
@@ -2010,6 +2052,7 @@ impl IslandState {
         self.width.advance(dt);
         self.height.advance(dt);
         self.page_offset.advance(dt);
+        self.weather_page_offset.advance(dt);
         if !self.page_offset.is_active() {
             self.slide_source = None;
         }
@@ -2045,6 +2088,7 @@ impl IslandState {
             != (
                 self.current_size_dips(),
                 self.page_offset(),
+                self.weather_page_offset(),
                 self.anchor.position(),
                 self.jelly_skew.position(),
                 self.jelly_stretch.position(),
@@ -2338,6 +2382,7 @@ impl IslandState {
         self.is_size_animating()
             || self.badge_pulsing()
             || self.page_offset.is_active()
+            || self.weather_page_offset.is_active()
             || self.is_jelly_active()
             || self.lyric_anim.is_active()
             || self.theme_sweep.is_some()

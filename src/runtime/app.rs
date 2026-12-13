@@ -40,7 +40,7 @@ use crate::{
         PACK_RELOAD_TIMER, PACKS_CHANGED, PANEL_TIMER, PLUGIN_TIMER, MANAGED_SLOT_TIMER, RECREATE_TRAY,
         RELOAD_TIMER, ROBOT_ACTIVITY_TIMER, ROBOT_BLINK_TIMER, SERVICE_EVENTS, SETTINGS_CHANGED, SETTINGS_SAVE_TIMER, SPECTRUM_EVENT,
         TOAST_TIMER, TRAY_ACTION, WinEventHook, autostart, open_config_directory, open_settings,
-        set_timer, tray,
+        open_update_dialog, open_update_settings, set_timer, tray,
     },
     modules::{island::Scene, visualizer::DesktopSpectrum},
     providers::{
@@ -214,8 +214,44 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         registry.on_config(&config, None, &mut ctx);
     }
 
+    let mut available_update: Option<String> = None;
+    let (update_tx, update_rx) = mpsc::channel::<String>();
+    {
+        let wake_thread = events.thread;
+        std::thread::spawn(move || {
+            // 延迟 4 秒静默检查主程序更新，避免影响启动速度。
+            std::thread::sleep(Duration::from_secs(4));
+            if let Ok(lumi_plugin_host::app_update::UpdateCheckResult::Available(info)) =
+                lumi_plugin_host::app_update::check_latest(env!("CARGO_PKG_VERSION"))
+            {
+                if update_tx.send(info.version).is_ok() {
+                    let _ = unsafe {
+                        PostThreadMessageW(wake_thread, SERVICE_EVENTS, WPARAM(0), LPARAM(0))
+                    };
+                }
+            }
+        });
+    }
+
     let mut message = MSG::default();
     loop {
+        if let Ok(new_version) = update_rx.try_recv() {
+            available_update = Some(new_version.clone());
+            let title = format!("发现新版本 v{new_version}");
+            if config.island.enabled && scene.visible {
+                let _ = scene.show_toast(
+                    host.0,
+                    &config.island,
+                    &title,
+                    "已弹出版本更新窗口，可直接在线升级".into(),
+                );
+            }
+            let _ = tray.show_toast(
+                &format!("Lumi {title}"),
+                "右键托盘图标点击「发现新版本」即可在线更新",
+            );
+            open_update_dialog();
+        }
         // Win32 模态循环（如托盘右键 TrackPopupMenu）会吞掉 PostThreadMessageW 投递的
         // BRIDGE_EVENTS 导致 SlotHub::dirty 长期置位；每轮阻塞前补偿同步可保证插件卸载与更新即时生效。
         if services.dev_plugins.as_ref().is_some_and(DevHost::has_pending_updates)
@@ -1020,6 +1056,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     Some(IslandHit::WeatherTab(daily)) => {
                         scene.state.weather_daily_tab = daily;
                     }
+                    Some(IslandHit::WeatherPage(page)) => {
+                        scene.state.set_weather_page(page);
+                    }
                     Some(IslandHit::WeatherHourlyNode(_)) => {}
                     Some(IslandHit::PluginSlot(key)) => {
                         if let Some(extensions) = &services.dev_plugins {
@@ -1146,9 +1185,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 open_settings();
                 None
             }
-            TRAY_ACTION => match tray.menu(show_windows, &config)? {
+            TRAY_ACTION => match tray.menu(show_windows, &config, available_update.as_deref())? {
                 tray::OPEN_SETTINGS => {
                     open_settings();
+                    None
+                }
+                tray::CHECK_UPDATE => {
+                    open_update_settings();
                     None
                 }
                 tray::OPEN_MAIL => {

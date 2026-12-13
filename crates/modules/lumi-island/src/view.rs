@@ -67,6 +67,7 @@ pub enum IslandHit {
     RefreshDevices,
     RefreshWeather,
     WeatherTab(bool),
+    WeatherPage(usize),
     WeatherHourlyNode(usize),
     PluginSlot(lumi_sdk::slots::SlotKey),
     PluginSurface,

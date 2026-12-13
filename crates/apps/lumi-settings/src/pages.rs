@@ -1,8 +1,9 @@
 use std::sync::LazyLock;
 
 use lumi_core::config::{
-    AppConfig, Dock, DockAutoHideSpeed, DockBarConfig, DockContainerConfig, DockEdge, DockEdgeHintStyle, DockHideMode, DockMaterial,
-    Island, IslandExpandedSize, IslandPanelSlot, MAX_SPECTRUM_BARS,
+    AppConfig, Dock, DockAutoHideSpeed, DockBarConfig, DockContainerConfig, DockEdge,
+    DockEdgeHintColor, DockEdgeHintStyle, DockHideMode, DockMaterial, Island, IslandExpandedSize,
+    IslandPanelSlot, MAX_SPECTRUM_BARS,
 };
 
 /// An unfiltered audio endpoint supplied by the host.
@@ -118,6 +119,16 @@ fn set_dock_material(config: &mut AppConfig, dock: usize, material: DockMaterial
 
 fn set_dock_hide_mode(config: &mut AppConfig, dock: usize, mode: DockHideMode) {
     bar_mut(config, dock).hide_mode = mode;
+}
+
+fn set_dock_edge_hint_style(config: &mut AppConfig, dock: usize, style: DockEdgeHintStyle) {
+    let bar = bar_mut(config, dock);
+    bar.edge_hint_style = style;
+    let preset = style.preset();
+    bar.edge_hint_length = preset.length;
+    bar.edge_hint_thickness = preset.thickness;
+    bar.edge_hint_offset = preset.offset;
+    bar.edge_hint_idle_opacity = preset.idle_opacity;
 }
 
 pub(super) struct Binding<T> {
@@ -1010,20 +1021,87 @@ pub(super) const TABS: [Tab; 12] = [
             },
             choice_row!(
                 "边缘提示样式",
-                "",
+                "切换不同风格的屏幕边缘提示条，并自动载入对应推荐参数。",
                 |config, dock| bar(config, dock).edge_hint_style,
-                |config, dock, style| bar_mut(config, dock).edge_hint_style = style,
+                set_dock_edge_hint_style,
                 |config, dock, _| {
                     let dock = bar(config, dock);
                     dock.edge_hint
                         && (dock.edge != DockEdge::Floating || dock.hide_mode != DockHideMode::AlwaysVisible)
                 },
                 [
-                    ("光条", DockEdgeHintStyle::Pill),
-                    ("折射线", DockEdgeHintStyle::Glow),
-                    ("微弧耳标", DockEdgeHintStyle::Notch),
-                    ("微缩色点", DockEdgeHintStyle::Dots),
+                    ("液态棱镜胶囊", DockEdgeHintStyle::Capsule),
+                    ("极光微光带", DockEdgeHintStyle::Aurora),
+                    ("呼吸光点阵", DockEdgeHintStyle::Dots),
+                    ("月牙磁吸耳翼", DockEdgeHintStyle::Crescent),
+                    ("棱镜流光针", DockEdgeHintStyle::Needle),
+                    ("自适应反色细轨", DockEdgeHintStyle::Hairline),
                 ]
+            ),
+            choice_row!(
+                "边缘提示主题色",
+                "默认自动冷白会随浅色/深色主题自适应对比度，也可切换光效主题色。",
+                |config, dock| bar(config, dock).edge_hint_color,
+                |config, dock, color| bar_mut(config, dock).edge_hint_color = color,
+                |config, dock, _| {
+                    let dock = bar(config, dock);
+                    dock.edge_hint
+                        && (dock.edge != DockEdge::Floating || dock.hide_mode != DockHideMode::AlwaysVisible)
+                },
+                [
+                    ("自动冷白", DockEdgeHintColor::White),
+                    ("极光青蓝", DockEdgeHintColor::Cyan),
+                    ("琥珀暖金", DockEdgeHintColor::Amber),
+                    ("虹彩紫粉", DockEdgeHintColor::Prism),
+                ]
+            ),
+            dock_slider!(
+                "提示条长度",
+                "调整边缘提示条沿屏幕边缘的基准长度。",
+                bar,
+                bar_mut,
+                edge_hint_length,
+                40,
+                180,
+                2,
+                " px",
+                1.0
+            ),
+            dock_slider!(
+                "提示条厚度",
+                "调整边缘提示条的基准粗细。",
+                bar,
+                bar_mut,
+                edge_hint_thickness,
+                15,
+                80,
+                5,
+                "tenths_px",
+                10.0
+            ),
+            dock_slider!(
+                "提示条贴边距离",
+                "调整边缘提示条常态下与屏幕边缘的距离。",
+                bar,
+                bar_mut,
+                edge_hint_offset,
+                0,
+                12,
+                1,
+                " px",
+                1.0
+            ),
+            dock_slider!(
+                "提示条常态透明度",
+                "调整鼠标未靠近时边缘提示条的常态不透明度。",
+                bar,
+                bar_mut,
+                edge_hint_idle_opacity,
+                5,
+                80,
+                5,
+                "%",
+                100.0
             ),
         ],
     },
@@ -1505,17 +1583,37 @@ mod tests {
         let Control::Choices(choices) = &row.control else {
             panic!("missing edge hint styles");
         };
-        assert_eq!(choices.labels, ["光条", "折射线", "微弧耳标", "微缩色点"]);
-        assert!((choices.enabled)(&config, 1, 3));
-        (choices.write)(&mut config, 1, 3);
+        assert_eq!(
+            choices.labels,
+            [
+                "液态棱镜胶囊",
+                "极光微光带",
+                "呼吸光点阵",
+                "月牙磁吸耳翼",
+                "棱镜流光针",
+                "自适应反色细轨",
+            ]
+        );
+        assert!((choices.enabled)(&config, 1, 2));
+        (choices.write)(&mut config, 1, 2);
         assert_eq!(bar(&config, 1).edge_hint_style, DockEdgeHintStyle::Dots);
-        assert_eq!(bar(&config, 0).edge_hint_style, DockEdgeHintStyle::Pill);
+        assert_eq!(bar(&config, 1).edge_hint_length, 68.0);
+        assert_eq!(bar(&config, 0).edge_hint_style, DockEdgeHintStyle::Capsule);
         set_dock_edge(&mut config, 1, DockEdge::Floating);
-        assert!(!(choices.enabled)(&config, 1, 3));
+        assert!(!(choices.enabled)(&config, 1, 2));
         for mode in [DockHideMode::AutoHide, DockHideMode::AlwaysHide] {
             set_dock_hide_mode(&mut config, 1, mode);
-            assert!((choices.enabled)(&config, 1, 3));
+            assert!((choices.enabled)(&config, 1, 2));
         }
+
+        let color_row = TABS[DOCK_TAB].rows.iter().find(|row| row.title == "边缘提示主题色").unwrap();
+        let Control::Choices(colors) = &color_row.control else {
+            panic!("missing edge hint colors");
+        };
+        assert_eq!(colors.labels, ["自动冷白", "极光青蓝", "琥珀暖金", "虹彩紫粉"]);
+        (colors.write)(&mut config, 1, 3);
+        assert_eq!(bar(&config, 1).edge_hint_color, DockEdgeHintColor::Prism);
+        assert_eq!(bar(&config, 0).edge_hint_color, DockEdgeHintColor::White);
     }
 
     #[test]

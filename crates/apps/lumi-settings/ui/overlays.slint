@@ -205,3 +205,224 @@ export component SettingsLogWindow inherits FocusScope {
         }
     }
 }
+
+export component AppUpdateCard inherits VerticalLayout {
+    in property <string> current-version;
+    in property <string> latest-version;
+    in property <string> release-notes;
+    in property <bool> downloading;
+    in property <float> progress;
+    in property <string> status-text;
+    in property <bool> draggable: false;
+    callback dismissed;
+    callback update-now;
+    callback open-release;
+    callback drag-window;
+
+    Rectangle {
+        height: 54px;
+        background: Theme.bg-sidebar;
+        if root.draggable: TouchArea {
+            width: parent.width - 48px;
+            height: parent.height;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    root.drag-window();
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 18px;
+            padding-right: 12px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 8px;
+                    background: @linear-gradient(135deg, Theme.accent-primary 0%, #5B9BF8 100%);
+                    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: #FFFFFF; }
+                }
+            }
+            Text {
+                text: "发现新版本";
+                color: Theme.text-primary;
+                font-size: 14.5px;
+                font-weight: 650;
+                vertical-alignment: center;
+            }
+            if root.latest-version != "": VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: ver-pill.preferred-width + 16px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: Theme.accent-soft;
+                    ver-pill := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.current-version != "" ? "v" + root.current-version + " → v" + root.latest-version : "v" + root.latest-version;
+                        color: Theme.accent-text;
+                        font-family: "Cascadia Mono";
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "×";
+                    accessible-label: "关闭";
+                    width: 28px;
+                    height: 28px;
+                    ghost: true;
+                    activated => { root.dismissed(); }
+                }
+            }
+        }
+    }
+    Rectangle { height: 1px; background: Theme.border-subtle; }
+    VerticalLayout {
+        vertical-stretch: 1;
+        padding: 18px;
+        spacing: 12px;
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 150px;
+            border-radius: 10px;
+            background: Theme.bg-canvas;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            notes-scroll := ScrollView {
+                width: parent.width;
+                height: parent.height;
+                content-width: self.visible-width;
+                content-height: notes-box.preferred-height;
+                notes-box := VerticalLayout {
+                    width: notes-scroll.visible-width;
+                    height: self.preferred-height;
+                    padding: 12px;
+                    spacing: 6px;
+                    Text {
+                        text: root.release-notes != "" ? root.release-notes : "点击下方「立即更新」即可在线下载安装包并完成升级。";
+                        color: Theme.text-secondary;
+                        font-size: 12.5px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+        if root.downloading || root.status-text != "": VerticalLayout {
+            spacing: 5px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.status-text != "" ? root.status-text : "正在下载安装包…";
+                    color: root.downloading ? Theme.accent-text : Theme.text-secondary;
+                    font-size: 12px;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                if root.downloading: Text {
+                    text: "\{round(max(0.0, min(1.0, root.progress)) * 100)}%";
+                    font-family: "Cascadia Mono";
+                    font-size: 11.5px;
+                    color: Theme.accent-text;
+                }
+            }
+            if root.downloading: Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.border-subtle;
+                clip: true;
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * max(0.04, min(1.0, root.progress));
+                    height: parent.height;
+                    border-radius: 3px;
+                    background: Theme.accent-primary;
+                    animate width { duration: Theme.anim-duration == 0ms ? 0ms : 160ms; easing: ease-out; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            QuietButton {
+                label: "查看发布页";
+                ghost: true;
+                width: self.min-width;
+                height: 30px;
+                activated => { root.open-release(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            QuietButton {
+                label: root.downloading ? "后台下载" : "稍后再说";
+                width: self.min-width;
+                height: 30px;
+                activated => { root.dismissed(); }
+            }
+            QuietButton {
+                label: root.downloading ? "下载中…" : "立即更新";
+                emphasized: true;
+                width: self.min-width;
+                height: 30px;
+                enabled: !root.downloading;
+                activated => { root.update-now(); }
+            }
+        }
+    }
+}
+
+export component AppUpdateDialog inherits FocusScope {
+    in property <string> current-version;
+    in property <string> latest-version;
+    in property <string> release-notes;
+    in property <bool> downloading;
+    in property <float> progress;
+    in property <string> status-text;
+    callback dismissed;
+    callback update-now;
+    callback open-release;
+    enabled: self.visible;
+    key-pressed(event) => {
+        if event.text == Key.Escape { root.dismissed(); return accept; }
+        return reject;
+    }
+    Rectangle {
+        width: parent.width; height: parent.height;
+        background: Theme.dialog-scrim;
+        TouchArea { clicked => { root.dismissed(); } }
+    }
+    Rectangle {
+        width: min(490px, parent.width - 2 * Theme.body-inset);
+        height: min(430px, parent.height - 2 * Theme.body-inset);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.panel-radius;
+        background: Theme.bg-card;
+        drop-shadow-color: Theme.panel-shadow;
+        drop-shadow-blur: 28px;
+        drop-shadow-offset-y: 8px;
+        clip: true;
+        TouchArea {}
+        AppUpdateCard {
+            width: parent.width;
+            height: parent.height;
+            current-version: root.current-version;
+            latest-version: root.latest-version;
+            release-notes: root.release-notes;
+            downloading: root.downloading;
+            progress: root.progress;
+            status-text: root.status-text;
+            dismissed => { root.dismissed(); }
+            update-now => { root.update-now(); }
+            open-release => { root.open-release(); }
+        }
+    }
+}
