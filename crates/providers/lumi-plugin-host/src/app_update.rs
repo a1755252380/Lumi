@@ -32,22 +32,16 @@ const MAX_INSTALLER_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_SHA256_BYTES: usize = 4 * 1024;
 const MAX_NOTES_BYTES: usize = 64 * 1024;
 
-const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 跨进程应用更新传输/安装互斥锁：保证同一时刻只有一个窗口在下载或安装更新。
 pub struct UpdateTransferGuard(HANDLE);
 
-unsafe impl Send for UpdateTransferGuard {}
-
 impl UpdateTransferGuard {
     /// 尝试立即获取全局更新锁；若已有其他进程/窗口正在更新，返回 `Ok(None)`。
     pub fn try_acquire() -> io::Result<Option<Self>> {
-        let handle = unsafe {
-            CreateMutexW(None, false, w!("Local\\Lumi.AppUpdate.Transfer"))
-        }
-        .map_err(|e| io::Error::other(format!("创建更新互斥锁失败：{e}")))?;
+        let handle = unsafe { CreateMutexW(None, false, w!("Local\\Lumi.AppUpdate.Transfer")) }
+            .map_err(|e| io::Error::other(format!("创建更新互斥锁失败：{e}")))?;
         let wait = unsafe { WaitForSingleObject(handle, 0) };
         if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
             Ok(Some(Self(handle)))
@@ -70,7 +64,7 @@ impl Drop for UpdateTransferGuard {
 /// 触发更新后的安装执行模式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallMode {
-    /// 已启动无界面静默更新脚本，完成后将自动重启 Lumi。
+    /// 已启动无界面静默安装程序，完成后将自动重启 Lumi。
     SilentAutoRestart,
     /// 当前安装目录不可直接写入（例如受保护的 Program Files），已回退为标准安装向导。
     InteractiveFallback,
@@ -139,11 +133,7 @@ pub fn is_newer_version(remote: &str, current: &str) -> bool {
 /// 从 `.../releases/tag/<tag>` 重定向地址或最终 URL 中提取版本标签。
 fn extract_tag_from_release_url(url: &str) -> Option<String> {
     let (_, after) = url.split_once("/releases/tag/")?;
-    let tag = after
-        .split(['?', '#'])
-        .next()?
-        .trim()
-        .trim_end_matches('/');
+    let tag = after.split(['?', '#']).next()?.trim().trim_end_matches('/');
     if tag.is_empty() || tag.contains('/') {
         return None;
     }
@@ -180,7 +170,11 @@ fn fetch_release_notes(tag: &str, user_agent: &str) -> String {
         return String::new();
     }
     let mut bytes = Vec::new();
-    if resp.take(MAX_NOTES_BYTES as u64).read_to_end(&mut bytes).is_err() {
+    if resp
+        .take(MAX_NOTES_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
         return String::new();
     }
     String::from_utf8_lossy(&bytes).trim().to_owned()
@@ -402,19 +396,6 @@ pub fn launch_installer(installer_path: &Path) -> io::Result<()> {
     }
 }
 
-fn spawn_detached(mut command: Command) -> io::Result<()> {
-    command.creation_flags(CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_NO_WINDOW);
-    match command.spawn() {
-        Ok(_) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
-            // 兼容旧版未开启 JOB_OBJECT_LIMIT_BREAKAWAY_OK 的父 Job。
-            command.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
-            command.spawn().map(|_| ())
-        }
-        Err(err) => Err(err),
-    }
-}
-
 fn is_dir_writable(dir: &Path) -> bool {
     let probe = dir.join(format!(".lumi_update_probe_{}.tmp", std::process::id()));
     match File::create(&probe) {
@@ -426,74 +407,70 @@ fn is_dir_writable(dir: &Path) -> bool {
     }
 }
 
-fn ps_single_quoted(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
-
-fn build_silent_update_script(installer_path: &Path, install_dir: &Path, app_exe: &Path) -> String {
-    let installer = ps_single_quoted(&installer_path.to_string_lossy());
-    let dir = ps_single_quoted(&install_dir.to_string_lossy());
-    let exe = ps_single_quoted(&app_exe.to_string_lossy());
-    // 使用单引号字面量 + UTF-8 BOM，避免路径中的空格、中文或 $ 符号被 PowerShell 误解析。
-    format!(
-        "\u{FEFF}$ErrorActionPreference = 'SilentlyContinue'\r\n\
-         $installer = {installer}\r\n\
-         $installDir = {dir}\r\n\
-         $appExe = {exe}\r\n\
-         $scriptPath = $MyInvocation.MyCommand.Path\r\n\
-         Start-Sleep -Milliseconds 900\r\n\
-         $dirArg = '\"' + $installDir + '\"'\r\n\
-         $argLine = \"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=$dirArg\"\r\n\
-         $proc = Start-Process -FilePath $installer -ArgumentList $argLine -Wait -PassThru -WindowStyle Hidden\r\n\
-         if ($null -ne $proc -and $proc.ExitCode -eq 0) {{\r\n\
-             Start-Sleep -Milliseconds 400\r\n\
-             if (Test-Path -LiteralPath $appExe) {{\r\n\
-                 Start-Process -FilePath $appExe -WorkingDirectory $installDir\r\n\
-             }}\r\n\
-             Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue\r\n\
-         }} else {{\r\n\
-             if (Test-Path -LiteralPath $installer) {{\r\n\
-                 Start-Process -FilePath $installer\r\n\
-             }}\r\n\
-         }}\r\n\
-         if ($scriptPath) {{\r\n\
-             Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue\r\n\
-         }}\r\n"
-    )
-}
-
-/// 静默应用更新并在完成后自动重启 Lumi（无需用户手点安装向导）。
-/// 若当前安装目录不可直接写入，则自动回退为标准可见安装向导。
-pub fn install_and_restart(installer_path: &Path) -> io::Result<InstallMode> {
-    let current_exe = std::env::current_exe()?;
-    let Some(install_dir) = current_exe.parent() else {
-        launch_installer(installer_path)?;
-        return Ok(InstallMode::InteractiveFallback);
-    };
-    if !is_dir_writable(install_dir) {
-        launch_installer(installer_path)?;
-        return Ok(InstallMode::InteractiveFallback);
-    }
-
-    let script_dir = std::env::temp_dir().join("Lumi-Update");
-    fs::create_dir_all(&script_dir)?;
-    let script_path = script_dir.join(format!("apply-update-{}.ps1", std::process::id()));
-    let script = build_silent_update_script(installer_path, install_dir, &current_exe);
-    fs::write(&script_path, script.as_bytes())?;
-
-    let mut cmd = Command::new("powershell.exe");
+fn silent_command(installer: &Path, dir: &Path) -> Command {
+    let mut cmd = Command::new(installer);
+    let mut dest = std::ffi::OsString::from("/DIR=");
+    dest.push(dir);
     cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-WindowStyle",
-        "Hidden",
-        "-File",
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/SP-",
+        "/CLOSEAPPLICATIONS",
+        "/FORCECLOSEAPPLICATIONS",
+        "/LUMIRESTART=1",
     ])
-    .arg(&script_path);
-    spawn_detached(cmd)?;
-    Ok(InstallMode::SilentAutoRestart)
+    .arg(dest)
+    .creation_flags(CREATE_BREAKAWAY_FROM_JOB);
+    cmd
+}
+
+fn start_update(installer: &Path) -> io::Result<Option<std::process::Child>> {
+    let exe = std::env::current_exe()?;
+    if let Some(dir) = exe.parent().filter(|dir| is_dir_writable(dir)) {
+        // 安装器会关闭宿主，必须脱离宿主 Job，否则文件覆盖会中断。
+        return silent_command(installer, dir).spawn().map(Some);
+    }
+    launch_installer(installer)?;
+    Ok(None)
+}
+
+/// 立即返回启动模式，静默安装成功后由安装器重启 Lumi。
+pub fn install_and_restart(installer_path: &Path) -> io::Result<InstallMode> {
+    Ok(match start_update(installer_path)? {
+        Some(_) => InstallMode::SilentAutoRestart,
+        None => InstallMode::InteractiveFallback,
+    })
+}
+
+/// 仅在下载线程调用。正常安装会先关闭旧进程，旧进程若仍能看到安装器退出就应恢复重试。
+pub fn monitor_update(installer: &Path, on_slow: impl FnOnce()) -> io::Result<()> {
+    let Some(child) = start_update(installer)? else {
+        return Ok(());
+    };
+    watch_installer(child, Duration::from_secs(30), on_slow)
+}
+
+fn watch_installer(
+    mut child: std::process::Child,
+    timeout: Duration,
+    on_slow: impl FnOnce(),
+) -> io::Result<()> {
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            // 仍在安装时保留互斥锁，避免重复覆盖正在使用的安装包。
+            on_slow();
+            break child.wait()?;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    Err(io::Error::other(format!(
+        "安装器已退出（{status}），请重试"
+    )))
 }
 
 #[cfg(test)]
@@ -521,10 +498,8 @@ mod tests {
     #[test]
     fn extracts_tag_from_github_redirect_url() {
         assert_eq!(
-            extract_tag_from_release_url(
-                "https://github.com/a1755252380/Lumi/releases/tag/v1.5.0"
-            )
-            .as_deref(),
+            extract_tag_from_release_url("https://github.com/a1755252380/Lumi/releases/tag/v1.5.0")
+                .as_deref(),
             Some("v1.5.0")
         );
         assert_eq!(
@@ -556,16 +531,38 @@ mod tests {
     }
 
     #[test]
-    fn escapes_powershell_single_quotes_and_builds_utf8_bom_script() {
-        assert_eq!(ps_single_quoted("C:\\Users\\O'Neil\\Lumi"), "'C:\\Users\\O''Neil\\Lumi'");
-        let script = build_silent_update_script(
-            Path::new("C:\\Temp\\Lumi-Setup-1.6.0.exe"),
-            Path::new("C:\\Users\\张三\\AppData\\Local\\Programs\\Lumi"),
-            Path::new("C:\\Users\\张三\\AppData\\Local\\Programs\\Lumi\\lumi.exe"),
+    fn silent_update_passes_directory_as_one_argument() {
+        let cmd = silent_command(Path::new("setup.exe"), Path::new(r"C:\张三\O'Neil $ Lumi"));
+        let args: Vec<_> = cmd.get_args().collect();
+        assert!(args.iter().any(|arg| *arg == "/VERYSILENT"));
+        assert!(args.iter().any(|arg| *arg == "/LUMIRESTART=1"));
+        assert_eq!(
+            args.last().unwrap().to_str(),
+            Some(r"/DIR=C:\张三\O'Neil $ Lumi")
         );
-        assert!(script.starts_with('\u{FEFF}'));
-        assert!(script.contains("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"));
-        assert!(script.contains("'C:\\Users\\张三\\AppData\\Local\\Programs\\Lumi'"));
+    }
+
+    #[test]
+    fn installer_exit_without_shutdown_is_retryable() {
+        for code in ["0", "7"] {
+            let child = Command::new("cmd.exe")
+                .args(["/D", "/C", "exit", code])
+                .spawn()
+                .unwrap();
+            assert!(watch_installer(child, Duration::from_secs(5), || panic!()).is_err());
+        }
+    }
+
+    #[test]
+    fn slow_installer_reports_before_returning_failure() {
+        let child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", "Start-Sleep -Milliseconds 200"])
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .unwrap();
+        let mut notified = false;
+        assert!(watch_installer(child, Duration::ZERO, || notified = true).is_err());
+        assert!(notified);
     }
 
     #[test]

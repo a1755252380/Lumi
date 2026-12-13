@@ -2,7 +2,7 @@
 ; 可通过 build/build_installer.bat 一键编译打包
 
 #ifndef AppVersion
-  #define AppVersion "1.6.3"
+  #define AppVersion "1.6.4"
 #endif
 
 #define MyAppName "Lumi"
@@ -90,7 +90,15 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchAfterInstall}"; Flags: nowait postinstall skipifsilent
 
+; 仅响应新版客户端的显式重启请求，避免旧版更新脚本重复启动。
+Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Flags: nowait skipifnotsilent; Check: ShouldRestartLumi
+
 [Code]
+function ShouldRestartLumi(): Boolean;
+begin
+  Result := ExpandConstant('{param:LUMIRESTART|0}') = '1';
+end;
+
 procedure StopRunningApp();
 var
   ResultCode: Integer;
