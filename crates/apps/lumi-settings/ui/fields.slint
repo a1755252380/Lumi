@@ -12,7 +12,7 @@ component ChoiceGrid inherits Rectangle {
     in property <int> preferred-columns;
     property <int> columns: root.preferred-columns > 0 ? root.preferred-columns : root.spectrum ? (self.width < 610px ? 3 : 5) : (self.width < 590px ? 3 : 4);
     property <length> gutter: 7px;
-    property <length> line-height: root.spectrum ? 57px : 34px;
+    property <length> line-height: root.spectrum ? 70px : 34px;
     property <length> cell: (self.width - (columns - 1) * gutter) / columns;
     min-height: max(0, ceil(options.length / columns)) * (line-height + gutter) - gutter;
     preferred-height: self.min-height;
@@ -25,17 +25,27 @@ component ChoiceGrid inherits Rectangle {
         width: root.cell;
         height: root.line-height;
         label: option.label;
+        label-visible: !root.spectrum;
         enabled: option.enabled;
         emphasized: self.is-selected;
         primary: self.is-selected;
         activated => { root.changed(i); }
-        if root.spectrum: Rectangle {
-            width: 24px;
-            height: 2px;
-            x: (parent.width - self.width) / 2;
-            y: parent.height - 10px;
-            border-radius: 1px;
-            background: parent.is-selected ? #FFFFFFA0 : i < 5 ? Theme.text-muted : Theme.accent-primary;
+        if root.spectrum: VerticalLayout {
+            padding: 6px;
+            spacing: 3px;
+            Image {
+                source: Settings.spectrum-thumbnails[i];
+                image-fit: contain;
+                height: 32px;
+                colorize: i == root.selected ? #fff : Theme.text-primary;
+            }
+            Text {
+                text: option.label;
+                color: i == root.selected ? #fff : Theme.text-primary;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
         }
     }
 }

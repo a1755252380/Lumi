@@ -295,6 +295,15 @@ impl SalaryConfig {
         count
     }
 
+    // 使用现有指标标题传递统计口径，搭子无需读取插件的私有配置。
+    fn income_title(&self) -> String {
+        match self.display_mode {
+            DisplayMode::Daily => "今日收入",
+            DisplayMode::Monthly => "本月收入",
+        }
+        .into()
+    }
+
     fn build_metric(
         &self,
         now: NaiveDateTime,
@@ -346,7 +355,7 @@ impl SalaryConfig {
                     self.holiday_message.trim()
                 };
                 return Some(MetricContent {
-                    title: preview("实时工资", 64),
+                    title: self.income_title(),
                     detail: preview(msg, 128),
                     value,
                     unit: "元".into(),
@@ -371,7 +380,7 @@ impl SalaryConfig {
                     }
                 };
                 return Some(MetricContent {
-                    title: preview("实时工资", 64),
+                    title: self.income_title(),
                     detail: preview(&format!("距上班 {}", format_clock(wait_secs)), 128),
                     value: base_value,
                     unit: "元".into(),
@@ -461,7 +470,7 @@ impl SalaryConfig {
 
         let progress = (worked as f32 / total_work_secs as f32).clamp(0.0, 1.0);
         Some(MetricContent {
-            title: preview("实时工资", 64),
+            title: self.income_title(),
             detail: preview(&status, 128),
             value: total_amount,
             unit: "元".into(),
@@ -596,6 +605,15 @@ mod tests {
         assert!(config.build_metric(dt(2026, 12, 10, 8, 59, 59), &cal, 1).is_none());
         // 上班中正常显示
         let working = config.build_metric(dt(2026, 12, 10, 13, 0, 0), &cal, 1).unwrap();
+        assert_eq!(working.title, "今日收入");
+        let monthly = SalaryConfig {
+            display_mode: DisplayMode::Monthly,
+            ..config.clone()
+        };
+        let summary = monthly.build_metric(dt(2026, 12, 10, 13, 0, 0), &cal, 1).unwrap();
+        assert_eq!(summary.title, "本月收入");
+        assert!(summary.value > working.value);
+        assert_eq!(summary.progress, working.progress);
         assert_eq!(working.value, 500.0);
         assert!(working.rate.is_some());
         // 下班后 59 分 59 秒仍显示最终金额但停止跳动

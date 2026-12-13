@@ -18,7 +18,7 @@ lumi-island = { path = "../../modules/lumi-island" }
 lumi-render = { path = "../../foundation/lumi-render" }
 raw-window-handle = "0.6"
 slint = { version = "1.8", features = ["raw-window-handle-06"] }
-tiny-skia = "0.12"
+lumi-visualizer = { path = "../../modules/lumi-visualizer" }
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_Com",

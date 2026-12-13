@@ -53,14 +53,20 @@ pub struct WallpaperManager {
     we_exe_path: Option<PathBuf>,
     we_workshop_dir: Option<PathBuf>,
     native_dir: Option<PathBuf>,
+    include_we_builtins: bool,
 }
 
 impl WallpaperManager {
-    pub fn new(we_workshop_dir: Option<PathBuf>, native_dir: Option<PathBuf>) -> Self {
+    pub fn new(
+        we_workshop_dir: Option<PathBuf>,
+        native_dir: Option<PathBuf>,
+        include_we_builtins: bool,
+    ) -> Self {
         let mut mgr = Self {
             we_exe_path: None,
             we_workshop_dir,
             native_dir,
+            include_we_builtins,
         };
         mgr.refresh_we_status();
         mgr
@@ -69,6 +75,10 @@ impl WallpaperManager {
     pub fn update_dirs(&mut self, we_workshop_dir: Option<PathBuf>, native_dir: Option<PathBuf>) {
         self.we_workshop_dir = we_workshop_dir;
         self.native_dir = native_dir;
+    }
+
+    pub fn set_include_we_builtins(&mut self, include: bool) {
+        self.include_we_builtins = include;
     }
 
     /// 检测后台是否运行着 `wallpaper64.exe` / `wallpaper32.exe`，并缓存其可执行路径。
@@ -113,16 +123,18 @@ impl WallpaperManager {
         PathBuf::from(DEFAULT_PUBLIC_PICTURES)
     }
 
-    /// WE 运行时扫描创意工坊、内置和自制项目，否则扫描本地静态目录。
+    /// WE 运行时扫描创意工坊和自制项目（默认排除官方内置壁纸，可在设置中开启），否则扫描本地静态目录。
     pub fn list_wallpapers(&self) -> Vec<WallpaperEntry> {
         let mut items =
             if let Some(install_dir) = self.we_exe_path.as_deref().and_then(Path::parent) {
                 let mut entries = Self::scan_we_projects(&self.resolved_we_workshop_dir(), "");
                 let projects = install_dir.join("projects");
-                entries.extend(Self::scan_we_projects(
-                    &projects.join("defaultprojects"),
-                    "builtin:",
-                ));
+                if self.include_we_builtins {
+                    entries.extend(Self::scan_we_projects(
+                        &projects.join("defaultprojects"),
+                        "builtin:",
+                    ));
+                }
                 entries.extend(Self::scan_we_projects(
                     &projects.join("myprojects"),
                     "local:",
@@ -281,7 +293,7 @@ impl WallpaperManager {
     }
 
     pub fn preview_thumbnail(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
-        let preview = image::open(path).ok()?.thumbnail(320, 192).into_rgba8();
+        let preview = image::open(path).ok()?.thumbnail(480, 480).into_rgba8();
         Some((preview.width(), preview.height(), preview.into_raw()))
     }
 
@@ -483,15 +495,20 @@ mod tests {
             we_exe_path: Some(directory.join("wallpaper64.exe")),
             we_workshop_dir: Some(workshop),
             native_dir: Some(directory.clone()),
+            include_we_builtins: false,
         };
-        let dynamic = manager.list_wallpapers();
+        let dynamic_user_only = manager.list_wallpapers();
+        manager.set_include_we_builtins(true);
+        let dynamic_with_builtins = manager.list_wallpapers();
         manager.we_exe_path = None;
         let native = manager.list_wallpapers();
         fs::remove_dir_all(directory).unwrap();
 
-        assert_eq!(dynamic.len(), 41);
-        assert!(dynamic.iter().any(|entry| entry.id == "39"));
-        assert!(dynamic.iter().any(|entry| entry.id == "builtin:00"));
+        assert_eq!(dynamic_user_only.len(), 40);
+        assert!(dynamic_user_only.iter().any(|entry| entry.id == "39"));
+        assert!(!dynamic_user_only.iter().any(|entry| entry.id == "builtin:00"));
+        assert_eq!(dynamic_with_builtins.len(), 41);
+        assert!(dynamic_with_builtins.iter().any(|entry| entry.id == "builtin:00"));
         assert_eq!(native.len(), 40);
     }
 

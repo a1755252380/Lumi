@@ -2,7 +2,7 @@
 ; 可通过 build/build_installer.bat 一键编译打包
 
 #ifndef AppVersion
-  #define AppVersion "1.4.4"
+  #define AppVersion "1.5.0"
 #endif
 
 #define MyAppName "Lumi"
@@ -73,8 +73,6 @@ Name: "{app}\config"
 [Files]
 Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\lumi_taskbar_tap.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\bundled-plugins\salary.zip"; DestDir: "{app}\bundled-plugins"; Flags: ignoreversion
-Source: "..\target\release\bundled-plugins\salary.manifest.json"; DestDir: "{app}\bundled-plugins"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\assets\themes\*"; DestDir: "{app}\assets\themes"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "..\assets\protocols\*"; DestDir: "{app}\assets\protocols"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist

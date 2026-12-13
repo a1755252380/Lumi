@@ -27,7 +27,7 @@ use windows::{
         UI::{
             Shell::{
                 IShellItemImageFactory, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON,
-                SHGSI_ICON, SHGetFileInfoW, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_APPLICATION,
+                SHGSI_ICON, SHGetFileInfoW, SHGetStockIconInfo, SHSTOCKICONINFO, SHSTOCKICONID, SIID_APPLICATION, SIID_DESKTOPPC, SIID_RECYCLER,
                 SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
             },
             WindowsAndMessaging::{
@@ -40,11 +40,23 @@ use windows::{
 
 use crate::shell::{shortcut_identity, target_path, wide};
 
+// 同一工作线程共享分辨率档位，限制高 DPI 下的缓存占用。
+pub(crate) fn raster_edge(required: i32) -> usize {
+    match required {
+        ..=80 => 80,
+        81..=128 => 128,
+        129..=192 => 192,
+        _ => 256,
+    }
+}
+
+#[cfg(test)]
 const EDGE: usize = 80;
+#[cfg(test)]
 const BYTES: usize = EDGE * EDGE * 4;
 const MAX_IN_FLIGHT: usize = 64;
 const DISK_CAPACITY: usize = 128;
-const DISK_FORMAT: u8 = 2;
+const DISK_FORMAT: u8 = 4;
 pub(crate) const RETRY_DELAY: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
@@ -87,7 +99,7 @@ pub(crate) struct Icons {
 }
 
 impl Icons {
-    pub fn start(host: HWND, message: u32) -> io::Result<Self> {
+    pub fn start(host: HWND, message: u32, edge: usize) -> io::Result<Self> {
         let (request, work) = mpsc::sync_channel::<String>(MAX_IN_FLIGHT);
         let (send, result) = mpsc::channel();
         let stopping = Arc::new(AtomicBool::new(false));
@@ -103,10 +115,10 @@ impl Icons {
                     if flag.load(Ordering::Acquire) {
                         break;
                     }
-                    let icon = load(&directory, &target, &mut com);
+                    let icon = load(&directory, &target, &mut com, edge);
                     let placeholder = if icon.is_none() {
                         fallback
-                            .get_or_insert_with(|| stock_icon().map(bitmap).map(Arc::new))
+                            .get_or_insert_with(|| stock_icon(SIID_APPLICATION, edge).map(|pixels| bitmap(pixels, edge)).map(Arc::new))
                             .clone()
                     } else {
                         None
@@ -253,11 +265,11 @@ impl Drop for Icons {
     }
 }
 
-fn load(directory: &Path, target: &str, com: &mut Option<bool>) -> Option<ArtworkBitmap> {
+fn load(directory: &Path, target: &str, com: &mut Option<bool>, edge: usize) -> Option<ArtworkBitmap> {
     let target = target_path(target);
     let mut hash = DefaultHasher::new();
     DISK_FORMAT.hash(&mut hash);
-    EDGE.hash(&mut hash);
+    edge.hash(&mut hash);
     target.hash(&mut hash);
     fs::metadata(&target)
         .and_then(|file| file.modified())
@@ -265,30 +277,31 @@ fn load(directory: &Path, target: &str, com: &mut Option<bool>) -> Option<Artwor
         .hash(&mut hash);
     let file = directory.join(format!("{:016x}.bgra", hash.finish()));
     let mut pixels = Vec::new();
+    let bytes = edge * edge * 4;
     if let Ok(cached) = File::open(&file)
         && cached
-            .take((BYTES + 1) as u64)
+            .take((bytes + 1) as u64)
             .read_to_end(&mut pixels)
             .is_ok()
-        && pixels.len() == BYTES
+        && pixels.len() == bytes
     {
         if let Ok(handle) = fs::OpenOptions::new().write(true).open(&file) {
             let _ = handle.set_modified(SystemTime::now());
         }
-        return Some(bitmap(pixels));
+        return Some(bitmap(pixels, edge));
     }
 
-    let pixels = extract(&target, com)?;
+    let pixels = extract(&target, com, edge)?;
     if fs::create_dir_all(directory).is_ok() && AppConfig::atomic_write(&file, &pixels).is_ok() {
         prune(directory);
     }
-    Some(bitmap(pixels))
+    Some(bitmap(pixels, edge))
 }
 
-fn bitmap(pixels: Vec<u8>) -> ArtworkBitmap {
+fn bitmap(pixels: Vec<u8>, edge: usize) -> ArtworkBitmap {
     ArtworkBitmap {
-        width: EDGE as u32,
-        height: EDGE as u32,
+        width: edge as u32,
+        height: edge as u32,
         pixels,
     }
 }
@@ -383,20 +396,20 @@ fn read_bitmap(hbm: HBITMAP) -> Option<(Vec<u8>, usize, usize)> {
     }
 }
 
-fn icon_to_pixels(icon: OwnedIcon) -> Option<Vec<u8>> {
+fn icon_to_pixels(icon: OwnedIcon, edge: usize) -> Option<Vec<u8>> {
     let mut info = ICONINFO::default();
     // SAFETY: icon 在读取过程中有效，返回的位图由 ShellBitmap 释放。
     unsafe { GetIconInfo(icon.0, &mut info) }.ok()?;
     let color = (!info.hbmColor.is_invalid()).then(|| ShellBitmap(info.hbmColor));
     let mask = (!info.hbmMask.is_invalid()).then(|| ShellBitmap(info.hbmMask));
     let (mut pixels, width, height) = read_bitmap(color?.0)?;
-    if pixels.chunks_exact(4).all(|pixel| pixel[3] == 0) {
+    if pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0) {
         // 旧式 PE 图标的透明度存放在 AND 掩码中，颜色位图的 alpha 可能全为 0。
         let (mask, mask_width, mask_height) = read_bitmap(mask?.0)?;
         if (width, height) != (mask_width, mask_height) {
             return None;
         }
-        for (pixel, mask) in pixels.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+        for (pixel, mask) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(mask.as_chunks::<4>().0) {
             if mask[0] == 0 {
                 pixel[3] = 255;
             } else {
@@ -404,23 +417,23 @@ fn icon_to_pixels(icon: OwnedIcon) -> Option<Vec<u8>> {
             }
         }
     }
-    downscale(&mut pixels, width, height)
+    downscale(&mut pixels, width, height, edge)
 }
 
-fn stock_icon() -> Option<Vec<u8>> {
+fn stock_icon(id: SHSTOCKICONID, edge: usize) -> Option<Vec<u8>> {
     let mut info = SHSTOCKICONINFO {
         cbSize: size_of::<SHSTOCKICONINFO>() as u32,
         ..Default::default()
     };
-    unsafe { SHGetStockIconInfo(SIID_APPLICATION, SHGSI_ICON, &mut info) }.ok()?;
+    unsafe { SHGetStockIconInfo(id, SHGSI_ICON, &mut info) }.ok()?;
     (!info.hIcon.is_invalid())
         .then(|| OwnedIcon(info.hIcon))
-        .and_then(icon_to_pixels)
+        .and_then(|icon| icon_to_pixels(icon, edge))
 }
 
 /// Fast zero-COM path for `.exe`/`.dll`/`.ico` PE resources so Shell Thumbnail
 /// Cache (`windows.storage.dll` / `thumbcache.dll`) is only loaded when needed.
-fn extract_pe_icon(target: &str) -> Option<Vec<u8>> {
+fn extract_pe_icon(target: &str, edge: usize) -> Option<Vec<u8>> {
     let ext = Path::new(target).extension()?.to_str()?;
     if !ext.eq_ignore_ascii_case("exe")
         && !ext.eq_ignore_ascii_case("dll")
@@ -448,12 +461,12 @@ fn extract_pe_icon(target: &str) -> Option<Vec<u8>> {
         if count == 0 || icon.is_invalid() {
             return None;
         }
-        icon_to_pixels(OwnedIcon(icon))
+        icon_to_pixels(OwnedIcon(icon), edge)
     }
 }
 
-fn extract(target: &str, com: &mut Option<bool>) -> Option<Vec<u8>> {
-    if let Some(pixels) = extract_pe_icon(target) {
+fn extract(target: &str, com: &mut Option<bool>, edge: usize) -> Option<Vec<u8>> {
+    if let Some(pixels) = extract_pe_icon(target, edge) {
         return Some(pixels);
     }
     let initialized = *com
@@ -461,17 +474,24 @@ fn extract(target: &str, com: &mut Option<bool>) -> Option<Vec<u8>> {
     if !initialized {
         return None;
     }
-    shell_icon(target).or_else(|| {
+    shell_icon(target, edge).or_else(|| {
+        // 虚拟文件夹解析偶发失败时使用对应的系统图标，避免显示通用应用占位符。
+        if target.eq_ignore_ascii_case("shell:MyComputerFolder") {
+            return stock_icon(SIID_DESKTOPPC, edge);
+        }
+        if target.eq_ignore_ascii_case("shell:RecycleBinFolder") {
+            return stock_icon(SIID_RECYCLER, edge);
+        }
         let (path, id) = shortcut_identity(target)?;
         path.as_deref()
-            .and_then(|path| extract_pe_icon(path).or_else(|| shell_icon(path)))
-            .or_else(|| shell_icon(&format!("shell:AppsFolder\\{}", id?)))
+            .and_then(|path| extract_pe_icon(path, edge).or_else(|| shell_icon(path, edge)))
+            .or_else(|| shell_icon(&format!("shell:AppsFolder\\{}", id?), edge))
     })
 }
 
-fn shell_icon(target: &str) -> Option<Vec<u8>> {
+fn shell_icon(target: &str, edge: usize) -> Option<Vec<u8>> {
     let name = wide(target);
-    shell_bitmap(&name).or_else(|| {
+    shell_bitmap(&name, edge).or_else(|| {
         let mut info = SHFILEINFOW::default();
         let found = unsafe {
             SHGetFileInfoW(
@@ -485,11 +505,11 @@ fn shell_icon(target: &str) -> Option<Vec<u8>> {
         if found == 0 || info.hIcon.is_invalid() {
             return None;
         }
-        icon_to_pixels(OwnedIcon(info.hIcon))
+        icon_to_pixels(OwnedIcon(info.hIcon), edge)
     })
 }
 
-fn shell_bitmap(name: &[u16]) -> Option<Vec<u8>> {
+fn shell_bitmap(name: &[u16], edge: usize) -> Option<Vec<u8>> {
     unsafe {
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).ok()?;
@@ -502,18 +522,31 @@ fn shell_bitmap(name: &[u16]) -> Option<Vec<u8>> {
                 .ok()?,
         );
         let (mut pixels, width, height) = read_bitmap(image.0)?;
-        downscale(&mut pixels, width, height)
+        downscale(&mut pixels, width, height, edge)
     }
 }
 
-fn downscale(source: &mut [u8], width: usize, height: usize) -> Option<Vec<u8>> {
+fn downscale(source: &mut [u8], width: usize, height: usize, edge: usize) -> Option<Vec<u8>> {
+    // Shell 可能给小图标添加占满画布的半透明边框。仅当主体明显偏小时
+    // 忽略边框，普通图标和整体半透明图标保留原始可见范围。
+    let mut core = (width, height, 0usize, 0usize);
+    let mut solid = 0;
     let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
-    for (i, _) in source
-        .chunks_exact(4)
+    for (i, pixel) in source
+        .as_chunks::<4>()
+        .0
+        .iter()
         .enumerate()
         .filter(|(_, pixel)| pixel[3] != 0)
     {
         let (x, y) = (i % width, i / width);
+        if pixel[3] >= 96 {
+            core.0 = core.0.min(x);
+            core.1 = core.1.min(y);
+            core.2 = core.2.max(x + 1);
+            core.3 = core.3.max(y + 1);
+            solid += 1;
+        }
         left = left.min(x);
         top = top.min(y);
         right = right.max(x + 1);
@@ -521,6 +554,9 @@ fn downscale(source: &mut [u8], width: usize, height: usize) -> Option<Vec<u8>> 
     }
     if right == 0 {
         return None;
+    }
+    if solid >= 16 && (core.2 - core.0).max(core.3 - core.1) * 2 <= width.max(height) {
+        (left, top, right, bottom) = core;
     }
     // 仅校正留白明显过大的画布，普通图标继续保留资源原有留白。
     let visible_edge = (right - left).max(bottom - top);
@@ -547,12 +583,36 @@ fn downscale(source: &mut [u8], width: usize, height: usize) -> Option<Vec<u8>> 
         }
     }
     let (crop_width, crop_height) = (right - left, bottom - top);
-    let scale = EDGE as f32 / crop_width.max(crop_height) as f32;
+    let scale = edge as f32 / crop_width.max(crop_height) as f32;
     let (scaled_w, scaled_h) = (
         ((crop_width as f32 * scale).round() as usize).max(1),
         ((crop_height as f32 * scale).round() as usize).max(1),
     );
-    let mut pixels = vec![0; BYTES];
+    let mut pixels = vec![0; edge * edge * 4];
+    // 小尺寸资源在预乘透明度空间做双线性插值，避免放大后产生方块与黑边。
+    if scale > 1.0 {
+        let axis = |pos: usize, src: usize, dst: usize| {
+            let value = ((pos as f32 + 0.5) * src as f32 / dst as f32 - 0.5)
+                .clamp(0.0, (src - 1) as f32);
+            let lo = value as usize;
+            (lo, (lo + 1).min(src - 1), value.fract())
+        };
+        for y in 0..scaled_h {
+            let (y0, y1, fy) = axis(y, crop_height, scaled_h);
+            for x in 0..scaled_w {
+                let (x0, x1, fx) = axis(x, crop_width, scaled_w);
+                let offset = ((y + (edge - scaled_h) / 2) * edge + x + (edge - scaled_w) / 2) * 4;
+                for c in 0..4 {
+                    let row = |sy: usize| {
+                        let start = ((top + sy) * width + left) * 4 + c;
+                        source[start + x0 * 4] as f32 * (1.0 - fx) + source[start + x1 * 4] as f32 * fx
+                    };
+                    pixels[offset + c] = (row(y0) * (1.0 - fy) + row(y1) * fy).round() as u8;
+                }
+            }
+        }
+        return Some(pixels);
+    }
     for y in 0..scaled_h {
         for x in 0..scaled_w {
             let sx = x * crop_width / scaled_w;
@@ -571,7 +631,7 @@ fn downscale(source: &mut [u8], width: usize, height: usize) -> Option<Vec<u8>> 
                 }
             }
             let samples = ((edge_x - sx) * (edge_y - sy)) as u32;
-            let offset = ((y + (EDGE - scaled_h) / 2) * EDGE + x + (EDGE - scaled_w) / 2) * 4;
+            let offset = ((y + (edge - scaled_h) / 2) * edge + x + (edge - scaled_w) / 2) * 4;
             for (pixel, value) in pixels[offset..][..4].iter_mut().zip(totals) {
                 *pixel = (value / samples) as u8;
             }
@@ -607,7 +667,7 @@ mod tests {
                 .chain(&first)
                 .map(String::as_str),
         );
-        let placeholder = Arc::new(bitmap(vec![0; BYTES]));
+        let placeholder = Arc::new(bitmap(vec![0; BYTES], EDGE));
         for _ in 0..2 {
             for target in work.try_iter() {
                 completed
@@ -639,7 +699,7 @@ mod tests {
 
     #[test]
     fn icon_output_is_centered_and_premultiplied() {
-        let pixels = downscale(&mut [255, 30, 10, 128, 0, 0, 0, 0], 2, 1).unwrap();
+        let pixels = downscale(&mut [255, 30, 10, 128, 0, 0, 0, 0], 2, 1, EDGE).unwrap();
         assert_eq!(pixels.len(), BYTES);
         assert_eq!(&pixels[..4], &[0; 4]);
         assert!(pixels.as_chunks::<4>().0.contains(&[128, 15, 5, 128]));
@@ -654,19 +714,89 @@ mod tests {
                 source[offset..offset + 4].copy_from_slice(&[0, 255, 0, 255]);
             }
         }
-        let pixels = downscale(&mut source, EDGE, EDGE).unwrap();
+        let pixels = downscale(&mut source, EDGE, EDGE, EDGE).unwrap();
         let row = &pixels[EDGE * (EDGE / 2) * 4..][..EDGE * 4];
         assert_eq!(
-            row.chunks_exact(4).filter(|pixel| pixel[3] != 0).count(),
+            row.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] >= 128).count(),
             64
         );
         assert_eq!(&row[..4], &[0; 4]);
-        assert!(downscale(&mut vec![0; BYTES], EDGE, EDGE).is_none());
+        assert!(downscale(&mut vec![0; BYTES], EDGE, EDGE, EDGE).is_none());
+    }
+
+    #[test]
+    fn shell_frame_does_not_shrink_small_icons_or_crop_translucent_artwork() {
+        let mut source = vec![0; BYTES];
+        for (i, pixel) in source.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i % EDGE, i / EDGE);
+            if x == 0 || y == 0 || x == EDGE - 1 || y == EDGE - 1 {
+                pixel[3] = 51;
+            } else if (33..47).contains(&x) && (33..47).contains(&y) {
+                pixel[3] = 255;
+            }
+        }
+        let pixels = downscale(&mut source, EDGE, EDGE, EDGE).unwrap();
+        assert!(pixels.as_chunks::<4>().0.iter().filter(|p| p[3] >= 128).count() >= 64 * 64);
+        let mut translucent = [10, 20, 30, 51].repeat(EDGE * EDGE);
+        let pixels = downscale(&mut translucent, EDGE, EDGE, EDGE).unwrap();
+        assert_eq!(pixels, translucent);
+    }
+
+    #[test]
+    fn thin_icon_stays_centered_at_all_sizes() {
+        for edge in [80, 128, 192, 256] {
+            let mut source = [40, 80, 120, 255].repeat(8 * 64);
+            let data = downscale(&mut source, 8, 64, edge).unwrap();
+            let row = &data.as_chunks::<4>().0[edge * (edge / 2)..][..edge];
+            let start = (edge - edge / 8) / 2;
+            assert_eq!(row.iter().position(|p| p[3] > 0), Some(start));
+            assert_eq!(row.iter().filter(|p| p[3] > 0).count(), edge / 8);
+        }
+    }
+
+    #[test]
+    fn cache_separates_sizes_and_recovers_from_truncation() {
+        let directory = std::env::temp_dir().join(format!(
+            "lumi-dock-test-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let mut com = None;
+        let cold = load(&directory, "explorer.exe", &mut com, 80).unwrap();
+        let file = fs::read_dir(&directory).unwrap().next().unwrap().unwrap().path();
+        let larger = load(&directory, "explorer.exe", &mut com, 128).unwrap();
+        assert_eq!(larger.width, 128);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+        fs::write(&file, [0; 8]).unwrap();
+        for _ in 0..2 {
+            let image = load(&directory, "explorer.exe", &mut com, 80).unwrap();
+            assert_eq!(image.pixels, cold.pixels);
+        }
+        assert_eq!(fs::metadata(file).unwrap().len(), BYTES as u64);
+        if com == Some(true) {
+            // SAFETY: 与当前测试线程的 COM 初始化配对。
+            unsafe { CoUninitialize() };
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn raster_sizes_and_premultiplied_edges() {
+        for (required, edge) in [(60, 80), (81, 128), (144, 192), (320, 256)] {
+            assert_eq!(raster_edge(required), edge);
+            let mut source = [255, 0, 0, 255, 0, 0, 0, 0];
+            let data = downscale(&mut source, 2, 1, edge).unwrap();
+            assert_eq!(data.len(), edge * edge * 4);
+            let pixels = data.as_chunks::<4>().0;
+            assert!(pixels.iter().all(|p| p[0] == p[3]));
+            assert!(pixels.iter().any(|p| (1..255).contains(&p[3])));
+        }
     }
 
     #[test]
     fn windows_generic_application_icon_is_available() {
-        assert!(stock_icon().is_some());
+        assert!(stock_icon(SIID_APPLICATION, EDGE).is_some());
     }
 
     #[test]
@@ -677,12 +807,12 @@ mod tests {
             "shell:MyComputerFolder",
             "shell:RecycleBinFolder",
         ]
-        .map(|target| extract(&target_path(target), &mut com));
+        .map(|target| (target, extract(&target_path(target), &mut com, EDGE)));
         if com == Some(true) {
             unsafe { CoUninitialize() };
         }
-        for result in results {
-            assert!(result.unwrap().chunks_exact(4).any(|pixel| pixel[3] != 0));
+        for (target, result) in results {
+            assert!(result.is_some_and(|data| data.as_chunks::<4>().0.iter().any(|p| p[3] != 0)), "{target}");
         }
     }
 }

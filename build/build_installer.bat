@@ -125,15 +125,6 @@ if not exist "%ROOT_DIR%\target\release\lumi_taskbar_tap.dll" (
 )
 echo.
 
-set "SALARY_PACK_FLAGS=-AutoVersion"
-if "%SKIP_BUILD%"=="1" set "SALARY_PACK_FLAGS=-SkipBuild"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT_DIR%\scripts\pack_plugins.ps1" -SalaryBundle %SALARY_PACK_FLAGS% -OutDir "target\release\bundled-plugins"
-if !errorlevel! neq 0 (
-    echo [错误] 实时工资插件打包失败。请确认 release 目录有 plugin-salary.exe。
-    pause
-    exit /b 1
-)
-
 :: 4. 查找 Inno Setup 编译器 (ISCC.exe)
 echo [3/4] 正在查找 Inno Setup 编译器 (ISCC.exe)...
 call :find_iscc

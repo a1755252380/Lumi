@@ -1,7 +1,7 @@
 [package]
 name = "plugin-salary"
-version = "1.0.0"
-metadata.lumi.package-source = "5724bdbe7efc881014b99005407ec1430d3bb0891729fe0baf8bf1ed9b818f16"
+version = "1.0.1"
+metadata.lumi.package-source = "7afdd46e5fb1065dfb73b5a4b9b3e40e543f8648f8d9a70ec17c143d9a61666d"
 edition = "2024"
 
 [[bin]]

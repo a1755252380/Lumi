@@ -438,7 +438,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                             if flow == AudioFlow::Render
                                 && let Some(capture) = &services.loopback
                             {
-                                capture.worker.reconnect();
+                                capture.reconnect();
                             }
                             refresh = true;
                         }
@@ -503,6 +503,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         }
                         LumiEvent::MailPreviewLoaded { key, body } => {
                             redraw |= scene.state.update_mail_detail(&key, body);
+                        }
+                        LumiEvent::OtpDetected(alert) => {
+                            if config.island.enabled {
+                                scene.state.show_otp(alert, Instant::now());
+                                redraw = true;
+                            }
                         }
                         LumiEvent::WorkspaceUpdated(preview) => {
                             redraw |= scene.state.on_workspace_updated(preview);
@@ -792,6 +798,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
                 let current = avoidance::foreground_window(unsafe { GetForegroundWindow() });
                 let visibility_changed = current.state != foreground.state
+                    || current.monitor != foreground.monitor
                     || current.fullscreen_on(scene.monitor) != foreground.fullscreen_on(scene.monitor);
                 foreground = current;
                 if visibility_changed || message.message == SETTINGS_CHANGED {
@@ -816,6 +823,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         eprintln!("Unable to show the activation notification: {error}");
                     }
                 }
+                None
+            }
+            DISPLAY_CHANGED if message.wParam.0 == 2 => {
+                scene.set_visibility(host.0, &config, show_windows, foreground)?;
                 None
             }
             DISPLAY_CHANGED if message.wParam.0 != 0 => {
@@ -1033,7 +1044,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         if let Some(alert) = scene.state.pending_otp(Instant::now()) {
                             match copy_code(host.0, &alert.code) {
                                 Ok(()) => {
-                                    if let Some((monitor, _)) = &services.mail {
+                                    if config.mail.otp_auto_mark_seen
+                                        && let Some((monitor, _)) = &services.mail
+                                    {
                                         monitor.mark_seen(alert);
                                     }
                                     scene.state.clear_otp();

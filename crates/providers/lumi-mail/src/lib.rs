@@ -1,12 +1,14 @@
 pub mod imap_client;
 pub mod inbox;
+mod inbox_cache;
 pub mod local_state;
 mod mime;
 pub mod otp;
 pub mod privacy;
 pub mod proxy;
 
-pub use mime::MailLink;
+pub use inbox::{AccountConnStatus, account_status};
+pub use mime::{MailImage, MailLink};
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -21,13 +23,22 @@ use std::{
     time::{Duration, Instant},
 };
 
+use imap_client::{Client, IdleOutcome};
 use lumi_core::{
     config::{Mail, MailAccount},
     event::{LumiEvent, OtpAlert},
 };
-use imap_client::Client;
 
 const UID_CACHE: usize = 256;
+const IDLE_REFRESH_WINDOW: Duration = Duration::from_secs(480);
+
+type Publisher = Arc<Mutex<Box<dyn Fn(LumiEvent) + Send>>>;
+
+fn emit(publish: &Publisher, event: LumiEvent) {
+    if let Ok(func) = publish.lock() {
+        func(event);
+    }
+}
 
 enum Command {
     MarkSeen {
@@ -42,6 +53,35 @@ enum Command {
 struct Shared {
     stopped: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
+}
+
+impl Shared {
+    fn abort(&self) {
+        self.stopped.store(true, Ordering::Release);
+        if let Some(socket) = self
+            .socket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+struct AccountWorker {
+    account: MailAccount,
+    shared: Arc<Shared>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl AccountWorker {
+    fn stop(mut self) {
+        self.shared.abort();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 pub struct MailMonitor {
@@ -62,9 +102,10 @@ impl MailMonitor {
         let shared = Arc::new(Shared::default());
         let signal = Arc::clone(&shared);
         let config = config.clone();
+        let publisher: Publisher = Arc::new(Mutex::new(Box::new(publish)));
         let worker = thread::Builder::new()
             .name("lumi-mail".into())
-            .spawn(move || run(&config, &signal, &receiver, publish))?;
+            .spawn(move || run(&config, &signal, &receiver, publisher))?;
         Ok(Some(Self {
             shared,
             commands,
@@ -83,16 +124,7 @@ impl MailMonitor {
     }
 
     pub fn stop(&mut self) {
-        self.shared.stopped.store(true, Ordering::Release);
-        if let Some(socket) = self
-            .shared
-            .socket
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            let _ = socket.shutdown(Shutdown::Both);
-        }
+        self.shared.abort();
         let _ = self.commands.try_send(Command::Stop);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -156,81 +188,219 @@ fn source(account: &MailAccount) -> String {
     }
 }
 
-fn with_client<T>(
-    shared: &Shared,
-    account: &MailAccount,
-    use_client: impl FnOnce(&mut Client) -> io::Result<T>,
-) -> io::Result<T> {
-    let result = Client::login(account, &shared.stopped, &shared.socket)
-        .and_then(|mut client| use_client(&mut client));
-    shared
-        .socket
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
-    result
+fn sleep_interruptible(duration: Duration, stopped: &AtomicBool) {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline && !stopped.load(Ordering::Acquire) {
+        let step = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(500));
+        thread::sleep(step);
+    }
 }
 
-fn poll_imap(
+fn scan_imap_unseen(
     config: &Mail,
     account: &MailAccount,
+    client: &mut Client,
     mailbox: &mut Mailbox,
-    shared: &Shared,
-    publish: &impl Fn(LumiEvent),
+    stopped: &AtomicBool,
+    publish: &Publisher,
+    validities: &Mutex<HashMap<String, u32>>,
 ) -> io::Result<()> {
-    with_client(shared, account, |client| {
-        mailbox.select(client.uid_validity);
-        let unseen = client.unseen()?;
-        if !mailbox.initialized {
-            // Establish silent baseline on first sync so historical unread OTPs are not re-popped.
-            for uid in unseen {
-                mailbox.remember_uid(uid);
-            }
-            mailbox.initialized = true;
-            return Ok(());
-        }
+    mailbox.select(client.uid_validity);
+    if let Ok(mut map) = validities.lock() {
+        map.insert(account.credential.clone(), client.uid_validity);
+    }
+    let unseen = client.unseen()?;
+    if !mailbox.initialized {
+        // 首次连接建立静默基线，避免把历史未读验证码一股脑弹出
         for uid in unseen {
-            if shared.stopped.load(Ordering::Acquire) {
-                break;
-            }
-            if mailbox.checked_uids.contains(&uid) {
-                continue;
-            }
-            let raw = client.fetch(uid)?;
-            let message = mime::decode(&raw);
             mailbox.remember_uid(uid);
-            if let Some(found) = otp::extract_detailed(
-                &message.subject,
-                &message.text,
-                (!message.html.is_empty()).then_some(message.html.as_str()),
-            ) {
-                mailbox.alerts.insert(uid);
+        }
+        mailbox.initialized = true;
+        return Ok(());
+    }
+    // unseen 已按 UID 倒序排列，优先检查最新到达的未读邮件
+    let mut emitted = false;
+    for uid in unseen.into_iter().take(12) {
+        if stopped.load(Ordering::Acquire) {
+            break;
+        }
+        if mailbox.checked_uids.contains(&uid) {
+            continue;
+        }
+        let raw = client.fetch(uid)?;
+        let message = mime::decode(&raw);
+        mailbox.remember_uid(uid);
+        let src = source(account);
+        if otp::sender_is_ignored(&message.sender, &src, &config.ignored_senders) {
+            continue;
+        }
+        if let Some(found) = otp::extract_detailed_with_keywords(
+            &message.subject,
+            &message.text,
+            (!message.html.is_empty()).then_some(message.html.as_str()),
+            &config.custom_otp_keywords,
+        ) {
+            let state_key =
+                local_state::entry_key(account, &format!("{}:{uid}", client.uid_validity));
+            inbox::remember_otp_hint(&state_key, &found.code);
+            mailbox.alerts.insert(uid);
+            if !emitted {
+                emitted = true;
                 let expires_secs = privacy::effective_auto_hide_secs(
                     config.otp_auto_hide_secs,
                     found.explicit_ttl_secs,
                 );
-                publish(LumiEvent::OtpDetected(OtpAlert {
-                    source: source(account),
-                    code: found.code,
-                    subject: message.subject,
-                    sender: message.sender,
-                    expires_secs,
-                    account_label: account.label.clone(),
-                    uid: Some(uid),
-                }));
-                break;
+                emit(
+                    publish,
+                    LumiEvent::OtpDetected(OtpAlert {
+                        source: src,
+                        code: found.code,
+                        subject: message.subject,
+                        sender: message.sender,
+                        expires_secs,
+                        account_label: account.label.clone(),
+                        uid: Some(uid),
+                    }),
+                );
             }
         }
-        Ok(())
-    })
+    }
+    Ok(())
+}
+
+/// 单 IMAP 账户持久监控线程：优先使用 RFC 2177 IDLE 实时推送，不支持时复用连接 NOOP 轮询，
+/// 断线自动指数退避重连，退出时规范 LOGOUT，彻底避免反复建连与 60s 延迟。
+fn run_imap_account(
+    config: Mail,
+    account: MailAccount,
+    shared: Arc<Shared>,
+    publish: Publisher,
+    validities: Arc<Mutex<HashMap<String, u32>>>,
+) {
+    let poll_interval = Duration::from_secs(u64::from(config.poll_interval_secs.clamp(15, 600)));
+    let mut mailbox = Mailbox::default();
+    let mut junk_mailbox = Mailbox::default();
+    let mut backoff_secs: u64 = 2;
+
+    while !shared.stopped.load(Ordering::Acquire) {
+        let mut client = match Client::login(&account, &shared.stopped, &shared.socket) {
+            Ok(client) => {
+                backoff_secs = 2;
+                client
+            }
+            Err(err) => {
+                shared
+                    .socket
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                if shared.stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                let msg = err.to_string();
+                eprintln!("[lumi-mail] {} 连接失败（{backoff_secs}s 后重试）：{msg}", account.username);
+                inbox::set_account_status(&account.credential, AccountConnStatus::Error(msg));
+                sleep_interruptible(Duration::from_secs(backoff_secs), &shared.stopped);
+                backoff_secs = (backoff_secs * 2).min(60);
+                continue;
+            }
+        };
+
+        let supports_idle = client.has_capability("IDLE").unwrap_or(false);
+        let junk_folder = if config.scan_junk {
+            client.find_junk_mailbox().ok().flatten()
+        } else {
+            None
+        };
+        let session_result: io::Result<()> = (|| {
+            loop {
+                if shared.stopped.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                scan_imap_unseen(
+                    &config,
+                    &account,
+                    &mut client,
+                    &mut mailbox,
+                    &shared.stopped,
+                    &publish,
+                    &validities,
+                )?;
+                // 若开启垃圾箱监测，在扫完 INBOX 后顺带轻量检查 Junk/Spam 并切回 INBOX
+                if let Some(ref junk) = junk_folder
+                    && !shared.stopped.load(Ordering::Acquire)
+                {
+                    if client.select_mailbox(junk).is_ok() {
+                        let _ = scan_imap_unseen(
+                            &config,
+                            &account,
+                            &mut client,
+                            &mut junk_mailbox,
+                            &shared.stopped,
+                            &publish,
+                            &validities,
+                        );
+                    }
+                    client.select_mailbox("INBOX")?;
+                }
+                if shared.stopped.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                if supports_idle {
+                    inbox::set_account_status(&account.credential, AccountConnStatus::Idle);
+                    match client.idle(IDLE_REFRESH_WINDOW, &shared.stopped)? {
+                        IdleOutcome::MailboxChanged => continue,
+                        IdleOutcome::TimeoutOrStopped => {
+                            if shared.stopped.load(Ordering::Acquire) {
+                                return Ok(());
+                            }
+                            // 保活续命后再进入下一轮 IDLE
+                            client.noop()?;
+                        }
+                    }
+                } else {
+                    inbox::set_account_status(&account.credential, AccountConnStatus::Polling);
+                    sleep_interruptible(poll_interval, &shared.stopped);
+                    if shared.stopped.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    client.noop()?;
+                }
+            }
+        })();
+
+        shared
+            .socket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+
+        if shared.stopped.load(Ordering::Acquire) {
+            client.logout();
+            break;
+        }
+
+        if let Err(err) = session_result {
+            drop(client);
+            let msg = err.to_string();
+            eprintln!("[lumi-mail] {} 会话断开（{backoff_secs}s 后重连）：{msg}", account.username);
+            inbox::set_account_status(&account.credential, AccountConnStatus::Reconnecting);
+            sleep_interruptible(Duration::from_secs(backoff_secs), &shared.stopped);
+            backoff_secs = (backoff_secs * 2).min(60);
+        } else {
+            client.logout();
+        }
+    }
 }
 
 fn poll_gmail(
     config: &Mail,
     account: &MailAccount,
     mailbox: &mut Mailbox,
-    shared: &Shared,
-    publish: &impl Fn(LumiEvent),
+    stopped: &AtomicBool,
+    publish: &Publisher,
 ) -> io::Result<()> {
     let ids = inbox::gmail::unseen_ids(account, 16)?;
     if !mailbox.initialized {
@@ -240,8 +410,9 @@ fn poll_gmail(
         mailbox.initialized = true;
         return Ok(());
     }
-    for id in ids {
-        if shared.stopped.load(Ordering::Acquire) {
+    let mut emitted = false;
+    for id in ids.into_iter().take(12) {
+        if stopped.load(Ordering::Acquire) {
             break;
         }
         if mailbox.checked_gmail_ids.contains(&id) {
@@ -249,29 +420,72 @@ fn poll_gmail(
         }
         let raw = inbox::gmail::fetch_raw(account, &id)?;
         let message = mime::decode(&raw);
+        let state_key = local_state::entry_key(account, &format!("gmail:{id}"));
         mailbox.remember_gmail_id(id);
-        if let Some(found) = otp::extract_detailed(
+        let src = source(account);
+        if otp::sender_is_ignored(&message.sender, &src, &config.ignored_senders) {
+            continue;
+        }
+        if let Some(found) = otp::extract_detailed_with_keywords(
             &message.subject,
             &message.text,
             (!message.html.is_empty()).then_some(message.html.as_str()),
+            &config.custom_otp_keywords,
         ) {
-            let expires_secs = privacy::effective_auto_hide_secs(
-                config.otp_auto_hide_secs,
-                found.explicit_ttl_secs,
-            );
-            publish(LumiEvent::OtpDetected(OtpAlert {
-                source: source(account),
-                code: found.code,
-                subject: message.subject,
-                sender: message.sender,
-                expires_secs,
-                account_label: account.label.clone(),
-                uid: None,
-            }));
-            break;
+            inbox::remember_otp_hint(&state_key, &found.code);
+            if !emitted {
+                emitted = true;
+                let expires_secs = privacy::effective_auto_hide_secs(
+                    config.otp_auto_hide_secs,
+                    found.explicit_ttl_secs,
+                );
+                emit(
+                    publish,
+                    LumiEvent::OtpDetected(OtpAlert {
+                        source: src,
+                        code: found.code,
+                        subject: message.subject,
+                        sender: message.sender,
+                        expires_secs,
+                        account_label: account.label.clone(),
+                        uid: None,
+                    }),
+                );
+            }
         }
     }
     Ok(())
+}
+
+fn run_gmail_account(
+    config: Mail,
+    account: MailAccount,
+    shared: Arc<Shared>,
+    publish: Publisher,
+) {
+    let poll_interval = Duration::from_secs(u64::from(config.poll_interval_secs.clamp(15, 600)));
+    let mut mailbox = Mailbox::default();
+    let mut backoff_secs: u64 = 5;
+
+    while !shared.stopped.load(Ordering::Acquire) {
+        match poll_gmail(&config, &account, &mut mailbox, &shared.stopped, &publish) {
+            Ok(()) => {
+                backoff_secs = 5;
+                inbox::set_account_status(&account.credential, AccountConnStatus::Polling);
+                sleep_interruptible(poll_interval, &shared.stopped);
+            }
+            Err(err) => {
+                if shared.stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                let msg = err.to_string();
+                eprintln!("[lumi-mail] Gmail {} 同步失败（{backoff_secs}s 后重试）：{msg}", account.username);
+                inbox::set_account_status(&account.credential, AccountConnStatus::Error(msg));
+                sleep_interruptible(Duration::from_secs(backoff_secs), &shared.stopped);
+                backoff_secs = (backoff_secs * 2).min(60);
+            }
+        }
+    }
 }
 
 fn active_accounts(config: &Mail) -> Vec<MailAccount> {
@@ -291,36 +505,65 @@ fn run(
     config: &Mail,
     shared: &Shared,
     commands: &mpsc::Receiver<Command>,
-    publish: impl Fn(LumiEvent),
+    publish: Publisher,
 ) {
-    let poll_interval = Duration::from_secs(u64::from(config.poll_interval_secs.clamp(15, 600)));
-    let mut mailboxes: HashMap<String, Mailbox> = HashMap::new();
-    let mut next_poll = Instant::now();
+    let mut workers: HashMap<String, AccountWorker> = HashMap::new();
+    let validities: Arc<Mutex<HashMap<String, u32>>> = Arc::new(Mutex::new(HashMap::new()));
+
     while !shared.stopped.load(Ordering::Acquire) {
         let accounts = active_accounts(config);
-        if Instant::now() >= next_poll {
-            // Prune removed accounts' state.
-            let active_keys: HashSet<&str> =
-                accounts.iter().map(|a| a.credential.as_str()).collect();
-            mailboxes.retain(|key, _| active_keys.contains(key.as_str()));
+        let active_keys: HashSet<String> = accounts.iter().map(|a| a.credential.clone()).collect();
 
-            for account in &accounts {
-                if shared.stopped.load(Ordering::Acquire) {
-                    return;
-                }
-                let mailbox = mailboxes.entry(account.credential.clone()).or_default();
-                if account.host == "gmail-api" {
-                    let _ = poll_gmail(config, account, mailbox, shared, &publish);
+        // 停止已移除、已暂停或配置变更（代理/主机变动）的账户工作线程
+        let stale: Vec<String> = workers
+            .iter()
+            .filter_map(|(key, worker)| {
+                let current = accounts.iter().find(|a| a.credential == *key);
+                if current != Some(&worker.account) || !active_keys.contains(key) {
+                    Some(key.clone())
                 } else {
-                    let _ = poll_imap(config, account, mailbox, shared, &publish);
+                    None
                 }
+            })
+            .collect();
+        for key in stale {
+            if let Some(worker) = workers.remove(&key) {
+                worker.stop();
             }
-            next_poll = Instant::now() + poll_interval;
         }
-        let wait = next_poll
-            .saturating_duration_since(Instant::now())
-            .min(Duration::from_secs(5));
-        match commands.recv_timeout(wait) {
+
+        // 为新增或重启的启用账户拉起持久工作线程
+        for account in &accounts {
+            if workers.contains_key(&account.credential) {
+                continue;
+            }
+            let worker_shared = Arc::new(Shared::default());
+            let thread_shared = Arc::clone(&worker_shared);
+            let cfg = config.clone();
+            let acc = account.clone();
+            let pub_ref = Arc::clone(&publish);
+            let val_ref = Arc::clone(&validities);
+            let handle = thread::Builder::new()
+                .name(format!("lumi-mail-{}", acc.host))
+                .spawn(move || {
+                    if acc.host == "gmail-api" {
+                        run_gmail_account(cfg, acc, thread_shared, pub_ref);
+                    } else {
+                        run_imap_account(cfg, acc, thread_shared, pub_ref, val_ref);
+                    }
+                })
+                .ok();
+            workers.insert(
+                account.credential.clone(),
+                AccountWorker {
+                    account: account.clone(),
+                    shared: worker_shared,
+                    handle,
+                },
+            );
+        }
+
+        match commands.recv_timeout(Duration::from_secs(5)) {
             Ok(Command::MarkSeen {
                 account_label,
                 source: sender,
@@ -329,23 +572,21 @@ fn run(
                 if let Some(account) = accounts
                     .iter()
                     .find(|account| account.label == account_label && source(account) == sender)
-                    && let Some(mailbox) = mailboxes.get_mut(&account.credential)
-                    && mailbox.alerts.contains(&uid)
+                    && let Some(validity) = validities
+                        .lock()
+                        .ok()
+                        .and_then(|map| map.get(&account.credential).copied())
                 {
-                    let result = with_client(shared, account, |client| {
-                        if mailbox.validity == Some(client.uid_validity) {
-                            client.mark_seen(uid)?;
-                        }
-                        Ok(())
-                    });
-                    if result.is_ok() {
-                        mailbox.alerts.remove(&uid);
-                    }
+                    let _ = inbox::mark_uid_seen(account, validity, uid);
                 }
             }
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
+    }
+
+    for (_, worker) in workers {
+        worker.stop();
     }
 }
 

@@ -436,7 +436,10 @@ impl<'a> Canvas<'a> {
             D2D1_GRADIENT_STOP { position: 0.0, color: top_color },
             D2D1_GRADIENT_STOP { position: 1.0, color: bottom_color },
         ];
-        let top_y = points.iter().map(|&(_, y)| y).fold(bottom_y, f32::min);
+        // 倒影位于基线下方，渐变同样从远端指向基线。
+        let top_y = points.iter().map(|&(_, y)| y).fold(bottom_y, |far, y| {
+            if (y - bottom_y).abs() > (far - bottom_y).abs() { y } else { far }
+        });
         unsafe {
             let path = self.context.GetFactory()?.CreatePathGeometry()?;
             let sink = path.Open()?;
@@ -608,7 +611,10 @@ impl<'a> Canvas<'a> {
             return Ok(());
         }
         let pt = |(x, y)| D2D_POINT_2F { x, y };
-        let top_y = points.iter().map(|&(_, y)| y).fold(bottom_y, f32::min);
+        // 倒影位于基线下方，渐变同样从远端指向基线。
+        let top_y = points.iter().map(|&(_, y)| y).fold(bottom_y, |far, y| {
+            if (y - bottom_y).abs() > (far - bottom_y).abs() { y } else { far }
+        });
         let stops = [
             D2D1_GRADIENT_STOP { position: 0.0, color: top_color },
             D2D1_GRADIENT_STOP { position: 1.0, color: bottom_color },

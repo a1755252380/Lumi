@@ -292,7 +292,7 @@ export component TactileSlider inherits VerticalLayout {
             horizontal-stretch: 1;
             property <float> fraction: max(0, min(1, (root.value - root.minimum) / max(1, root.maximum - root.minimum)));
             accessible-role: slider;
-            accessible-value: "\{root.value}\{root.unit}";
+            accessible-value: root.unit == "decimal" ? "\{root.value / 100.0}" : "\{root.value}\{root.unit}";
 
             Rectangle {
                 x: 12px;
@@ -366,7 +366,7 @@ export component TactileSlider inherits VerticalLayout {
             value-label := Text {
                 width: parent.width;
                 height: parent.height;
-                text: "\{root.value}\{root.unit}";
+                text: root.unit == "decimal" ? "\{root.value / 100.0}" : "\{root.value}\{root.unit}";
                 color: root.compact ? Theme.text-secondary : Theme.accent-text;
                 font-family: root.compact ? "Cascadia Mono" : "";
                 horizontal-alignment: root.compact ? right : center;

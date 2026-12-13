@@ -44,13 +44,6 @@ if !errorlevel! neq 0 (
     exit /b 1
 )
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%CD%\scripts\pack_plugins.ps1" -SalaryBundle -AutoVersion -OutDir "target\release\bundled-plugins"
-if !errorlevel! neq 0 (
-    echo [失败] 实时工资插件打包失败。
-    pause
-    exit /b 1
-)
-
 echo.
 echo 编译成功！输出文件：
 echo       %EXE_PATH%

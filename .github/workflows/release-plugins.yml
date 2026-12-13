@@ -25,7 +25,10 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  PLUGINS_REPO: a1755252380/Lumi-plugins
 
 jobs:
   build-and-release-plugins:
@@ -68,10 +71,10 @@ jobs:
         if: ${{ env.PLUGIN_TARGET != 'all' }}
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.PLUGINS_REPO_TOKEN }}
         run: |
           New-Item -ItemType Directory -Force -Path ".\dist\plugins" | Out-Null
-          $apiUrl = "https://api.github.com/repos/${{ github.repository }}/releases?per_page=30"
+          $apiUrl = "https://api.github.com/repos/$env:PLUGINS_REPO/releases?per_page=30"
           $headers = @{ "User-Agent" = "lumi-ci" }
           if ($env:GH_TOKEN) {
             $headers["Authorization"] = "Bearer $($env:GH_TOKEN)"
@@ -85,7 +88,7 @@ jobs:
               $regAsset = $latestPluginRelease.assets | Where-Object { $_.name -eq "registry.json" } | Select-Object -First 1
               if ($regAsset) {
                 Invoke-WebRequest -Uri $regAsset.browser_download_url -Headers $headers -OutFile ".\dist\plugins\registry.json" -UseBasicParsing
-                Write-Host "Fetched registry.json from release '$($latestPluginRelease.tag_name)'."
+                Write-Host "Fetched registry.json from $env:PLUGINS_REPO release '$($latestPluginRelease.tag_name)'."
                 exit 0
               }
             }
@@ -97,8 +100,8 @@ jobs:
       - name: Build and package plugins
         shell: pwsh
         run: |
-          $tagBase = "https://github.com/${{ github.repository }}/releases/download/$env:TAG_NAME"
-          $latestBase = "https://github.com/${{ github.repository }}/releases/latest/download"
+          $tagBase = "https://github.com/$env:PLUGINS_REPO/releases/download/$env:TAG_NAME"
+          $latestBase = "https://github.com/$env:PLUGINS_REPO/releases/latest/download"
           $packArgs = @(
             "-PrimaryBaseUrl", $tagBase,
             "-FallbackBaseUrl", $latestBase,
@@ -125,17 +128,84 @@ jobs:
             Write-Host "$hash  $($zip.Name)"
           }
 
-      - name: Create GitHub Plugin Release
+      - name: 提取当前版本日志
+        id: release_notes
+        shell: pwsh
+        run: |
+          $notesFile = ".\RELEASE_PLUGINS_NOTES.md"
+          $outFile = ".\dist\plugins\release-notes.md"
+          New-Item -ItemType Directory -Force -Path ".\dist\plugins" | Out-Null
+
+          $extracted = ""
+          if (Test-Path -LiteralPath $notesFile) {
+            $raw = Get-Content -LiteralPath $notesFile -Raw -Encoding UTF8
+            if ($null -ne $raw) {
+              $raw = $raw -replace "`r`n", "`n"
+              $hasVersionSections = [regex]::IsMatch($raw, '(?m)^##\s+\[?(?:v\d|plugins-)')
+              $tagEscaped = [regex]::Escape($env:TAG_NAME)
+              $pattern = "(?ms)^##\s+\[?$tagEscaped\]?(?:\s+-\s+[^\n]*)?\s*\n(.*?)(?=^##\s+|\z)"
+              $match = [regex]::Match($raw, $pattern)
+              if ($match.Success) {
+                $extracted = $match.Groups[1].Value.Trim()
+                Write-Host "Extracted section [$($env:TAG_NAME)] from $notesFile."
+              } elseif (-not $hasVersionSections) {
+                $extracted = $raw.Trim()
+                Write-Host "Using full content of $notesFile."
+              } else {
+                Write-Host "Tag [$($env:TAG_NAME)] not found in versioned $notesFile."
+              }
+            }
+          }
+
+          if ($extracted) {
+            $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+            [System.IO.File]::WriteAllText($outFile, "$extracted`n", $utf8NoBom)
+            "body_path=dist/plugins/release-notes.md" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            "generate_notes=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          } else {
+            Write-Host "No release notes found in $notesFile, falling back to GitHub auto-generated notes."
+            "body_path=" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            "generate_notes=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
+
+      - name: Create GitHub Plugin Release in Lumi-plugins
         uses: softprops/action-gh-release@v2
         with:
+          repository: ${{ env.PLUGINS_REPO }}
+          token: ${{ secrets.PLUGINS_REPO_TOKEN }}
           tag_name: ${{ env.TAG_NAME }}
           name: "Lumi Plugins (${{ env.TAG_NAME }})"
+          body_path: ${{ steps.release_notes.outputs.body_path }}
           fail_on_unmatched_files: false
           files: |
             dist/plugins/*.zip
             dist/plugins/*.sha256
             dist/plugins/registry.json
-          generate_release_notes: true
+          generate_release_notes: ${{ steps.release_notes.outputs.generate_notes == 'true' }}
+
+      - name: Checkout Lumi-plugins repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.PLUGINS_REPO }}
+          token: ${{ secrets.PLUGINS_REPO_TOKEN }}
+          path: lumi-plugins-repo
+
+      - name: Push updated registry.json to Lumi-plugins main
+        shell: pwsh
+        run: |
+          Copy-Item -Path ".\dist\plugins\registry.json" -Destination ".\lumi-plugins-repo\registry.json" -Force
+          Push-Location ".\lumi-plugins-repo"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add registry.json
+          if (git status --porcelain) {
+            git commit -m "chore: update registry.json for $env:TAG_NAME"
+            git push origin HEAD:main
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host "registry.json unchanged, skipping commit."
+          }
+          Pop-Location
 
       - name: Sync repository and tags to Gitee
         shell: pwsh

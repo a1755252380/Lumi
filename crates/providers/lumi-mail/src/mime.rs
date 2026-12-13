@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use windows::Win32::Globalization::{MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 
@@ -5,6 +7,14 @@ use windows::Win32::Globalization::{MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWi
 pub struct MailLink {
     pub label: String,
     pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailImage {
+    pub src: String,
+    pub alt: String,
+    /// 解码后的内嵌图片字节（如 CID 附件）；远程图片为 None，由面板异步拉取。
+    pub inline_bytes: Option<Vec<u8>>,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -15,12 +25,14 @@ pub(crate) struct Message {
     pub text: String,
     pub html: String,
     pub links: Vec<MailLink>,
+    pub images: Vec<MailImage>,
 }
 
 #[derive(Default)]
 struct CollectedParts {
     plain: Vec<String>,
     html: Vec<String>,
+    cid_images: HashMap<String, Vec<u8>>,
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Message {
@@ -52,6 +64,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Message {
     };
 
     let links = extract_links(&html, &text);
+    let images = extract_images(&html, &collected.cid_images);
 
     Message {
         subject: decode_header(field(&fields, "subject")),
@@ -60,6 +73,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Message {
         text,
         html,
         links,
+        images,
     }
 }
 
@@ -240,6 +254,18 @@ fn collect_parts(
         } else {
             out.plain.push(decoded);
         }
+    } else if kind.starts_with("image/") && out.cid_images.len() < 8 {
+        let cid = field(fields, "content-id")
+            .trim()
+            .trim_matches(|c| c == '<' || c == '>')
+            .to_ascii_lowercase();
+        if !cid.is_empty()
+            && let Some(data) = transfer(body, field(fields, "content-transfer-encoding"), false)
+            && !data.is_empty()
+            && data.len() <= 512 * 1024
+        {
+            out.cid_images.insert(cid, data);
+        }
     }
 }
 
@@ -318,20 +344,24 @@ fn decode_header(mut text: &str) -> String {
     let mut previous_encoded = false;
     while let Some(at) = text.find("=?") {
         let (prefix, encoded) = text.split_at(at);
-        if let Some((word, rest)) = encoded[2..].split_once("?=") {
-            let mut fields = word.splitn(3, '?');
-            if let (Some(label), Some(encoding @ ("b" | "B" | "q" | "Q")), Some(data)) =
-                (fields.next(), fields.next(), fields.next())
-                && let Some(bytes) = transfer(data.as_bytes(), encoding, true)
-            {
-                if !previous_encoded || !prefix.trim().is_empty() {
-                    output.push_str(prefix);
-                }
-                output.push_str(&charset(&bytes, label));
-                previous_encoded = true;
-                text = rest;
-                continue;
+        // RFC 2047: =?charset?encoding?encoded-text?=
+        // 必须先按 `?` 拆分出 charset 与 encoding，再在数据段内查找结束符 `?=`，
+        // 避免 Q 编码以中文开头时出现 `?q?=E5...` 被误判提前截断。
+        if let Some((label, after_label)) = encoded[2..].split_once('?')
+            && !label.is_empty()
+            && !label.contains(char::is_whitespace)
+            && let Some((encoding, after_encoding)) = after_label.split_once('?')
+            && matches!(encoding, "b" | "B" | "q" | "Q")
+            && let Some((data, rest)) = after_encoding.split_once("?=")
+            && let Some(bytes) = transfer(data.as_bytes(), encoding, true)
+        {
+            if !previous_encoded || !prefix.trim().is_empty() {
+                output.push_str(prefix);
             }
+            output.push_str(&charset(&bytes, label));
+            previous_encoded = true;
+            text = rest;
+            continue;
         }
         output.push_str(prefix);
         output.push_str("=?");
@@ -500,13 +530,8 @@ pub(crate) fn clean_html(mut html: &str) -> String {
                 (false, "hr") => text.push_str("\n────────\n"),
                 (false, "li") => text.push_str("\n• "),
                 (false, "img") => {
-                    if let Some(alt) = extract_attr(trimmed, "alt")
-                        && !is_decorative_alt(&alt)
-                    {
-                        text.push_str("[图片：");
-                        text.push_str(alt.trim());
-                        text.push(']');
-                    }
+                    // 图片已通过 extract_images 独立提取并在收件箱面板真实渲染，
+                    // 纯文本中不再插入生硬的 `[图片：...]` 占位噪点。
                 }
                 (true, "p" | "div" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "section" | "article" | "li") => {
                     text.push('\n');
@@ -662,6 +687,99 @@ pub(crate) fn extract_links(html: &str, text: &str) -> Vec<MailLink> {
     links
 }
 
+fn parse_img_dimension(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let num = trimmed.trim_end_matches("px").trim();
+    num.parse::<u32>().ok()
+}
+
+fn is_tracking_or_tiny_img(raw_tag: &str, src: &str, alt: &str) -> bool {
+    let w = extract_attr(raw_tag, "width").and_then(|v| parse_img_dimension(&v));
+    let h = extract_attr(raw_tag, "height").and_then(|v| parse_img_dimension(&v));
+    // 过滤 1x1 追踪像素与极小装饰图标（如 <= 20px 状态小图标）
+    if matches!(w, Some(0..=20)) || matches!(h, Some(0..=20)) {
+        return true;
+    }
+    let lower_src = src.to_ascii_lowercase();
+    if lower_src.contains("open.gif")
+        || lower_src.contains("pixel.")
+        || lower_src.contains("/pixel")
+        || lower_src.contains("beacon")
+        || lower_src.contains("/track/open")
+        || lower_src.contains("track.gif")
+    {
+        return true;
+    }
+    // 若 alt 明确标记为装饰/空白占位且无大图尺寸
+    if is_decorative_alt(alt) && w.is_none() && h.is_none() && lower_src.ends_with(".gif") {
+        return true;
+    }
+    false
+}
+
+/// 从 HTML 提取可展示的正文图片（CID 内嵌图与安全的 HTTP/HTTPS 远程图），自动过滤追踪像素。
+pub(crate) fn extract_images(
+    html: &str,
+    cid_images: &HashMap<String, Vec<u8>>,
+) -> Vec<MailImage> {
+    let mut images = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut rest = html;
+
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open + 1..];
+        let Some((raw_tag, after)) = rest.split_once('>') else {
+            break;
+        };
+        rest = after;
+        let trimmed = raw_tag.trim();
+        let name = trimmed
+            .split(|c: char| c.is_ascii_whitespace() || c == '/')
+            .next()
+            .unwrap_or_default();
+        if !name.eq_ignore_ascii_case("img") {
+            continue;
+        }
+        if is_hidden_tag(trimmed) {
+            continue;
+        }
+        let Some(src) = extract_attr(trimmed, "src") else {
+            continue;
+        };
+        let src = src.trim().to_owned();
+        if src.is_empty() || !seen.insert(src.clone()) {
+            continue;
+        }
+        let alt = extract_attr(trimmed, "alt").unwrap_or_default();
+        if is_tracking_or_tiny_img(trimmed, &src, &alt) {
+            continue;
+        }
+        if let Some(cid) = src.strip_prefix("cid:").or_else(|| src.strip_prefix("CID:")) {
+            let key = cid.trim().trim_matches(|c| c == '<' || c == '>').to_ascii_lowercase();
+            if let Some(bytes) = cid_images.get(&key) {
+                images.push(MailImage {
+                    src,
+                    alt: alt.trim().to_owned(),
+                    inline_bytes: Some(bytes.clone()),
+                });
+            }
+        } else if let Ok(parsed) = url::Url::parse(&src)
+            && matches!(parsed.scheme(), "http" | "https")
+            && parsed.host_str().is_some()
+        {
+            images.push(MailImage {
+                src: parsed.as_str().to_owned(),
+                alt: alt.trim().to_owned(),
+                inline_bytes: None,
+            });
+        }
+        if images.len() >= 6 {
+            break;
+        }
+    }
+    images
+}
+
 fn push_safe_link(
     links: &mut Vec<MailLink>,
     seen: &mut std::collections::HashSet<String>,
@@ -742,5 +860,26 @@ mod tests {
     #[test]
     fn decodes_html_numeric_entities() {
         assert_eq!(decode_entities("A &amp; B &#65; &#x42; &quot;ok&quot;"), "A & B A B \"ok\"");
+    }
+
+    #[test]
+    fn decodes_rfc2047_q_encoded_utf8_starting_with_equals() {
+        let raw = b"From: =?utf-8?q?=E5=B0=8F=E9=BB=8E=E6=A5=A0?= <demo@example.com>\r\nSubject: =?UTF-8?Q?=E9=AA=8C=E8=AF=81=E7=A0=81?=\r\n\r\nhello";
+        let msg = decode(raw);
+        assert_eq!(msg.sender, "小黎楠");
+        assert_eq!(msg.subject, "验证码");
+    }
+
+    #[test]
+    fn extracts_content_images_and_skips_tracking_pixels() {
+        let html = r#"
+            <img src="https://example.com/pixel.png" width="1" height="1" />
+            <img src="https://example.com/icon.png" width="16" height="16" alt="build-and-release" />
+            <img src="https://example.com/banner.png" width="600" alt="Banner" />
+        "#;
+        let imgs = extract_images(html, &HashMap::new());
+        assert_eq!(imgs.len(), 1);
+        assert_eq!(imgs[0].src, "https://example.com/banner.png");
+        assert_eq!(imgs[0].alt, "Banner");
     }
 }

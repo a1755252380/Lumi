@@ -51,6 +51,9 @@ use crate::{
     widgets::{self, VolumeMonitor, Widgets},
 };
 
+#[path = "edits.rs"]
+mod edits;
+
 const ICON_READY: u32 = WM_APP + 40;
 const WINDOW_CHANGED: u32 = WM_APP + 41;
 pub(crate) const DROP_FILES: u32 = WM_APP + 42;
@@ -90,7 +93,9 @@ fn edge_timing(speed: DockAutoHideSpeed) -> EdgeTiming {
         frequency,
     }
 }
+// 保留原有收起距离，恢复时额外留出空间，防止拖窗时在临界点反复开合。
 const AVOIDANCE_GAP: f32 = 18.0;
+const RESTORE_GAP: f32 = 24.0;
 const EDGE_DETACH_DISTANCE: f32 = 96.0;
 const ITEM_DRAG_THRESHOLD: f32 = 6.0;
 const ITEM_REMOVE_DISTANCE: f32 = 32.0;
@@ -244,7 +249,14 @@ impl DockManager {
         if message.hwnd != self.host {
             return Ok(false);
         }
-        runtime.handle(message, path, config)
+        let handled = runtime.handle(message, path, config)?;
+        if handled && !runtime.saved_bars.is_empty() {
+            // 跨栏撤销反向落盘，先恢复原栏，再删除目标栏中的副本。
+            runtime.undo = runtime.saved_bars.iter().rev().filter_map(|after| {
+                config.dock.bars.iter().find(|before| before.id == after.id).cloned()
+            }).collect();
+        }
+        Ok(handled)
     }
 
     pub fn take_bar_update(&mut self) -> Option<DockBarConfig> {
@@ -296,6 +308,8 @@ struct Runtime {
     suspend_fullscreen: bool,
     island_regions: [Option<RECT>; 2],
     displays: Vec<Monitor>,
+    pending_edit: Option<edits::Pending>,
+    undo: Vec<DockBarConfig>,
     saved_bars: std::collections::VecDeque<DockBarConfig>,
 }
 
@@ -333,6 +347,13 @@ struct Animation {
     previous: Instant,
 }
 
+fn icon_resolution(bars: &[DockBar]) -> usize {
+    let required = bars.iter().map(|bar| {
+        to_pixels(bar.config.icon_size * bar.config.magnification, bar.monitor.dpi)
+    }).max().unwrap_or_default();
+    crate::icons::raster_edge(required)
+}
+
 impl Runtime {
     fn new(host: HWND, config: &AppConfig, displays: Vec<Monitor>) -> Result<Self> {
         let queue = DropQueue::default();
@@ -351,7 +372,7 @@ impl Runtime {
                 .any(|c| c.items.iter().any(|i| i.identity.is_some()))
         });
         let icons = if has_apps {
-            match Icons::start(host, ICON_READY) {
+            match Icons::start(host, ICON_READY, icon_resolution(&bars)) {
                 Ok(icons) => Some(icons),
                 Err(error) => {
                     eprintln!("Unable to start Dock icon worker: {error}");
@@ -392,6 +413,8 @@ impl Runtime {
             suspend_fullscreen: false,
             island_regions: [None; 2],
             displays,
+            pending_edit: None,
+            undo: Vec::new(),
             saved_bars: Default::default(),
         };
         if runtime.has_widget(DockWidgetKind::MiniAudio) {
@@ -521,8 +544,11 @@ impl Runtime {
                 .flatten().any(|&region| in_rect(region, point)));
             let now = Instant::now();
             for bar in &mut self.bars {
-                let suspended = self.suspend_fullscreen
-                    && foreground.fullscreen_on_dock_monitor(bar.monitor.handle, self.displays.len() == 1);
+                let offline = !bar.config.fallback_primary && bar.config.monitor_device_id.as_ref()
+                    .is_some_and(|id| !self.displays.iter().any(|m| m.physical_displays.iter()
+                        .any(|d| d.id.eq_ignore_ascii_case(id))));
+                let suspended = offline || (self.suspend_fullscreen
+                    && foreground.fullscreen_on_dock_monitor(bar.monitor.handle, self.displays.len() == 1));
                 if suspended {
                     if !bar.suspended {
                         bar.cancel_drag()?;
@@ -559,6 +585,7 @@ impl Runtime {
     fn handle(&mut self, msg: &MSG, config_path: &Path, config: &AppConfig) -> Result<bool> {
         let hwnd = HWND(msg.wParam.0 as *mut _);
         match msg.message {
+            edits::EDIT_READY => self.complete_edit()?,
             ICON_READY => {
                 if self.icons.as_mut().is_some_and(Icons::collect) {
                     for bar in &mut self.bars {
@@ -621,6 +648,7 @@ impl Runtime {
                 }
                 self.update_visibility()?;
             }
+            POINTER_DOWN | POINTER_ALT_DOWN if self.pending_edit.is_some() => return Ok(true),
             POINTER_DOWN | POINTER_ALT_DOWN if self.bar(hwnd).is_some() => {
                 if msg.message == POINTER_ALT_DOWN {
                     self.app_click = None;
@@ -637,6 +665,10 @@ impl Runtime {
             }
             POINTER_UP if self.bar(hwnd).is_some() => {
                 let screen = overlay_point(msg.lParam);
+                if self.cross_drop(config_path, hwnd, screen)? {
+                    self.app_click = None;
+                    return Ok(true);
+                }
                 let over_other_bar = self
                     .bars
                     .iter()
@@ -760,8 +792,9 @@ impl Runtime {
         remove: Option<&str>,
         insertion: Option<usize>,
     ) -> Result<()> {
+        if self.pending_edit.is_some() { return Ok(()); }
         let bar = self.bar_mut(hwnd).unwrap();
-        if bar.drag.is_some() {
+        if bar.drag.is_some() || bar.config.locked {
             return Ok(());
         }
         let mut updated = bar.config.clone();
@@ -792,8 +825,12 @@ impl Runtime {
             crate::sounds::removed();
         }
         self.saved_bars.push_back(updated);
+        self.refresh_pin_services()
+    }
+
+    fn refresh_pin_services(&mut self) -> Result<()> {
         if self.icons.is_none() {
-            match Icons::start(self.host, ICON_READY) {
+            match Icons::start(self.host, ICON_READY, icon_resolution(&self.bars)) {
                 Ok(icons) => self.icons = Some(icons),
                 Err(error) => eprintln!("Unable to start Dock icon worker: {error}"),
             }
@@ -824,35 +861,12 @@ impl Runtime {
         };
         let mut screen = point;
         let _ = unsafe { ClientToScreen(hwnd, &mut screen) };
-        let Some(index) = item_index else {
-            if msg.message == CONTEXT_MENU {
-                match shell::menu(
-                    hwnd,
-                    screen,
-                    &[(1, "添加「我的电脑」"), (2, "添加「回收站」"), (3, "按名称排序")],
-                ) {
-                    1 => self.edit_pins(
-                        path,
-                        hwnd,
-                        container,
-                        vec!["shell:MyComputerFolder".into()],
-                        None,
-                        None,
-                    )?,
-                    2 => self.edit_pins(
-                        path,
-                        hwnd,
-                        container,
-                        vec!["shell:RecycleBinFolder".into()],
-                        None,
-                        None,
-                    )?,
-                    3 => self.sort_pins(path, hwnd, container)?,
-                    _ => {}
-                }
-            }
-            return Ok(());
-        };
+        if msg.message == CONTEXT_MENU && (item_index.is_none() || item_index.is_some_and(|i| {
+            matches!(bar.config.containers[container].items[i], DockItemConfig::App { .. })
+        })) {
+            return self.edit_menu(path, hwnd, screen, container, item_index);
+        }
+        let Some(index) = item_index else { return Ok(()) };
         let item = &bar.layout.containers[container].items[index];
         match &item.config {
             DockItemConfig::App { target, .. } if msg.message == OVERLAY_MOUSE_CLICK => {
@@ -876,33 +890,6 @@ impl Runtime {
                 }
                 self.bar_mut(hwnd).unwrap().animate_launch(screen, container, index);
                 shell::activate(&target, window.as_ref());
-            }
-            DockItemConfig::App { target, .. } if msg.message == CONTEXT_MENU => {
-                match shell::menu(
-                    hwnd,
-                    screen,
-                    &[
-                        (1, "取消固定"),
-                        (2, "打开文件位置"),
-                        (3, "启动新实例"),
-                        (4, "按名称排序"),
-                    ],
-                ) {
-                    1 => {
-                        let target = target.clone();
-                        self.edit_pins(path, hwnd, container, Vec::new(), Some(&target), None)?;
-                    }
-                    2 => shell::open_location(hwnd, target),
-                    3 => {
-                        let target = target.clone();
-                        self.bar_mut(hwnd)
-                            .unwrap()
-                            .animate_launch(cursor().unwrap_or(screen), container, index);
-                        shell::launch_app(&target);
-                    }
-                    4 => self.sort_pins(path, hwnd, container)?,
-                    _ => {}
-                }
             }
             DockItemConfig::Widget {
                 kind: DockWidgetKind::MiniAudio,
@@ -979,10 +966,7 @@ impl Runtime {
         {
             *slot = item;
         }
-        if bar.save_items(path, updated.clone(), None)? {
-            self.saved_bars.push_back(updated);
-            self.update_sensors();
-        }
+        self.submit(path, vec![updated]);
         Ok(())
     }
 
@@ -1038,7 +1022,7 @@ impl Runtime {
         let deadline = self.bars.iter().filter_map(|bar| bar.edge_deadline.map(|edge| edge.at)).min();
         if self.reveal_timer != deadline {
             if let Some(deadline) = deadline {
-                let millis = deadline.saturating_duration_since(Instant::now()).as_millis();
+                let millis = deadline.saturating_duration_since(Instant::now()).as_nanos().div_ceil(1_000_000);
                 arm(self.host, REVEAL_TIMER, millis.max(1) as u32)?;
             } else {
                 let _ = unsafe { KillTimer(self.host, REVEAL_TIMER) };
@@ -1252,9 +1236,11 @@ struct DockBar {
     plugin_widgets: Vec<PluginDockWidget>,
     bounds: RECT,
     promoted: bool,
+    dodging: bool,
     applied_layer: Option<bool>,
     suspended: bool,
     edge_deadline: Option<EdgeDeadline>,
+    edge_anchor: Option<i32>,
     drag: Option<Drag>,
     hover: Option<(usize, Option<usize>)>,
     pointer_over: bool,
@@ -1288,9 +1274,11 @@ impl DockBar {
             plugin_widgets: Vec::new(),
             bounds,
             promoted: false,
+            dodging: false,
             applied_layer: None,
             suspended: false,
             edge_deadline: None,
+            edge_anchor: None,
             drag: None,
             hover: None,
             pointer_over: false,
@@ -1326,11 +1314,15 @@ impl DockBar {
         self.update_window_bounds()
     }
 
+    fn wake_edge(&self) -> DockEdge {
+        wake_edge(&self.config, self.bounds, self.monitor.work, self.monitor.dpi)
+    }
+
     fn has_edge_sensor(&self) -> bool {
         matches!(
             self.config.hide_mode,
             DockHideMode::AutoHide | DockHideMode::AlwaysHide
-        ) || (self.config.edge != DockEdge::Floating && self.config.hide_on_maximized)
+        ) || (self.wake_edge() != DockEdge::Floating && self.config.hide_on_maximized)
     }
 
     fn sensor(&self) -> RECT {
@@ -1342,26 +1334,26 @@ impl DockBar {
         let work_edge = self.reveal_sensor(self.monitor.work);
         let work_edge = (work_edge != primary).then_some(work_edge);
         let hint_trigger = (!self.promoted && self.has_edge_hint())
-            .then(|| Placement::for_dock(self.config.edge, self.bounds, &self.monitor))
+            .then(|| Placement::for_dock(self.wake_edge(), self.bounds, &self.monitor))
             .flatten()
             .map(|hint| hint.trigger);
         std::iter::once(primary).chain(work_edge).chain(hint_trigger)
     }
 
     fn has_edge_hint(&self) -> bool {
-        self.config.edge_hint && self.config.edge != DockEdge::Floating
+        self.config.edge_hint && self.wake_edge() != DockEdge::Floating
     }
 
     fn hint_placement(&self) -> Option<Placement> {
         if self.shown || self.suspended || !self.has_edge_hint() {
             return None;
         }
-        Placement::for_dock(self.config.edge, self.bounds, &self.monitor)
+        Placement::for_dock(self.wake_edge(), self.bounds, &self.monitor)
     }
 
     fn reveal_sensor(&self, edge_area: RECT) -> RECT {
         let strip = to_pixels(3.0, self.monitor.dpi).max(1);
-        let rect = reveal_region(self.config.edge, self.bounds, edge_area, strip, self.promoted);
+        let rect = reveal_region(self.wake_edge(), self.bounds, edge_area, strip, self.promoted);
         intersection(rect, self.monitor.area).unwrap_or_default()
     }
 
@@ -1369,7 +1361,7 @@ impl DockBar {
         let area = self.monitor.area;
         self.monitor.shared_seams.iter().filter_map(move |seam| {
             let mut segment = sensor;
-            match (self.config.edge, seam.edge) {
+            match (self.wake_edge(), seam.edge) {
                 (DockEdge::Left, ScreenEdge::Left) if sensor.left == area.left => {
                     segment.top = segment.top.max(seam.span.start);
                     segment.bottom = segment.bottom.min(seam.span.end);
@@ -1401,19 +1393,30 @@ impl DockBar {
             && active.maximized && active.monitor == Some(self.monitor.handle);
         let smart_dodge = self.config.hide_mode == DockHideMode::AutoHide;
         let always_hide = self.config.hide_mode == DockHideMode::AlwaysHide;
-        let overlaps = active
+        let previously_hidden = self.dodging;
+        self.dodging = smart_dodge && active.state != ForegroundState::Desktop && active
             .visible_bounds
             .and_then(|area| intersection(area, self.monitor.area))
-            .is_some_and(|area| approaches_dock(self.bounds, area, self.monitor.dpi));
+            .is_some_and(|area| approaches_dock(self.bounds, area, self.monitor.dpi, previously_hidden));
         let hidden = always_hide
             || (active.state != ForegroundState::Desktop
-                && (maximized || (smart_dodge && overlaps)));
-        let hit = cursor.filter(|_| self.has_edge_sensor()).and_then(|point| {
-            self.reveal_sensors().find(|&sensor| in_rect(sensor, point)).map(|sensor| (sensor, point))
-        });
+                && (maximized || self.dodging));
+
         let may_reveal = self.has_edge_sensor()
-            && hover_can_reveal(self.config.hide_mode, self.config.edge, maximized);
+            && hover_can_reveal(self.config.hide_mode, self.wake_edge(), maximized);
         if hidden && may_reveal {
+            // 面板在指针下由常显转为避让时保留操作权。隐藏后仍必须从窄边缘唤醒。
+            if self.reveal_requested && !self.promoted && !island_owns_pointer
+                && cursor.is_some_and(|point| in_rect(self.bounds, point))
+            {
+                self.set_promoted(true);
+                self.edge_deadline = None;
+            }
+            let hit = cursor.and_then(|point| {
+                self.reveal_sensors()
+                    .find(|&sensor| in_rect(sensor, point))
+                    .map(|sensor| (sensor, point))
+            });
             let wants_reveal = hit.is_some() && (self.promoted || !island_owns_pointer);
             let timing = edge_timing(self.config.auto_hide_speed);
             let delay = if !wants_reveal {
@@ -1425,6 +1428,23 @@ impl DockBar {
             } else {
                 timing.reveal
             };
+            // 在已有触边事件和到期检查时比较沿边位移，无需逐帧轮询鼠标。
+            // 快速沿边掠过时重新驻留，垂直靠边、微小抖动与极速档不受影响。
+            if wants_reveal && !self.promoted && !delay.is_zero() {
+                let axis = cursor.and_then(|point| match self.wake_edge() {
+                    DockEdge::Left | DockEdge::Right => Some(point.y),
+                    DockEdge::Top | DockEdge::Bottom => Some(point.x),
+                    DockEdge::Floating => None,
+                });
+                if self.edge_deadline.is_none_or(|pending| pending.delay != delay)
+                    || self.edge_anchor.zip(axis).is_some_and(|(from, to)| {
+                        from.abs_diff(to) > to_pixels(12.0, self.monitor.dpi) as u32
+                    })
+                {
+                    self.edge_anchor = axis;
+                    self.edge_deadline = None;
+                }
+            }
             if edge_transition_due(&mut self.edge_deadline, self.promoted, wants_reveal, delay, now) {
                 self.set_promoted(wants_reveal);
             }
@@ -1436,6 +1456,8 @@ impl DockBar {
 
     fn reset_edge_reveal(&mut self) {
         self.edge_deadline = None;
+        self.edge_anchor = None;
+        self.dodging = false;
         self.set_promoted(false);
     }
 
@@ -1534,6 +1556,7 @@ impl DockBar {
     }
 
     fn update_cursor(&self, point: Option<(f32, f32)>) {
+        let point = point.filter(|_| !self.config.locked);
         let edges = self
             .drag
             .as_ref()
@@ -1561,7 +1584,7 @@ impl DockBar {
             return;
         }
         let (x, y) = self.local_point(client);
-        let resize = (!alt).then(|| self.layout.resize_edge(x, y)).flatten();
+        let resize = (!alt && !self.config.locked).then(|| self.layout.resize_edge(x, y)).flatten();
         let kind = resize.map(|(container, edges)| {
             self.hover(None);
             self.layout.step(Duration::from_secs(2));
@@ -1616,6 +1639,11 @@ impl DockBar {
         });
         if let Some(kind) = kind {
             let is_item = matches!(kind, DragKind::Item { .. });
+            // 离线屏幕暂借主屏时不能把临时坐标写回原显示器。
+            let borrowed = self.config.monitor_device_id.as_ref().is_some_and(|id| {
+                !self.monitor.physical_displays.iter().any(|d| d.id.eq_ignore_ascii_case(id))
+            });
+            if !is_item && (self.config.locked || borrowed) { return; }
             self.drag = Some(Drag {
                 kind,
                 origin,
@@ -1635,6 +1663,9 @@ impl DockBar {
         let Some(drag) = &mut self.drag else {
             return Ok(());
         };
+        if self.config.locked {
+            return Ok(());
+        }
         let dx = screen.x - drag.origin.x;
         let dy = screen.y - drag.origin.y;
         if let DragKind::Item { point, redraw, .. } = &mut drag.kind {
@@ -2002,7 +2033,7 @@ impl DockBar {
     }
 
     fn animation_bounds(&self) -> RECT {
-        let [x, y] = reveal_offset(self.config.edge, self.size_for(&self.monitor), self.progress())
+        let [x, y] = reveal_offset(self.wake_edge(), self.size_for(&self.monitor), self.progress())
             .map(|dips| to_pixels(dips, self.monitor.dpi));
         let mut bounds = padded_bounds(self.bounds, self.monitor.dpi);
         bounds.left += x;
@@ -2232,6 +2263,29 @@ fn in_rect(rect: RECT, point: POINT) -> bool {
     (rect.left..rect.right).contains(&point.x) && (rect.top..rect.bottom).contains(&point.y)
 }
 
+// 仅推导悬浮面板收起和唤醒的方向，不改写位置或重排网格。
+// 角落等距时横向面板优先上下边，纵向面板优先左右边。
+fn wake_edge(config: &DockBarConfig, bounds: RECT, work: RECT, dpi: u32) -> DockEdge {
+    if config.edge != DockEdge::Floating || config.hide_mode == DockHideMode::AlwaysVisible {
+        return config.edge;
+    }
+    nearest_edge(bounds, work, to_pixels(12.0, dpi))
+}
+
+fn nearest_edge(bounds: RECT, work: RECT, limit: i32) -> DockEdge {
+    let horizontal = bounds.right - bounds.left >= bounds.bottom - bounds.top;
+    [
+        (bounds.top - work.top, !horizontal, DockEdge::Top),
+        (work.bottom - bounds.bottom, !horizontal, DockEdge::Bottom),
+        (bounds.left - work.left, horizontal, DockEdge::Left),
+        (work.right - bounds.right, horizontal, DockEdge::Right),
+    ]
+    .into_iter()
+    .filter(|(gap, _, _)| (0..=limit).contains(gap))
+    .min_by_key(|&(gap, secondary, _)| (gap, secondary))
+    .map_or(DockEdge::Floating, |(_, _, edge)| edge)
+}
+
 fn hover_can_reveal(mode: DockHideMode, edge: DockEdge, maximized: bool) -> bool {
     mode == DockHideMode::AlwaysHide || edge != DockEdge::Floating || !maximized
 }
@@ -2294,8 +2348,8 @@ fn edge_transition_due(
     true
 }
 
-fn approaches_dock(dock: RECT, window: RECT, dpi: u32) -> bool {
-    let gap = to_pixels(AVOIDANCE_GAP, dpi);
+fn approaches_dock(dock: RECT, window: RECT, dpi: u32, dodging: bool) -> bool {
+    let gap = to_pixels(if dodging { RESTORE_GAP } else { AVOIDANCE_GAP }, dpi);
     intersects(RECT {
         left: dock.left - gap,
         top: dock.top - gap,
@@ -2357,7 +2411,7 @@ fn choose_monitor<'a>(monitors: &'a [Monitor], config: &DockBarConfig) -> Option
     if let Some(id) = &config.monitor_device_id {
         return monitors.iter().find(|monitor| {
             monitor.physical_displays.iter().any(|display| display.id.eq_ignore_ascii_case(id))
-        });
+        }).or_else(|| config.fallback_primary.then(|| primary_monitor(monitors)).flatten());
     }
     let name = &config.monitor;
     if name.eq_ignore_ascii_case("primary") {
@@ -2641,6 +2695,32 @@ mod tests {
     }
 
     #[test]
+    fn corner_grid_wakes_only_at_the_edge_then_stays_open_over_the_grid() {
+        let mut config = DockBarConfig {
+            edge: DockEdge::Floating,
+            hide_mode: DockHideMode::AlwaysHide,
+            ..Default::default()
+        };
+        let work = RECT { left: 0, top: 0, right: 2560, bottom: 1392 };
+        let grid = RECT { right: 420, bottom: 184, ..work };
+        let edge = wake_edge(&config, grid, work, 96);
+        assert_eq!(edge, DockEdge::Top);
+        let inside = POINT { x: 200, y: 150 };
+        assert!(!in_rect(reveal_region(edge, grid, work, 3, false), inside));
+        assert!(in_rect(reveal_region(edge, grid, work, 3, true), inside));
+        config.hide_mode = DockHideMode::AutoHide;
+        let tall = RECT { right: 90, ..grid };
+        assert_eq!(wake_edge(&config, tall, work, 96), DockEdge::Left);
+        let inset = RECT { top: 18, left: 100, ..grid };
+        assert_eq!(wake_edge(&config, inset, work, 144), DockEdge::Top);
+        assert_eq!(wake_edge(&config, inset, work, 96), DockEdge::Floating);
+        config.hide_mode = DockHideMode::AlwaysVisible;
+        assert_eq!(wake_edge(&config, grid, work, 96), DockEdge::Floating);
+        config.edge = DockEdge::Left;
+        assert_eq!(wake_edge(&config, grid, work, 96), DockEdge::Left);
+    }
+
+    #[test]
     fn floating_auto_hide_remains_hoverable_over_a_maximized_window() {
         assert!(hover_can_reveal(DockHideMode::AlwaysHide, DockEdge::Floating, true));
         assert!(!hover_can_reveal(DockHideMode::AlwaysVisible, DockEdge::Floating, true));
@@ -2716,6 +2796,8 @@ mod tests {
             ..Default::default()
         };
         assert!(choose_monitor(std::slice::from_ref(&primary), &config).is_none());
+        config.fallback_primary = true;
+        assert!(choose_monitor(std::slice::from_ref(&primary), &config).unwrap().primary);
         let monitors = [primary, secondary];
         assert_eq!(choose_monitor(&monitors, &config).unwrap().name, monitors[1].name);
         config.monitor_device_id = None;
@@ -2729,9 +2811,9 @@ mod tests {
     fn avoidance_triggers_near_the_dock_and_clears_beyond_the_dpi_scaled_gap() {
         let dock = RECT { left: -100, top: 300, right: -10, bottom: 700 };
         let window = RECT { left: -500, top: 150, right: -120, bottom: 400 };
-        assert!(!approaches_dock(dock, window, 96));
-        assert!(approaches_dock(dock, window, 144));
-        assert!(!approaches_dock(dock, RECT { top: 730, bottom: 900, ..window }, 144));
+        assert!(!approaches_dock(dock, window, 96, false));
+        assert!(approaches_dock(dock, window, 144, false));
+        assert!(!approaches_dock(dock, RECT { top: 730, bottom: 900, ..window }, 144, false));
     }
 
     #[test]
@@ -2935,3 +3017,7 @@ mod tests {
         assert_eq!(edge_alignment(DockEdge::Left, bottom_bounds, monitor), 1.0);
     }
 }
+
+#[cfg(test)]
+#[path = "replay.rs"]
+mod replay;

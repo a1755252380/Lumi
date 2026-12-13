@@ -55,12 +55,30 @@ pub(super) struct Board {
 }
 
 impl Board {
-    pub(super) fn new(area: D2D_RECT_F, salary_configured: bool) -> Self {
-        let gap = 8.0;
+    pub(super) fn new(layout: &Layout, salary_configured: bool) -> Self {
+        let area = layout.content;
+        if layout.navigation.is_some() {
+            // 工资与设备共用右侧列；未启用工资时通知回到右下，搭子恢复整列。
+            let gap = 14.0;
+            let mid = area.left + (area.right - area.left - gap) * 0.34;
+            let split = area.top + (area.bottom - area.top - gap) * if salary_configured { 0.46 } else { 0.58 };
+            let lower = rect(mid + gap, split + gap, area.right, area.bottom);
+            return Self {
+                robot: rect(area.left, area.top, mid, if salary_configured { split } else { area.bottom }),
+                monitors: rect(mid + gap, area.top, area.right, split),
+                notices: if salary_configured {
+                    rect(area.left, lower.top, mid, area.bottom)
+                } else {
+                    lower
+                },
+                salary: salary_configured.then_some(lower),
+            };
+        }
+        let gap = 12.0;
         let width = area.right - area.left - 2.0 * gap;
-        let robot_right = area.left + width * 0.40;
+        let robot_right = area.left + width * if salary_configured { 0.24 } else { 0.34 };
         let mid_left = robot_right + gap;
-        let mid_right = mid_left + width * 0.34;
+        let mid_right = mid_left + width * 0.42;
         let summary_right = if salary_configured {
             mid_right
         } else {
@@ -112,6 +130,9 @@ enum RingIconKind {
     Ai,
     Keyboard,
     Mouse,
+    Headset,
+    Controller,
+    Other,
     Plugin,
 }
 
@@ -137,18 +158,16 @@ fn icon_rings(area: D2D_RECT_F, state: &IslandState) -> Vec<IconRing> {
     let mut entries = Vec::new();
     if let Some(item) = quota_item(state) {
         let windows = quota_windows::windows(&state.quota, item);
-        let fraction = windows[0]
-            .and_then(|window| quota_windows::percent(window, state.quota_show_remaining))
-            .unwrap_or(match item.status {
-                QuotaStatus::Ok => 1.0,
-                QuotaStatus::Warning => 0.18,
-                QuotaStatus::Exhausted | QuotaStatus::Error(_) => 0.0,
-            })
-            .clamp(0.0, 1.0);
-        entries.push((RingIconKind::Ai, RingContent {
-            title: "AI".into(), detail: format!("AI {:.0}%", fraction * 100.0),
-            fraction, icon: None, accent: None,
-        }, true, None));
+        // 余额与错误状态没有可靠的百分比，不能用满环冒充可用额度。
+        if !quota_windows::balance_source(item)
+            && let Some(fraction) = quota_windows::percent(windows[0].or(windows[1]).unwrap_or(item), state.quota_show_remaining)
+        {
+            let metric = if state.quota_show_remaining { "剩余" } else { "已用" };
+            entries.push((RingIconKind::Ai, RingContent {
+                title: "AI".into(), detail: format!("AI {metric} {:.0}%", fraction * 100.0),
+                fraction, icon: None, accent: None,
+            }, true, None));
+        }
     }
     for slot in state.slots.on_surface(SlotSurface::CompanionRing) {
         if entries.len() >= 3 { break; }
@@ -157,22 +176,23 @@ fn icon_rings(area: D2D_RECT_F, state: &IslandState) -> Vec<IconRing> {
         }
     }
     if state.devices_enabled && state.show_device_tab {
-        for device in state.online_device_summary() {
-            if entries.len() >= 3 {
-                break;
-            }
-            if let Some(battery) = device.lowest_battery() {
-                let pct = battery.percent.min(100);
-                let (kind, short) = match device.kind {
-                    DeviceKind::Keyboard => (RingIconKind::Keyboard, "键盘"),
-                    DeviceKind::Mouse => (RingIconKind::Mouse, "鼠标"),
-                    _ => (RingIconKind::Mouse, "外设"),
-                };
-                entries.push((kind, RingContent {
-                    title: short.into(), detail: format!("{short} {pct}%"),
-                    fraction: f32::from(pct) / 100.0, icon: None, accent: None,
-                }, false, None));
-            }
+        // 展开面板不受待机态双设备上限约束，优先保留插件插槽。
+        let available = 5usize.saturating_sub(entries.len()).min(state.companion_device_limit);
+        for device in state.wireless_devices.iter().filter(|d| d.online).take(available) {
+            let kind = match device.kind {
+                DeviceKind::Keyboard => RingIconKind::Keyboard,
+                DeviceKind::Mouse => RingIconKind::Mouse,
+                DeviceKind::Headset | DeviceKind::Earbuds => RingIconKind::Headset,
+                DeviceKind::Controller => RingIconKind::Controller,
+                DeviceKind::Unknown => RingIconKind::Other,
+            };
+            let level = device.lowest_battery().map(|value| value.percent.min(100));
+            let title = level.map_or_else(|| "—".into(), |pct| format!("{pct}%"));
+            let detail = format!("{} {title}", device.name);
+            entries.push((kind, RingContent {
+                title, detail, fraction: f32::from(level.unwrap_or(0)) / 100.0,
+                icon: None, accent: None,
+            }, false, None));
         }
     }
     let count = entries.len();
@@ -181,13 +201,14 @@ fn icon_rings(area: D2D_RECT_F, state: &IslandState) -> Vec<IconRing> {
     }
     let width = (area.right - area.left - 12.0).max(1.0);
     let spacing = width / count as f32;
-    let radius = match count {
+    let roomy = area.right - area.left >= 290.0 && area.bottom - area.top >= 84.0;
+    let radius = if roomy { 22.0 } else { match count {
         1 => 20.0_f32,
         2 => 17.5_f32,
         _ => 14.5_f32,
-    }
+    }}
     .min(spacing * 0.42);
-    let cy = (area.top + area.bottom) / 2.0 + 1.0;
+    let cy = (area.top + area.bottom) / 2.0 - if roomy { 9.0 } else { 5.0 };
     entries
         .into_iter()
         .enumerate()
@@ -204,12 +225,20 @@ fn icon_rings(area: D2D_RECT_F, state: &IslandState) -> Vec<IconRing> {
         .collect()
 }
 
+fn show_shelf(state: &IslandState) -> bool {
+    state.companion_shelf && !state.workspace.files.is_empty()
+        && slot_surfaces::recent_notices(state).next().is_none()
+}
+
 pub(super) fn hit(layout: &Layout, state: &IslandState, x: f32, y: f32) -> Option<IslandHit> {
-    let board = Board::new(layout.content, state.salary.is_some());
+    let board = Board::new(layout, state.salary.is_some());
     if contains(board.robot, x, y) {
         return Some(IslandHit::PokeRobot);
     }
     if contains(board.notices, x, y) {
+        if show_shelf(state) {
+            return Some(IslandHit::OpenPage(IslandPage::Workspace));
+        }
         return recent_notice_hit(board.notices, state, x, y);
     }
     if let Some(bounds) = board.salary
@@ -344,6 +373,24 @@ fn draw_ring_icon(canvas: &Canvas, x: f32, y: f32, kind: RingIconKind, color: D2
             });
             canvas.fill_polygon(&points, color)
         }
+        RingIconKind::Headset => {
+            canvas.stroke_polyline(&[
+                (x - 5.5, y + 3.0), (x - 5.5, y - 1.0), (x - 4.0, y - 4.0),
+                (x, y - 5.5), (x + 4.0, y - 4.0), (x + 5.5, y - 1.0), (x + 5.5, y + 3.0),
+            ], 1.4, color)?;
+            for dx in [-4.5, 4.5] {
+                let ear = rect(x + dx - 1.6, y, x + dx + 1.6, y + 5.0);
+                canvas.solid_round_rect(rounded(ear, 1.4), color)?;
+            }
+            Ok(())
+        }
+        RingIconKind::Controller => {
+            canvas.stroke_round_rect(rounded(rect(x - 6.5, y - 4.0, x + 6.5, y + 4.0), 3.0), color, 1.3)?;
+            canvas.stroke_polyline(&[(x - 4.5, y), (x - 1.5, y)], 1.2, color)?;
+            canvas.stroke_polyline(&[(x - 3.0, y - 1.5), (x - 3.0, y + 1.5)], 1.2, color)?;
+            canvas.solid_round_rect(rounded(rect(x + 2.0, y - 1.0, x + 4.0, y + 1.0), 1.0), color)
+        }
+        RingIconKind::Other => canvas.label("?", rect(x - 6.0, y - 8.0, x + 6.0, y + 8.0), 11.0, color),
         RingIconKind::Keyboard => {
             canvas.stroke_round_rect(
                 rounded(rect(x - 6.0, y - 4.0, x + 6.0, y + 4.0), 1.6),
@@ -369,9 +416,10 @@ fn draw_robot_card(
     area: D2D_RECT_F,
     palette: &Palette,
 ) -> Result<()> {
-    draw_bento_card(canvas, area, 14.0, state.salary_fx.card_hover[0], palette, || {
+    let modern = state.island_icon_nav && state.expanded_size_dips().1 >= 280.0;
+    let face = || {
         let x = (area.left + area.right) / 2.0;
-        let y = (area.top + area.bottom) / 2.0 - 6.0;
+        let y = (area.top + area.bottom) / 2.0 - if modern { 0.0 } else { 6.0 };
         let bounce = (state.robot.pose.body_stretch_y - 1.0) * 21.0;
         let stretch = state.robot.pose.body_stretch_y.clamp(0.78, 1.26);
         let tilt = state.robot.pose.eye_offset_x * 0.022;
@@ -403,13 +451,17 @@ fn draw_robot_card(
             },
         )?;
         stars(canvas, x, y, state)?;
+        if modern {
+            return Ok(());
+        }
         canvas.label(
             "戳一戳小搭子",
             rect(area.left, area.bottom - 28.0, area.right, area.bottom - 5.0),
             10.5,
             palette.muted,
         )
-    })
+    };
+    if modern { face() } else { draw_bento_card(canvas, area, 14.0, state.salary_fx.card_hover[0], palette, face) }
 }
 
 fn draw_monitors_card(
@@ -419,7 +471,7 @@ fn draw_monitors_card(
     palette: &Palette,
 ) -> Result<()> {
     let rings = icon_rings(area, state);
-    draw_bento_card(canvas, area, 12.0, state.salary_fx.card_hover[1], palette, || {
+    let draw_rings = || {
         if rings.is_empty() {
             canvas.label_left("额度与电量", row(area, 9.0, 20.0), 11.5, palette.ink)?;
             return canvas.label_left_regular(
@@ -436,13 +488,23 @@ fn draw_monitors_card(
             let ease = rh * rh * (3.0 - 2.0 * rh);
             let lift = -3.0 * ease;
             let scale = 1.0 + 0.09 * ease;
-            let low = item.content.fraction <= 0.20;
+            let device = !item.opens_quota && item.key.is_none();
+            let percent = (item.content.fraction * 100.0).round() as u8;
+            let low = if device {
+                item.content.title != "—" && percent < 20
+            } else if item.opens_quota && !state.quota_show_remaining {
+                item.content.fraction >= 0.80
+            } else {
+                item.content.fraction <= 0.20
+            };
             let pulse = if low {
                 0.62 + 0.38 * (state.robot.elapsed * 5.2).sin().abs()
             } else {
                 1.0
             };
-            let base_color = if low {
+            let base_color = if device {
+                palette.battery_color(percent)
+            } else if low {
                 palette.rose
             } else if item.opens_quota {
                 palette.accent
@@ -470,12 +532,24 @@ fn draw_monitors_card(
                         }
                         return canvas.label(&format!("{:.0}%", item.content.fraction * 100.0), area, 10.0, color);
                     }
-                    draw_ring_icon(canvas, item.x, item.y, item.kind, color)
+                    let ink = if device { palette.ink80 } else { color };
+                    draw_ring_icon(canvas, item.x, item.y, item.kind, ink)
                 })
             })?;
+            if device {
+                let half = item.radius + 2.0;
+                let top = item.y + item.radius + 2.0;
+                let label = rect(item.x - half, top, item.x + half, top + 18.0);
+                canvas.label(&item.content.title, label, if item.radius > 20.0 { 11.5 } else { 9.5 }, palette.ink80)?;
+            }
         }
         Ok(())
-    })?;
+    };
+    if state.island_icon_nav && state.expanded_size_dips().1 >= 280.0 && !rings.is_empty() {
+        draw_rings()?;
+    } else {
+        draw_bento_card(canvas, area, 12.0, state.salary_fx.card_hover[1], palette, draw_rings)?;
+    }
 
     // Draw floating hover tooltip pill above hovered ring (outside card scale so it stays crisp)
     for (idx, item) in rings.iter().enumerate() {
@@ -484,9 +558,9 @@ fn draw_monitors_card(
             } else { state.salary_fx.ring_hover.get(idx).copied().unwrap_or(0.0) };
         if rh > 0.04 {
             let ease = rh * rh * (3.0 - 2.0 * rh);
-            let tip_w = (canvas.label_width_semibold(&item.content.detail, 9.5)? + 14.0).max(42.0);
+            let tip_w = (canvas.label_width_semibold(&item.content.detail, 9.5)? + 14.0).max(42.0).min(area.right - area.left);
             let tip_h = 16.0;
-            let tip_x = item.x.clamp(area.left + tip_w / 2.0, area.right - tip_w / 2.0);
+            let tip_x = item.x.max(area.left + tip_w / 2.0).min(area.right - tip_w / 2.0);
             let tip_y = item.y - item.radius - 13.0 + (1.0 - ease) * 4.0;
             let tip_rect = rect(
                 tip_x - tip_w / 2.0,
@@ -513,7 +587,7 @@ pub(super) fn draw(
     layout: &Layout,
     palette: &Palette,
 ) -> Result<()> {
-    let b = Board::new(layout.content, state.salary.is_some());
+    let b = Board::new(layout, state.salary.is_some());
     draw_robot_card(canvas, state, b.robot, palette)?;
     let (monitors, plugins) = overview_plugins(b.monitors, state);
     if monitors.right > monitors.left {
@@ -524,6 +598,12 @@ pub(super) fn draw(
     }
 
     draw_bento_card(canvas, b.notices, 12.0, state.salary_fx.card_hover[2], palette, || {
+        if show_shelf(state) {
+            let area = row(b.notices, 0.0, b.notices.bottom - b.notices.top);
+            let count = format!("{} 个文件  ›", state.workspace.files.len());
+            canvas.label_left("置物架", area, 11.5, palette.ink)?;
+            return canvas.label_right(&count, area, 11.0, palette.muted);
+        }
         draw_recent_notices(canvas, state, b.notices, palette)
     })?;
 
@@ -555,38 +635,45 @@ fn draw_salary(
     let (reached, next_ms, _) = milestone_status(earned.amount);
     let ms_label = if let Some(idx) = reached {
         let m = crate::salary_fx::MILESTONES[idx];
-        format!("已解锁:{} {}", m.icon, m.name)
+        format!("已解锁 {} {}", m.icon, m.name)
     } else {
-        format!("目标:{} {}", next_ms.icon, next_ms.name)
+        format!("目标 {} {}", next_ms.icon, next_ms.name)
     };
     let rate_text = format!("+¥{:.3}/{unit}", earned.rate);
-    let pct_text = format!("{:.0}%", earned.progress * 100.0);
+    let pct_text = format!("班次 {:.0}%", earned.progress * 100.0);
 
     draw_bento_card(canvas, area, 12.0, state.salary_fx.card_hover[3], palette, || {
-        // Header row: title + gold rate pill
-        let title_row = row(area, 8.0, 17.0);
-        canvas.label_left("今日收入", title_row, 10.5, palette.ink)?;
-        let rate_w = (canvas.label_width_semibold(&rate_text, 9.0)? + 10.0).min(68.0);
-        let rate_pill = rect(
-            title_row.right - rate_w,
-            title_row.top + 1.0,
-            title_row.right,
-            title_row.bottom - 1.0,
-        );
-        canvas.solid_round_rect(rounded(rate_pill, 7.5), gold_soft)?;
-        canvas.label(&rate_text, rate_pill, 9.0, gold)?;
+        // 横向工资卡把统计口径与金额放左侧，右侧展示班次和计薪状态。
+        let wide = area.right - area.left > 280.0;
+        let middle = (area.left + area.right) / 2.0;
+        let height = area.bottom - area.top;
+        let title_row = row(area, if wide { height * 0.10 } else { 8.0 }, 17.0);
+        let title = if state.salary_title.is_empty() { "实时工资" } else { &state.salary_title };
+        canvas.label_left(title, title_row, 10.5, palette.ink)?;
+        if earned.rate > 0.0 {
+            let rate_w = (canvas.label_width_semibold(&rate_text, 9.0)? + 10.0).min(68.0);
+            let rate_pill = rect(title_row.right - rate_w, title_row.top, title_row.right, title_row.bottom);
+            canvas.solid_round_rect(rounded(rate_pill, 8.5), gold_soft)?;
+            canvas.label(&rate_text, rate_pill, 9.0, gold)?;
+        }
 
         // Main rolling odometer
-        let odo_bounds = row(area, 34.0, 34.0);
+        let odo_bounds = if wide {
+            rect(title_row.left, title_row.bottom, middle - 10.0, area.bottom - 21.0)
+        } else {
+            row(area, 34.0, 34.0)
+        };
         draw_odometer(canvas, state, earned.amount, odo_bounds, 23.0, gold, false)?;
 
         // Milestone & percentage row
-        let ms_row = row(area, 76.0, 16.0);
-        canvas.label_left_regular(&ms_label, rect(ms_row.left, ms_row.top, ms_row.right - 28.0, ms_row.bottom), 9.5, palette.muted)?;
+        let mut ms_row = row(area, if wide { height * 0.37 } else { 76.0 }, 16.0);
+        if wide { ms_row.left = middle; }
+        canvas.label_left_regular(&ms_label, rect(ms_row.left, ms_row.top, ms_row.right - 56.0, ms_row.bottom), 9.5, palette.muted)?;
         canvas.label_right(&pct_text, ms_row, 9.5, palette.muted)?;
 
         // Gold gradient work progress bar
-        let bar = row(area, 98.0, 4.5);
+        let mut bar = row(area, if wide { height * 0.59 } else { 98.0 }, 4.5);
+        if wide { bar.left = middle; }
         canvas.solid_round_rect(rounded(bar, 2.25), palette.track)?;
         let fill_w = (bar.right - bar.left) * earned.progress.clamp(0.0, 1.0);
         if fill_w > 1.0 {
@@ -607,7 +694,11 @@ fn draw_salary(
 
         // Countdown and coin shower button
         let btn = coin_button_rect(area);
-        let countdown_box = rect(area.left + 10.0, btn.top, btn.left - 4.0, btn.bottom);
+        let countdown_box = if wide {
+            rect(title_row.left, btn.top, btn.left - 5.0, btn.bottom)
+        } else {
+            row(area, 111.0, 21.0)
+        };
         canvas.label_left_regular(&earned.status, countdown_box, 9.5, palette.muted)?;
 
         let mh = state.salary_fx.coin_button_hover;
@@ -634,4 +725,45 @@ fn draw_salary(
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumi_core::event::{DeviceTransport, WirelessDevice};
+
+    #[test]
+    fn companion_devices_and_shelf_follow_their_settings() {
+        let mut config = Island::default();
+        let mut state = IslandState::new(&config);
+        state.devices_enabled = true;
+        state.toggle_expand();
+        state.workspace.files.push("file.txt".into());
+        state.workspace_clipboard = true;
+        let area = rect(0.0, 0.0, 190.0, 75.0);
+        for index in 0..5 {
+            state.wireless_devices.push(WirelessDevice {
+                id: index.to_string(),
+                name: "耳机".into(),
+                kind: DeviceKind::Headset,
+                transport: DeviceTransport::Bluetooth,
+                online: index != 0,
+                battery: None,
+                left: None,
+                right: None,
+                case: None,
+            });
+        }
+        let rings = icon_rings(area, &state);
+        assert_eq!(rings.len(), 4);
+        assert_eq!(rings[0].content.title, "—");
+        assert!(show_shelf(&state));
+        state.select_page(IslandPage::Workspace);
+        assert!(!state.workspace_clipboard);
+        config.companion_device_limit = 2;
+        config.companion_shelf = false;
+        state.apply_timing(&config);
+        assert_eq!(icon_rings(area, &state).len(), 2);
+        assert!(!show_shelf(&state));
+    }
 }

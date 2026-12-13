@@ -153,6 +153,10 @@ pub struct IslandState {
     pub workspace: lumi_core::event::WorkspacePreview,
     pub(crate) shelf_drop_reaction: bool,
     pub show_quota_tab: bool,
+    pub(crate) compare_quota_windows: bool,
+    pub(crate) companion_shelf: bool,
+    pub(crate) island_icon_nav: bool,
+    quick_music_controls: bool,
     pub quota_show_remaining: bool,
     pub show_device_tab: bool,
     pub show_standby_devices: bool,
@@ -174,6 +178,7 @@ pub struct IslandState {
     theme_sweep: Option<(bool, f32)>,
     pub show_peek_lyrics: bool,
     pub show_panel_lyrics: bool,
+    switch_to_music_when_expanded: bool,
     lyrics_enabled: bool,
     lyric_offset_ms: i32,
     pub progress: Option<MediaProgress>,
@@ -198,6 +203,7 @@ pub struct IslandState {
     pub(crate) panel_detail: Option<PanelDetail>,
     pub(crate) mailbox: MailboxState,
     page_offset: SpringSolver,
+    slide_source: Option<usize>,
     show_idle: bool,
     pointer_inside: bool,
     hover_deadline: Option<Instant>,
@@ -211,7 +217,10 @@ pub struct IslandState {
     last_singing_at: Option<Instant>,
     track_skip_times: VecDeque<Instant>,
     salary_milestone: Option<u64>,
-    salary_offwork_done: bool,
+    salary_offwork_pending: bool,
+    salary_reactions: bool,
+    pub(crate) salary_title: String,
+    pub(crate) companion_device_limit: usize,
     fullscreen_since: Option<Instant>,
     last_clipboard_top: Option<String>,
     last_volume_pct: Option<u8>,
@@ -287,6 +296,10 @@ impl IslandState {
             shelf_drop_reaction: false,
             workspace: Default::default(),
             show_quota_tab: config.show_quota_tab,
+            compare_quota_windows: config.compare_quota_windows,
+            companion_shelf: config.companion_shelf,
+            island_icon_nav: config.island_icon_nav,
+            quick_music_controls: config.quick_music_controls,
             quota_show_remaining: true,
             show_device_tab: config.show_device_tab,
             show_standby_devices: config.show_standby_devices,
@@ -308,6 +321,7 @@ impl IslandState {
             theme_sweep: None,
             show_peek_lyrics: true,
             show_panel_lyrics: true,
+            switch_to_music_when_expanded: config.switch_to_music_when_expanded,
             lyrics_enabled: config.show_lyrics,
             lyric_offset_ms: 0,
             progress: None,
@@ -331,6 +345,7 @@ impl IslandState {
             plugin_tab_row: 0,
             panel_detail: None,
             mailbox: MailboxState::default(),
+            slide_source: None,
             page_offset: SpringSolver::new(0.0, 20.0, 0.004),
             show_idle: config.show_idle,
             pointer_inside: false,
@@ -345,7 +360,10 @@ impl IslandState {
             last_singing_at: None,
             track_skip_times: VecDeque::new(),
             salary_milestone: None,
-            salary_offwork_done: false,
+            salary_offwork_pending: false,
+            salary_reactions: config.salary_reactions,
+            salary_title: String::new(),
+            companion_device_limit: config.companion_device_limit.clamp(1, 4) as usize,
             fullscreen_since: None,
             last_clipboard_top: None,
             last_volume_pct: None,
@@ -355,6 +373,24 @@ impl IslandState {
     }
 
     pub fn apply_timing(&mut self, config: &Island) {
+        self.switch_to_music_when_expanded = config.switch_to_music_when_expanded;
+        self.compare_quota_windows = config.compare_quota_windows;
+        self.companion_shelf = config.companion_shelf;
+        self.island_icon_nav = config.island_icon_nav;
+        if self.quick_music_controls != config.quick_music_controls {
+            self.quick_music_controls = config.quick_music_controls;
+            if self.mode == IslandMode::Peek {
+                self.pointer_inside = false;
+                self.hover_deadline = None;
+                self.update_ambient_mode();
+            }
+        }
+        self.companion_device_limit = config.companion_device_limit.clamp(1, 4) as usize;
+        if self.salary_reactions != config.salary_reactions || self.companion_style != config.companion_style() {
+            self.salary_milestone = None;
+            self.salary_offwork_pending = false;
+        }
+        self.salary_reactions = config.salary_reactions;
         self.companion_style = config.companion_style();
         self.robot.configure(config);
         if !config.robot_expressions || !config.robot_companionship || self.companion_style == RobotCompanionStyle::Quiet {
@@ -730,6 +766,7 @@ impl IslandState {
 
     pub fn replace_slots(&mut self, mut items: Vec<PublishedSlot>, now: Instant) -> bool {
         let mut salary = None;
+        let mut title = String::new();
         items.retain(|item| {
             if item.key.plugin_id == "salary" && item.key.address.slot_id == "summary"
                 && item.key.address.item_id == "salary"
@@ -748,13 +785,16 @@ impl IslandState {
                     _ => None,
                 };
                 if let Some(snapshot) = snapshot {
+                    title = item.content.title().to_owned();
                     salary = Some((item.key.generation, snapshot));
                     return false;
                 }
             }
             true
         });
-        let salary_changed = self.update_salary(salary);
+        let title_changed = self.salary_title != title;
+        self.salary_title = title;
+        let salary_changed = self.update_salary(salary) || title_changed;
         let changed = self.slots.replace(items, now);
         if changed {
             self.update_plugin_tabs();
@@ -861,6 +901,10 @@ impl IslandState {
     }
 
     pub fn select_page(&mut self, page: IslandPage) {
+        // 搭子文件摘要直达置物架，普通页签切换仍记住剪贴板子页。
+        if page == IslandPage::Workspace && self.current_page() == IslandPage::Companion {
+            self.workspace_clipboard = false;
+        }
         let index = self.pages_iter().position(|visible| visible == page);
         if let Some(index) = index {
             self.select_panel_page(index);
@@ -884,7 +928,23 @@ impl IslandState {
     pub fn select_panel_page(&mut self, page: usize) {
         self.close_panel_detail();
         self.plugin_tab_row = 0;
-        self.panel_page = page.min(self.page_count() - 1);
+        let target = page.min(self.page_count() - 1);
+        if target != self.panel_page {
+            // 跨页点击只滑动一个视口。连续点击时从当前占比最大的页面继续。
+            let offset = self.page_offset();
+            let source = self.slide_page(offset.round() as usize);
+            let interrupted = self.slide_source.take().is_some();
+            if self.island_icon_nav && (interrupted || (offset - target as f32).abs() > 1.0) {
+                if source == target {
+                    self.page_offset.snap(target as f32);
+                } else {
+                    self.slide_source = Some(source);
+                    let direction = (source as f32 - target as f32).signum();
+                    self.page_offset.snap(target as f32 + direction);
+                }
+            }
+            self.panel_page = target;
+        }
         self.cancel_page_swipe();
         self.retarget_size();
     }
@@ -967,7 +1027,17 @@ impl IslandState {
         self.hovered_hit = None;
     }
 
+    // 仅绘制时把相邻位置映射回原页，手势和插件始终使用真实索引。
+    pub(crate) fn slide_page(&self, position: usize) -> usize {
+        if position != self.panel_page {
+            self.slide_source.unwrap_or(position)
+        } else {
+            position
+        }
+    }
+
     pub fn scrub_page(&mut self, offset: f32) {
+        self.slide_source = None;
         self.page_offset.snap(offset.clamp(0.0, (self.page_count() - 1) as f32));
         self.hovered_hit = None;
     }
@@ -1071,11 +1141,26 @@ impl IslandState {
             || (self.mode == IslandMode::Idle && self.standby_icons.iter().flatten().any(|icon| *icon == StandbyIcon::Quota))
     }
 
+    pub(crate) fn quota_comparison(&self, selected: &QuotaSnapshot) -> Vec<&QuotaSnapshot> {
+        if self.compare_quota_windows {
+            crate::quota_windows::comparison(&self.quota, selected)
+        } else {
+            Vec::new()
+        }
+    }
+
+    // 导航与渲染使用相同分组，避免切换后仍显示同一组环。
+    fn same_quota_page(&self, a: &QuotaSnapshot, b: &QuotaSnapshot) -> bool {
+        crate::quota_windows::same_group(a, b)
+            || (a.provider == b.provider && a.source_account == b.source_account
+                && self.quota_comparison(a).iter().any(|row| std::ptr::eq(*row, b)))
+    }
+
     pub fn step_quota(&mut self, forward: bool) {
         let groups = self.quota_groups();
         if let Some(selected) = self.quota.get(self.quota_page)
             && let Some(current) = groups.iter().position(|&index| {
-                crate::quota_windows::same_group(&self.quota[index], selected)
+                self.same_quota_page(&self.quota[index], selected)
             })
         {
             let count = groups.len();
@@ -1086,7 +1171,7 @@ impl IslandState {
     pub(crate) fn quota_groups(&self) -> Vec<usize> {
         let mut groups = Vec::new();
         for (index, item) in self.quota.iter().enumerate() {
-            if !groups.iter().any(|&index| crate::quota_windows::same_group(&self.quota[index], item)) {
+            if !groups.iter().any(|&index| self.same_quota_page(&self.quota[index], item)) {
                 groups.push(index);
             }
         }
@@ -1108,7 +1193,14 @@ impl IslandState {
         if self.salary_generation != generation || revision(&self.salary) != revision(&next) {
             self.salary_fx.reset_tracking();
             self.salary_milestone = None;
-            self.salary_offwork_done = false;
+            self.salary_offwork_pending = false;
+        } else if let (Some(before), Some(after)) = (&self.salary, &next) {
+            // 只有本班次确实从进行中进入结束才庆祝，重连、下班后启动不补播。
+            if after.progress < 1.0 {
+                self.salary_offwork_pending = false;
+            } else if before.progress < 1.0 && (before.progress > 0.0 || before.rate > 0.0) {
+                self.salary_offwork_pending = true;
+            }
         }
         self.salary = next;
         self.salary_generation = generation;
@@ -1145,7 +1237,7 @@ impl IslandState {
                 | IslandHit::OpenDevicePage
                 | IslandHit::DashboardRing { .. },
             ) => Some(1),
-            Some(IslandHit::OpenNoticeDetail(_)) => Some(2),
+            Some(IslandHit::OpenNoticeDetail(_) | IslandHit::OpenPage(IslandPage::Workspace)) => Some(2),
             Some(IslandHit::OpenSalarySettings | IslandHit::SalaryCoinRain) => Some(3),
             _ => None,
         };
@@ -1162,7 +1254,9 @@ impl IslandState {
         let origin = crate::view::salary_fx_origin(self, false);
         let (ox, oy) = origin.unwrap_or_default();
         let celebration = self.salary_fx.sync_earnings(
-            earned.amount, ox, oy, origin.is_some() && earned.progress > 0.0,
+            earned.amount, ox, oy,
+            origin.is_some() && earned.progress > 0.0 && self.salary_reactions
+                && self.companion_style != RobotCompanionStyle::Quiet,
         );
         match celebration {
             SalaryCelebration::WholeYuan => self.robot.celebrate(),
@@ -1205,7 +1299,7 @@ impl IslandState {
     }
 
     pub(crate) fn salary_coins_active(&self) -> bool {
-        self.salary_visible() && self.in_work_hours()
+        self.salary_reactions && self.salary_visible() && self.in_work_hours()
     }
 
     pub fn select_quota(&mut self, index: usize) {
@@ -1338,7 +1432,16 @@ impl IslandState {
         })
     }
 
+    /// 歌曲暂停后保持按钮在原位，移出再收起。插件、验证码和通知优先使用紧凑区域。
+    pub(crate) fn quick_music_visible(&self) -> bool {
+        self.quick_music_controls && self.mode == IslandMode::Peek && self.pointer_inside
+            && self.media.as_ref().is_some_and(|m| !m.is_video)
+            && self.otp.is_none() && self.toast.is_none() && self.compact_slot().is_none()
+            && self.presentation.squeeze.is_none()
+    }
+
     pub fn update_hover(&mut self, inside: bool, now: Instant, dwell: Duration) -> bool {
+        let was_quick = self.quick_music_visible();
         let was_bar = self.standby_bar();
         if self.pointer_inside != inside {
             self.pointer_inside = inside;
@@ -1352,6 +1455,13 @@ impl IslandState {
                 (false, false) if !self.show_idle && self.mode == IslandMode::Idle => Some(now + self.leave_grace),
                 _ => None,
             };
+        }
+        if self.quick_music_visible() || was_quick {
+            self.hover_deadline = None;
+            if !inside {
+                self.update_ambient_mode();
+            }
+            return was_quick != self.quick_music_visible();
         }
         if self.hover_deadline.is_some_and(|deadline| now >= deadline) {
             self.hover_deadline = None;
@@ -1783,7 +1893,11 @@ impl IslandState {
         }
         if self.playing() {
             self.local_started_at.get_or_insert(now);
-            if !was_playing && !self.shelf_drop_reaction {
+            // 后台恢复播放不应打断已展开的页面（包括插件页），主动展开仍可直达音乐。
+            if !was_playing
+                && !self.shelf_drop_reaction
+                && (self.mode != IslandMode::Expanded || self.switch_to_music_when_expanded)
+            {
                 self.select_page(IslandPage::Media);
                 if self.mode != IslandMode::Expanded {
                     self.page_offset.snap(self.panel_page as f32);
@@ -1896,6 +2010,9 @@ impl IslandState {
         self.width.advance(dt);
         self.height.advance(dt);
         self.page_offset.advance(dt);
+        if !self.page_offset.is_active() {
+            self.slide_source = None;
+        }
         self.anchor.advance(dt);
         self.jelly_skew.advance(dt);
         self.jelly_stretch.advance(dt);
@@ -1969,27 +2086,24 @@ impl IslandState {
 
     pub fn poll_salary_reactions(&mut self) -> bool {
         let Some(earned) = &self.salary else { return false };
-        if self.companion_style == RobotCompanionStyle::Quiet {
+        let offwork = std::mem::take(&mut self.salary_offwork_pending);
+        if !self.salary_reactions || self.companion_style == RobotCompanionStyle::Quiet {
             return false;
         }
-        let mut triggered = false;
         let step = if self.companion_style == RobotCompanionStyle::Playful { 10.0 } else { 100.0 };
         let milestone = (earned.amount / step).floor() as u64;
-        if let Some(prev) = self.salary_milestone {
-            if milestone > prev {
-                self.robot.event_react(Expression::Money, 2.6);
-                triggered = true;
-            }
-        }
-        self.salary_milestone = Some(milestone);
-        if earned.progress >= 1.0 && !self.salary_offwork_done {
-            self.salary_offwork_done = true;
+        let previous = self.salary_milestone.replace(milestone);
+        if offwork {
             self.robot.event_react(Expression::Offwork, 3.8);
-            triggered = true;
-        } else if earned.progress < 0.95 {
-            self.salary_offwork_done = false;
+            return true;
         }
-        triggered
+        if earned.progress > 0.0 && earned.progress < 1.0
+            && previous.is_some_and(|prev| milestone > prev)
+        {
+            self.robot.event_react(Expression::Money, 2.6);
+            return true;
+        }
+        false
     }
 
     pub fn on_workspace_updated(&mut self, preview: lumi_core::event::WorkspacePreview) -> bool {
@@ -2408,7 +2522,8 @@ impl IslandState {
     }
 
     fn wants_peek(&self) -> bool {
-        self.otp.is_some()
+        self.quick_music_visible()
+            || self.otp.is_some()
             || self.toast.is_some()
             || self.media.as_ref().is_some_and(|media| media.is_playing)
             || self.compact_slot().is_some()
@@ -2484,6 +2599,26 @@ mod tests {
         assert!(state.current_size_dips().0 > slow.position());
         assert!(!state.update_hover(false, now + Duration::from_millis(69), Duration::ZERO));
         assert!(state.update_hover(false, now + Duration::from_millis(70), Duration::ZERO));
+    }
+
+    #[test]
+    fn distant_tabs_slide_one_viewport_and_retarget_from_visible_page() {
+        let mut state = IslandState::new(&Island::default());
+        state.set_mode(IslandMode::Expanded);
+        state.advance(Duration::from_secs(1));
+        state.select_page(IslandPage::Mail);
+        let mail = state.panel_page();
+        assert_eq!(state.page_offset(), (mail - 1) as f32);
+        assert_eq!(state.slide_page(mail - 1), 0);
+        state.select_page(IslandPage::Weather);
+        assert_eq!(state.slide_page(state.panel_page() - 1), 0);
+        state.advance(Duration::from_secs(1));
+        let weather = state.panel_page();
+        state.select_panel_page(0);
+        assert_eq!(state.slide_page(1), weather);
+        state.advance(Duration::from_secs(1));
+        assert_eq!(state.page_offset(), 0.0);
+        assert_eq!(state.slide_page(1), 1);
     }
 
     #[test]
@@ -2574,7 +2709,7 @@ mod tests {
         assert!(state.advance(Duration::from_millis(16)));
         assert!((0.0..540.0).contains(&state.current_size_dips().0));
         state.advance(Duration::from_millis(425));
-        assert_eq!(state.current_size_dips(), (540.0, 236.0));
+        assert_eq!(state.current_size_dips(), (548.0, 280.0));
         assert!(!state.is_size_animating());
 
         assert!(!state.update_hover(false, entered, dwell));
@@ -2705,8 +2840,56 @@ mod tests {
     }
 
     #[test]
-    fn music_selects_the_panel_when_playback_starts_or_resumes() {
+    fn salary_offwork_requires_a_live_transition() {
         let mut state = IslandState::new(&Island::default());
+        let snapshot = |progress| Some((1, SalarySnapshot {
+            amount: 42.0, progress, rate: 0.0, status: String::new(),
+            per_minute: false, show_compact: false, config_revision: 1,
+        }));
+        state.update_salary(snapshot(1.0));
+        assert!(!state.poll_salary_reactions());
+        state.update_salary(snapshot(0.9));
+        state.update_salary(snapshot(1.0));
+        assert!(state.poll_salary_reactions());
+        assert!(!state.poll_salary_reactions());
+        state.apply_timing(&Island { salary_reactions: false, ..Island::default() });
+        state.update_salary(snapshot(0.9));
+        state.update_salary(snapshot(1.0));
+        assert!(!state.poll_salary_reactions());
+    }
+
+    #[test]
+    fn playback_preserves_expanded_pages_until_the_user_reopens_music() {
+        let mut state = IslandState::new(&Island::default());
+        state.toggle_expand();
+        state.select_page(IslandPage::Workspace);
+        let mut media = MediaSessionInfo { is_playing: true, ..Default::default() };
+        state.update_media(Some(media.clone()));
+        assert_eq!(state.current_page(), IslandPage::Workspace);
+        state.plugin_tabs.push(PluginTab {
+            plugin_id: "test".into(),
+            group: "status".into(),
+            title: "状态".into(),
+        });
+        let plugin = state.page_count() - 1;
+        state.select_panel_page(plugin);
+        media.is_playing = false;
+        state.update_media(Some(media.clone()));
+        media.is_playing = true;
+        state.update_media(Some(media));
+        assert_eq!(state.panel_page(), plugin);
+        state.toggle_expand();
+        state.toggle_expand();
+        assert_eq!(state.current_page(), IslandPage::Media);
+    }
+
+    #[test]
+    fn music_selects_the_panel_when_playback_starts_or_resumes_if_enabled() {
+        let mut state = IslandState::new(&Island::default());
+        state.apply_timing(&Island {
+            switch_to_music_when_expanded: true,
+            ..Island::default()
+        });
         state.toggle_expand();
         state.select_page(IslandPage::Companion);
         let mut media = MediaSessionInfo { title: "Track".into(), ..Default::default() };
@@ -3186,10 +3369,10 @@ mod tests {
         state.set_dock(DockEdge::Right, "notch");
         let bounds = state.compute_bounds(monitor, 144);
         assert_eq!(bounds.right, 0);
-        assert_eq!(bounds.right - bounds.left, 810);
+        assert_eq!(bounds.right - bounds.left, 822);
         state.advance(Duration::from_secs(1));
         let bounds = state.compute_bounds(monitor, 144);
-        assert_eq!(bounds.right - bounds.left, 768);
+        assert_eq!(bounds.right - bounds.left, 780);
         state.set_dock(DockEdge::Bottom, "notch");
         assert_eq!(state.compute_bounds(monitor, 144).bottom, 700);
     }

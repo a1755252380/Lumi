@@ -50,7 +50,7 @@ pub struct Services {
     pub(crate) wnp_snapshot: Option<ExternalMedia>,
     pub(crate) media_source: MediaSource,
     pub(crate) loopback: Option<SpectrumCapture>,
-    pub(crate) loopback_requested: bool,
+    pub(crate) loopback_requested: Option<(String,String,bool)>,
     pub(crate) indicators: Option<IndicatorMonitor>,
     pub(crate) seen_indicators: u8,
     pub(crate) wallpaper_theme_hint: Option<bool>,
@@ -179,17 +179,25 @@ impl Services {
         let enabled = config.visualizer.enabled
             || scene.dock.uses_spectrum()
             || (scene.visible && scene.state.media.as_ref().is_some_and(|media| media.is_playing));
-        if enabled == self.loopback_requested {
+        let v = &config.visualizer;
+        if !enabled {
+            self.loopback = None;
+            self.loopback_requested = None;
             return;
         }
-        self.loopback_requested = enabled;
-        if enabled {
-            match SpectrumCapture::start(events.thread) {
-                Ok(capture) => self.loopback = Some(capture),
-                Err(error) => eprintln!("Unable to start the spectrum capture: {error}"),
+        if self.loopback_requested.as_ref().is_some_and(|(source, response, saver)| {
+            source == &v.source && response == &v.response && *saver == v.battery_saver
+        }) {
+            return;
+        }
+        self.loopback = None;
+        self.loopback_requested = None;
+        match SpectrumCapture::start(events.thread, v) {
+            Ok(capture) => {
+                self.loopback_requested = Some((v.source.clone(), v.response.clone(), v.battery_saver));
+                self.loopback = Some(capture);
             }
-        } else {
-            self.loopback = None;
+            Err(error) => eprintln!("Unable to start the spectrum capture: {error}"),
         }
     }
 
@@ -282,7 +290,10 @@ impl Services {
                 SmtcMonitor::new(callback)
             };
             match result {
-                Ok(smtc) => self.smtc = Some(smtc),
+                Ok(smtc) => {
+                    smtc.set_source(config.visualizer.source.clone());
+                    self.smtc = Some(smtc);
+                }
                 Err(error) => {
                     eprintln!("Unable to watch media sessions: {error}");
                     if with_indicators {
@@ -290,6 +301,10 @@ impl Services {
                         set_timer(host, INDICATOR_TIMER, 125)?;
                     }
                 }
+            }
+        } else if previous.is_none_or(|old| old.visualizer.source != config.visualizer.source) {
+            if let Some(smtc) = &self.smtc {
+                smtc.set_source(config.visualizer.source.clone());
             }
         }
         Ok(())

@@ -72,6 +72,35 @@ pub(crate) fn same_group(a: &QuotaSnapshot, b: &QuotaSnapshot) -> bool {
     }
 }
 
+/// 同一账户的多个模型可在一屏比较。超出四环、重复窗口或错误状态保留逐组详情。
+pub(crate) fn comparison<'a>(
+    items: &'a [QuotaSnapshot],
+    selected: &QuotaSnapshot,
+) -> Vec<&'a QuotaSnapshot> {
+    if key(selected).1.is_none() || balance_source(selected) {
+        return Vec::new();
+    }
+    let mut rows: Vec<&QuotaSnapshot> = Vec::new();
+    for item in items {
+        if item.provider != selected.provider || item.source_account != selected.source_account
+            || balance_source(item) || key(item).1.is_none()
+        {
+            continue;
+        }
+        if rows.len() == 4 || percent(item, true).is_none()
+            || rows.iter().any(|other| key(other) == key(item))
+        {
+            return Vec::new();
+        }
+        rows.push(item);
+    }
+    if rows.len() < 3 {
+        return Vec::new();
+    }
+    rows.sort_by_key(|item| key(item).1 == Some(Period::Week));
+    rows
+}
+
 pub(crate) fn windows<'a>(
     items: &'a [QuotaSnapshot],
     selected: &QuotaSnapshot,
@@ -130,6 +159,23 @@ mod tests {
         assert_eq!(windows(&items, &items[1]), [None, Some(&items[1])]);
         assert_eq!(percent(&items[0], true), Some(0.75));
         assert_eq!(percent(&items[0], false), Some(0.25));
+    }
+
+    #[test]
+    fn comparison_keeps_accounts_separate_and_falls_back_on_overflow() {
+        let mut items = vec![
+            sample("A 5 小时", Some(18_000)),
+            sample("B 本周", Some(604_800)),
+            sample("B 5 小时", Some(18_000)),
+            sample("A 本周", Some(604_800)),
+            sample("C 5 小时", Some(18_000)),
+        ];
+        assert!(comparison(&items, &items[0]).is_empty());
+        items[4].source_account = "Other".into();
+        assert_eq!(comparison(&items, &items[0]).len(), 4);
+        assert!(comparison(&items, &items[4]).is_empty());
+        items[2].status = QuotaStatus::Error("offline".into());
+        assert!(comparison(&items, &items[0]).is_empty());
     }
 
     #[test]

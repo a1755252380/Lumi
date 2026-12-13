@@ -119,6 +119,18 @@ impl Presentation {
 
     pub fn play_entrance(&mut self, config: &Island) {
         let style = match config.entrance_animation.as_str() {
+            // 每次出场只抽取一次，后续帧沿用同一动画及其时长。
+            "random" => {
+                const STYLES: [EntranceStyle; 6] = [
+                    EntranceStyle::Pull,
+                    EntranceStyle::Slide,
+                    EntranceStyle::Liquid,
+                    EntranceStyle::Spring,
+                    EntranceStyle::Scan,
+                    EntranceStyle::Portal,
+                ];
+                STYLES[fastrand::usize(..STYLES.len())]
+            }
             "peek_slide" => EntranceStyle::Slide,
             "liquid_drop" => EntranceStyle::Liquid,
             "spring_pop" => EntranceStyle::Spring,
@@ -200,6 +212,24 @@ impl Gesture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn random_entrance_keeps_its_style_until_finished() {
+        let mut config = Island {
+            entrance_animation: "random".into(),
+            ..Island::default()
+        };
+        let mut motion = Presentation::default();
+        motion.play_entrance(&config);
+        let style = motion.entrance.unwrap().style;
+        motion.advance(Duration::from_millis(100));
+        assert!(motion.entrance.unwrap().style == style);
+        motion.advance(Duration::from_secs(2));
+        assert!(motion.entrance.is_none());
+        config.robot_face_motion = false;
+        motion.play_entrance(&config);
+        assert!(motion.entrance.is_none());
+    }
 
     #[test]
     fn squeeze_remains_after_animation_and_recovery_can_play_entrance() {

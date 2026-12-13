@@ -642,6 +642,7 @@ fn seek_apple(session: &Session, source: &str, seconds: f64, stopping: &AtomicBo
 
 enum Message {
     Changed,
+    SetSource(String),
     Control(Transport, Option<String>, SyncSender<Result<bool>>),
     Stop,
 }
@@ -804,6 +805,7 @@ struct Watcher {
     playback_clock: PlaybackClock,
     memory: MediaMemory,
     gaps: music_gaps::Tracker,
+    source_filter: String,
     selected_source: String,
     media: Option<MediaSessionInfo>,
     published_media: Option<Option<MediaSessionInfo>>,
@@ -854,6 +856,7 @@ impl Watcher {
             playback_clock: PlaybackClock::default(),
             memory: MediaMemory::default(),
             gaps: music_gaps::Tracker::default(),
+            source_filter: "system".into(),
             selected_source: String::new(),
             media: None,
             published_media: None,
@@ -1021,6 +1024,12 @@ impl Watcher {
             .into_iter()
             .filter_map(|session| {
                 let media = self.read_smtc_session(&session, stopping)?;
+                if !lumi_core::config::Visualizer::source_matches_app(
+                    &self.source_filter,
+                    &media.source,
+                ) {
+                    return None;
+                }
                 Some((session, media))
             })
             .min_by_key(|(_, media)| media_rank(media));
@@ -1043,6 +1052,12 @@ impl Watcher {
             .into_iter()
             .chain(self.bodian.poll())
             .chain(self.kuwo.poll())
+            .filter(|media| {
+                lumi_core::config::Visualizer::source_matches_app(
+                    &self.source_filter,
+                    &media.source,
+                )
+            })
             .min_by_key(media_rank);
         let native_pending = self.netease.pending();
 
@@ -1151,6 +1166,25 @@ impl Watcher {
                     }
                     next_media = Instant::now() + self.poll_interval();
                 }
+                Message::SetSource(source) => {
+                    if self.source_filter != source {
+                        self.source_filter = source;
+                        if !self.selected_source.is_empty()
+                            && !lumi_core::config::Visualizer::source_matches_app(
+                                &self.source_filter,
+                                &self.selected_source,
+                            )
+                        {
+                            self.selected_source.clear();
+                            self.memory = MediaMemory::default();
+                        }
+                        self.poll_all(stopping);
+                        if !stopping.load(Ordering::Acquire) {
+                            self.publish(&mut callback);
+                        }
+                        next_media = Instant::now() + self.poll_interval();
+                    }
+                }
                 Message::Control(transport, source_override, reply) => {
                     let source = source_override.unwrap_or_else(|| {
                         self.media
@@ -1246,6 +1280,11 @@ impl SmtcMonitor {
             .recv()
             .map_err(|_| Error::new(E_FAIL, "SMTC worker exited during startup"))??;
         Ok(monitor)
+    }
+
+    /// Syncs the allowed media source filter (`Visualizer::source`) to the SMTC watcher.
+    pub fn set_source(&self, source: impl Into<String>) {
+        let _ = self.sender.send(Message::SetSource(source.into()));
     }
 
     /// Queues play/pause. The reply reports whether the active player accepted it.

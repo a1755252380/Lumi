@@ -59,6 +59,12 @@
       "options": ["auto", "light", "dark"]
     },
     {
+      "key": "include_we_builtins",
+      "label": "显示 Wallpaper Engine 内置壁纸",
+      "type": "boolean",
+      "default": false
+    },
+    {
       "key": "we_workshop_dir",
       "label": "Wallpaper Engine 创意工坊目录（留空自动发现）",
       "type": "text",

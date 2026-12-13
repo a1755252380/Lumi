@@ -10,11 +10,6 @@ on:
         description: "Release tag (e.g. v1.4.3)"
         required: true
         type: string
-      include_plugins:
-        description: "Also package official plugins (salary, wallpaper, notify) and registry.json"
-        required: false
-        default: true
-        type: boolean
 
 permissions:
   contents: write
@@ -50,16 +45,9 @@ jobs:
             $version = $m.Groups[1].Value
           }
 
-          $includePlugins = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            "${{ inputs.include_plugins }}"
-          } else {
-            "true"
-          }
-
           "TAG_NAME=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "INCLUDE_PLUGINS=$includePlugins" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Resolved TAG_NAME=$tag, APP_VERSION=$version, INCLUDE_PLUGINS=$includePlugins"
+          Write-Host "Resolved TAG_NAME=$tag, APP_VERSION=$version"
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -77,18 +65,6 @@ jobs:
               throw "Missing build artifact: $artifact"
             }
           }
-
-      - name: Package official plugins for release
-        if: ${{ env.INCLUDE_PLUGINS == 'true' }}
-        shell: pwsh
-        run: |
-          $tagBase = "https://github.com/${{ github.repository }}/releases/download/$env:TAG_NAME"
-          $latestBase = "https://github.com/${{ github.repository }}/releases/latest/download"
-          pwsh -NoProfile -ExecutionPolicy Bypass -File ".\scripts\pack_plugins.ps1" `
-            -PrimaryBaseUrl $tagBase `
-            -FallbackBaseUrl $latestBase `
-            -OutDir "dist\plugins"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build installer with Inno Setup
         shell: pwsh
@@ -139,28 +115,62 @@ jobs:
             throw "No installer .exe found in .\dist"
           }
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-          $targets = @($exes)
-          if (Test-Path -LiteralPath ".\dist\plugins") {
-            $targets += @(Get-ChildItem -LiteralPath ".\dist\plugins" -Filter "*.zip" -File)
-          }
-          foreach ($file in $targets) {
+          foreach ($file in $exes) {
             $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             [System.IO.File]::WriteAllText("$($file.FullName).sha256", "$hash  $($file.Name)`n", $utf8NoBom)
             Write-Host "$hash  $($file.Name)"
+          }
+
+      - name: 提取当前版本日志
+        id: release_notes
+        shell: pwsh
+        run: |
+          $notesFile = ".\RELEASE_NOTES.md"
+          $outFile = ".\dist\release-notes.md"
+          New-Item -ItemType Directory -Force -Path ".\dist" | Out-Null
+
+          $extracted = ""
+          if (Test-Path -LiteralPath $notesFile) {
+            $raw = Get-Content -LiteralPath $notesFile -Raw -Encoding UTF8
+            if ($null -ne $raw) {
+              $raw = $raw -replace "`r`n", "`n"
+              $hasVersionSections = [regex]::IsMatch($raw, '(?m)^##\s+\[?(?:v\d|plugins-)')
+              $tagEscaped = [regex]::Escape($env:TAG_NAME)
+              $pattern = "(?ms)^##\s+\[?$tagEscaped\]?(?:\s+-\s+[^\n]*)?\s*\n(.*?)(?=^##\s+|\z)"
+              $match = [regex]::Match($raw, $pattern)
+              if ($match.Success) {
+                $extracted = $match.Groups[1].Value.Trim()
+                Write-Host "Extracted section [$($env:TAG_NAME)] from $notesFile."
+              } elseif (-not $hasVersionSections) {
+                $extracted = $raw.Trim()
+                Write-Host "Using full content of $notesFile."
+              } else {
+                Write-Host "Tag [$($env:TAG_NAME)] not found in versioned $notesFile."
+              }
+            }
+          }
+
+          if ($extracted) {
+            $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+            [System.IO.File]::WriteAllText($outFile, "$extracted`n", $utf8NoBom)
+            "body_path=dist/release-notes.md" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            "generate_notes=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          } else {
+            Write-Host "No release notes found in $notesFile, falling back to GitHub auto-generated notes."
+            "body_path=" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            "generate_notes=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           }
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG_NAME }}
-          fail_on_unmatched_files: false
+          body_path: ${{ steps.release_notes.outputs.body_path }}
+          fail_on_unmatched_files: true
           files: |
             dist/*.exe
-            dist/*.sha256
-            dist/plugins/*.zip
-            dist/plugins/*.sha256
-            dist/plugins/registry.json
-          generate_release_notes: true
+            dist/*.exe.sha256
+          generate_release_notes: ${{ steps.release_notes.outputs.generate_notes == 'true' }}
 
       - name: Sync repository and tags to Gitee
         shell: pwsh

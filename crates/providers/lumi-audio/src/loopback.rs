@@ -10,15 +10,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lumi_core::event::{LumiEvent, AudioFlow};
+use lumi_core::event::{AudioFlow, LumiEvent};
 use windows::Win32::{
     Foundation::{E_INVALIDARG, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Media::{
         Audio::{
             AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
-            MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eConsole,
-            eRender,
+            AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient,
+            IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX,
+            WAVEFORMATEXTENSIBLE, eConsole, eRender,
         },
         KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE},
         Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT},
@@ -33,12 +33,14 @@ use windows_core::{Error, Result};
 use crate::{
     ComApartment,
     endpoints::{default_id, device_id},
+    preview::{self, Preview},
+    process,
     spectrum::{DEFAULT_FFT_SIZE, SpectrumAnalyzer},
 };
 
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 const ACTIVE_POLL_MS: u32 = 16;
-const IDLE_POLL_MS: u32 = 200;
+const IDLE_POLL_MS: u32 = 50;
 const DEFAULT_ENDPOINT_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 const RETRY_MS: u32 = 1_000;
 const SILENCE_AMPLITUDE: f32 = 0.001;
@@ -85,6 +87,16 @@ pub struct LoopbackCapture {
 
 impl LoopbackCapture {
     pub fn new(callback: impl FnMut(LumiEvent) + Send + 'static) -> Result<Self> {
+        Self::configured("system".into(), "balanced".into(), false, callback)
+    }
+
+    /// 设置来源和响应仅影响本次采集，配置变更由宿主重建。
+    pub fn configured(
+        source: String,
+        response: String,
+        saver: bool,
+        callback: impl FnMut(LumiEvent) + Send + 'static,
+    ) -> Result<Self> {
         let control = Arc::new(Control {
             wake: Event::new()?,
             stop: AtomicBool::new(false),
@@ -95,7 +107,9 @@ impl LoopbackCapture {
             .name("aether-loopback".into())
             .spawn(move || {
                 let mut output = Output::new(callback);
-                if let Err(error) = capture_loop(&worker_control, &mut output) {
+                if let Err(error) =
+                    capture_loop(&worker_control, &mut output, &source, &response, saver)
+                {
                     eprintln!("Unable to run WASAPI loopback capture: {error}");
                     if !worker_control.stop.load(Ordering::Acquire) {
                         output.idle();
@@ -233,7 +247,7 @@ impl Format {
         flags: u32,
     ) -> Result<bool> {
         if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
-            return Ok(!analyzer.is_sleeping() && analyzer.push_silence(frames as usize));
+            return Ok(analyzer.push_silence(frames as usize));
         }
         let stride = self.channels * self.encoding.bytes();
         let len = (frames as usize)
@@ -242,7 +256,7 @@ impl Format {
             .ok_or_else(|| Error::new(E_INVALIDARG, "Invalid WASAPI capture buffer"))?;
         // GetBuffer provides this interleaved packet until ReleaseBuffer.
         let bytes = unsafe { slice::from_raw_parts(data, len) };
-        if analyzer.is_sleeping()
+        if !analyzer.needs_tick()
             && !bytes
                 .chunks_exact(self.encoding.bytes())
                 .any(|sample| self.encoding.sample(sample).abs() >= SILENCE_AMPLITUDE)
@@ -254,6 +268,7 @@ impl Format {
 }
 
 struct AudioStream {
+    pid: Option<u32>,
     endpoint_id: String,
     format: Format,
     capture: IAudioCaptureClient,
@@ -267,7 +282,7 @@ struct Drain {
 }
 
 impl AudioStream {
-    fn open(enumerator: &IMMDeviceEnumerator) -> Result<Self> {
+    fn open(enumerator: &IMMDeviceEnumerator, wake: &Event) -> Result<Self> {
         unsafe {
             let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
             let endpoint_id = device_id(&device)?;
@@ -277,21 +292,77 @@ impl AudioStream {
                     .ok_or_else(|| Error::new(E_INVALIDARG, "WASAPI returned no mix format"))?,
             );
             let format = Format::parse(&mix)?;
-            client.Initialize(
-                AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_LOOPBACK,
-                1_000_000,
-                0,
-                mix.0.as_ptr(),
-                None,
-            )?;
+            // SAFETY: 控制事件由采集线程持有，生命周期覆盖音频客户端。
+            // 同一事件唤醒后检查停止/重连标志，再读取音频。旧驱动不支持时
+            // 必须重新激活客户端，避免重复初始化已绑定的 IAudioClient。
+            let initialize = |client: &IAudioClient, flags| {
+                client.Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_LOOPBACK | flags,
+                    1_000_000,
+                    0,
+                    mix.0.as_ptr(),
+                    None,
+                )
+            };
+            let client = match initialize(&client, AUDCLNT_STREAMFLAGS_EVENTCALLBACK)
+                .and_then(|()| client.SetEventHandle(wake.handle()))
+            {
+                Ok(()) => client,
+                Err(_) => {
+                    drop(client);
+                    let fallback = device.Activate(CLSCTX_INPROC_SERVER, None)?;
+                    initialize(&fallback, 0)?;
+                    fallback
+                }
+            };
             let capture = client.GetService()?;
             client.Start()?;
             Ok(Self {
+                pid: None,
                 endpoint_id,
                 capture,
                 client,
                 format,
+            })
+        }
+    }
+
+    fn application(pid: u32, control: &Control) -> Result<Self> {
+        let client = process::activate(pid, || control.interrupted())?;
+        // 进程回环不提供 GetMixFormat，使用固定双声道 PCM 格式。
+        let wave = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_PCM as u16,
+            nChannels: 2,
+            nSamplesPerSec: 48000,
+            nAvgBytesPerSec: 192000,
+            nBlockAlign: 4,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        // SAFETY: 客户端与事件都活到流停止，格式描述与下方解码器一致。
+        unsafe {
+            client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                1_000_000,
+                0,
+                &wave,
+                None,
+            )?;
+            client.SetEventHandle(control.wake.handle())?;
+            let capture = client.GetService()?;
+            client.Start()?;
+            Ok(Self {
+                pid: Some(pid),
+                endpoint_id: String::new(),
+                format: Format {
+                    encoding: Encoding::Pcm16,
+                    channels: 2,
+                    sample_rate: 48000,
+                },
+                client,
+                capture,
             })
         }
     }
@@ -324,9 +395,13 @@ impl AudioStream {
         enumerator: &IMMDeviceEnumerator,
         control: &Control,
         output: &mut Output<impl FnMut(LumiEvent)>,
+        options: &Options,
     ) -> Result<()> {
         let mut analyzer = SpectrumAnalyzer::new(self.format.sample_rate, DEFAULT_FFT_SIZE);
+        analyzer.set_response(options.response);
         let mut last_poll = Instant::now();
+        let mut last_preview = last_poll - Duration::from_secs(2);
+        output.interval = frame_interval(options.saver);
         let mut next_endpoint_check = last_poll + DEFAULT_ENDPOINT_CHECK_INTERVAL;
         while !control.interrupted() {
             let wait_ms = if analyzer.needs_tick() {
@@ -345,7 +420,12 @@ impl AudioStream {
             if now >= next_endpoint_check {
                 next_endpoint_check = now + DEFAULT_ENDPOINT_CHECK_INTERVAL;
                 // A healthy stream can stay on the old output after a missed notification.
-                if default_id(enumerator, AudioFlow::Render, eConsole)?.as_deref()
+                output.interval = frame_interval(options.saver);
+                if let Some(pid) = self.pid {
+                    if process::resolve(options.source)? != Some(pid) {
+                        break;
+                    }
+                } else if default_id(enumerator, AudioFlow::Render, eConsole)?.as_deref()
                     != Some(self.endpoint_id.as_str())
                 {
                     break;
@@ -368,6 +448,22 @@ impl AudioStream {
             last_poll = now;
             if !control.interrupted() {
                 output.update(&analyzer, drained.analyzed_frame, now);
+                if let Some(view) = &options.preview
+                    && now - last_preview
+                        >= if analyzer.is_sleeping() {
+                            Duration::from_millis(500)
+                        } else {
+                            Duration::from_millis(30)
+                        }
+                {
+                    let state = if analyzer.bars().iter().any(|&x| x > 0.0) {
+                        preview::LIVE
+                    } else {
+                        preview::IDLE
+                    };
+                    view.publish(state, analyzer.bars());
+                    last_preview = now;
+                }
             }
         }
         Ok(())
@@ -385,7 +481,8 @@ struct Output<F> {
     active: bool,
     idle_sent: bool,
     pending_frame: bool,
-    last_frame: Option<Instant>,
+    interval: Duration,
+    next_frame: Option<Instant>,
 }
 
 impl<F: FnMut(LumiEvent)> Output<F> {
@@ -395,11 +492,13 @@ impl<F: FnMut(LumiEvent)> Output<F> {
             active: false,
             idle_sent: false,
             pending_frame: false,
-            last_frame: None,
+            interval: FRAME_INTERVAL,
+            next_frame: None,
         }
     }
 
     fn idle(&mut self) {
+        self.next_frame = None;
         self.active = false;
         self.pending_frame = false;
         if !self.idle_sent {
@@ -414,32 +513,77 @@ impl<F: FnMut(LumiEvent)> Output<F> {
             return;
         }
         self.pending_frame |= analyzed_frame;
-        if self.pending_frame
-            && self
-                .last_frame
-                .is_none_or(|last| now - last >= FRAME_INTERVAL)
-        {
+        if self.pending_frame && self.next_frame.is_none_or(|deadline| now >= deadline) {
             self.pending_frame = false;
             if self.active || analyzer.bars().iter().any(|&level| level != 0.0) {
                 self.active = true;
                 self.idle_sent = false;
-                self.last_frame = Some(now);
+                // 保留设备包间隔造成的余量，避免每次 16 ms 轮询都错过 60 Hz 截止点。
+                // 卡顿后从当前时间重新计时，不补发旧帧。
+                let base = self
+                    .next_frame
+                    .filter(|deadline| now - *deadline < self.interval);
+                self.next_frame = Some(base.unwrap_or(now) + self.interval);
                 (self.callback)(LumiEvent::SpectrumReady(*analyzer.bars()));
             }
         }
     }
 }
 
-fn capture_loop(control: &Control, output: &mut Output<impl FnMut(LumiEvent)>) -> Result<()> {
+struct Options<'a> {
+    source: &'a str,
+    response: &'a str,
+    saver: bool,
+    preview: Option<Preview>,
+}
+
+/// 只在设备检查周期查询电源状态，不在每帧调用。
+pub fn on_battery() -> bool {
+    use windows::Win32::System::Power::*;
+    let mut power = SYSTEM_POWER_STATUS::default();
+    // SAFETY: 输出缓冲区为完整的 SYSTEM_POWER_STATUS。
+    unsafe { GetSystemPowerStatus(&mut power) }.is_ok() && power.ACLineStatus == 0
+}
+fn frame_interval(saver: bool) -> Duration {
+    if saver && on_battery() {
+        FRAME_INTERVAL * 2
+    } else {
+        FRAME_INTERVAL
+    }
+}
+
+fn capture_loop(
+    control: &Control,
+    output: &mut Output<impl FnMut(LumiEvent)>,
+    source: &str,
+    response: &str,
+    saver: bool,
+) -> Result<()> {
+    let options = Options {
+        source,
+        response,
+        saver,
+        preview: Preview::open(std::process::id(), source, true),
+    };
     let _com = ComApartment::initialize()?;
     let mut last_error = None;
     let mut last_fast_retry: Option<Instant> = None;
     while !control.stop.load(Ordering::Acquire) {
         control.reconnect.swap(false, Ordering::AcqRel);
+        let mut waiting = false;
         let result = (|| {
             let enumerator: IMMDeviceEnumerator =
                 unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)? };
-            AudioStream::open(&enumerator)?.run(&enumerator, control, output)
+            let stream = if source == "system" {
+                AudioStream::open(&enumerator, &control.wake)?
+            } else {
+                let Some(pid) = process::resolve(source)? else {
+                    waiting = true;
+                    return Err(Error::new(E_INVALIDARG, "等待唯一的播放器实例"));
+                };
+                AudioStream::application(pid, control)?
+            };
+            stream.run(&enumerator, control, output, &options)
         })();
         if control.interrupted() {
             last_fast_retry = None;
@@ -462,6 +606,16 @@ fn capture_loop(control: &Control, output: &mut Output<impl FnMut(LumiEvent)>) -
             last_fast_retry = Some(now);
             continue;
         }
+        if let Some(view) = &options.preview {
+            view.publish(
+                if waiting {
+                    preview::WAITING
+                } else {
+                    preview::FAILED
+                },
+                &[0.0; 64],
+            );
+        }
         if last_error != Some(code) {
             eprintln!("WASAPI loopback is waiting for a render endpoint: {error}");
             last_error = Some(code);
@@ -473,6 +627,9 @@ fn capture_loop(control: &Control, output: &mut Output<impl FnMut(LumiEvent)>) -
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod live_test;
 
 #[cfg(test)]
 mod tests {
@@ -530,6 +687,51 @@ mod tests {
         assert!(!silent && !quiet && !analyzer.needs_tick());
         output.update(&analyzer, silent || quiet, now + Duration::from_millis(200));
         assert!(matches!(&events.borrow()[..], [LumiEvent::SpectrumIdle]));
+    }
+
+    #[test]
+    #[ignore = "需要 Windows 默认播放设备"]
+    fn opens_and_reopens_default_loopback() -> Result<()> {
+        let _com = ComApartment::initialize()?;
+        // SAFETY: 当前测试线程已初始化 COM，所有客户端都在本线程释放。
+        let enumerator =
+            unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)? };
+        let wake = Event::new()?;
+        for _ in 0..2 {
+            let stream = AudioStream::open(&enumerator, &wake)?;
+            assert!(stream.format.sample_rate > 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "需要支持进程回环的 Windows"]
+    fn process_loopback_opens_without_system_fallback() -> Result<()> {
+        let _com = ComApartment::initialize()?;
+        let control = Control {
+            wake: Event::new()?,
+            stop: AtomicBool::new(false),
+            reconnect: AtomicBool::new(false),
+        };
+        let stream = AudioStream::application(std::process::id(), &control)?;
+        assert_eq!(stream.pid, Some(std::process::id()));
+        Ok(())
+    }
+    #[test]
+    fn regular_device_packets_do_not_halve_the_frame_rate() {
+        let mut sent = 0;
+        let mut output = Output::new(|_| sent += 1);
+        let mut analyzer = SpectrumAnalyzer::default();
+        let start = Instant::now();
+        for packet in 1..=100 {
+            let updated = analyzer.push_iter((0..480).map(|i| (i as f32 * 0.1).sin()));
+            output.update(
+                &analyzer,
+                updated,
+                start + Duration::from_millis(packet * 10),
+            );
+        }
+        assert!((58..=60).contains(&sent), "{sent}");
     }
 
     #[test]

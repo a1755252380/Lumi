@@ -1,0 +1,307 @@
+//! 用隐藏的 Win32 窗口和可控时钟回放输入，不移动真实鼠标或写入用户配置。
+use super::*;
+
+#[test]
+fn dock_replay() {
+    let displays = topology();
+    let monitor = primary_monitor(&displays).unwrap();
+    let mut config = DockBarConfig {
+        edge: DockEdge::Floating,
+        position: Some([0.0, 0.0]),
+        hide_mode: DockHideMode::AlwaysHide,
+        auto_hide_speed: DockAutoHideSpeed::Normal,
+        edge_hint: true,
+        ..Default::default()
+    };
+    let grid = &mut config.containers[0];
+    grid.items.clear();
+    grid.material = lumi_core::config::DockMaterial::MultiGrid;
+    grid.columns = Some(6);
+    grid.rows = 2;
+    for i in 0..12 {
+        grid.pin(format!("sample{i}.exe"));
+    }
+    let mut bar = DockBar::new(HWND::default(), &config, monitor, DropQueue::default()).unwrap();
+    let desktop = ForegroundWindow::default();
+    let mut now = Instant::now();
+    let mut sample = |bar: &mut DockBar, active, point, ms| {
+        now += Duration::from_millis(ms);
+        bar.update_target(active, Some(point), false, now);
+    };
+    let mut wakes = 0;
+    let mut false_opens = 0;
+    for edge in [
+        DockEdge::Top,
+        DockEdge::Left,
+        DockEdge::Right,
+        DockEdge::Bottom,
+    ] {
+        bar.config.edge = edge;
+        bar.reposition().unwrap();
+        let area = bar.sensor();
+        let hit = POINT {
+            x: (area.left + area.right) / 2,
+            y: (area.top + area.bottom) / 2,
+        };
+        let away = POINT {
+            x: monitor.area.left - 1,
+            y: monitor.area.top - 1,
+        };
+        for _ in 0..250 {
+            sample(&mut bar, desktop, hit, 1);
+            let opened = bar.reveal_requested;
+            sample(&mut bar, desktop, away, 10);
+            sample(&mut bar, desktop, away, 300);
+            false_opens += usize::from(opened || bar.reveal_requested);
+            sample(&mut bar, desktop, hit, 1);
+            sample(&mut bar, desktop, hit, 300);
+            wakes += usize::from(bar.reveal_requested);
+            bar.step(Duration::from_millis(500));
+            sample(&mut bar, desktop, away, 1);
+            sample(&mut bar, desktop, away, 300);
+            bar.step(Duration::from_secs(1));
+            assert!(!bar.shown && !bar.animating());
+        }
+    }
+    bar.config.edge = DockEdge::Floating;
+    bar.config.hide_mode = DockHideMode::AutoHide;
+    bar.reposition().unwrap();
+    assert_eq!(bar.wake_edge(), DockEdge::Top);
+    let away = POINT {
+        x: bar.bounds.right + 200,
+        y: bar.bounds.bottom + 200,
+    };
+    let mut transitions = 0;
+    for gap in [0, 17, 19, 17, 19, 17, 19, 26] {
+        let area = RECT {
+            top: bar.bounds.bottom + to_pixels(gap as f32, monitor.dpi),
+            ..monitor.work
+        };
+        let active = ForegroundWindow {
+            state: ForegroundState::AppOpen,
+            visible_bounds: Some(area),
+            ..Default::default()
+        };
+        let before = bar.reveal_requested;
+        sample(&mut bar, active, away, 100);
+        transitions += usize::from(before != bar.reveal_requested);
+    }
+    println!("wakes={wakes} false_opens={false_opens} transitions={transitions}");
+    assert_eq!((wakes, false_opens), (1000, 0));
+    assert_eq!(transitions, 1);
+    assert!(bar.reveal_requested);
+    let inside = POINT {
+        x: bar.bounds.left + 30,
+        y: bar.bounds.top + 30,
+    };
+    let covered = ForegroundWindow {
+        state: ForegroundState::AppOpen,
+        visible_bounds: Some(monitor.work),
+        ..Default::default()
+    };
+    sample(&mut bar, covered, inside, 1);
+    assert!(bar.promoted && bar.reveal_requested);
+    sample(&mut bar, covered, away, 1);
+    sample(&mut bar, covered, inside, 100);
+    assert!(bar.edge_deadline.is_none());
+    sample(&mut bar, covered, away, 1);
+    sample(&mut bar, covered, away, 300);
+    bar.step(Duration::from_secs(1));
+    sample(&mut bar, covered, inside, 300);
+    assert!(!bar.reveal_requested && bar.hint_placement().is_some());
+
+    // 使用真正的边缘区域重新进入，校验反向时没有跳回起点。
+    let sensor = bar.sensor();
+    let edge = POINT {
+        x: (sensor.left + sensor.right) / 2,
+        y: sensor.top,
+    };
+    for _ in 0..30 {
+        sample(&mut bar, covered, edge, 1);
+        sample(&mut bar, covered, edge, 300);
+        bar.step(Duration::from_millis(80));
+        let before = bar.progress();
+        sample(&mut bar, covered, away, 1);
+        sample(&mut bar, covered, away, 300);
+        assert!(!bar.reveal_requested);
+        assert_eq!(bar.progress(), before);
+        bar.step(Duration::from_millis(50));
+        let partial = bar.progress();
+        assert!(partial > 0.0 && partial < before);
+        sample(&mut bar, covered, edge, 1);
+        sample(&mut bar, covered, edge, 300);
+        assert_eq!(bar.progress(), partial);
+        bar.step(Duration::from_millis(100));
+        assert!(bar.progress() > partial);
+    }
+    bar.reset_edge_reveal();
+    bar.reveal.snap(0.0);
+    bar.finish_exit();
+    bar.suspended = true;
+    assert!(bar.hint_placement().is_none() && bar.edge_deadline.is_none());
+    bar.suspended = false;
+    bar.config.edge_hint = false;
+    assert!(bar.hint_placement().is_none());
+    sample(&mut bar, covered, edge, 1);
+    let sweep = POINT {
+        x: edge.x + to_pixels(32.0, monitor.dpi),
+        ..edge
+    };
+    sample(&mut bar, covered, sweep, 100);
+    assert!(!bar.promoted);
+    sample(&mut bar, covered, sweep, 100);
+    assert!(bar.promoted);
+}
+
+#[test]
+fn compare_avoidance_gaps_at_multiple_dpis() {
+    for dpi in [96, 120, 144, 192] {
+        let dock = RECT {
+            left: -640,
+            top: 0,
+            right: -200,
+            bottom: 180,
+        };
+        let mut dodging = false;
+        for (gap, expected) in [
+            (26, false),
+            (19, false),
+            (17, true),
+            (19, true),
+            (23, true),
+            (24, false),
+        ] {
+            let window = RECT {
+                top: dock.bottom + to_pixels(gap as f32, dpi),
+                bottom: 900,
+                ..dock
+            };
+            dodging = approaches_dock(dock, window, dpi, dodging);
+            assert_eq!(dodging, expected, "dpi={dpi}, gap={gap}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "需要交互式 Windows 桌面，仅输出候选窗口数量和耗时"]
+fn compare_window_scans() {
+    for monitor in topology() {
+        let start = Instant::now();
+        let mut candidates = 0;
+        for _ in 0..100 {
+            candidates += lumi_core::avoidance::visible_windows_on(monitor.area).len();
+        }
+        let all = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..100 {
+            // SAFETY: 只读取前台窗口句柄，窗口可能已关闭，由查询函数处理。
+            let _ = foreground_window(unsafe { GetForegroundWindow() });
+        }
+        println!(
+            "100 scans: candidates={candidates}, all={all:?}, foreground={:?}",
+            start.elapsed()
+        );
+    }
+}
+
+#[test]
+#[ignore = "短暂显示原生测试栏，测量首帧提交时间"]
+fn native_first_frame() {
+    let monitors = topology();
+    let monitor = primary_monitor(&monitors).unwrap();
+    let config = lumi_core::config::Dock::default().bars.remove(0);
+    let device = Device::new().unwrap();
+    let mut bar = DockBar::new(HWND::default(), &config, monitor, DropQueue::default()).unwrap();
+    let frame = Duration::from_secs_f64(1.0 / f64::from(bar.refresh_hz.max(60)));
+    let mut samples = Vec::new();
+    let widgets = Widgets::default();
+    for _ in 0..30 {
+        bar.reveal.snap(0.0);
+        let start = Instant::now();
+        bar.set_revealed(true);
+        bar.step(frame);
+        bar.draw(&device, false, &mut None, &[], &widgets).unwrap();
+        samples.push(start.elapsed());
+        assert!(bar.progress() > 0.0 && bar.window.hwnd() != HWND::default());
+    }
+    bar.finish_exit();
+    let cold = samples[0];
+    samples.sort();
+    println!(
+        "first submit={cold:?}, P95={:?}, frame={frame:?}",
+        samples[28]
+    );
+}
+
+#[test]
+#[ignore = "需要 Windows 消息队列，使用临时配置验证后台保存与撤销"]
+fn native_edit_round_trip() {
+    let dir = std::env::temp_dir().join(format!(
+        "lumi-roundtrip-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.toml");
+    let mut config = AppConfig::default();
+    config.dock.enabled = true;
+    config.dock.bars = vec![DockBarConfig::default()];
+    config.save(&path).unwrap();
+    let host = OverlayWindow::new(
+        HWND::default(),
+        RECT {
+            left: 0,
+            top: 0,
+            right: 2,
+            bottom: 2,
+        },
+    )
+    .unwrap();
+    let mut manager = DockManager::new(host.hwnd());
+    manager.configure(&config).unwrap();
+    let original = config.dock.bars[0].clone();
+    let mut edited = original.clone();
+    edited
+        .placements
+        .push(lumi_core::config::DockPlacement::from(&original));
+    edited.icon_size = 64.0;
+    for expected in [edited, original] {
+        let runtime = manager.runtime.as_mut().unwrap();
+        let updates = if runtime.undo.is_empty() {
+            vec![expected.clone()]
+        } else {
+            runtime.undo.clone()
+        };
+        runtime.submit(&path, updates);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut msg = MSG::default();
+        loop {
+            // SAFETY: 只读取当前测试窗口的编辑完成消息。
+            if unsafe {
+                PeekMessageW(
+                    &mut msg,
+                    host.hwnd(),
+                    edits::EDIT_READY,
+                    edits::EDIT_READY,
+                    PM_REMOVE,
+                )
+            }
+            .as_bool()
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(manager.message(&msg, &path, &config).unwrap());
+        assert_eq!(manager.take_bar_update().unwrap(), expected);
+        assert_eq!(manager.runtime.as_ref().unwrap().bars[0].config, expected);
+        config = AppConfig::load(&path).unwrap();
+        assert_eq!(config.dock.bars[0], expected);
+    }
+    manager.disable();
+    std::fs::remove_dir_all(dir).unwrap();
+}

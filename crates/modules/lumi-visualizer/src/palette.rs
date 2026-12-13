@@ -70,67 +70,64 @@ impl VisualizerColors {
     }
 
     pub fn resolve(palette: ColorPalette, theme: ThemeMode) -> Self {
-        match (palette, theme) {
-            // 冰蓝极光
-            (ColorPalette::IceAurora, ThemeMode::Dark) => Self {
-                primary: Rgba::from_rgb_u8(56, 189, 248, 0.95),
-                secondary: Rgba::from_rgb_u8(99, 102, 241, 0.88),
-                accent: Rgba::from_rgb_u8(186, 230, 253, 1.0),
-                deep_backdrop: Rgba::from_rgb_u8(14, 116, 144, 0.62),
-                glow: Rgba::from_rgb_u8(56, 189, 248, 0.45),
-            },
-            (ColorPalette::IceAurora, ThemeMode::Light) => Self {
-                primary: Rgba::from_rgb_u8(2, 132, 199, 0.90),
-                secondary: Rgba::from_rgb_u8(79, 70, 229, 0.82),
-                accent: Rgba::from_rgb_u8(14, 165, 233, 0.96),
-                deep_backdrop: Rgba::from_rgb_u8(3, 105, 161, 0.48),
-                glow: Rgba::from_rgb_u8(2, 132, 199, 0.32),
-            },
-            // 暖橘暮光
-            (ColorPalette::WarmTwilight, ThemeMode::Dark) => Self {
-                primary: Rgba::from_rgb_u8(251, 146, 60, 0.95),
-                secondary: Rgba::from_rgb_u8(244, 63, 94, 0.88),
-                accent: Rgba::from_rgb_u8(254, 215, 170, 1.0),
-                deep_backdrop: Rgba::from_rgb_u8(154, 52, 18, 0.64),
-                glow: Rgba::from_rgb_u8(251, 146, 60, 0.45),
-            },
-            (ColorPalette::WarmTwilight, ThemeMode::Light) => Self {
-                primary: Rgba::from_rgb_u8(234, 88, 12, 0.90),
-                secondary: Rgba::from_rgb_u8(225, 29, 72, 0.82),
-                accent: Rgba::from_rgb_u8(249, 115, 22, 0.96),
-                deep_backdrop: Rgba::from_rgb_u8(194, 65, 12, 0.48),
-                glow: Rgba::from_rgb_u8(234, 88, 12, 0.30),
-            },
-            // 薄荷清风
-            (ColorPalette::MintBreeze, ThemeMode::Dark) => Self {
-                primary: Rgba::from_rgb_u8(52, 211, 153, 0.95),
-                secondary: Rgba::from_rgb_u8(45, 212, 191, 0.88),
-                accent: Rgba::from_rgb_u8(167, 243, 208, 1.0),
-                deep_backdrop: Rgba::from_rgb_u8(6, 95, 70, 0.62),
-                glow: Rgba::from_rgb_u8(52, 211, 153, 0.44),
-            },
-            (ColorPalette::MintBreeze, ThemeMode::Light) => Self {
-                primary: Rgba::from_rgb_u8(5, 150, 105, 0.90),
-                secondary: Rgba::from_rgb_u8(13, 148, 136, 0.82),
-                accent: Rgba::from_rgb_u8(16, 185, 129, 0.96),
-                deep_backdrop: Rgba::from_rgb_u8(4, 120, 87, 0.46),
-                glow: Rgba::from_rgb_u8(5, 150, 105, 0.30),
-            },
-            // 紫罗兰微光
-            (ColorPalette::VioletMist, ThemeMode::Dark) => Self {
-                primary: Rgba::from_rgb_u8(167, 139, 250, 0.95),
-                secondary: Rgba::from_rgb_u8(232, 121, 249, 0.88),
-                accent: Rgba::from_rgb_u8(221, 214, 254, 1.0),
-                deep_backdrop: Rgba::from_rgb_u8(91, 33, 182, 0.64),
-                glow: Rgba::from_rgb_u8(167, 139, 250, 0.45),
-            },
-            (ColorPalette::VioletMist, ThemeMode::Light) => Self {
-                primary: Rgba::from_rgb_u8(124, 58, 237, 0.90),
-                secondary: Rgba::from_rgb_u8(192, 38, 211, 0.82),
-                accent: Rgba::from_rgb_u8(139, 92, 246, 0.96),
-                deep_backdrop: Rgba::from_rgb_u8(109, 40, 217, 0.48),
-                glow: Rgba::from_rgb_u8(124, 58, 237, 0.30),
-            },
+        // 保留已有配置键，主色、次色和轮廓色逐项对应 v4 的深浅主题。
+        let [primary, secondary, accent] = match (palette, theme) {
+            (ColorPalette::Original, _) => [[136, 186, 232], [132, 148, 212], [208, 232, 252]],
+            (ColorPalette::Prism, ThemeMode::Dark) => {
+                [[83, 235, 218], [174, 118, 255], [255, 199, 231]]
+            }
+            (ColorPalette::Prism, ThemeMode::Light) => {
+                [[0, 127, 129], [111, 58, 187], [171, 50, 117]]
+            }
+            (ColorPalette::IceAurora, ThemeMode::Dark) => {
+                [[136, 186, 232], [132, 148, 212], [208, 232, 252]]
+            }
+            (ColorPalette::IceAurora, ThemeMode::Light) => {
+                [[52, 98, 148], [76, 92, 146], [30, 68, 112]]
+            }
+            (ColorPalette::WarmTwilight, ThemeMode::Dark) => {
+                [[232, 194, 142], [202, 148, 108], [252, 232, 196]]
+            }
+            (ColorPalette::WarmTwilight, ThemeMode::Light) => {
+                [[152, 104, 58], [176, 128, 86], [118, 76, 38]]
+            }
+            (ColorPalette::MintBreeze, ThemeMode::Dark) => {
+                [[138, 208, 188], [108, 172, 174], [208, 242, 232]]
+            }
+            (ColorPalette::MintBreeze, ThemeMode::Light) => {
+                [[48, 122, 106], [68, 128, 132], [28, 92, 78]]
+            }
+            (ColorPalette::VioletMist, ThemeMode::Dark) => {
+                [[222, 162, 184], [176, 152, 212], [248, 218, 230]]
+            }
+            (ColorPalette::VioletMist, ThemeMode::Light) => {
+                [[148, 82, 108], [112, 88, 142], [118, 56, 82]]
+            }
+        };
+        let rgb = |[r, g, b]: [u8; 3]| Rgba::from_rgb_u8(r, g, b, 1.);
+        Self {
+            secondary: rgb(secondary),
+            accent: rgb(accent),
+            ..Self::custom(primary)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn default_uses_mist_indigo_in_both_themes() {
+        let config = lumi_core::config::Visualizer::default();
+        let preset = ColorPalette::preset(&config.palette).unwrap();
+        for (mode, [r, g, b]) in [
+            (ThemeMode::Dark, [136, 186, 232]),
+            (ThemeMode::Light, [136, 186, 232]),
+        ] {
+            assert_eq!(
+                VisualizerColors::resolve(preset, mode).primary,
+                Rgba::from_rgb_u8(r, g, b, 0.95)
+            );
         }
     }
 }

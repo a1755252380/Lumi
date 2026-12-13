@@ -10,9 +10,9 @@ use windows::{
 
 use crate::{
     config::{ColorPalette, VisualizerConfig},
-    palette::{Rgba, ThemeMode, VisualizerColors},
+    palette::{Rgba, ThemeMode},
     renderer::{CanvasBackend, RenderViewport, VisualizerRenderer},
-    state::BorderlessState,
+    state::{BorderlessState, sample_band},
 };
 
 const BANDS: usize = 64;
@@ -134,20 +134,10 @@ impl VisualizerState {
 
     fn resampled(&self, count: usize) -> impl Iterator<Item = (f32, f32)> + '_ {
         (0..count).map(move |index| {
-            if count > BANDS {
-                // 音频事件仍提供 64 个频段。加密显示时在相邻采样之间插值。
-                let pos = index as f32 * (BANDS - 1) as f32 / (count - 1) as f32;
-                let left = pos.floor() as usize;
-                let right = (left + 1).min(BANDS - 1);
-                let fraction = pos - left as f32;
-                let sample = |bins: &[f32; BANDS]| bins[left] + (bins[right] - bins[left]) * fraction;
-                return (sample(&self.bars), sample(&self.peaks));
-            }
-            let start = index * BANDS / count;
-            let end = (index + 1) * BANDS / count;
-            let bar = self.bars[start..end].iter().copied().fold(0.0, f32::max);
-            let peak = self.peaks[start..end].iter().copied().fold(0.0, f32::max);
-            (bar, peak)
+            (
+                sample_band(&self.bars, index, count),
+                sample_band(&self.peaks, index, count),
+            )
         })
     }
 }
@@ -192,268 +182,6 @@ pub fn draw_visualizer(
         }
         return Ok(());
     }
-    if width < 8.0 || height < 12.0 {
-        return Ok(());
-    }
-    let count = (config.bar_count as usize).clamp(8, MAX_SPECTRUM_BARS as usize);
-    let step = width / count as f32;
-    let ink = if let Some(rgb) = custom {
-        rgb.map(|channel| f32::from(channel) / 255.0)
-    } else if let Some(preset) = preset {
-        let Rgba { r, g, b, .. } = VisualizerColors::resolve(preset, mode).primary;
-        [r, g, b]
-    } else {
-        state.accent.map(|channel| 0.22 + 0.78 * channel)
-    };
-    let center = |index| (index as f32 + 0.5) * step;
-    let bars = || state.resampled(count).enumerate();
-    let reflection = config.style == "floating_bars";
-    let baseline = if reflection {
-        height * 0.78
-    } else {
-        height - 6.0
-    };
-    let extent = (baseline - 9.0).max(1.0);
-    let bar_width = (step * 0.56).min(14.0);
-    let body = |index, bar: f32, spread: f32| {
-        let x = center(index);
-        let radius = bar_width / 2.0 + spread;
-        pill(
-            x - radius,
-            baseline - extent * bar - spread,
-            x + radius,
-            baseline + spread,
-        )
-    };
-
-    match config.style.as_str() {
-        "mirror_bars" | "mirror_dots" | "mirror_ribbon" => {
-            draw_mirrored(canvas, width, height, &state.resample_bars(count), config, ink)
-        }
-        "led_matrix" => {
-            let levels = (extent / 6.0).ceil() as usize;
-            let samples = state.resample_bars(count);
-            for level in 0..levels {
-                let top = baseline - level as f32 * 6.0 - 4.0;
-                let alpha = 0.30 + 0.62 * (level + 1) as f32 / levels as f32;
-                canvas.solid_round_rects(
-                    samples
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, (bar, _))| *bar > 0.0 && *bar * extent > level as f32 * 6.0)
-                        .map(|(index, _)| {
-                            let x = center(index);
-                            pill(x - bar_width / 2.0, top, x + bar_width / 2.0, top + 4.0)
-                        }),
-                    color(ink, alpha),
-                )?;
-            }
-            canvas.solid_round_rects(
-                bars()
-                    .filter(|(_, (_, peak))| *peak > 0.0)
-                    .map(|(index, (_, peak))| {
-                        let x = center(index);
-                        let top = baseline - (peak * extent / 6.0).ceil() * 6.0 - 4.0;
-                        pill(x - bar_width / 2.0, top, x + bar_width / 2.0, top + 3.0)
-                    }),
-                color(ink.map(|channel| 0.45 + channel * 0.55), 0.94),
-            )
-        }
-        "aurora_wave" | "wave" => {
-            let samples = state.resample_bars(count);
-            let mut crest = Vec::with_capacity((count - 1) * 4 + 3);
-            crest.push(D2D_POINT_2F {
-                x: 0.0,
-                y: baseline,
-            });
-            for (index, segment) in samples.windows(2).enumerate() {
-                let (from, to) = (segment[0].0, segment[1].0);
-                for substep in 0..4 {
-                    let t = substep as f32 / 4.0;
-                    crest.push(D2D_POINT_2F {
-                        x: center(index) + step * t,
-                        y: baseline - extent * smooth_sample(from, to, t),
-                    });
-                }
-            }
-            crest.push(D2D_POINT_2F {
-                x: center(count - 1),
-                y: baseline - extent * samples[count - 1].0,
-            });
-            crest.push(D2D_POINT_2F {
-                x: width,
-                y: baseline,
-            });
-            let secondary = [ink[2], ink[0], ink[1]];
-            let mut ribbon = Vec::with_capacity(crest.len() * 2);
-            for (scale, tint, alpha) in
-                [(1.0, secondary, 0.24), (0.76, ink, 0.30), (0.47, ink, 0.36)]
-            {
-                ribbon.clear();
-                ribbon.extend(crest.iter().map(|p| D2D_POINT_2F {
-                    x: p.x,
-                    y: baseline - (baseline - p.y) * scale,
-                }));
-                canvas.fill_polygon(&ribbon, color(tint, alpha))?;
-            }
-            ribbon.clear();
-            ribbon.extend(crest.iter().copied());
-            ribbon.extend(crest.iter().rev().map(|p| D2D_POINT_2F {
-                x: p.x,
-                y: (p.y + 1.5).min(baseline),
-            }));
-            canvas.fill_polygon(&ribbon, color(ink.map(|channel| 0.4 + channel * 0.6), 0.9))
-        }
-        "neon_glow" | "neon_bars" => {
-            for (spread, alpha) in [(5.0, 0.10), (2.5, 0.23)] {
-                canvas.solid_round_rects(
-                    bars()
-                        .filter(|(_, (bar, _))| *bar > 0.0)
-                        .map(|(index, (bar, _))| body(index, bar, spread)),
-                    color(ink, alpha),
-                )?;
-            }
-            canvas.linear_round_rects(
-                bars()
-                    .filter(|(_, (bar, _))| *bar > 0.0)
-                    .map(|(index, (bar, _))| body(index, bar, 0.0)),
-                D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                    endPoint: D2D_POINT_2F {
-                        x: 0.0,
-                        y: baseline,
-                    },
-                },
-                &[
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: color(ink.map(|channel| 0.6 + 0.4 * channel), 1.0),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: color(ink, 0.8),
-                    },
-                ],
-            )
-        }
-        _ => {
-            if reflection {
-                let reflected_height = height - baseline - 4.0;
-                canvas.linear_round_rects(
-                    bars()
-                        .filter(|(_, (bar, _))| *bar > 0.0)
-                        .map(|(index, (bar, _))| {
-                            let x = center(index);
-                            pill(
-                                x - bar_width / 2.0,
-                                baseline + 3.0,
-                                x + bar_width / 2.0,
-                                baseline + 3.0 + reflected_height * bar,
-                            )
-                        }),
-                    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: D2D_POINT_2F {
-                            x: 0.0,
-                            y: baseline + 3.0,
-                        },
-                        endPoint: D2D_POINT_2F { x: 0.0, y: height },
-                    },
-                    &[
-                        D2D1_GRADIENT_STOP {
-                            position: 0.0,
-                            color: color(ink, 0.22),
-                        },
-                        D2D1_GRADIENT_STOP {
-                            position: 1.0,
-                            color: color(ink, 0.0),
-                        },
-                    ],
-                )?;
-            }
-            canvas.solid_round_rects(
-                bars()
-                    .filter(|(_, (bar, _))| *bar > 0.0)
-                    .map(|(index, (bar, _))| body(index, bar, 0.0)),
-                color(ink, 0.72),
-            )?;
-            canvas.solid_round_rects(
-                bars()
-                    .filter(|(_, (_, peak))| *peak > 0.0)
-                    .map(|(index, (_, peak))| {
-                        let x = center(index);
-                        let top = baseline - extent * peak - 4.0;
-                        pill(x - bar_width / 2.0, top, x + bar_width / 2.0, top + 2.5)
-                    }),
-                color(ink.map(|channel| 0.3 + 0.7 * channel), 0.92),
-            )
-        }
-    }
-}
-
-fn smooth_sample(from: f32, to: f32, t: f32) -> f32 {
-    from + (to - from) * t * t * (3.0 - 2.0 * t)
-}
-
-fn draw_mirrored(
-    canvas: &Canvas,
-    width: f32,
-    height: f32,
-    samples: &[(f32, f32)],
-    config: &Visualizer,
-    ink: [f32; 3],
-) -> Result<()> {
-    let center = height * 0.5;
-    let gap = 2.0;
-    let extent = (center - gap - 4.0).max(1.0);
-    let step = width / samples.len() as f32;
-    let radius = (step * 0.28).min(7.0);
-    let opacity = config.opacity;
-
-    for (direction, alpha) in [(-1.0, opacity), (1.0, opacity * 0.62)] {
-        let baseline = center + direction * gap;
-        let x_at = |index| (index as f32 + 0.5) * step;
-        let energy = |bar: f32| (bar * config.sensitivity / 1.25).clamp(0.0, 1.0);
-        let y_at = |bar| baseline + direction * extent * energy(bar);
-        match config.style.as_str() {
-            "mirror_ribbon" => {
-                let mut crest = Vec::with_capacity(samples.len() * 4 + 2);
-                crest.push((0.0, baseline));
-                for (index, pair) in samples.windows(2).enumerate() {
-                    for substep in 0..4 {
-                        let t = substep as f32 / 4.0;
-                        crest.push((x_at(index) + step * t, y_at(smooth_sample(pair[0].0, pair[1].0, t))));
-                    }
-                }
-                crest.push((x_at(samples.len() - 1), y_at(samples[samples.len() - 1].0)));
-                crest.push((width, baseline));
-                let fill = crest.iter().map(|&(x, y)| D2D_POINT_2F { x, y }).collect::<Vec<_>>();
-                canvas.fill_polygon(&fill, color(ink, alpha * 0.26))?;
-                canvas.stroke_polyline(&crest, 1.8, color(ink, alpha))?;
-            }
-            "mirror_dots" => {
-                let dot = radius.min(2.3);
-                let spacing = (dot * 2.7).max(4.0);
-                let dots = samples.iter().enumerate().flat_map(|(index, &(bar, _))| {
-                    let x = x_at(index);
-                    let levels = (energy(bar) * extent / spacing).ceil() as usize;
-                    (0..levels).map(move |level| {
-                        let y = baseline + direction * (dot + level as f32 * spacing);
-                        pill(x - dot, y - dot, x + dot, y + dot)
-                    })
-                });
-                canvas.solid_round_rects(dots, color(ink, alpha))?;
-            }
-            _ => {
-                let bars = samples.iter().enumerate().filter(|(_, (bar, _))| *bar > 0.0)
-                    .map(|(index, &(bar, _))| {
-                        let x = x_at(index);
-                        let tip = y_at(bar);
-                        pill(x - radius, tip.min(baseline), x + radius, tip.max(baseline))
-                    });
-                canvas.solid_round_rects(bars, color(ink, alpha))?;
-            }
-        }
-    }
     Ok(())
 }
 
@@ -497,11 +225,7 @@ mod tests {
         let height = 190;
         let surface = OffscreenSurface::new(width, height)?;
         let mut pixels = vec![0; (width * height * 4) as usize];
-        for style in [
-            "bars", "neon_glow", "led_matrix", "aurora_wave", "floating_bars",
-            "minimal_bars", "breathing_halo", "aurora_tide", "dune_particles", "twin_ribbons",
-            "mirror_bars", "mirror_dots", "mirror_ribbon",
-        ] {
+        for style in Visualizer::SPECTRUM_STYLES {
             let config = Visualizer { style: style.into(), idle_breathing: false, ..Default::default() };
             let mut state = VisualizerState::default();
             let bins = [0.35; BANDS];
@@ -569,13 +293,6 @@ mod tests {
         config.color_rgb = None;
         state.set_target_accent(None, &config);
         assert_eq!(state.target_accent, DEFAULT_ACCENT);
-    }
-
-    #[test]
-    fn wave_interpolation_has_no_overshoot() {
-        assert_eq!(smooth_sample(0.2, 0.8, 0.0), 0.2);
-        assert_eq!(smooth_sample(0.2, 0.8, 0.5), 0.5);
-        assert_eq!(smooth_sample(0.2, 0.8, 1.0), 0.8);
     }
 
     #[test]

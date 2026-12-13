@@ -64,6 +64,7 @@ struct WallpaperConfig {
     auto_mute_on_music: bool,
     auto_theme_from_wallpaper: bool,
     theme_override: String,
+    include_we_builtins: bool,
     we_workshop_dir: String,
     native_dir: String,
 }
@@ -75,6 +76,7 @@ impl Default for WallpaperConfig {
             auto_mute_on_music: true,
             auto_theme_from_wallpaper: true,
             theme_override: "auto".into(),
+            include_we_builtins: false,
             we_workshop_dir: String::new(),
             native_dir: String::new(),
         }
@@ -417,7 +419,11 @@ struct SidecarState {
 
 impl SidecarState {
     fn new(config: WallpaperConfig) -> Self {
-        let manager = WallpaperManager::new(config.we_dir(), config.native_dir());
+        let manager = WallpaperManager::new(
+            config.we_dir(),
+            config.native_dir(),
+            config.include_we_builtins,
+        );
         Self {
             config,
             manager,
@@ -908,9 +914,11 @@ fn main() -> io::Result<()> {
                     UiCommand::MuteWe => ui.invoke_toggle_we_mute(),
                     UiCommand::ApplyConfig(next) => {
                         let mut s = state.borrow_mut();
-                        let dirs_changed = s.config.we_workshop_dir != next.we_workshop_dir
-                            || s.config.native_dir != next.native_dir;
+                        let list_changed = s.config.we_workshop_dir != next.we_workshop_dir
+                            || s.config.native_dir != next.native_dir
+                            || s.config.include_we_builtins != next.include_we_builtins;
                         s.manager.update_dirs(next.we_dir(), next.native_dir());
+                        s.manager.set_include_we_builtins(next.include_we_builtins);
                         s.config = next.clone();
                         if !next.enabled {
                             let _ = ui.hide();
@@ -927,7 +935,7 @@ fn main() -> io::Result<()> {
                         let we_running = s.manager.refresh_we_status();
                         publish_panel_slot(&out_tx, &s.config, we_running, s.active_title.as_deref());
                         drop(s);
-                        if dirs_changed {
+                        if list_changed {
                             sync_ui_list();
                         }
                     }
@@ -1146,6 +1154,7 @@ mod tests {
         assert!(config.auto_mute_on_music);
         assert!(config.auto_theme_from_wallpaper);
         assert_eq!(config.theme_override, "auto");
+        assert!(!config.include_we_builtins);
     }
 
     struct TestPlatform(Rc<MinimalSoftwareWindow>);
@@ -1162,7 +1171,7 @@ mod tests {
         set_platform(Box::new(TestPlatform(window.clone()))).unwrap();
         let ui = AppWindow::new().unwrap();
         ui.set_wallpapers(ModelRc::new(VecModel::from(
-            (0..57)
+            (0..61)
                 .map(|index| WallpaperItem {
                     title: format!("Wallpaper {index}").into(),
                     subtitle: "Scene".into(),
@@ -1191,7 +1200,7 @@ mod tests {
             ui.window().dispatch_event(WindowEvent::PointerScrolled {
                 position,
                 delta_x: 0.0,
-                delta_y: -10000.0,
+                delta_y: -20000.0,
             });
             clicked.set(-1);
             ui.window().dispatch_event(WindowEvent::PointerPressed {
@@ -1202,7 +1211,7 @@ mod tests {
                 position,
                 button: PointerEventButton::Left,
             });
-            assert_eq!(clicked.get(), 56, "at window width {width}");
+            assert_eq!(clicked.get(), 60, "at window width {width}");
         }
     }
 }

@@ -14,7 +14,7 @@ pub trait CanvasBackend {
     /// 清空画布为完全透明
     fn clear_transparent(&mut self);
 
-    /// 绘制顶部圆角、底部贴边的垂直渐变矩形（用于极简光柱阵）
+    /// 绘制垂直渐变圆角矩形
     fn fill_vertical_gradient_rounded_rect(
         &mut self,
         x: f32,
@@ -26,10 +26,10 @@ pub trait CanvasBackend {
         bottom_color: Rgba,
     );
 
-    /// 绘制圆角实心矩形（用于浮动峰值标与底层高光核）
+    /// 绘制圆角实心矩形
     fn fill_rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Rgba);
 
-    /// 绘制径向渐变光团（用于加深版呼吸光晕带与散景光粒）
+    /// 绘制径向渐变光团
     fn fill_radial_glow(
         &mut self,
         cx: f32,
@@ -40,7 +40,7 @@ pub trait CanvasBackend {
         outer_color: Rgba,
     );
 
-    /// 绘制闭合多边形垂直渐变填充（用于极光雾面潮汐与沙丘脊线）
+    /// 绘制闭合多边形垂直渐变填充
     fn fill_wave_polygon(
         &mut self,
         points: &[(f32, f32)],
@@ -49,7 +49,7 @@ pub trait CanvasBackend {
         bottom_color: Rgba,
     );
 
-    /// 绘制平滑折线/曲线描边（用于双生流线丝带）
+    /// 绘制平滑折线/曲线描边
     fn stroke_polyline(&mut self, points: &[(f32, f32)], stroke_width: f32, color: Rgba);
 }
 
@@ -73,291 +73,252 @@ impl VisualizerRenderer {
             || VisualizerColors::resolve(config.palette, theme),
             VisualizerColors::custom,
         );
-        let alpha_scale = config.opacity.clamp(0.0, 1.0);
+        let alpha_scale = (config.opacity * config.presence_scale.sqrt()).clamp(0.0, 1.0);
 
-        match config.style {
-            VisualizerStyle::MinimalBars => {
-                Self::render_minimal_bars(canvas, viewport, state, config, colors, alpha_scale);
+        use VisualizerStyle::*;
+        let (w, h) = (viewport.width, viewport.height);
+        let t = state.elapsed_secs;
+        let style = config.style;
+        let ink = |color: Rgba, a: f32| color.with_alpha(a * alpha_scale);
+        let edge = |x: f32| BorderlessState::edge_feather_weight(x, config.edge_feather_ratio);
+        let (primary, secondary, accent) = (colors.primary, colors.secondary, colors.accent);
+        let axis = h * match style {
+            LiquidTimeline => 0.56,
+            MirrorLake => 0.61,
+            FrostedPillars => 0.76,
+            AuroraMirror => 0.54,
+            SymphonyWings | MirroredStrings => 0.5,
+            _ => 0.985,
+        };
+        let glow = |canvas: &mut C, y: f32, power: f32| {
+            canvas.fill_radial_glow(
+                w * 0.5,
+                y,
+                w * 0.5,
+                h * 0.16,
+                ink(colors.glow, power),
+                ink(colors.glow, 0.0),
+            );
+            canvas.fill_radial_glow(
+                w * 0.5,
+                y,
+                w * 0.48,
+                1.35,
+                ink(accent, power * 1.7),
+                ink(accent, 0.0),
+            );
+        };
+        if matches!(style, FrostedPillars | MirroredStrings) {
+            let count = state.bars.len();
+            let step = w * 0.94 / count as f32;
+            glow(canvas, axis, 0.2);
+            for (i, &level) in state.bars.iter().enumerate() {
+                let u = (i as f32 + 0.5) / count as f32;
+                let x = w * (0.03 + 0.94 * u);
+                let a = edge(u);
+                let hue = primary.lerp(secondary, u);
+                let energy = ((0.04 + level * 0.94) * config.presence_scale).min(1.) * a;
+                if style == FrostedPillars {
+                    let width = (step * 0.66).min(h * 0.15);
+                    let left = x - width * 0.5;
+                    let len = (energy * h * 0.72).max(1.0);
+                    let r = (width * 0.5).min(len * 0.5);
+                    canvas.fill_vertical_gradient_rounded_rect(
+                        left,
+                        axis - len,
+                        width,
+                        len,
+                        r,
+                        ink(hue, 0.94 * a),
+                        ink(colors.deep_backdrop, 0.23 * a),
+                    );
+                    canvas.fill_vertical_gradient_rounded_rect(
+                        left,
+                        axis + 2.,
+                        width,
+                        len * 0.28,
+                        r.min(len * 0.14),
+                        ink(hue, 0.28 * a),
+                        ink(hue, 0.),
+                    );
+                    canvas.fill_rounded_rect(
+                        left + width * 0.2,
+                        axis - len + r * 0.4,
+                        width * 0.6,
+                        1.2,
+                        0.6,
+                        ink(accent, 0.84 * a),
+                    );
+                } else {
+                    let len = h * 0.46 * energy;
+                    let r = (step * 0.15).clamp(0.7, 2.4);
+                    canvas.fill_rounded_rect(
+                        x - 0.65,
+                        axis - len,
+                        1.3,
+                        len * 2.,
+                        0.65,
+                        ink(hue, a * 0.88),
+                    );
+                    for y in [axis - len, axis + len] {
+                        canvas.fill_radial_glow(
+                            x,
+                            y,
+                            r * 3.,
+                            r * 3.,
+                            ink(hue, a * 0.6),
+                            ink(hue, 0.),
+                        );
+                        canvas.fill_rounded_rect(x - r, y - r, 2. * r, 2. * r, r, ink(accent, a));
+                    }
+                }
             }
-            VisualizerStyle::BreathingHalo => {
-                Self::render_breathing_halo(canvas, viewport, state, config, colors, alpha_scale);
+            return;
+        }
+
+        let layers = match style {
+            LiquidTimeline => 7,
+            AcousticContours => 6,
+            MirrorLake => 2,
+            _ => 3,
+        };
+        let steps = ((w / 3.) as usize).clamp(160, 768).next_multiple_of(2);
+        let mut curve = Vec::with_capacity(steps + 1);
+        for layer in (0..layers).rev() {
+            let k = layer as f32;
+            let depth = k / (layers - 1) as f32;
+            let hue = primary.lerp(secondary, depth);
+            let bands = if layer == 0 {
+                &state.bars
+            } else {
+                &state.trails[layer - 1]
+            };
+            curve.clear();
+            for i in 0..=steps {
+                let u = i as f32 / steps as f32;
+                let x = if style == SymphonyWings {
+                    (2. * u - 1.).abs()
+                } else {
+                    u
+                };
+                let phase = x * 12.0 - t * (0.85 + depth * 0.36) + k * 0.82;
+                let drift = phase.sin() * 0.65 + (phase * 1.7 + depth).cos() * 0.35;
+                let level = smooth_band(bands, x);
+                let env = edge(u);
+                let amp = ((0.055 + 0.89 * level) * config.presence_scale).min(0.96)
+                    * (1. - depth * 0.25);
+                let displacement = match style {
+                    LiquidTimeline => amp * 0.44 * drift,
+                    AcousticContours => 0.035 + depth * 0.39 + amp * 0.55 + drift * 0.026,
+                    SymphonyWings => amp * 0.51 * (0.8 + 0.2 * drift) * (1. - x * x),
+                    MirrorLake => amp * 0.59 * (0.94 + 0.06 * drift),
+                    SilkHorizon => amp * 0.84 + 0.045 * (1. + drift),
+                    AuroraMirror => amp * 0.54 * (0.86 + 0.14 * drift),
+                    _ => amp * (0.8 + 0.18 * drift) + 0.05 * depth,
+                };
+                curve.push((u * w, axis - h * env * displacement));
             }
-            VisualizerStyle::AuroraTide => {
-                Self::render_aurora_tide(canvas, viewport, state, config, colors, alpha_scale);
-            }
-            VisualizerStyle::DuneParticles => {
-                Self::render_dune_particles(canvas, viewport, state, config, colors, alpha_scale);
-            }
-            VisualizerStyle::TwinRibbons => {
-                Self::render_twin_ribbons(canvas, viewport, state, config, colors, alpha_scale);
+            match style {
+                AuroraCurtain | AuroraMirror => {
+                    canvas.fill_wave_polygon(&curve, axis, ink(hue, 0.), ink(hue, 0.52));
+                    if style == AuroraMirror {
+                        reflect(&mut curve, axis, 0.83);
+                        canvas.fill_wave_polygon(&curve, axis, ink(hue, 0.), ink(hue, 0.32));
+                    }
+                }
+                LiquidTimeline => {
+                    canvas.stroke_polyline(&curve, 5., ink(hue, 0.08));
+                    canvas.stroke_polyline(&curve, 1.25, ink(hue, 0.68 - depth * 0.32));
+                }
+                AcousticContours => {
+                    canvas.stroke_polyline(&curve, 1.15, ink(hue, 0.85 - depth * 0.54))
+                }
+                _ => {
+                    canvas.fill_wave_polygon(&curve, axis, ink(hue, 0.38), ink(hue, 0.025));
+                    canvas.stroke_polyline(
+                        &curve,
+                        1.35,
+                        ink(if layer == 0 { accent } else { hue }, 0.87 - depth * 0.42),
+                    );
+                    if matches!(style, MirrorLake | SymphonyWings) {
+                        let lake = style == MirrorLake;
+                        reflect(&mut curve, axis, if lake { 0.59 } else { 1. });
+                        if lake {
+                            for (x, y) in &mut curve {
+                                *y += ((*x / w * 85. + t * 2.).sin() * 0.07) * (*y - axis);
+                            }
+                        }
+                        canvas.fill_wave_polygon(
+                            &curve,
+                            axis,
+                            ink(hue, if lake { 0.04 } else { 0.38 }),
+                            ink(hue, if lake { 0.32 } else { 0.025 }),
+                        );
+                        canvas.stroke_polyline(
+                            &curve,
+                            1.35,
+                            ink(
+                                if layer == 0 { accent } else { hue },
+                                if lake { 0.21 } else { 0.87 - depth * 0.42 },
+                            ),
+                        );
+                    }
+                }
             }
         }
-    }
-
-    /// 1. 极简光柱阵：圆角顶部垂直渐变光柱 + 柔和外发光 + 平滑下落横条峰值标
-    fn render_minimal_bars<C: CanvasBackend>(
-        canvas: &mut C,
-        vp: RenderViewport,
-        state: &BorderlessState,
-        config: &VisualizerConfig,
-        colors: VisualizerColors,
-        alpha_scale: f32,
-    ) {
-        let count = state.bars.len().max(1);
-        let margin_x = vp.width * 0.04;
-        let usable_w = (vp.width - margin_x * 2.0).max(1.0);
-        let step = usable_w / count as f32;
-        let bar_w = (step * 0.56).clamp(3.0, 14.0).min(step * 0.8);
-        let radius = (bar_w * 0.48).min(6.0);
-        let max_h = vp.height * 0.84;
-
-        for (i, &val) in state.bars.iter().enumerate() {
-            let norm_x = (i as f32 + 0.5) / count as f32;
-            let feather = BorderlessState::edge_feather_weight(norm_x, config.edge_feather_ratio);
-            if feather <= 0.01 {
-                continue;
-            }
-
-            let h = (val * max_h).max(2.5);
-            let x = margin_x + i as f32 * step + (step - bar_w) * 0.5;
-            let y = vp.height - h;
-
-            // 沿水平方向在主色与次色之间平滑过渡
-            let base_hue = colors.primary.lerp(colors.secondary, norm_x);
-            let top_col = base_hue.with_alpha(base_hue.a * feather * alpha_scale);
-            let bottom_col = base_hue.with_alpha(0.04 * feather * alpha_scale);
-
-            // 柔和底层辉光
-            if val > 0.12 {
+        if matches!(style, AuroraCurtain | AuroraMirror) {
+            for (i, &level) in state.bars.iter().enumerate() {
+                let x = (i as f32 + 0.5) / state.bars.len() as f32;
+                let len = h
+                    * ((0.06 + level * 0.7) * config.presence_scale).min(0.9)
+                    * if style == AuroraMirror { 0.6 } else { 1. };
                 canvas.fill_radial_glow(
-                    x + bar_w * 0.5,
-                    vp.height - h * 0.35,
-                    bar_w * 2.4,
-                    h * 0.65 + 10.0,
-                    colors.glow.with_alpha(colors.glow.a * val * feather * alpha_scale),
-                    colors.glow.with_alpha(0.0),
+                    x * w,
+                    axis,
+                    w * 1.6 / state.bars.len() as f32,
+                    len,
+                    ink(primary, edge(x) * 0.26),
+                    ink(primary, 0.),
                 );
             }
-
-            // 光柱本体
-            canvas.fill_vertical_gradient_rounded_rect(x, y, bar_w, h, radius, top_col, bottom_col);
-
-            // 浮动峰值横条（平滑重力回落）
-            let peak_val = state.peaks.get(i).copied().unwrap_or(val);
-            if peak_val > 0.05 {
-                let peak_y = (vp.height - peak_val * max_h - 5.0).max(2.0);
-                let cap_h = 2.6;
-                let cap_col = colors
-                    .accent
-                    .with_alpha(0.92 * feather * alpha_scale * (0.4 + 0.6 * peak_val));
-                canvas.fill_rounded_rect(x, peak_y, bar_w, cap_h, cap_h * 0.5, cap_col);
+        }
+        if style == MirrorLake {
+            for i in 0..44 {
+                let depth = (i % 11) as f32 / 11.;
+                let u = 0.5 + 0.42 * (i as f32 * 7.83 + t * 0.24).sin();
+                let y = axis + h * (0.024 + depth * 0.32);
+                canvas.fill_radial_glow(
+                    w * u,
+                    y,
+                    w * 0.053,
+                    1.1,
+                    ink(accent, (1. - depth) * 0.46),
+                    ink(primary, 0.),
+                );
             }
         }
-    }
-
-    /// 2. 呼吸光晕带（加深版）：全宽深邃漫射幕 + 5 组交错高浓度光团 + 贴底高光内核带
-    fn render_breathing_halo<C: CanvasBackend>(
-        canvas: &mut C,
-        vp: RenderViewport,
-        state: &BorderlessState,
-        config: &VisualizerConfig,
-        colors: VisualizerColors,
-        alpha_scale: f32,
-    ) {
-        let energy = (state.bass_energy * 0.55 + state.mid_energy * 0.3 + state.high_energy * 0.15)
-            .clamp(0.0, 1.0);
-        let t = state.elapsed_secs;
-
-        // 层 A：全宽底层深邃漫射幕，拉开晕带纵深与浓度
-        let backdrop_h = vp.height * (0.42 + energy * 0.45);
-        canvas.fill_vertical_gradient_rounded_rect(
-            0.0,
-            vp.height - backdrop_h,
-            vp.width,
-            backdrop_h,
-            0.0,
-            colors.deep_backdrop.with_alpha(0.0),
-            colors
-                .deep_backdrop
-                .with_alpha((0.55 + energy * 0.35) * alpha_scale),
-        );
-
-        // 层 B：5 组交错高浓度呼吸光团
-        let blob_anchors = [0.16_f32, 0.33, 0.50, 0.67, 0.84];
-        for (idx, &anchor_x) in blob_anchors.iter().enumerate() {
-            let phase = t * (0.55 + idx as f32 * 0.12) + idx as f32 * 1.4;
-            let drift_x = anchor_x + phase.sin() * 0.045;
-            let feather =
-                BorderlessState::edge_feather_weight(drift_x, config.edge_feather_ratio);
-
-            // 从对应频段取局部能量
-            let band_idx = ((idx * state.bars.len()) / blob_anchors.len())
-                .min(state.bars.len().saturating_sub(1));
-            let local_e = state.bars.get(band_idx).copied().unwrap_or(energy);
-            let combined = (local_e * 0.65 + energy * 0.35).clamp(0.0, 1.0);
-
-            let cx = drift_x * vp.width;
-            let cy = vp.height + 12.0;
-            let rx = vp.width * (0.18 + combined * 0.12);
-            let ry = vp.height * (0.48 + combined * 0.58);
-
-            let blob_col = if idx % 2 == 0 {
-                colors.primary
-            } else {
-                colors.secondary
-            };
-
-            canvas.fill_radial_glow(
-                cx,
-                cy,
-                rx,
-                ry,
-                blob_col.with_alpha((0.52 + combined * 0.42) * feather * alpha_scale),
-                blob_col.with_alpha(0.0),
-            );
-        }
-
-        // 层 C：贴底高光内核带，增强底部聚焦与饱满度
-        let core_h = (18.0 + state.bass_energy * 26.0).min(vp.height * 0.32);
-        canvas.fill_radial_glow(
-            vp.width * 0.5,
-            vp.height + 4.0,
-            vp.width * 0.46,
-            core_h,
-            colors
-                .accent
-                .with_alpha((0.45 + state.bass_energy * 0.45) * alpha_scale),
-            colors.accent.with_alpha(0.0),
-        );
-    }
-
-    /// 3. 极光雾面潮汐：三层错位平滑波峰 + 垂直雾面渐变
-    fn render_aurora_tide<C: CanvasBackend>(
-        canvas: &mut C,
-        vp: RenderViewport,
-        state: &BorderlessState,
-        config: &VisualizerConfig,
-        colors: VisualizerColors,
-        alpha_scale: f32,
-    ) {
-        let layers = [
-            (0.95_f32, 0.0_f32, colors.secondary, 0.42_f32),
-            (0.75_f32, 1.3_f32, colors.primary, 0.62_f32),
-            (0.52_f32, 2.6_f32, colors.accent, 0.50_f32),
-        ];
-
-        let samples = 64_usize;
-        let mut pts = Vec::with_capacity(samples + 1);
-
-        for (scale, phase_offset, color, layer_alpha) in layers {
-            pts.clear();
-            for s in 0..=samples {
-                let norm_x = s as f32 / samples as f32;
-                let feather =
-                    BorderlessState::edge_feather_weight(norm_x, config.edge_feather_ratio);
-                let idx = ((norm_x * (state.bars.len().saturating_sub(1)) as f32).round() as usize)
-                    .min(state.bars.len().saturating_sub(1));
-                let amp = state.bars.get(idx).copied().unwrap_or(0.0);
-                let wave = ((norm_x * 6.0 + state.elapsed_secs * 1.4 + phase_offset).sin() * 0.5
-                    + 0.5)
-                    * 0.14;
-                let h = (amp * 0.78 + wave) * vp.height * scale * feather;
-                pts.push((norm_x * vp.width, vp.height - h));
-            }
-
-            canvas.fill_wave_polygon(
-                &pts,
-                vp.height,
-                color.with_alpha(layer_alpha * alpha_scale),
-                color.with_alpha(0.02 * alpha_scale),
-            );
+        if style != AcousticContours {
+            glow(canvas, axis, 0.29 + 0.22 * state.bass_energy);
         }
     }
+}
 
-    /// 4. 浮光沙丘粒子：底部低幅微光沙丘 + 音频加速上浮的散景光粒
-    fn render_dune_particles<C: CanvasBackend>(
-        canvas: &mut C,
-        vp: RenderViewport,
-        state: &BorderlessState,
-        config: &VisualizerConfig,
-        colors: VisualizerColors,
-        alpha_scale: f32,
-    ) {
-        // 底部沙丘脊线
-        let samples = 48_usize;
-        let mut ridge = Vec::with_capacity(samples + 1);
-        for s in 0..=samples {
-            let norm_x = s as f32 / samples as f32;
-            let feather = BorderlessState::edge_feather_weight(norm_x, config.edge_feather_ratio);
-            let idx = ((norm_x * (state.bars.len().saturating_sub(1)) as f32).round() as usize)
-                .min(state.bars.len().saturating_sub(1));
-            let amp = state.bars.get(idx).copied().unwrap_or(0.0);
-            let h = (0.08 + amp * 0.36) * vp.height * feather;
-            ridge.push((norm_x * vp.width, vp.height - h));
-        }
-
-        canvas.fill_wave_polygon(
-            &ridge,
-            vp.height,
-            colors.primary.with_alpha(0.32 * alpha_scale),
-            colors.deep_backdrop.with_alpha(0.05 * alpha_scale),
-        );
-
-        // 漂浮散景粒子
-        for p in &state.particles {
-            let feather = BorderlessState::edge_feather_weight(p.x, config.edge_feather_ratio);
-            let height_fade = (1.0 - p.y).clamp(0.0, 1.0);
-            let twinkle = 0.65 + 0.35 * p.phase.sin();
-            let a = p.alpha * feather * height_fade * twinkle * alpha_scale;
-            if a <= 0.02 {
-                continue;
-            }
-
-            let cx = p.x * vp.width;
-            let cy = vp.height - p.y * vp.height * 0.92;
-            let r = p.radius * (1.0 + state.bass_energy * 0.7);
-            let col = colors.accent.lerp(colors.primary, p.y);
-            canvas.fill_radial_glow(cx, cy, r * 2.2, r * 2.2, col.with_alpha(a), col.with_alpha(0.0));
-        }
+fn reflect(curve: &mut [(f32, f32)], axis: f32, scale: f32) {
+    for (_, y) in curve {
+        *y = axis + (axis - *y) * scale;
     }
+}
 
-    /// 5. 双生流线丝带：两条相位错开、带柔和辉光的连续流线
-    fn render_twin_ribbons<C: CanvasBackend>(
-        canvas: &mut C,
-        vp: RenderViewport,
-        state: &BorderlessState,
-        config: &VisualizerConfig,
-        colors: VisualizerColors,
-        alpha_scale: f32,
-    ) {
-        let samples = 72_usize;
-        let ribbons = [
-            (0.0_f32, 0.72_f32, colors.primary, 2.8_f32),
-            (std::f32::consts::FRAC_PI_2, 0.56_f32, colors.secondary, 2.2_f32),
-        ];
-
-        let mut pts = Vec::with_capacity(samples + 1);
-        for (phase, amp_scale, col, width) in ribbons {
-            pts.clear();
-            for s in 0..=samples {
-                let norm_x = s as f32 / samples as f32;
-                let feather =
-                    BorderlessState::edge_feather_weight(norm_x, config.edge_feather_ratio);
-                let idx = ((norm_x * (state.bars.len().saturating_sub(1)) as f32).round() as usize)
-                    .min(state.bars.len().saturating_sub(1));
-                let band = state.bars.get(idx).copied().unwrap_or(0.0);
-                let carrier = (norm_x * 9.0 + state.elapsed_secs * 2.2 + phase).sin() * 0.5 + 0.5;
-                let h = (0.06 + band * 0.62 + carrier * 0.14 * (0.4 + state.mid_energy))
-                    * vp.height
-                    * amp_scale
-                    * feather;
-                pts.push((norm_x * vp.width, vp.height - h - 6.0));
-            }
-
-            // 外层辉光描边
-            canvas.stroke_polyline(&pts, width * 3.2, col.with_alpha(0.22 * alpha_scale));
-            // 核心流线描边
-            canvas.stroke_polyline(&pts, width, col.with_alpha(0.92 * alpha_scale));
-        }
-    }
+/// 先对相邻频段做低通，再用三次样条插值，避免宽屏上出现折角。
+fn smooth_band(bands: &[f32], x: f32) -> f32 {
+    let pos = x * (bands.len() - 1) as f32;
+    let i = pos as isize;
+    let sample = |offset: isize| bands[(i + offset).clamp(0, bands.len() as isize - 1) as usize];
+    let t = pos.fract();
+    let s = 1. - t;
+    (sample(-1) * s * s * s
+        + sample(0) * (4. - 6. * t * t + 3. * t * t * t)
+        + sample(1) * (4. - 6. * s * s + 3. * s * s * s)
+        + sample(2) * t * t * t)
+        / 6.
 }

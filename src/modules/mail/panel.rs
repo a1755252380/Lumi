@@ -14,11 +14,14 @@ use std::{
 
 use lumi_core::config::{AppConfig, MailAccount};
 use lumi_mail::{
-    MailLink,
+    MailImage, MailLink,
     inbox::{self, Entry, Inbox, MessageBody},
     privacy,
 };
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{
+    ComponentHandle, Image as SlintImage, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString,
+    Timer, TimerMode, VecModel,
+};
 use windows::{
     Win32::{
         Foundation::HWND,
@@ -51,6 +54,13 @@ slint::slint! {
     export struct LinkView {
         label: string,
         url: string,
+    }
+
+    export struct MailImageView {
+        img: image,
+        width-px: length,
+        height-px: length,
+        alt: string,
     }
 
     component PillButton inherits Rectangle {
@@ -132,6 +142,8 @@ slint::slint! {
         in property <bool> detail-has-otp: false;
         in property <bool> detail-otp-masked: false;
         in property <[LinkView]> detail-links;
+        in property <[MailImageView]> detail-images;
+        in property <bool> has-webmail: false;
 
         callback account-selected(int);
         callback filter-selected(int);
@@ -144,6 +156,7 @@ slint::slint! {
         callback toggle-otp-mask();
         callback copy-body();
         callback open-link(string);
+        callback open-webmail();
         callback open-settings();
 
         VerticalLayout {
@@ -343,12 +356,15 @@ slint::slint! {
 
                                         HorizontalLayout {
                                             spacing: 6px;
-                                            if item.unread: Rectangle {
-                                                width: 7px;
-                                                height: 7px;
-                                                border-radius: 3.5px;
-                                                y: 5px;
-                                                background: Theme.accent-primary;
+                                            height: 18px;
+                                            if item.unread: VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    width: 7px;
+                                                    height: 7px;
+                                                    border-radius: 3.5px;
+                                                    background: Theme.accent-primary;
+                                                }
                                             }
                                             Text {
                                                 text: item.sender;
@@ -356,20 +372,24 @@ slint::slint! {
                                                 font-weight: item.unread ? 700 : 500;
                                                 color: root.light ? #0f172a : #f1f5f9;
                                                 horizontal-stretch: 1;
+                                                vertical-alignment: center;
                                                 overflow: elide;
                                             }
-                                            if item.has-otp: Rectangle {
-                                                height: 16px;
-                                                width: 40px;
-                                                border-radius: 4px;
-                                                background: root.light ? #dcfce7 : #143322;
-                                                Text {
-                                                    text: "验证码";
-                                                    font-size: 10px;
-                                                    font-weight: 600;
-                                                    color: root.light ? #15803d : #4ade80;
-                                                    horizontal-alignment: center;
-                                                    vertical-alignment: center;
+                                            if item.has-otp: VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    height: 16px;
+                                                    width: 40px;
+                                                    border-radius: 4px;
+                                                    background: root.light ? #dcfce7 : #143322;
+                                                    Text {
+                                                        text: "验证码";
+                                                        font-size: 10px;
+                                                        font-weight: 600;
+                                                        color: root.light ? #15803d : #4ade80;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
                                                 }
                                             }
                                             Text {
@@ -453,23 +473,41 @@ slint::slint! {
                                 }
                             }
                             HorizontalLayout {
-                                spacing: 6px;
-                                PillButton {
-                                    label: root.detail-unread ? "标为已读" : "标为未读";
-                                    light: root.light;
-                                    clicked => { root.toggle-read(); }
+                                height: 32px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        label: root.detail-unread ? "标为已读" : "标为未读";
+                                        light: root.light;
+                                        clicked => { root.toggle-read(); }
+                                    }
                                 }
-                                PillButton {
-                                    label: root.detail-trashed ? "从回收站恢复" : "移到回收站";
-                                    danger: !root.detail-trashed;
-                                    light: root.light;
-                                    clicked => { root.trash-or-restore(); }
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        label: root.detail-trashed ? "从回收站恢复" : "移到回收站";
+                                        danger: !root.detail-trashed;
+                                        light: root.light;
+                                        clicked => { root.trash-or-restore(); }
+                                    }
                                 }
-                                PillButton {
-                                    label: "复制正文";
-                                    light: root.light;
-                                    enabled: !root.loading-body;
-                                    clicked => { root.copy-body(); }
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        label: "复制正文";
+                                        light: root.light;
+                                        enabled: !root.loading-body;
+                                        clicked => { root.copy-body(); }
+                                    }
+                                }
+                                if root.has-webmail: VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        label: "网页邮箱";
+                                        light: root.light;
+                                        clicked => { root.open-webmail(); }
+                                    }
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                             }
@@ -502,16 +540,22 @@ slint::slint! {
                                     vertical-alignment: center;
                                     horizontal-stretch: 1;
                                 }
-                                PillButton {
-                                    label: root.detail-otp-masked ? "查看 15 秒" : "隐藏验证码";
-                                    light: root.light;
-                                    clicked => { root.toggle-otp-mask(); }
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        label: root.detail-otp-masked ? "查看 15 秒" : "隐藏验证码";
+                                        light: root.light;
+                                        clicked => { root.toggle-otp-mask(); }
+                                    }
                                 }
-                                PillButton {
-                                    label: "复制验证码";
-                                    accent: true;
-                                    light: root.light;
-                                    clicked => { root.copy-otp(); }
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        label: "复制验证码";
+                                        accent: true;
+                                        light: root.light;
+                                        clicked => { root.copy-otp(); }
+                                    }
                                 }
                             }
                         }
@@ -536,8 +580,42 @@ slint::slint! {
                             font-size: 13px;
                         }
 
+                        // Auto-loaded Mail Images Gallery
+                        if !root.loading-body && root.detail-images.length > 0 && !root.detail-otp-masked: Rectangle {
+                            height: 154px;
+                            border-radius: 8px;
+                            background: root.light ? #f8fafc : #171b24;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+
+                            ScrollView {
+                                width: parent.width;
+                                height: parent.height;
+                                HorizontalLayout {
+                                    padding: 8px;
+                                    spacing: 10px;
+                                    for pic in root.detail-images: Rectangle {
+                                        width: pic.width-px + 8px;
+                                        height: 136px;
+                                        border-radius: 6px;
+                                        background: root.light ? #ffffff : #1f2430;
+                                        clip: true;
+                                        Image {
+                                            width: pic.width-px;
+                                            height: pic.height-px;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            source: pic.img;
+                                            image-fit: contain;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // Safe Links Footer
                         if root.detail-links.length > 0 && !root.detail-otp-masked: HorizontalLayout {
+                            height: 32px;
                             spacing: 6px;
                             Text {
                                 text: "链接：";
@@ -545,10 +623,13 @@ slint::slint! {
                                 color: Theme.text-muted;
                                 vertical-alignment: center;
                             }
-                            for link in root.detail-links: PillButton {
-                                label: link.label;
-                                light: root.light;
-                                clicked => { root.open-link(link.url); }
+                            for link in root.detail-links: VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    label: link.label;
+                                    light: root.light;
+                                    clicked => { root.open-link(link.url); }
+                                }
                             }
                             Rectangle { horizontal-stretch: 1; }
                         }
@@ -580,9 +661,18 @@ slint::slint! {
     }
 }
 
+#[derive(Clone)]
+struct DecodedImage {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    alt: String,
+}
+
 enum Reply {
     List { seq: u64, result: io::Result<Inbox> },
     Body { seq: u64, key: String, result: io::Result<MessageBody> },
+    Images { seq: u64, key: String, images: Vec<DecodedImage> },
     Action { result: io::Result<String>, reload_list: bool },
 }
 
@@ -596,7 +686,9 @@ struct State {
     list_gen: u64,
     body_gen: u64,
     body_cache: HashMap<String, MessageBody>,
+    image_cache: HashMap<String, Vec<DecodedImage>>,
     current_body: Option<MessageBody>,
+    current_images: Vec<DecodedImage>,
     otp_masked: bool,
     tx: mpsc::Sender<Reply>,
 }
@@ -689,13 +781,80 @@ fn rebuild_list_view(ui: &MailWindow, state: &State) {
             sender: e.sender.as_str().into(),
             date: e.date.as_str().into(),
             unread: !e.seen,
-            has_otp: e.otp_hint.is_some(),
+            has_otp: e.is_verification_mail(),
             trashed: e.trashed,
             entry_index: idx as i32,
         })
         .collect();
     ui.set_items(Rc::new(VecModel::from_iter(filtered)).into());
     ui.set_selected_entry(state.selected_entry.map_or(-1, |i| i as i32));
+}
+
+fn apply_images_to_ui(ui: &MailWindow, images: &[DecodedImage]) {
+    let views: Vec<MailImageView> = images
+        .iter()
+        .map(|pic| {
+            let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                &pic.rgba,
+                pic.width,
+                pic.height,
+            );
+            let max_h = 128.0_f32;
+            let max_w = 240.0_f32;
+            let scale = (max_h / pic.height.max(1) as f32)
+                .min(max_w / pic.width.max(1) as f32)
+                .min(1.0);
+            let w = (pic.width as f32 * scale).clamp(48.0, max_w);
+            let h = (pic.height as f32 * scale).clamp(48.0, max_h);
+            MailImageView {
+                img: SlintImage::from_rgba8(buffer),
+                width_px: w,
+                height_px: h,
+                alt: pic.alt.as_str().into(),
+            }
+        })
+        .collect();
+    ui.set_detail_images(Rc::new(VecModel::from_iter(views)).into());
+}
+
+fn spawn_image_load(
+    tx: &mpsc::Sender<Reply>,
+    seq: u64,
+    key: String,
+    images: Vec<MailImage>,
+    use_proxy: bool,
+) {
+    if images.is_empty() {
+        return;
+    }
+    spawn_job(tx, move || {
+        let mut decoded = Vec::new();
+        for img in &images {
+            let Some(bytes) = inbox::fetch_image_bytes(img, use_proxy) else {
+                continue;
+            };
+            let Ok(dyn_img) = image::load_from_memory(&bytes) else {
+                continue;
+            };
+            let rgba = dyn_img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            // 过滤 20x20 以下的无意义小图标或未写尺寸属性的追踪像素
+            if w <= 20 || h <= 20 {
+                continue;
+            }
+            decoded.push(DecodedImage {
+                width: w,
+                height: h,
+                rgba: rgba.into_raw(),
+                alt: img.alt.clone(),
+            });
+        }
+        Reply::Images {
+            seq,
+            key,
+            images: decoded,
+        }
+    });
 }
 
 fn apply_body_to_ui(ui: &MailWindow, state: &State) {
@@ -705,6 +864,7 @@ fn apply_body_to_ui(ui: &MailWindow, state: &State) {
         ui.set_detail_otp_display("".into());
         ui.set_detail_otp_masked(false);
         ui.set_detail_links(ModelRc::default());
+        ui.set_detail_images(ModelRc::default());
         return;
     };
     let has_otp = body.otp_code.is_some();
@@ -733,11 +893,13 @@ fn apply_body_to_ui(ui: &MailWindow, state: &State) {
         })
         .collect();
     ui.set_detail_links(Rc::new(VecModel::from_iter(links)).into());
+    apply_images_to_ui(ui, &state.current_images);
 }
 
 fn clear_selection(ui: &MailWindow, state: &mut State) {
     state.selected_entry = None;
     state.current_body = None;
+    state.current_images.clear();
     state.otp_masked = false;
     ui.set_selected_entry(-1);
     ui.set_has_selection(false);
@@ -767,9 +929,19 @@ fn refresh_list(ui: &MailWindow, state: &mut State) {
 fn select_account(ui: &MailWindow, state: &mut State, selected: Option<usize>) {
     state.selected_account = selected.filter(|&idx| idx < state.accounts.len());
     ui.set_account_index(state.selected_account.map_or(-1, |idx| idx as i32));
+    ui.set_has_webmail(
+        state
+            .current_account()
+            .and_then(|acc| inbox::webmail_url(&acc))
+            .is_some(),
+    );
     state.entries.clear();
     clear_selection(ui, state);
-    if state.selected_account.is_some() {
+    if let Some(account) = state.current_account() {
+        // 先加载本地离线元数据缓存实现秒开，再后台静默拉取最新列表
+        if let Some(cached) = inbox::cached_list(&account) {
+            state.entries = cached.entries;
+        }
         refresh_list(ui, state);
     } else {
         rebuild_list_view(ui, state);
@@ -860,7 +1032,9 @@ fn show() -> Result<(), slint::PlatformError> {
         list_gen: 0,
         body_gen: 0,
         body_cache: HashMap::new(),
+        image_cache: HashMap::new(),
         current_body: None,
+        current_images: Vec::new(),
         otp_masked: false,
         tx,
     }));
@@ -966,13 +1140,30 @@ fn show() -> Result<(), slint::PlatformError> {
             }
 
             if let Some(cached) = st.body_cache.get(&entry.state_key).cloned() {
-                st.current_body = Some(cached);
+                st.body_gen = st.body_gen.wrapping_add(1);
+                let seq = st.body_gen;
+                st.current_body = Some(cached.clone());
+                st.current_images = st
+                    .image_cache
+                    .get(&entry.state_key)
+                    .cloned()
+                    .unwrap_or_default();
                 ui.set_loading_body(false);
                 apply_body_to_ui(&ui, &st);
+                if !st.image_cache.contains_key(&entry.state_key) && !cached.images.is_empty() {
+                    spawn_image_load(
+                        &st.tx,
+                        seq,
+                        entry.state_key.clone(),
+                        cached.images,
+                        account.use_proxy,
+                    );
+                }
                 return;
             }
 
             st.current_body = None;
+            st.current_images.clear();
             st.body_gen = st.body_gen.wrapping_add(1);
             let seq = st.body_gen;
             let key = entry.state_key.clone();
@@ -1115,6 +1306,21 @@ fn show() -> Result<(), slint::PlatformError> {
         });
     }
     {
+        let (ui, state, toast) = (ui.as_weak(), Rc::clone(&state), Rc::clone(&toast_timer));
+        ui.unwrap().on_open_webmail(move || {
+            let Some(url) = state
+                .borrow()
+                .current_account()
+                .and_then(|acc| inbox::webmail_url(&acc))
+            else {
+                return;
+            };
+            if let Err(err) = open_browser(url) {
+                show_toast(&ui.unwrap(), &toast, err.to_string());
+            }
+        });
+    }
+    {
         let (ui, toast) = (ui.as_weak(), Rc::clone(&toast_timer));
         ui.unwrap().on_open_settings(move || {
             if let Ok(exe) = std::env::current_exe() {
@@ -1171,13 +1377,30 @@ fn show() -> Result<(), slint::PlatformError> {
                                 entry.otp_hint = body.otp_code.clone();
                                 rebuild_list_view(&ui, &st);
                             }
-                            st.body_cache.insert(key, body.clone());
+                            let images_to_load = body.images.clone();
+                            let use_proxy = st.current_account().is_some_and(|a| a.use_proxy);
+                            st.body_cache.insert(key.clone(), body.clone());
                             st.current_body = Some(body);
+                            st.current_images = st
+                                .image_cache
+                                .get(&key)
+                                .cloned()
+                                .unwrap_or_default();
                             apply_body_to_ui(&ui, &st);
+                            if !st.image_cache.contains_key(&key) && !images_to_load.is_empty() {
+                                spawn_image_load(&st.tx, seq, key, images_to_load, use_proxy);
+                            }
                         }
                         Err(error) => {
                             show_toast(&ui, &toast_ref, error.to_string());
                         }
+                    }
+                }
+                Reply::Images { seq, key, images } => {
+                    st.image_cache.insert(key, images.clone());
+                    if seq == st.body_gen {
+                        st.current_images = images;
+                        apply_images_to_ui(&ui, &st.current_images);
                     }
                 }
                 Reply::Action {

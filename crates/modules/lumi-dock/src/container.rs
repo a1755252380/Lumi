@@ -240,10 +240,9 @@ impl Item {
 
     pub fn running<'a>(&self, windows: &'a [RunningWindow]) -> Option<&'a RunningWindow> {
         let identity = self.identity.as_ref()?;
-        windows
-            .iter()
-            .filter(|window| identity.matches(window))
-            .max_by_key(|window| window.active)
+        // EnumWindows 按 Z 序返回，多个非活动窗口优先最近使用的一个。
+        windows.iter().find(|window| window.active && identity.matches(window))
+            .or_else(|| windows.iter().find(|window| identity.matches(window)))
     }
 
     fn slide_bounds(&self) -> D2D_RECT_F {
@@ -778,13 +777,22 @@ impl DockLayout {
             if !contains(container.bounds, x, y) {
                 continue;
             }
-            if let Some(item) = container.items.iter().position(|item| {
-                contains(item.slide_bounds(), x, y)
-            })
-            {
-                return Some((index, Some(item)));
+            // 放大后的相邻图标可能重叠。按可见中心距离决定归属，避免总是点到前一格。
+            let mut closest = None;
+            let mut distance = f32::INFINITY;
+            for (i, item) in container.items.iter().enumerate() {
+                let b = item.slide_bounds();
+                if contains(b, x, y) {
+                    let dx = x - (b.left + b.right) * 0.5;
+                    let dy = y - (b.top + b.bottom) * 0.5;
+                    let squared = dx * dx + dy * dy;
+                    if squared < distance {
+                        closest = Some(i);
+                        distance = squared;
+                    }
+                }
             }
-            return Some((index, None));
+            return Some((index, closest));
         }
         None
     }
@@ -1550,6 +1558,30 @@ mod tests {
                 Some((0, ResizeEdges { x: 1, y: 1 }))
             );
         }
+    }
+
+    #[test]
+    fn grid_hit_tracks_the_nearest_center_during_fast_sweeps() {
+        let mut bar = lumi_core::config::Dock::default().bars.remove(0);
+        let style = &mut bar.containers[0];
+        style.columns = Some(6);
+        style.rows = 2;
+        style.material = DockMaterial::MultiGrid;
+        style.items.resize(12, style.items[0].clone());
+        let mut layout = DockLayout::new(&bar, [1920.0, 1080.0]);
+        for n in 0..120 {
+            let i = n * 7 % 12;
+            let b = layout.containers[0].items[i].bounds;
+            let x = (b.left + b.right) * 0.5;
+            let y = (b.top + b.bottom) * 0.5;
+            layout.track(Some((x, y)));
+            layout.step(Duration::from_millis(16));
+            assert_eq!(layout.hit(x, y), Some((0, Some(i))));
+        }
+        let items = &mut layout.containers[0].items;
+        let b = items[1].bounds;
+        items[0].bounds.right = b.right;
+        assert_eq!(layout.hit(b.right - 1.0, b.top + 2.0), Some((0, Some(1))));
     }
 
     #[test]

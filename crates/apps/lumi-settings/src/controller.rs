@@ -94,7 +94,11 @@ fn dock_display_rows(bar: &DockBarConfig, displays: &[Monitor]) -> (Vec<DockDisp
         });
     }
     let status = if bound.is_some() && !rows.iter().any(|row| row.selected) {
-        "已绑定的显示器离线".into()
+        if bar.fallback_primary {
+            "已绑定的显示器离线，暂时显示在主屏".into()
+        } else {
+            "已绑定的显示器离线".into()
+        }
     } else if bound.is_none() && !follows_primary {
         format!("当前沿用旧配置（{}）", bar.monitor)
     } else {
@@ -173,13 +177,19 @@ impl State {
                 }
             }
             Control::Choices(choice) => {
-                field.kind = if self.page == SPECTRUM_TAB && row.title == "波形样式" { 7 } else { 2 };
+                field.kind = match (self.page, row.title) {
+                    (SPECTRUM_TAB, "波形样式") => 7,
+                    (SPECTRUM_TAB, "频谱音源") => 11,
+                    _ => 2,
+                };
                 let selected = (choice.selected)(config, dock);
                 field.value = selected.map_or(-1, |i| i as i32);
                 field.options = model(choice.labels.iter().enumerate().map(|(i, &label)| OptionItem {
                     label: label.into(),
                     enabled: (choice.enabled)(config, dock, i),
-                    selected: selected == Some(i),
+                    selected: if field.kind == 11 {
+                        config.visualizer.source.split(',').any(|name| name == lumi_core::config::Visualizer::SOURCES[i])
+                    } else { selected == Some(i) },
                 }).collect());
             }
             Control::StandbyIcon(slot) => {
@@ -665,7 +675,7 @@ impl Controller {
             Control::Toggle(_) => Change::Toggle { tab, row, on: value != 0 },
             Control::Slider(_) => Change::Slider { tab, row, value: value as u32 },
             Control::Choices(choices) if value < choices.labels.len() => {
-                if tab == SPECTRUM_TAB && matches!(row_data.title, "恢复默认布局" | "波形样式" | "对齐位置") {
+                if tab == SPECTRUM_TAB && matches!(row_data.title, "恢复默认布局" | "频谱屏幕" | "对齐位置") {
                     let settings = ui.global::<Settings>();
                     settings.set_spectrum_position_revision(settings.get_spectrum_position_revision() + 1);
                 }
@@ -1366,8 +1376,8 @@ impl Controller {
             return;
         }
         if self.state.borrow().page != SPECTRUM_TAB { return; }
+        // 频谱是音频数据刷新，关闭界面过渡动画也要继续读取实时帧。
         self.draw_spectrum(ui);
-        if ui.global::<Theme>().get_anim_duration() == 0 { return; }
         let ctl = Rc::downgrade(self);
         let weak = ui.as_weak();
         self.frame_timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
@@ -1403,8 +1413,17 @@ impl Controller {
         if state.page != SPECTRUM_TAB { return; }
         let style = &state.file.config.visualizer;
         let dark = ui.global::<Theme>().get_dark_mode();
-        let frame = self.preview.borrow_mut().get_or_insert_with(SpectrumCanvas::new)
-            .draw(style, self.start.elapsed().as_secs_f32(), dark);
+        let mut canvas = self.preview.borrow_mut();
+        let canvas = canvas.get_or_insert_with(SpectrumCanvas::new);
+        if let Some(images) = canvas.thumbnails(style, dark) {
+            ui.global::<Settings>().set_spectrum_thumbnails(model(images));
+        }
+        let status = canvas.update_input(style);
+        let (frame, status) = match canvas.draw(style, self.start.elapsed().as_secs_f32(), dark) {
+            Ok(frame) => (frame, status),
+            Err(_) => (slint::Image::default(), "预览渲染失败 · 重试中"),
+        };
+        ui.global::<Settings>().set_spectrum_status(status.into());
         ui.global::<Settings>().set_spectrum_image(frame);
     }
 

@@ -57,6 +57,7 @@ component DockMaterialCard inherits FieldCard {
 export component DockPage inherits VerticalLayout {
     spacing: Theme.section-gap;
     private property <bool> is-floating: Settings.fields.length > 2 && Settings.fields[2].value == 4;
+    private property <bool> supports-edge-hint: !root.is-floating || (Settings.fields.length > 4 && Settings.fields[4].value > 0);
 
     FieldCard {
         HorizontalLayout {
@@ -161,7 +162,7 @@ export component DockPage inherits VerticalLayout {
         for offset in max(0, Settings.dock-appearance-start - Settings.dock-response-row - 1): FieldRow {
             index: Settings.dock-response-row + 1 + offset;
         }
-        if !root.is-floating && Settings.docks.length > 0: VerticalLayout {
+        if root.supports-edge-hint && Settings.docks.length > 0: VerticalLayout {
             Rectangle {
                 height: 1px;
                 background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
@@ -172,7 +173,7 @@ export component DockPage inherits VerticalLayout {
                 padding-right: Theme.row-inset;
                 spacing: 12px;
                 Text {
-                    text: "边缘提示";
+                    text: root.is-floating ? "靠边时显示边缘提示" : "边缘提示";
                     color: Theme.text-primary;
                     font-size: 13px;
                     font-weight: 500;
@@ -186,7 +187,7 @@ export component DockPage inherits VerticalLayout {
                 }
             }
         }
-        if !root.is-floating && Settings.dock-edge-hint && Settings.dock-hint-style-row >= 0: FieldRow {
+        if root.supports-edge-hint && Settings.dock-edge-hint && Settings.dock-hint-style-row >= 0: FieldRow {
             index: Settings.dock-hint-style-row;
             segment-width: 268px;
         }

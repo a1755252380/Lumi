@@ -11,6 +11,7 @@ lumi-render = { path = "../../foundation/lumi-render" }
 lumi-core = { path = "../../foundation/lumi-core" }
 base64 = "0.22"
 chrono = "0.4"
+fastrand = "2"
 flate2 = "1"
 memmap2 = "0.9"
 regex = "1"

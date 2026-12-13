@@ -151,7 +151,7 @@ struct FileDropTarget {
 fn file_format() -> FORMATETC {
     FORMATETC {
         cfFormat: CF_HDROP.0,
-        dwAspect: DVASPECT_CONTENT.0 as u32,
+        dwAspect: DVASPECT_CONTENT.0,
         lindex: -1,
         tymed: TYMED_HGLOBAL.0 as u32,
         ..Default::default()
@@ -367,21 +367,23 @@ impl AppIdentity {
     }
 
     pub fn matches(&self, window: &RunningWindow) -> bool {
-        self.aumid
-            .as_ref()
-            .is_some_and(|id| window.aumid.as_ref() == Some(id))
-            || window.exe.as_ref().is_some_and(|exe| {
-                self.names.iter().any(|name| {
-                    name == exe
-                        || (!name.contains('\\') && exe.rsplit('\\').next() == Some(name.as_str()))
-                })
+        // 同一宿主可承载多个应用，两端都有明确标识时不能降级到进程路径。
+        if let (Some(expected), Some(actual)) = (&self.aumid, &window.aumid) {
+            return expected == actual;
+        }
+        window.exe.as_ref().is_some_and(|exe| {
+            self.names.iter().any(|name| {
+                name == exe
+                    || (!name.contains('\\') && exe.rsplit('\\').next() == Some(name.as_str()))
             })
+        })
     }
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct RunningWindow {
     hwnd: isize,
+    pid: u32,
     pub active: bool,
     exe: Option<String>,
     aumid: Option<String>,
@@ -481,6 +483,7 @@ unsafe extern "system" fn collect_window(
                 .clone();
             result.windows.push(RunningWindow {
                 hwnd: hwnd.0 as isize,
+                pid,
                 active,
                 exe,
                 aumid: result
@@ -630,24 +633,50 @@ pub(crate) fn launch_app(target: &str) {
     }
 }
 
-pub(crate) fn activate(target: &str, window: Option<&RunningWindow>) {
-    let Some(hwnd) = window
-        .map(|window| HWND(window.hwnd as *mut _))
-        .filter(|&hwnd| unsafe { IsWindow(hwnd) }.as_bool())
-    else {
-        return launch_app(target);
-    };
-    unsafe {
-        if GetForegroundWindow() == hwnd {
-            let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
-        } else {
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-            }
-            if SetForegroundWindow(hwnd).as_bool() {
-                crate::sounds::opened();
+impl RunningWindow {
+    // 快照与点击之间窗口可能已关闭。校验进程归属，避免操作复用该句柄的其他应用。
+    fn current(&self) -> Option<HWND> {
+        let hwnd = HWND(self.hwnd as *mut _);
+        let mut pid = 0;
+        // SAFETY: 只查询窗口所属进程，失效句柄返回零。
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        (pid != 0 && pid == self.pid).then_some(hwnd)
+    }
+
+    pub fn menu_title(&self, index: usize) -> Option<String> {
+        let hwnd = self.current()?;
+        let mut title = [0u16; 128];
+        // SAFETY: 只读外部顶层窗口标题，缓冲区由当前栈帧持有。
+        let n = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
+        let title = String::from_utf16_lossy(&title[..n])
+            .replace(['\r', '\n', '\t'], " ")
+            .replace('&', "&&");
+        Some(format!("{}窗口 {}  {}", if self.active { "✓ " } else { "" }, index + 1, title))
+    }
+
+    pub fn focus(&self, toggle: bool) {
+        let Some(hwnd) = self.current() else { return };
+        // SAFETY: 使用刚校验过的 HWND，异步恢复，避免等待目标进程。
+        unsafe {
+            if toggle && GetForegroundWindow() == hwnd {
+                let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
+            } else {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+                }
+                if SetForegroundWindow(hwnd).as_bool() {
+                    crate::sounds::opened();
+                }
             }
         }
+    }
+}
+
+pub(crate) fn activate(target: &str, window: Option<&RunningWindow>) {
+    if let Some(window) = window.filter(|w| w.current().is_some()) {
+        window.focus(true);
+    } else {
+        launch_app(target);
     }
 }
 
@@ -693,6 +722,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn distinct_app_ids_take_precedence_over_shared_executable() {
+        let identity = AppIdentity { names: vec!["host.exe".into()], aumid: Some("a".into()) };
+        let mut window = RunningWindow {
+            hwnd: 0, pid: 0, active: false, exe: Some("host.exe".into()), aumid: Some("b".into()),
+        };
+        assert!(!identity.matches(&window));
+        window.aumid = Some("a".into());
+        assert!(identity.matches(&window));
+        assert!(window.menu_title(0).is_none());
+    }
+
+    #[test]
     fn shortcut_matches_running_executable_without_an_existing_com_apartment() -> Result<()> {
         let exe = std::env::current_exe().expect("test executable path");
         let path = std::env::temp_dir().join(format!("lumi-dock-{}.lnk", std::process::id()));
@@ -711,6 +752,7 @@ mod tests {
         std::fs::remove_file(&path).expect("remove temporary shortcut");
         assert!(identity.matches(&RunningWindow {
             hwnd: 0,
+            pid: 0,
             active: false,
             exe: Some(normalized(&target)),
             aumid: None,

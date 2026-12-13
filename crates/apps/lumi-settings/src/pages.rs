@@ -495,7 +495,23 @@ pub(super) const TABS: [Tab; 12] = [
             choices!("出场动画", "灵动岛出现或解除挤压时播放。", island.entrance_animation,
                 &[("机器人拉出", "robot_pull"), ("探头滑出", "peek_slide"),
                     ("液态滴落", "liquid_drop"), ("弹性蹦出", "spring_pop"),
-                    ("扫描开机", "cyber_scan"), ("光缝传送", "portal_warp"), ("关闭", "off")]),
+                    ("扫描开机", "cyber_scan"), ("光缝传送", "portal_warp"),
+                    ("自动随机", "random"), ("关闭", "off")]),
+            toggle!(
+                "展开时自动切到音乐页",
+                "开始或恢复播放时切换，关闭后保留当前页面。",
+                island.switch_to_music_when_expanded
+            ),
+            toggle!(
+                "搭子工资联动",
+                "收入达标或下班时，小搭子会做出回应。",
+                island.salary_reactions
+            ),
+            slider!("搭子设备数量", "首页最多显示的在线设备数。", island.companion_device_limit, 1, 4, 1, " 台", false),
+            toggle!("合并显示多模型额度", "同一账户的三至四个周期额度在一页显示。", island.compare_quota_windows),
+            toggle!("搭子显示置物架", "没有通知时显示暂存文件数量，点击进入置物页。", island.companion_shelf),
+            toggle!("底部图标导航", "天气和邮箱独立显示，扩展收纳到更多。高度不足 280 时使用顶部页签。", island.island_icon_nav),
+            toggle!("悬停快捷控歌", "悬停显示上一首、播放和下一首。点击歌名展开完整面板。", island.quick_music_controls),
         ],
     },
     Tab {
@@ -597,38 +613,34 @@ pub(super) const TABS: [Tab; 12] = [
                 "播放音乐或视频时在桌面显示律动频谱。",
                 visualizer.enabled
             ),
+            choice_row!("频谱音源", "应用可多选，系统输出单独使用。",
+                |config, _| config.visualizer.source.as_str(),
+                |config: &mut AppConfig, _, name: String| config.visualizer.toggle_source(&name),
+                |_, _, _| true, [
+                ("系统输出", "system"), ("网易云音乐", "cloudmusic.exe"), ("QQ 音乐", "qqmusic.exe"),
+                ("Spotify", "spotify.exe"), ("酷狗", "kugou.exe"), ("酷我", "kwmusic.exe"), ("波点音乐", "bodian_pc.exe"),
+                ("Chrome", "chrome.exe"), ("Edge", "msedge.exe"), ("Firefox", "firefox.exe")
+            ]),
+            choices!("律动响应", "轻柔适合背景音乐，节奏突出鼓点。", visualizer.response, &[
+                ("轻柔", "soft"), ("均衡", "balanced"), ("节奏", "beat")
+            ]),
+            toggle!("实时预览", "关闭后使用样式演示。", visualizer.live_preview),
             choice_row!(
                 "波形样式",
-                "选择你喜欢的音乐律动风格。",
-                |config, _| match config.visualizer.style.as_str() {
-                    "neon_bars" => "neon_glow",
-                    "wave" => "aurora_wave",
-                    style => style,
-                },
-                |config: &mut AppConfig, _, value| {
-                    if config.visualizer.style != value {
-                        config.visualizer.style = value;
-                        config.visualizer.anchor = "floating".into();
-                        config.visualizer.size_mode = Default::default();
-                        config.visualizer.position = None;
-                        config.visualizer.size = None;
-                    }
-                },
+                "切换时保留位置与尺寸。",
+                |config, _| config.visualizer.spectrum_style(),
+                |config: &mut AppConfig, _, value| config.visualizer.style = value,
                 |_, _, _| true,
                 [
-                    ("经典柱状", "bars"),
-                    ("霓虹光柱", "neon_glow"),
-                    ("LED 点阵", "led_matrix"),
-                    ("极光曲线", "aurora_wave"),
-                    ("悬浮倒影", "floating_bars"),
-                    ("极简光柱阵", "minimal_bars"),
-                    ("呼吸光晕带", "breathing_halo"),
-                    ("极光雾面潮汐", "aurora_tide"),
-                    ("浮光沙丘粒子", "dune_particles"),
-                    ("双生流线丝带", "twin_ribbons"),
-                    ("双层镜像柱", "mirror_bars"),
-                    ("双层镜像点阵", "mirror_dots"),
-                    ("双层镜像丝带", "mirror_ribbon"),
+                    ("极光纱幕", "aurora_curtain"),
+                    ("液态时间线", "liquid_timeline"),
+                    ("镜湖声影", "mirror_lake"),
+                    ("微光地平线", "silk_horizon"),
+                    ("声学等高线", "acoustic_contours"),
+                    ("琉璃悬浮光柱", "frosted_pillars"),
+                    ("苍穹极镜", "aurora_mirror"),
+                    ("蝶翼声波", "symphony_wings"),
+                    ("悬镜音弦", "mirrored_strings"),
                 ]
             ),
             toggle!(
@@ -646,10 +658,29 @@ pub(super) const TABS: [Tab; 12] = [
                 " 根",
                 false
             ),
+            percent_slider!("阻尼柔和度", "数值越小，波形回落越慢。", damping_decay, 5, 22, 1, 100.0, "decimal"),
+            percent_slider!("视觉存在感", "调整波形高度与亮度。", presence_scale, 45, 135, 5, 100.0, "%"),
+            choice_row!(
+                "物理阻尼与存在感",
+                "仅重置上方两项。",
+                |config, _| config.visualizer.damping_decay != 0.11 || config.visualizer.presence_scale != 1.0,
+                |config: &mut AppConfig, _, _: bool| {
+                    let defaults = lumi_core::config::Visualizer::default();
+                    config.visualizer.damping_decay = defaults.damping_decay;
+                    config.visualizer.presence_scale = defaults.presence_scale;
+                },
+                |_, _, _| true,
+                [("重置", false)]
+            ),
             percent_slider!("响应灵敏度", "调整频谱对音量变化的响应强度。", sensitivity, 50, 250, 5, 100.0, "%"),
             percent_slider!("边缘羽化", "向频谱两端渐隐，让波形融入桌面。", edge_feather_ratio, 0, 40, 1, 100.0, "%"),
             percent_slider!("频谱不透明度", "调整无边框效果的整体亮度。", opacity, 20, 100, 1, 100.0, "%"),
             section("位置"),
+            choices!("频谱屏幕", "副屏断开后暂用主屏。", visualizer.display, &[
+                ("跟随灵动岛", "island"), ("主屏", "primary"), ("首个副屏", "secondary")
+            ]),
+            toggle!("全屏暂停", "频谱所在屏幕全屏时暂停桌面绘制。", visualizer.pause_fullscreen),
+            toggle!("电池省电", "使用电池时降低频谱帧率并暂停静音呼吸。", visualizer.battery_saver),
             choice_row!(
                 "显示位置",
                 "桌面频谱位于普通窗口后方。",
@@ -709,11 +740,13 @@ pub(super) const TABS: [Tab; 12] = [
                 },
                 |_, _, _| true,
                 [
+                    ("HTML 原色", "original"),
+                    ("极光棱彩", "prism"),
                     ("自动配色", "auto"),
-                    ("冰蓝极光", "ice_aurora"),
-                    ("暖橘暮光", "warm_twilight"),
-                    ("薄荷清风", "mint_breeze"),
-                    ("紫罗兰微光", "violet_mist"),
+                    ("晨雾靛蓝", "ice_aurora"),
+                    ("琥珀暖金", "warm_twilight"),
+                    ("青瓷翠影", "mint_breeze"),
+                    ("暮色玫瑰", "violet_mist"),
                 ]
             ),
             toggle!("跟随歌曲封面配色", "自动配色时使用当前歌曲封面的主色。", visualizer.sync_album_color),
@@ -798,7 +831,7 @@ pub(super) const TABS: [Tab; 12] = [
             ),
             choice_row!(
                 "显示方式",
-                "自动避让在前台窗口靠近时收起。自动隐藏模式下，鼠标移到停靠边缘或悬浮 Dock 的原位置即可展开，移开后收起。",
+                "自动避让在前台窗口靠近时收起，自动隐藏在鼠标移开后收起。悬浮 Dock 距工作区边缘 12 个逻辑像素以内时从边缘唤出，否则从原位置唤出。",
                 |config, dock| bar(config, dock).hide_mode,
                 set_dock_hide_mode,
                 |_, _, _| true,
@@ -824,10 +857,28 @@ pub(super) const TABS: [Tab; 12] = [
             ),
             Row {
                 title: "同屏窗口最大化时收起",
-                description: "贴边 Dock 可从屏幕边缘唤出。自由悬浮 Dock 会在窗口退出最大化后恢复，自动隐藏模式也可从原位置唤出。",
+                description: "贴边 Dock 可以从边缘唤出。远离边缘的悬浮 Dock 在窗口退出最大化后恢复，自动隐藏模式下仍可从原位置唤出。",
                 control: Control::Toggle(Binding {
                     read: |config, dock| &bar(config, dock).hide_on_maximized,
                     write: |config, dock| &mut bar_mut(config, dock).hide_on_maximized,
+                }),
+                presets: false,
+            },
+            Row {
+                title: "锁定布局",
+                description: "锁定后仍可启动和切换应用，禁止在桌面移动、缩放或编辑此栏。",
+                control: Control::Toggle(Binding {
+                    read: |config, dock| &bar(config, dock).locked,
+                    write: |config, dock| &mut bar_mut(config, dock).locked,
+                }),
+                presets: false,
+            },
+            Row {
+                title: "断屏时临时移至主屏",
+                description: "绑定的显示器离线时临时显示在主屏，重连后恢复原屏幕。",
+                control: Control::Toggle(Binding {
+                    read: |config, dock| &bar(config, dock).fallback_primary,
+                    write: |config, dock| &mut bar_mut(config, dock).fallback_primary,
                 }),
                 presets: false,
             },
@@ -962,7 +1013,11 @@ pub(super) const TABS: [Tab; 12] = [
                 "",
                 |config, dock| bar(config, dock).edge_hint_style,
                 |config, dock, style| bar_mut(config, dock).edge_hint_style = style,
-                |config, dock, _| bar(config, dock).edge_hint && bar(config, dock).edge != DockEdge::Floating,
+                |config, dock, _| {
+                    let dock = bar(config, dock);
+                    dock.edge_hint
+                        && (dock.edge != DockEdge::Floating || dock.hide_mode != DockHideMode::AlwaysVisible)
+                },
                 [
                     ("光条", DockEdgeHintStyle::Pill),
                     ("折射线", DockEdgeHintStyle::Glow),
@@ -1059,6 +1114,16 @@ pub(super) const TABS: [Tab; 12] = [
                 "同步邮件操作到邮箱",
                 "开启后，收件箱中的标为已读/移入回收站会安全同步到 IMAP 服务器；关闭时仅在本机记录。",
                 mail.sync_actions
+            ),
+            toggle!(
+                "复制验证码后自动标为已读",
+                "在灵动岛点击复制验证码后，自动将该邮件在服务器标记为已读。",
+                mail.otp_auto_mark_seen
+            ),
+            toggle!(
+                "同时监测垃圾箱验证码",
+                "部分海外服务的验证码可能被误判进垃圾箱，开启后后台会顺带扫描 Junk/Spam。",
+                mail.scan_junk
             ),
             slider!(
                 "验证码自动遮罩时间",
@@ -1184,7 +1249,7 @@ pub(super) const TABS: [Tab; 12] = [
                 presets: false,
             },
             Row {
-                title: concat!("Lumi 微光 v", env!("CARGO_PKG_VERSION")),
+                title: concat!("Lumi 微光 v", env!("LUMI_APP_VERSION")),
                 description: "",
                 control: Control::Info,
                 presets: false,
@@ -1220,7 +1285,7 @@ mod tests {
         let Control::Slider(height) = control("展开高度") else { panic!("expected height slider"); };
 
         (size.write)(&mut config, 0, 1);
-        assert_eq!([width.read(&config, 0), height.read(&config, 0)], [640, 300]);
+        assert_eq!([width.read(&config, 0), height.read(&config, 0)], [680, 344]);
         (size.write)(&mut config, 0, 2);
         assert_eq!([width.read(&config, 0), height.read(&config, 0)], [768, 360]);
         width.write(&mut config, 0, 800);
@@ -1288,6 +1353,29 @@ mod tests {
         thickness.write(&mut config, 0, 12);
         assert_eq!(config.island.squeeze_thickness, 12);
         assert_eq!(entrance.labels[0], "机器人拉出");
+        let Control::Toggle(music) = &rows[10].control else { panic!("missing music toggle") };
+        assert!(!config.island.switch_to_music_when_expanded);
+        music.write(&mut config, 0, true);
+        assert!(config.island.switch_to_music_when_expanded);
+        let Control::Toggle(reactions) = &rows[11].control else { panic!() };
+        let Control::Slider(devices) = &rows[12].control else { panic!() };
+        reactions.write(&mut config, 0, false);
+        devices.write(&mut config, 0, 2);
+        assert!(!config.island.salary_reactions);
+        assert_eq!(config.island.companion_device_limit, 2);
+        let Control::Toggle(compare) = &rows[13].control else { panic!() };
+        compare.write(&mut config, 0, false);
+        assert!(!config.island.compare_quota_windows);
+        let Control::Toggle(shelf) = &rows[14].control else { panic!() };
+        shelf.write(&mut config, 0, false);
+        assert!(!config.island.companion_shelf);
+        let Control::Toggle(nav) = &rows[15].control else { panic!() };
+        assert_eq!(config.island.expanded_dimensions(), [520, 280]);
+        let Control::Toggle(quick) = &rows[16].control else { panic!() };
+        quick.write(&mut config, 0, false);
+        assert!(!config.island.quick_music_controls);
+        nav.write(&mut config, 0, false);
+        assert_eq!(config.island.expanded_dimensions(), [512, 236]);
         (policy.write)(&mut config, 0, 1);
         assert!(!config.island.foreground_squeeze_enabled());
     }
@@ -1392,6 +1480,19 @@ mod tests {
     }
 
     #[test]
+    fn dock_lock_and_fallback_are_per_bar() {
+        let mut config = AppConfig::default();
+        config.dock.bars.push(DockBarConfig { id: "other".into(), ..Default::default() });
+        for name in ["锁定布局", "断屏时临时移至主屏"] {
+            let row = TABS[DOCK_TAB].rows.iter().find(|row| row.title == name).unwrap();
+            let Control::Toggle(binding) = &row.control else { panic!("missing toggle") };
+            *(binding.write)(&mut config, 1) = true;
+            assert!(*(binding.read)(&config, 1));
+            assert!(!*(binding.read)(&config, 0));
+        }
+    }
+
+    #[test]
     fn edge_hint_style_applies_only_to_the_selected_dock() {
         let mut config = AppConfig::default();
         config.dock.bars.push(DockBarConfig {
@@ -1411,6 +1512,10 @@ mod tests {
         assert_eq!(bar(&config, 0).edge_hint_style, DockEdgeHintStyle::Pill);
         set_dock_edge(&mut config, 1, DockEdge::Floating);
         assert!(!(choices.enabled)(&config, 1, 3));
+        for mode in [DockHideMode::AutoHide, DockHideMode::AlwaysHide] {
+            set_dock_hide_mode(&mut config, 1, mode);
+            assert!((choices.enabled)(&config, 1, 3));
+        }
     }
 
     #[test]
@@ -1486,19 +1591,41 @@ mod tests {
             };
             choices
         };
-        for (index, expected) in ["minimal_bars", "breathing_halo", "aurora_tide", "dune_particles", "twin_ribbons"]
+        (choices("频谱音源").write)(&mut config, 0, 1);
+        (choices("律动响应").write)(&mut config, 0, 2);
+        (choices("频谱屏幕").write)(&mut config, 0, 2);
+        assert_eq!(config.visualizer.source, "cloudmusic.exe");
+        (choices("频谱音源").write)(&mut config, 0, 3);
+        assert_eq!(config.visualizer.source, "cloudmusic.exe,spotify.exe");
+        (choices("频谱音源").write)(&mut config, 0, 1);
+        assert_eq!(config.visualizer.source, "spotify.exe");
+        (choices("频谱音源").write)(&mut config, 0, 0);
+        assert_eq!(config.visualizer.source, "system");
+        for (label, value) in [("阻尼柔和度",22),("视觉存在感",135)] {
+            let Control::Slider(slider) = &tab.rows.iter().find(|r| r.title == label).unwrap().control else { panic!() };
+            slider.write(&mut config,0,value);
+            assert_eq!(slider.read(&config,0),value);
+        }
+        assert_eq!(config.visualizer.damping_decay,0.22);
+        assert_eq!(config.visualizer.presence_scale,1.35);
+        (choices("物理阻尼与存在感").write)(&mut config, 0, 0);
+        assert_eq!(config.visualizer.damping_decay,0.11);
+        assert_eq!(config.visualizer.presence_scale,1.0);
+        assert_eq!(config.visualizer.response, "beat");
+        assert_eq!(config.visualizer.display, "secondary");
+        for (index, expected) in lumi_core::config::Visualizer::SPECTRUM_STYLES
             .into_iter().enumerate()
         {
             config.visualizer.anchor = "screen_bottom".into();
             config.visualizer.position = Some([10.0, 20.0]);
             config.visualizer.size = Some([640.0, 240.0]);
-            (choices("波形样式").write)(&mut config, 0, index + 5);
+            (choices("波形样式").write)(&mut config, 0, index);
             assert_eq!(config.visualizer.style, expected);
-            assert!(config.visualizer.is_floating());
-            assert!(config.visualizer.position.is_none());
-            assert!(config.visualizer.size.is_none());
+            assert_eq!(config.visualizer.anchor, "screen_bottom");
+            assert_eq!(config.visualizer.position, Some([10.0, 20.0]));
+            assert_eq!(config.visualizer.size, Some([640.0, 240.0]));
         }
-        for (index, expected) in ["auto", "ice_aurora", "warm_twilight", "mint_breeze", "violet_mist"]
+        for (index, expected) in ["original", "prism", "auto", "ice_aurora", "warm_twilight", "mint_breeze", "violet_mist"]
             .into_iter().enumerate()
         {
             (choices("频谱配色").write)(&mut config, 0, index);

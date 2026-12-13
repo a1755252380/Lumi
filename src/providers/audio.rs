@@ -23,28 +23,49 @@ use crate::{
 };
 
 pub struct SpectrumCapture {
-    pub worker: LoopbackCapture,
+    workers: Vec<LoopbackCapture>,
     pending: Arc<Mutex<Option<LumiEvent>>>,
 }
 
 impl SpectrumCapture {
-    pub fn start(thread: u32) -> WinResult<Self> {
+    pub fn start(thread: u32, config: &lumi_core::config::Visualizer) -> WinResult<Self> {
         let pending = Arc::new(Mutex::new(None));
-        let mailbox = Arc::clone(&pending);
-        let worker = LoopbackCapture::new(move |event| {
-            // Keep the latest frame or idle transition if rendering falls behind.
-            let post = mailbox
-                .lock()
-                .is_ok_and(|mut pending| pending.replace(event).is_none());
-            if post
-                && unsafe { PostThreadMessageW(thread, SPECTRUM_EVENT, WPARAM(0), LPARAM(0)) }
-                    .is_err()
-                && let Ok(mut pending) = mailbox.lock()
-            {
-                pending.take();
-            }
-        })?;
-        Ok(Self { worker, pending })
+        let mut workers = Vec::new();
+        let sources = config.source.split(',').collect::<Vec<_>>();
+        let frames = Arc::new(Mutex::new(vec![None::<[f32; 64]>; sources.len()]));
+        for (index, source) in sources.into_iter().enumerate() {
+            let mailbox = Arc::clone(&pending);
+            let frames = Arc::clone(&frames);
+            workers.push(LoopbackCapture::configured(
+                source.into(), config.response.clone(), config.battery_saver, move |event| {
+                    // 每个进程独立重连，取各频段最大值，单个播放器暂停不能清空其他音源。
+                    let Ok(mut frames) = frames.lock() else { return };
+                    frames[index] = match event {
+                        LumiEvent::SpectrumReady(bars) => Some(bars),
+                        LumiEvent::SpectrumIdle => None,
+                        _ => return,
+                    };
+                    let mut active = frames.iter().flatten().copied();
+                    let event = match active.next() {
+                        Some(first) => LumiEvent::SpectrumReady(active.fold(first, |mut mix, bars| {
+                            for (out, level) in mix.iter_mut().zip(bars) { *out = out.max(level); }
+                            mix
+                        })),
+                        None => LumiEvent::SpectrumIdle,
+                    };
+                    let post = mailbox.lock().is_ok_and(|mut pending| pending.replace(event).is_none());
+                    if post && unsafe { PostThreadMessageW(thread, SPECTRUM_EVENT, WPARAM(0), LPARAM(0)) }.is_err()
+                        && let Ok(mut pending) = mailbox.lock() {
+                        pending.take();
+                    }
+                },
+            )?);
+        }
+        Ok(Self { workers, pending })
+    }
+
+    pub fn reconnect(&self) {
+        for worker in &self.workers { worker.reconnect(); }
     }
 
     pub fn take(&self) -> Option<LumiEvent> {

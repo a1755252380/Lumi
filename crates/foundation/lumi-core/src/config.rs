@@ -149,6 +149,19 @@ pub struct Island {
     pub expand_duration_ms: u32,
     pub leave_grace_ms: u32,
     pub toast_duration_ms: u32,
+    /// 仅控制已展开时由后台播放事件触发的切页。
+    pub switch_to_music_when_expanded: bool,
+    /// 仅影响搭子自动反馈，不影响工资计算及手动撒金币。
+    pub salary_reactions: bool,
+    /// 展开时设备环的显示上限，待机槽位独立配置。
+    pub companion_device_limit: u32,
+    /// 同账户多个模型的周期额度并排比较。
+    pub compare_quota_windows: bool,
+    /// 仅在没有插件动态或通知时显示，避免覆盖插件内容。
+    pub companion_shelf: bool,
+    /// 底部图标导航使用更高的标准面板，保留原尺寸和文字页签作为兼容模式。
+    pub island_icon_nav: bool,
+    pub quick_music_controls: bool,
     pub show_lyrics: bool,
     pub show_system_indicators: bool,
     pub show_overview_tab: bool,
@@ -226,7 +239,10 @@ impl Island {
     pub const MAX_EXPANDED_SIZE: [u32; 2] = [960, 480];
 
     pub fn expanded_slot_order(&self) -> Vec<IslandPanelSlot> {
-        use IslandPanelSlot::Empty;
+        use IslandPanelSlot::*;
+        if self.island_icon_nav && self.expanded_slots == IslandPanelSlot::DEFAULT_ORDER {
+            return vec![Companion, Media, Workspace, Devices, Quota, Weather, Mail, Extensions];
+        }
         let mut slots = Vec::with_capacity(IslandPanelSlot::DEFAULT_ORDER.len() + IslandPanelSlot::MAX_EMPTY);
         let mut empty = 0;
         for slot in self.expanded_slots.iter().copied().chain(IslandPanelSlot::DEFAULT_ORDER) {
@@ -244,6 +260,8 @@ impl Island {
 
     pub fn expanded_dimensions(&self) -> [u32; 2] {
         match self.expanded_size {
+            IslandExpandedSize::Standard if self.island_icon_nav => [520, 280],
+            IslandExpandedSize::Large if self.island_icon_nav => [680, 344],
             IslandExpandedSize::Standard => Self::STANDARD_EXPANDED_SIZE,
             IslandExpandedSize::Large => [640, 300],
             IslandExpandedSize::ExtraLarge => [768, 360],
@@ -333,6 +351,13 @@ impl Default for Island {
             expand_duration_ms: 260,
             leave_grace_ms: 260,
             toast_duration_ms: 2500,
+            switch_to_music_when_expanded: false,
+            salary_reactions: true,
+            companion_device_limit: 4,
+            compare_quota_windows: true,
+            companion_shelf: true,
+            island_icon_nav: true,
+            quick_music_controls: true,
             show_lyrics: true,
             show_system_indicators: true,
         }
@@ -353,6 +378,12 @@ pub enum SpectrumSizeMode {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Visualizer {
+    pub source: String,
+    pub response: String,
+    pub display: String,
+    pub pause_fullscreen: bool,
+    pub battery_saver: bool,
+    pub live_preview: bool,
     pub enabled: bool,
     pub mount: String,
     pub style: String,
@@ -361,6 +392,8 @@ pub struct Visualizer {
     pub size_mode: SpectrumSizeMode,
     pub height_px: f32,
     pub sensitivity: f32,
+    pub damping_decay: f32,
+    pub presence_scale: f32,
     pub edge_feather_ratio: f32,
     pub opacity: f32,
     pub idle_breathing: bool,
@@ -385,8 +418,84 @@ impl Visualizer {
             && self.mount != "embedded_only"
     }
 
+    pub const SOURCES: [&'static str; 10] = ["system", "cloudmusic.exe", "qqmusic.exe", "spotify.exe", "kugou.exe", "kwmusic.exe", "bodian_pc.exe", "chrome.exe", "msedge.exe", "firefox.exe"];
+
+    // 保留单音源的存储形式，多选只允许白名单中的进程名，系统输出互斥。
+    fn valid_sources(&self) -> bool {
+        if self.source == "system" { return true; }
+        let mut seen = Vec::new();
+        for name in self.source.split(',') {
+            if !Self::SOURCES[1..].contains(&name) || seen.contains(&name) { return false; }
+            seen.push(name);
+        }
+        true
+    }
+
+    pub fn toggle_source(&mut self, name: &str) {
+        let selected = |item: &str| self.source.split(',').any(|s| s == item);
+        let names = Self::SOURCES[1..].iter().copied()
+            .filter(|&item| selected(item) != (item == name)).collect::<Vec<_>>();
+        self.source = if name == "system" || names.is_empty() { "system".into() } else { names.join(",") };
+    }
+
+    /// 判断媒体会话来源是否命中频谱音源白名单；选择系统输出时放行所有音源。
+    pub fn source_matches_app(filter: &str, source_app: &str) -> bool {
+        let lower = source_app.to_ascii_lowercase();
+        filter.split(',').any(|name| {
+            let source = name.trim().trim_end_matches(".exe").to_ascii_lowercase();
+            if source.is_empty() || source == "system" {
+                return true;
+            }
+            if lower
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|part| part == source)
+            {
+                return true;
+            }
+            match source.as_str() {
+                "cloudmusic" => {
+                    source_app == "网易云音乐"
+                        || lower.contains("cloudmusic")
+                        || lower.contains("netease")
+                }
+                "qqmusic" => source_app == "QQ音乐" || lower.contains("qqmusic"),
+                "spotify" => lower.contains("spotify"),
+                "kugou" => source_app == "酷狗音乐" || lower.contains("kugou"),
+                "kwmusic" => {
+                    source_app == "酷我音乐"
+                        || lower.contains("kwmusic")
+                        || lower.contains("kuwo")
+                }
+                "bodian_pc" => source_app == "波点音乐" || lower.contains("bodian"),
+                "msedge" => lower.contains("msedge") || lower.contains("microsoftedge"),
+                _ => false,
+            }
+        })
+    }
+
+    pub fn matches_media_source(&self, source_app: &str) -> bool {
+        Self::source_matches_app(&self.source, source_app)
+    }
+
     pub fn is_borderless(&self) -> bool {
-        matches!(self.style.as_str(), "minimal_bars" | "breathing_halo" | "aurora_tide" | "dune_particles" | "twin_ribbons")
+        Self::SPECTRUM_STYLES.contains(&self.spectrum_style())
+    }
+
+    pub const SPECTRUM_STYLES: [&'static str; 9] = ["aurora_curtain", "liquid_timeline", "mirror_lake", "silk_horizon", "acoustic_contours", "frosted_pillars", "aurora_mirror", "symphony_wings", "mirrored_strings"];
+
+    /// 旧配置保持原值，显示和绘制共用同一映射，避免切换其他设置时改写用户偏好。
+    pub fn spectrum_style(&self) -> &str {
+        match self.style.as_str() {
+            "bars" | "minimal_bars" | "neon_bars" | "neon_glow" => "frosted_pillars",
+            "led_matrix" | "mirror_bars" | "mirror_dots" => "mirrored_strings",
+            "floating_bars" => "mirror_lake",
+            "wave" | "aurora_wave" => "silk_horizon",
+            "breathing_halo" | "aurora_tide" => "aurora_curtain",
+            "twin_ribbons" => "liquid_timeline",
+            "dune_particles" => "acoustic_contours",
+            "mirror_ribbon" => "symphony_wings",
+            style => style,
+        }
     }
 }
 
@@ -396,13 +505,21 @@ impl Default for Visualizer {
     fn default() -> Self {
         Self {
             enabled: true,
+            source: "system".into(),
+            response: "balanced".into(),
+            display: "island".into(),
+            pause_fullscreen: true,
+            battery_saver: true,
+            live_preview: true,
             mount: "desktop_workerw".into(),
-            style: "bars".into(),
-            palette: "auto".into(),
+            style: "aurora_curtain".into(),
+            palette: "original".into(),
             anchor: "floating".into(),
             size_mode: SpectrumSizeMode::Standard,
             height_px: 190.0,
             sensitivity: 1.25,
+            damping_decay: 0.11,
+            presence_scale: 1.0,
             edge_feather_ratio: 0.14,
             opacity: 0.92,
             idle_breathing: true,
@@ -464,6 +581,14 @@ pub struct Mail {
     pub otp_auto_hide_secs: u32,
     pub poll_interval_secs: u32,
     pub sync_actions: bool,
+    /// 是否同时扫描垃圾箱（Junk/Spam）中的验证码邮件
+    pub scan_junk: bool,
+    /// 在灵动岛一键复制验证码后是否自动将该邮件标记为已读
+    pub otp_auto_mark_seen: bool,
+    /// 忽略的发件人关键词（不触发验证码弹窗，大小写不敏感子串匹配）
+    pub ignored_senders: Vec<String>,
+    /// 自定义补充验证码提示关键词（叠加到内置规则中）
+    pub custom_otp_keywords: Vec<String>,
     pub accounts: Vec<MailAccount>,
 }
 impl Default for Mail {
@@ -474,6 +599,10 @@ impl Default for Mail {
             otp_auto_hide_secs: 60,
             poll_interval_secs: 60,
             sync_actions: false,
+            scan_junk: false,
+            otp_auto_mark_seen: true,
+            ignored_senders: Default::default(),
+            custom_otp_keywords: Default::default(),
             accounts: Default::default(),
         }
     }
@@ -727,7 +856,37 @@ impl Default for Dock {
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct DockPlacement {
+    pub edge: DockEdge,
+    pub align: f32,
+    pub position: Option<[f32; 2]>,
+    pub offset: f32,
+    pub icon_size: f32,
+}
+
+impl Default for DockPlacement {
+    fn default() -> Self {
+        Self::from(&DockBarConfig::default())
+    }
+}
+
+impl From<&DockBarConfig> for DockPlacement {
+    fn from(bar: &DockBarConfig) -> Self {
+        Self { edge: bar.edge, align: bar.edge_align, position: bar.position,
+            offset: bar.offset, icon_size: bar.icon_size }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct DockBarConfig {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fallback_primary: bool,
+    /// 仅保存几何参数，切换场景不得覆盖应用列表或显示器绑定。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub placements: Vec<DockPlacement>,
     pub id: String,
     pub monitor: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -769,6 +928,9 @@ pub enum DockAutoHideSpeed {
 impl Default for DockBarConfig {
     fn default() -> Self {
         Self {
+            locked: false,
+            fallback_primary: false,
+            placements: Vec::new(),
             id: "main".into(),
             monitor: "primary".into(),
             monitor_device_id: None,
@@ -958,6 +1120,14 @@ impl Dock {
                 })
             {
                 return Err(invalid("bar geometry or hide mode").into());
+            }
+            if bar.placements.len() > 3 || bar.placements.iter().any(|layout| {
+                !(0.0..=1.0).contains(&layout.align)
+                    || !(0.0..=96.0).contains(&layout.offset)
+                    || !(24.0..=80.0).contains(&layout.icon_size)
+                    || layout.position.is_some_and(|p| p.iter().any(|x| !(-16384.0..=16384.0).contains(x)))
+            }) {
+                return Err(invalid("dock placements").into());
             }
             let mut containers = HashSet::new();
             for container in &bar.containers {
@@ -1358,7 +1528,7 @@ impl AppConfig {
             config.dock.bars = Dock::default().bars;
         }
         if config.visualizer.style == "mirrored_wave" {
-            config.visualizer.style = "bars".into();
+            config.visualizer.style = Visualizer::default().style;
         }
         if config.visualizer.position.is_some_and(|position| {
             position
@@ -1374,6 +1544,7 @@ impl AppConfig {
         }
         config.dock.validate()?;
         for (field, value, bounds) in [
+            ("companion_device_limit", config.island.companion_device_limit, 1..=4),
             ("hover_dwell_ms", config.island.hover_dwell_ms, 0..=2000),
             (
                 "expand_duration_ms",
@@ -1413,13 +1584,15 @@ impl AppConfig {
             ("island.style", &config.island.style, &["pill", "notch"]),
             ("island.squeeze_style", &config.island.squeeze_style, &["auto", "peek", "struggle", "push", "pout"]),
             ("island.entrance_animation", &config.island.entrance_animation,
-                &["robot_pull", "peek_slide", "liquid_drop", "spring_pop", "cyber_scan", "portal_warp", "off"]),
+                &["robot_pull", "peek_slide", "liquid_drop", "spring_pop", "cyber_scan", "portal_warp", "random", "off"]),
             ("island.theme_mode", &config.island.theme_mode, &["auto", "dark", "light"]),
             (
                 "island.app_open_policy",
                 &config.island.app_open_policy,
                 &["click_only", "demote", "hide"],
             ),
+            ("visualizer.response", &config.visualizer.response, &["soft", "balanced", "beat"]),
+            ("visualizer.display", &config.visualizer.display, &["island", "primary", "secondary"]),
             (
                 "visualizer.mount",
                 &config.visualizer.mount,
@@ -1444,6 +1617,15 @@ impl AppConfig {
                     "mirror_bars",
                     "mirror_dots",
                     "mirror_ribbon",
+                    "aurora_curtain",
+                    "liquid_timeline",
+                    "mirror_lake",
+                    "silk_horizon",
+                    "acoustic_contours",
+                    "frosted_pillars",
+                    "aurora_mirror",
+                    "symphony_wings",
+                    "mirrored_strings",
                 ],
             ),
             (
@@ -1459,7 +1641,7 @@ impl AppConfig {
             (
                 "visualizer.palette",
                 &config.visualizer.palette,
-                &["auto", "ice_aurora", "warm_twilight", "mint_breeze", "violet_mist"],
+                &["auto", "ice_aurora", "warm_twilight", "mint_breeze", "violet_mist", "original", "prism"],
             ),
             (
                 "visualizer.anchor",
@@ -1473,6 +1655,9 @@ impl AppConfig {
         }
         let visualizer = &config.visualizer;
         if !(60.0..=360.0).contains(&visualizer.height_px)
+            || !visualizer.valid_sources()
+            || !(0.05..=0.22).contains(&visualizer.damping_decay)
+            || !(0.45..=1.35).contains(&visualizer.presence_scale)
             || !(0.5..=2.5).contains(&visualizer.sensitivity)
             || !(0.0..=0.4).contains(&visualizer.edge_feather_ratio)
             || !(0.2..=1.0).contains(&visualizer.opacity)
@@ -1498,7 +1683,8 @@ mod tests {
     #[test]
     fn island_slot_arrangement_persists_and_old_configs_keep_the_default_order() {
         let previous: AppConfig = toml::from_str("[island]\nshow_quota_tab = false").unwrap();
-        assert_eq!(previous.island.expanded_slot_order(), IslandPanelSlot::DEFAULT_ORDER);
+        assert_eq!(previous.island.expanded_slots, IslandPanelSlot::DEFAULT_ORDER);
+        assert_eq!(previous.island.expanded_slot_order()[2], IslandPanelSlot::Workspace);
 
         let mut config = Island::default();
         config.expanded_slots = vec![IslandPanelSlot::Mail, IslandPanelSlot::Empty];
@@ -1570,6 +1756,44 @@ mod tests {
     }
 
     #[test]
+    fn spectrum_settings_survive_restart() {
+        let config = AppConfig::parse(r#"[visualizer]
+source = "cloudmusic.exe"
+response = "beat"
+display = "secondary"
+live_preview = false
+battery_saver = false
+pause_fullscreen = false
+"#).unwrap();
+        let saved = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(AppConfig::parse(&saved).unwrap(), config);
+        assert!(AppConfig::parse("[visualizer]\nsource = 'unknown'").is_err());
+        let dir = TestConfigDir::new("spectrum-restart");
+        let path = dir.0.join("config.toml");
+        config.save(&path).unwrap();
+        assert_eq!(AppConfig::load(&path).unwrap().visualizer, config.visualizer);
+        let mut updated = config;
+        updated.visualizer.source = "system".into();
+        updated.save(&path).unwrap();
+        assert_eq!(AppConfig::load(&path).unwrap().visualizer.source, "system");
+    }
+
+    #[test]
+    fn spectrum_sources_and_motion_round_trip() {
+        let config = AppConfig::parse("[visualizer]\nsource='cloudmusic.exe,spotify.exe'\ndamping_decay=0.22\npresence_scale=1.35").unwrap();
+        assert_eq!(AppConfig::parse(&toml::to_string_pretty(&config).unwrap()).unwrap(),config);
+        for bad in ["source='system,qqmusic.exe'", "source='spotify.exe,spotify.exe'", "source='unknown,chrome.exe'", "presence_scale=1.36", "damping_decay=0.04"] {
+            assert!(AppConfig::parse(&format!("[visualizer]\n{bad}")).is_err());
+        }
+        assert!(config.visualizer.matches_media_source("cloudmusic.exe"));
+        assert!(config.visualizer.matches_media_source("网易云音乐"));
+        assert!(config.visualizer.matches_media_source("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
+        assert!(!config.visualizer.matches_media_source("msedge.exe"));
+        assert!(!config.visualizer.matches_media_source("Douyin.exe"));
+        assert!(Visualizer::source_matches_app("system", "msedge.exe"));
+    }
+
+    #[test]
     fn visualizer_loads_legacy_and_current_styles() {
         let legacy = AppConfig::parse("[visualizer]\nstyle = \"mirrored_wave\"").unwrap();
         assert_eq!(legacy.visualizer, Visualizer::default());
@@ -1584,7 +1808,7 @@ mod tests {
             "mirror_bars",
             "mirror_dots",
             "mirror_ribbon",
-        ] {
+        ].into_iter().chain(Visualizer::SPECTRUM_STYLES) {
             let input = format!(
                 "[visualizer]\nstyle = \"{style}\"\nposition = [30.5, 10.0]\ndrag_unlocked = true\ncolor_rgb = [120, 190, 255]"
             );
@@ -1609,7 +1833,7 @@ mod tests {
     #[test]
     fn borderless_visualizer_round_trips_and_validates_options() {
         let defaults = AppConfig::parse("[visualizer]\nstyle = 'wave'").unwrap().visualizer;
-        assert_eq!(defaults.palette, "auto");
+        assert_eq!(defaults.palette, "original");
         assert_eq!(defaults.anchor, "floating");
         assert_eq!(defaults.height_px, 190.0);
         assert_eq!(defaults.sensitivity, 1.25);
@@ -1701,7 +1925,10 @@ mod tests {
 
     #[test]
     fn custom_island_size_survives_a_config_round_trip() {
-        assert_eq!(AppConfig::parse("").unwrap().island.expanded_dimensions(), [512, 236]);
+        let mut island = AppConfig::parse("").unwrap().island;
+        assert_eq!(island.expanded_dimensions(), [520, 280]);
+        island.island_icon_nav = false;
+        assert_eq!(island.expanded_dimensions(), [512, 236]);
         let config = AppConfig::parse(
             "[island]\nexpanded_size = 'custom'\ncustom_expanded_size = [800, 370]",
         ).unwrap();
@@ -1889,6 +2116,13 @@ mod tests {
         config.island.expand_duration_ms = 380;
         config.island.hover_dwell_ms = 640;
         config.island.leave_grace_ms = 1250;
+        config.island.salary_reactions = false;
+        config.island.companion_device_limit = 2;
+        config.island.compare_quota_windows = false;
+        config.island.companion_shelf = false;
+        config.island.island_icon_nav = false;
+        config.island.quick_music_controls = false;
+        config.island.switch_to_music_when_expanded = true;
         config.island.toast_duration_ms = 8800;
         config.save(&path).unwrap();
         let loaded = AppConfig::load(&path);

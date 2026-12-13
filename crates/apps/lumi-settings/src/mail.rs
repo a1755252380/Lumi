@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use lumi_core::config::MailAccount;
+use lumi_core::config::{AppConfig, MailAccount};
 use lumi_mail::inbox::{self, ConnectRequest, Provider};
 use slint::{ComponentHandle, Timer, TimerMode, VecModel};
 
@@ -45,6 +45,12 @@ fn set_transient_status(ui: &SettingsCenter, message: impl Into<slint::SharedStr
 fn reload(ui: &SettingsCenter, accounts: &RefCell<Vec<MailAccount>>) {
     let settings = ui.global::<Settings>();
     settings.set_gmail_configured(inbox::gmail_configured());
+    if let Ok(path) = AppConfig::path()
+        && let Ok(cfg) = AppConfig::load(&path)
+    {
+        settings.set_mail_ignored_senders(cfg.mail.ignored_senders.join(", ").into());
+        settings.set_mail_custom_keywords(cfg.mail.custom_otp_keywords.join(", ").into());
+    }
     match inbox::accounts() {
         Ok(list) => {
             let rows = list.iter().map(|account| MailRow {
@@ -109,6 +115,31 @@ pub fn bind(ui: &SettingsCenter) {
         settings.on_refresh_mail(move || {
             if let Some(ui) = weak.upgrade() {
                 reload(&ui, &list);
+            }
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        settings.on_save_mail_rules(move |ignored, keywords| {
+            let Some(ui) = weak.upgrade() else { return };
+            let split_items = |raw: &str| -> Vec<String> {
+                raw.split([',', '，', ';', '；', '\n'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+                let path = AppConfig::path()?;
+                let mut cfg = AppConfig::load(&path)?;
+                cfg.mail.ignored_senders = split_items(&ignored);
+                cfg.mail.custom_otp_keywords = split_items(&keywords);
+                cfg.save(&path)
+            })();
+            match result {
+                Ok(()) => set_transient_status(&ui, "验证码识别规则已保存"),
+                Err(err) => set_transient_status(&ui, format!("保存规则失败：{err}")),
             }
         });
     }

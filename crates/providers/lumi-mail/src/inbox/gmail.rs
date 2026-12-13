@@ -104,6 +104,13 @@ pub(super) fn config() -> io::Result<OAuthClient> {
 }
 
 fn client(use_proxy: bool) -> io::Result<Client> {
+    static CLIENTS: OnceLock<Mutex<HashMap<bool, Client>>> = OnceLock::new();
+    let pool = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = pool.lock()
+        && let Some(cached) = guard.get(&use_proxy)
+    {
+        return Ok(cached.clone());
+    }
     let mut builder = Client::builder()
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none());
@@ -115,9 +122,13 @@ fn client(use_proxy: bool) -> io::Result<Client> {
             }
         }
     }
-    builder
+    let built = builder
         .build()
-        .map_err(|_| io::Error::other("无法启动 Gmail 网络客户端"))
+        .map_err(|_| io::Error::other("无法启动 Gmail 网络客户端"))?;
+    if let Ok(mut guard) = pool.lock() {
+        guard.insert(use_proxy, built.clone());
+    }
+    Ok(built)
 }
 
 fn response<T: serde::de::DeserializeOwned>(
@@ -272,6 +283,7 @@ fn parse_callback(expected: &Url, target: &str, state: &str) -> Option<io::Resul
 }
 
 struct Session {
+    account: MailAccount,
     client: Client,
     access_token: String,
 }
@@ -284,6 +296,7 @@ impl Session {
             && Instant::now() < cached.expires_at
         {
             return Ok(Self {
+                account: account.clone(),
                 client,
                 access_token: cached.access_token.clone(),
             });
@@ -318,20 +331,36 @@ impl Session {
             );
         }
         Ok(Self {
+            account: account.clone(),
             client,
             access_token: token.access_token,
         })
     }
 
     fn get(&self, path: &str, query: &[(&str, &str)], limit: u64) -> io::Result<Value> {
-        response(
-            self.client
-                .get(format!("{API}/{path}"))
-                .bearer_auth(&self.access_token)
-                .query(query)
-                .send(),
-            limit,
-        )
+        let res = self
+            .client
+            .get(format!("{API}/{path}"))
+            .bearer_auth(&self.access_token)
+            .query(query)
+            .send();
+        // 若缓存的 access_token 提前失效（HTTP 401），自动清缓存并刷新重试一次
+        if let Ok(ref r) = res
+            && r.status().as_u16() == 401
+        {
+            invalidate_token(&self.account.credential);
+            let refreshed = Self::login(&self.account)?;
+            return response(
+                refreshed
+                    .client
+                    .get(format!("{API}/{path}"))
+                    .bearer_auth(&refreshed.access_token)
+                    .query(query)
+                    .send(),
+                limit,
+            );
+        }
+        response(res, limit)
     }
 
     fn message(&self, id: &str, query: &[(&str, &str)], limit: u64) -> io::Result<Value> {
@@ -452,7 +481,8 @@ pub(super) fn list(account: &MailAccount, limit: u32) -> io::Result<Inbox> {
             let seen = local.effective_seen(&state_key, server_seen);
             let trashed = local.is_trashed(&state_key);
             let snippet = message["snippet"].as_str().unwrap_or_default();
-            let otp_hint = otp::extract(&decoded.subject, snippet);
+            let otp_hint = otp::extract(&decoded.subject, snippet)
+                .or_else(|| super::cached_otp_hint(&state_key));
             Ok(Entry {
                 subject: decoded.subject,
                 sender: decoded.sender,
@@ -486,6 +516,7 @@ pub(super) fn body(account: &MailAccount, id: &str) -> io::Result<MessageBody> {
     Ok(MessageBody {
         text: decoded.text,
         links: decoded.links,
+        images: decoded.images,
         otp_code: otp_match.as_ref().map(|m| m.code.clone()),
         explicit_ttl_secs: otp_match.and_then(|m| m.explicit_ttl_secs),
         truncated: false,

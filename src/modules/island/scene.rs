@@ -184,6 +184,9 @@ pub struct Scene {
     poke_count: u8,
     pub(crate) lyric_deadline: Option<Instant>,
     pub(crate) monitor: HMONITOR,
+    spectrum_monitor: HMONITOR,
+    spectrum_allowed: bool,
+    spectrum_battery: bool,
     pub(crate) docked_by_drag: bool,
     pub(crate) drag: Option<Drag>,
     pub(crate) content_drag: Option<ContentDrag>,
@@ -238,6 +241,9 @@ impl Scene {
             poke_count: 0,
             lyric_deadline: None,
             monitor: configured_monitor(&config.monitor),
+            spectrum_monitor: HMONITOR::default(),
+            spectrum_allowed: false,
+            spectrum_battery: false,
             docked_by_drag: false,
             drag: None,
             content_drag: None,
@@ -493,6 +499,19 @@ impl Scene {
             || (foreground.state == ForegroundState::Fullscreen && !fullscreen);
         self.show_windows = show_windows;
         self.overlays_allowed = show_windows && !(config.general.game_mode_suspend && fullscreen);
+        let monitor = match config.visualizer.display.as_str() {
+            "primary" => configured_monitor("primary"),
+            "secondary" => lumi_core::display::monitors().into_iter()
+                .find(|m| !m.primary).map_or_else(|| configured_monitor("primary"), |m| m.handle),
+            _ => self.monitor,
+        };
+        if monitor != self.spectrum_monitor {
+            self.reset_spectrum_window();
+            self.spectrum_monitor = monitor;
+        }
+        self.spectrum_allowed = show_windows && !((config.general.game_mode_suspend
+            || config.visualizer.pause_fullscreen) && foreground.fullscreen_on(monitor));
+        self.spectrum_battery = config.visualizer.battery_saver && lumi_audio::loopback::on_battery();
         self.island_allowed = self.overlays_allowed && config.island.enabled;
         let policy = config.island.app_open_policy.as_str();
         self.edge_reveal = !desktop && !self.settings_preview && policy == "hide";
@@ -534,7 +553,7 @@ impl Scene {
             self.spectrum.get_or_insert_with(DesktopSpectrum::default);
             self.sync_spectrum_accent(&config.visualizer);
         }
-        if !self.overlays_allowed
+        if !self.spectrum_allowed
             && let Some(window) = self.spectrum.as_mut().and_then(|s| s.window.as_mut())
         {
             window.set_visible(false);
@@ -1410,7 +1429,13 @@ impl Scene {
 
     pub(crate) fn sync_spectrum_accent(&mut self, config: &Visualizer) {
         if let Some(spectrum) = &mut self.spectrum {
-            let accent = self.state.media.as_ref().and_then(|media| media.accent_rgb);
+            // 指定音源时，其他应用抢到媒体会话不能改变桌面频谱色彩。
+            let accent = self
+                .state
+                .media
+                .as_ref()
+                .filter(|media| config.matches_media_source(&media.source_app))
+                .and_then(|media| media.accent_rgb);
             spectrum.state.set_target_accent(accent, config);
         }
     }
@@ -1477,10 +1502,10 @@ impl Scene {
 
     pub(crate) fn redraw_spectrum(&mut self, host: HWND, config: &AppConfig) {
         use crate::modules::visualizer::SPECTRUM_IDLE_TIMER;
-        let allowed = self.overlays_allowed
+        let allowed = self.spectrum_allowed
             && config.visualizer.enabled
             && config.visualizer.mount != "embedded_only";
-        let breathing = allowed
+        let breathing = allowed && !self.spectrum_battery
             && config.visualizer.idle_breathing
             && self.spectrum.as_ref().is_some_and(|spectrum| {
                 !spectrum.state.active && !spectrum.window_failed
@@ -1507,7 +1532,7 @@ impl Scene {
         if !spectrum.window_failed
             && let Err(error) = spectrum.draw(
                 host,
-                self.monitor,
+                self.spectrum_monitor,
                 config,
                 &mut self.device,
                 self.window.as_mut(),

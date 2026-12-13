@@ -137,7 +137,9 @@ export global Settings {
     in property <bool> island-notch;
     in property <bool> island-lyrics;
     in property <bool> island-indicators;
+    in property <string> spectrum-status;
     in property <image> spectrum-image;
+    in property <[image]> spectrum-thumbnails;
     in property <int> spectrum-mount;
     in property <bool> spectrum-unlocked;
     in property <color> spectrum-color;
@@ -152,6 +154,8 @@ export global Settings {
     in property <bool> mail-busy;
     in property <bool> gmail-configured;
     in property <string> mail-status;
+    in-out property <string> mail-ignored-senders;
+    in-out property <string> mail-custom-keywords;
     in property <[QuotaRow]> quota-rows;
     in property <[QuotaGroupRow]> quota-groups;
     in property <[SettingSelectOption]> quota-providers;
@@ -220,4 +224,5 @@ export global Settings {
     callback browse-gmail-json();
     callback open-mail-help(int);
     callback refresh-mail();
+    callback save-mail-rules(string, string);
 }

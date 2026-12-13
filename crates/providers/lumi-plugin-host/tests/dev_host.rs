@@ -75,6 +75,7 @@ fn salary_smoke(package: &Path) -> Result<(), Box<dyn std::error::Error>> {
     });
     assert!(host.slots().is_empty());
 
+    // 全天班次与固定计薪天数让周末、夜间和不同月份都能验证同一速率。
     let change = |revision, enabled, show_compact| {
         call(&endpoint, "config.write", json!({
             "id": "salary",
@@ -83,7 +84,13 @@ fn salary_smoke(package: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 "revision": revision,
                 "values": {
                     "enabled": enabled,
-                    "monthly_pay": 12000.0,
+                    "monthly_pay": 36000.0,
+                    "monthly_auto_paid_days": false,
+                    "display_mode": if revision == 0 { "daily" } else { "monthly" },
+                    "start_minute": 0,
+                    "work_minutes": 1440,
+                    "skip_weekends": false,
+                    "skip_statutory_holidays": false,
                     "paid_days": 20.0,
                     "show_compact": show_compact,
                     "unit": "minute"
@@ -100,6 +107,7 @@ fn salary_smoke(package: &Path) -> Result<(), Box<dyn std::error::Error>> {
     });
     assert_eq!(change(0, true, true)?["queued"], true);
     let first = snapshot(1);
+    assert_eq!(first.title, "今日收入");
     assert!(first.show_compact);
     let rate = first.rate.unwrap();
     assert_eq!(rate.interval_seconds, 60);
@@ -107,7 +115,9 @@ fn salary_smoke(package: &Path) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(change(1, false, true)?["queued"], true);
     wait_until(|| host.slots().is_empty().then_some(()));
     assert_eq!(change(2, true, false)?["queued"], true);
-    assert!(!snapshot(3).show_compact);
+    let monthly = snapshot(3);
+    assert_eq!(monthly.title, "本月收入");
+    assert!(!monthly.show_compact);
     call(&endpoint, "extensions.stop", json!({"id": "salary"}))?;
     wait_until(|| host.slots().is_empty().then_some(()));
     println!("salary smoke: installed real package, applied settings over IPC, and cleared snapshots on disable and stop");

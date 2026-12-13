@@ -8,7 +8,7 @@ const FRAME_RATE: usize = 60;
 const MIN_HZ: f32 = 20.0;
 const MAX_HZ: f32 = 16_000.0;
 const SILENCE_RMS_SQUARED: f64 = 0.001 * 0.001;
-const BAR_DECAY: f32 = 1.65;
+const MAX_DETAIL_GAIN: f32 = 1.45;
 const PEAK_GRAVITY: f32 = 5.0;
 
 struct Band {
@@ -65,6 +65,8 @@ impl Band {
 
 /// An allocation-free, approximately 60 Hz spectrum analyzer after construction.
 pub struct SpectrumAnalyzer {
+    bass: Option<Bass>,
+    response: (f32, f32),
     sample_rate: usize,
     hop: usize,
     ring: Vec<f32>,
@@ -80,9 +82,54 @@ pub struct SpectrumAnalyzer {
     pending_energy: f64,
     quiet_frames: usize,
     sleeping: bool,
+    detail_gain: f32,
     bars: [f32; BAND_COUNT],
     peaks: [f32; BAND_COUNT],
     fall_speed: [f32; BAND_COUNT],
+}
+
+// 长窗只提取低频。短窗保留瞬态，两个 FFT 共用历史缓冲区。
+struct Bass {
+    fft: Arc<dyn RealToComplex<f32>>,
+    input: Vec<f32>,
+    output: Vec<Complex32>,
+    scratch: Vec<Complex32>,
+    window: Vec<f32>,
+    scale: f32,
+    bands: [Band; 20],
+}
+impl Bass {
+    fn new(rate: f32, n: usize) -> Self {
+        let fft = RealFftPlanner::<f32>::new().plan_fft_forward(n);
+        let window: Vec<_> = (0..n)
+            .map(|i| 0.5 - 0.5 * (TAU * i as f32 / (n - 1) as f32).cos())
+            .collect();
+        let output = fft.make_output_vec();
+        let bands =
+            std::array::from_fn(|i| Band::new(i, rate / n as f32, output.len(), rate / 2.0));
+        Self {
+            input: fft.make_input_vec(),
+            scratch: fft.make_scratch_vec(),
+            scale: 2.0 / window.iter().sum::<f32>(),
+            window,
+            output,
+            fft,
+            bands,
+        }
+    }
+    fn blend(&mut self, samples: impl Iterator<Item = f32>, levels: &mut [f32; BAND_COUNT]) {
+        for ((x, w), s) in self.input.iter_mut().zip(&self.window).zip(samples) {
+            *x = s * w;
+        }
+        self.fft
+            .process_with_scratch(&mut self.input, &mut self.output, &mut self.scratch)
+            .expect("同一 FFT 计划的缓冲区");
+        for (i, band) in self.bands.iter().enumerate() {
+            let bass = band.level(&self.output, self.scale);
+            let blend = ((20 - i) as f32 / 4.0).min(1.0);
+            levels[i] += (bass.max(levels[i] * 0.58) - levels[i]) * blend;
+        }
+    }
 }
 
 impl Default for SpectrumAnalyzer {
@@ -112,7 +159,16 @@ impl SpectrumAnalyzer {
         Self {
             sample_rate: sample_rate as usize,
             hop: (sample_rate as usize / FRAME_RATE).max(1),
-            ring: vec![0.0; fft_size],
+            ring: vec![
+                0.0;
+                if fft_size == DEFAULT_FFT_SIZE {
+                    fft_size * 4
+                } else {
+                    fft_size
+                }
+            ],
+            bass: (fft_size == DEFAULT_FFT_SIZE).then(|| Bass::new(rate, fft_size * 4)),
+            response: (0.010, 0.115),
             cursor: 0,
             window,
             amplitude_scale,
@@ -125,6 +181,7 @@ impl SpectrumAnalyzer {
             pending_energy: 0.0,
             quiet_frames: 0,
             sleeping: false,
+            detail_gain: 1.0,
             bars: [0.0; BAND_COUNT],
             peaks: [0.0; BAND_COUNT],
             fall_speed: [0.0; BAND_COUNT],
@@ -182,6 +239,14 @@ impl SpectrumAnalyzer {
         updated
     }
 
+    pub(crate) fn set_response(&mut self, name: &str) {
+        self.response = match name {
+            "soft" => (0.026, 0.2),
+            "beat" => (0.005, 0.069),
+            _ => (0.010, 0.115),
+        };
+    }
+
     pub fn bars(&self) -> &[f32; BAND_COUNT] {
         &self.bars
     }
@@ -218,9 +283,15 @@ impl SpectrumAnalyzer {
         } else {
             self.quiet_frames = 0;
             self.sleeping = false;
+        }
+        // 短促鼓点可能恰好落在 Hann 窗末端。静音时继续分析到它经过窗中心，
+        // 避免下一包无声时直接跳过整个峰值。
+        let has_signal = !quiet || self.quiet_frames <= self.window.len() / 2;
+        if has_signal {
             let samples = self.ring[self.cursor..]
                 .iter()
-                .chain(&self.ring[..self.cursor]);
+                .chain(&self.ring[..self.cursor])
+                .skip(self.ring.len() - self.window.len());
             for ((input, sample), window) in self.input.iter_mut().zip(samples).zip(&self.window) {
                 *input = sample * window;
             }
@@ -230,18 +301,45 @@ impl SpectrumAnalyzer {
         }
 
         let dt = self.hop as f32 / self.sample_rate as f32;
-        let attack = 1.0 - (-dt / 0.024).exp();
-        for (index, band) in self.bands.iter().enumerate() {
-            let target = if quiet {
-                0.0
-            } else {
-                band.level(&self.output, self.amplitude_scale)
-            };
+        let mut levels = if !has_signal {
+            [0.0; BAND_COUNT]
+        } else {
+            self.bands
+                .each_ref()
+                .map(|band| band.level(&self.output, self.amplitude_scale))
+        };
+        if !quiet && let Some(bass) = &mut self.bass {
+            bass.blend(
+                self.ring[self.cursor..]
+                    .iter()
+                    .chain(&self.ring[..self.cursor])
+                    .copied(),
+                &mut levels,
+            );
+        }
+        // 用整帧峰值统一补偿轻声段，保留频段间比例。弱信号不追增益，
+        // 强拍到来时立即限制补偿，避免安静段之后的第一拍顶满。
+        let strongest = levels.iter().copied().fold(0.0_f32, f32::max);
+        // 接近静音门限的短音来不及触发慢增益。仅提升已通过门限的弱帧，
+        // 全频段使用同一倍率，映射连续且单调，不抬高无声帧。
+        let quiet_gain = 1.0 + (1.0 - strongest / 0.20).clamp(0.0, 1.0);
+        let limit = if strongest > 0.08 {
+            (0.68 / strongest).clamp(1.0, MAX_DETAIL_GAIN)
+        } else {
+            self.detail_gain
+        };
+        self.detail_gain += (limit - self.detail_gain) * (1.0 - (-dt / 0.45).exp());
+        self.detail_gain = self.detail_gain.min(limit);
+        let attack = 1.0 - (-dt / self.response.0).exp();
+        let release = (-dt / self.response.1).exp();
+        for (index, level) in levels.into_iter().enumerate() {
+            let target = level * self.detail_gain * quiet_gain;
             let bar = &mut self.bars[index];
             *bar = if target > *bar {
                 *bar + (target - *bar) * attack
             } else {
-                (*bar - BAR_DECAY * dt).max(target)
+                // 显示层仍有阻尼。快速回落并消除尾部残值，避免相邻鼓点粘连。
+                (target + (*bar - target) * release - dt * 0.16).max(target)
             };
             let (peak, speed) = (&mut self.peaks[index], &mut self.fall_speed[index]);
             if *bar >= *peak {
@@ -254,6 +352,7 @@ impl SpectrumAnalyzer {
         }
         if self.quiet_frames >= self.sample_rate && self.peaks.iter().all(|&peak| peak == 0.0) {
             self.sleeping = true;
+            self.detail_gain = 1.0;
             self.ring.fill(0.0);
         }
         true
@@ -280,6 +379,76 @@ mod tests {
             .0
     }
 
+    #[test]
+    fn hit_at_end_of_packet_survives_the_window_edge() {
+        let mut analyzer = SpectrumAnalyzer::default();
+        analyzer.push_silence(analyzer.hop - 32);
+        analyzer.push_samples(&[0.5; 32]);
+        let first = analyzer.bars()[loudest_band(&analyzer)];
+        analyzer.push_silence(analyzer.hop);
+        assert!(analyzer.bars()[loudest_band(&analyzer)] > first + 0.2);
+    }
+
+    #[test]
+    fn quiet_music_keeps_detail_and_beats_release_before_the_next_hit() {
+        for rate in [44_100, 48_000, 96_000] {
+            let mut analyzer = SpectrumAnalyzer::new(rate, DEFAULT_FFT_SIZE);
+            let hop = analyzer.hop;
+            let tone = |i: usize| (TAU * 440.0 * i as f32 / rate as f32).sin();
+            let peak = |a: &SpectrumAnalyzer| a.bars()[loudest_band(a)];
+            analyzer.push_iter((0..hop * 60).map(|i| 0.016 * tone(i)));
+            let soft = peak(&analyzer);
+            analyzer.push_silence(rate as usize);
+            analyzer.push_iter((0..hop * 2).map(|i| 0.7 * tone(i)));
+            let attack = peak(&analyzer);
+            analyzer.push_iter((hop * 2..hop * 10).map(|i| 0.7 * tone(i)));
+            let loud = peak(&analyzer);
+            analyzer.push_silence(hop * 8);
+            let tail = peak(&analyzer);
+            println!("{rate}: soft={soft:.3} attack={attack:.3} loud={loud:.3} tail={tail:.3}");
+            assert!(soft > 0.43 && soft < loud);
+            assert!(attack > 0.64 && loud < 0.94);
+            assert!(tail < loud * 0.5);
+        }
+    }
+
+    #[test]
+    fn presets_change_attack_and_release_without_changing_frequency() {
+        let samples = [1.0; 800];
+        let measures = ["soft", "balanced", "beat"].map(|name| {
+            let mut analyzer = SpectrumAnalyzer::default();
+            analyzer.set_response(name);
+            analyzer.push_samples(&samples);
+            let band = loudest_band(&analyzer);
+            let attack = analyzer.bars()[band];
+            feed_sine(&mut analyzer, 440.0);
+            let index = loudest_band(&analyzer);
+            analyzer.push_silence(800 * 8);
+            (attack, index, analyzer.bars()[index])
+        });
+        for pair in measures.windows(2) {
+            assert!(pair[0].0 < pair[1].0);
+            assert_eq!(pair[0].1, pair[1].1);
+            assert!(pair[0].2 > pair[1].2);
+        }
+    }
+
+    #[test]
+    fn bass_notes_are_ordered() {
+        for rate in [44100, 48000, 96000] {
+            let indices = [55.0, 82.0, 110.0].map(|hz| {
+                let mut analyzer = SpectrumAnalyzer::new(rate, DEFAULT_FFT_SIZE);
+                analyzer.push_iter(
+                    (0..rate / 3).map(|i| 0.4 * (TAU * hz * i as f32 / rate as f32).sin()),
+                );
+                loudest_band(&analyzer)
+            });
+            assert!(
+                indices[0] < indices[1] && indices[1] < indices[2],
+                "{rate}: {indices:?}"
+            );
+        }
+    }
     #[test]
     fn separates_440_hz_and_4000_hz_in_logarithmic_bands() {
         let mut low = SpectrumAnalyzer::new(RATE, DEFAULT_FFT_SIZE);

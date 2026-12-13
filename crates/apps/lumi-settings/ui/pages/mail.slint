@@ -118,6 +118,70 @@ export component MailPage inherits VerticalLayout {
             }
         }
     }
+
+    FieldCard {
+        HorizontalLayout {
+            height: 44px;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 10px;
+            Text {
+                text: "验证码识别规则与过滤";
+                color: Theme.text-secondary;
+                font-size: 12.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "保存规则";
+                    emphasized: true;
+                    width: self.min-width;
+                    height: 28px;
+                    enabled: !Settings.mail-busy;
+                    activated => {
+                        Settings.save-mail-rules(Settings.mail-ignored-senders, Settings.mail-custom-keywords);
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+        }
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: 10px;
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: "屏蔽发件人（逗号分隔，命中则不弹出验证码）";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                }
+                SettingInput {
+                    placeholder-text: "例如：marketing@example.com, 广告通知";
+                    input-label: "屏蔽发件人";
+                    text <=> Settings.mail-ignored-senders;
+                }
+            }
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: "自定义验证码关键词（逗号分隔，补充内置中英文词库）";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                }
+                SettingInput {
+                    placeholder-text: "例如：动态口令, 临时密码, token code";
+                    input-label: "自定义验证码关键词";
+                    text <=> Settings.mail-custom-keywords;
+                }
+            }
+        }
+    }
 }
 
 export component MailConnectionForm inherits SettingsDrawerForm {
@@ -161,10 +225,10 @@ export component MailConnectionForm inherits SettingsDrawerForm {
             return "iCloud 邮箱：登录 account.apple.com「登录与安全性 → App 专用密码」生成专用密码。";
         }
         if (p == 5) {
-            return "Gmail (IMAP)：开启 Google 两步验证并生成 16 位应用专用密码；国内网络请开启「使用系统代理」。";
+            return "Gmail IMAP（推荐，长期有效不掉线）：开启 Google 两步验证并生成 16 位应用专用密码；国内网络请开启「使用系统代理」。";
         }
         if (p == 6) {
-            return "Gmail (OAuth)：先点击下方按钮导入 Google Cloud 桌面客户端 JSON，再在浏览器完成只读授权。";
+            return "Gmail (OAuth)：先导入 Google Cloud 桌面客户端 JSON 再在浏览器授权（测试模式 7 天过期，个人自用推荐 Gmail IMAP）。";
         }
         return "自定义 IMAP：填写隐式 TLS 服务器域名（默认 993 端口，不支持明文 143 端口）；暂不支持微软 Outlook 密码登录。";
     }

@@ -2,26 +2,28 @@ use lumi_core::config::MAX_SPECTRUM_BARS;
 
 use crate::config::VisualizerConfig;
 
-/// 浮光沙丘粒子实体
-#[derive(Debug, Clone, Copy)]
-pub struct DuneParticle {
-    /// 归一化 X 坐标 (0.0 ~ 1.0)
-    pub x: f32,
-    /// 归一化距底边高度 (0.0 ~ 1.0)
-    pub y: f32,
-    pub vx: f32,
-    pub vy: f32,
-    pub radius: f32,
-    pub alpha: f32,
-    pub phase: f32,
+/// 缩减柱数时覆盖全部频段，保留每组最强的音符。加密时只插值，不制造新峰值。
+pub(crate) fn sample_band(bins: &[f32], index: usize, count: usize) -> f32 {
+    if bins.is_empty() {
+        return 0.0;
+    }
+    if count <= bins.len() {
+        let start = index * bins.len() / count;
+        let end = (index + 1) * bins.len() / count;
+        return bins[start..end].iter().copied().fold(0.0, f32::max);
+    }
+    let pos = index as f32 * (bins.len() - 1) as f32 / (count - 1) as f32;
+    let left = pos as usize;
+    let right = (left + 1).min(bins.len() - 1);
+    bins[left] + (bins[right] - bins[left]) * pos.fract()
 }
 
-/// 频谱实时物理状态机（负责快起慢落阻尼、峰值标下落、静音呼吸态、粒子驱动）
+/// 分层阻尼让各条曲线对同一瞬态产生不同的响应。
 #[derive(Debug, Clone)]
 pub struct BorderlessState {
     /// 平滑后的频段能量（0.0 ~ 1.0）
     pub bars: Vec<f32>,
-    /// 峰值标高度（用于 MinimalBars 浮动横条）
+    /// 峰值标高度
     pub peaks: Vec<f32>,
     /// 峰值标下落速度
     pub peak_velocities: Vec<f32>,
@@ -33,29 +35,12 @@ pub struct BorderlessState {
     pub elapsed_secs: f32,
     /// 连续静音时长（秒），用于平滑切入呼吸态
     pub silence_secs: f32,
-    /// 粒子池（用于 DuneParticles）
-    pub particles: Vec<DuneParticle>,
+    pub trails: [Vec<f32>; 6],
 }
 
 impl BorderlessState {
     pub fn new(bar_count: usize) -> Self {
         let count = bar_count.clamp(8, MAX_SPECTRUM_BARS as usize);
-        let mut particles = Vec::with_capacity(48);
-        for i in 0..48 {
-            let t = i as f32 / 48.0;
-            // 确定性伪随机分布，避免引入额外 rand 依赖
-            let hash = ((i as f32 * 12.9898).sin() * 43_758.547).fract().abs();
-            particles.push(DuneParticle {
-                x: t,
-                y: hash * 0.45,
-                vx: (hash - 0.5) * 0.015,
-                vy: 0.03 + hash * 0.06,
-                radius: 1.6 + hash * 3.0,
-                alpha: 0.25 + hash * 0.65,
-                phase: hash * std::f32::consts::TAU,
-            });
-        }
-
         Self {
             bars: vec![0.0; count],
             peaks: vec![0.0; count],
@@ -65,7 +50,7 @@ impl BorderlessState {
             high_energy: 0.0,
             elapsed_secs: 0.0,
             silence_secs: 0.0,
-            particles,
+            trails: std::array::from_fn(|_| vec![0.0; count]),
         }
     }
 
@@ -74,6 +59,9 @@ impl BorderlessState {
         let target = bar_count.clamp(8, MAX_SPECTRUM_BARS as usize);
         if self.bars.len() != target {
             self.bars.resize(target, 0.0);
+            for layer in &mut self.trails {
+                layer.resize(target, 0.0);
+            }
             self.peaks.resize(target, 0.0);
             self.peak_velocities.resize(target, 0.0);
         }
@@ -81,7 +69,11 @@ impl BorderlessState {
 
     /// 每帧更新：输入来自 `lumi-audio` 的归一化 FFT 频段数组 (`0.0..=1.0`) 与帧间隔 `dt`
     pub fn update(&mut self, raw_bins: &[f32], dt: f32, config: &VisualizerConfig) {
-        let dt = if dt.is_finite() { dt.clamp(0.001, 0.1) } else { 0.04 };
+        let dt = if dt.is_finite() {
+            dt.clamp(0.001, 0.1)
+        } else {
+            0.04
+        };
         self.elapsed_secs += dt;
         self.ensure_bar_count(config.bar_count);
 
@@ -97,7 +89,7 @@ impl BorderlessState {
 
         // 快起慢落系数（与帧率无关的指数平滑）
         let attack = 1.0 - (-dt * 28.0).exp();
-        let decay = 1.0 - (-dt * 7.5).exp();
+        let decay = 1.0 - (1.0 - config.damping_decay).powf(dt * 60.0);
 
         let mut bass_acc = 0.0_f32;
         let mut mid_acc = 0.0_f32;
@@ -107,16 +99,7 @@ impl BorderlessState {
 
         for i in 0..n {
             let norm_x = i as f32 / (n.saturating_sub(1).max(1)) as f32;
-            let sampled = if raw_bins.is_empty() {
-                0.0
-            } else {
-                // 对称或线性重采样：将 raw_bins 映射到 bar_count
-                let pos = norm_x * (raw_bins.len() - 1) as f32;
-                let idx0 = pos.floor() as usize;
-                let idx1 = (idx0 + 1).min(raw_bins.len() - 1);
-                let frac = pos - idx0 as f32;
-                raw_bins[idx0] * (1.0 - frac) + raw_bins[idx1] * frac
-            };
+            let sampled = sample_band(raw_bins, i, n);
 
             // 静音呼吸态：柔和的低频正弦涟漪，保持桌面生命力
             let idle_wave = if is_silent && config.idle_breathing {
@@ -161,21 +144,10 @@ impl BorderlessState {
         self.mid_energy += (m_target - self.mid_energy) * e_smooth;
         self.high_energy += (h_target - self.high_energy) * e_smooth;
 
-        // 更新沙丘粒子物理
-        let boost = 1.0 + self.bass_energy * 2.6;
-        for p in &mut self.particles {
-            p.x += p.vx * dt;
-            p.y += p.vy * boost * dt;
-            p.phase += dt * 2.0;
-
-            if p.x < 0.0 {
-                p.x += 1.0;
-            } else if p.x > 1.0 {
-                p.x -= 1.0;
-            }
-
-            if p.y > 0.95 {
-                p.y = 0.02;
+        for (i, layer) in self.trails.iter_mut().enumerate() {
+            let response = 1.0 - (-dt / (0.05 + i as f32 * 0.065)).exp();
+            for (value, target) in layer.iter_mut().zip(&self.bars) {
+                *value += (target - *value) * response;
             }
         }
     }
@@ -203,6 +175,20 @@ mod tests {
     use lumi_core::config::Visualizer;
 
     #[test]
+    fn every_input_band_reaches_the_display() {
+        for count in [8, 16, 31, 48, 64, 128, 256] {
+            for band in 0..64 {
+                let mut bins = [0.0; 64];
+                bins[band] = 1.0;
+                let peak = (0..count)
+                    .map(|i| sample_band(&bins, i, count))
+                    .fold(0.0, f32::max);
+                assert!(peak >= 0.5, "band {band}, count {count}");
+            }
+        }
+    }
+
+    #[test]
     fn audio_attack_and_gravity_peak_decay_use_the_configured_band_count() {
         let config = Visualizer {
             style: "minimal_bars".into(),
@@ -222,7 +208,10 @@ mod tests {
 
     #[test]
     fn quiet_breathing_and_edge_feather_are_independently_controlled() {
-        let config = Visualizer { style: "breathing_halo".into(), ..Default::default() };
+        let config = Visualizer {
+            style: "breathing_halo".into(),
+            ..Default::default()
+        };
         let config = VisualizerConfig::from_core(&config).unwrap();
         let mut state = BorderlessState::new(config.bar_count);
         for _ in 0..10 {

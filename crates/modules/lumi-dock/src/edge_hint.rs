@@ -89,7 +89,7 @@ impl Placement {
         Some(Self {
             bounds: strip(26.0),
             proximity: strip(48.0),
-            trigger: strip(if shared_seam { 3.0 } else { 22.0 }),
+            trigger: strip(if shared_seam { 3.0 } else { 8.0 }),
             edge,
             shared_seam,
         })
@@ -354,6 +354,8 @@ mod tests {
         assert!(
             seam.trigger.right - seam.trigger.left < external.trigger.right - external.trigger.left
         );
+        assert_eq!(external.trigger.right - external.trigger.left, to_pixels(8.0, monitor.dpi));
+        assert!(external.proximity.right > external.trigger.right);
         assert!(seam.proximity.left < seam.bounds.left);
         assert_eq!(seam.proximity.right, 0);
         let bottom = Placement::for_dock(DockEdge::Bottom, dock, &monitor).unwrap();

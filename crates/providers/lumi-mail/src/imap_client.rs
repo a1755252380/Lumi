@@ -47,6 +47,14 @@ pub(crate) struct FetchedHeader {
     pub header_bytes: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdleOutcome {
+    /// 服务器推送了新邮件或邮箱状态变更（EXISTS/RECENT）。
+    MailboxChanged,
+    /// 到达保活续命窗口或收到停止信号。
+    TimeoutOrStopped,
+}
+
 pub(crate) struct Client {
     reader: BufReader<TlsStream<TcpStream>>,
     tag: u32,
@@ -215,6 +223,143 @@ impl Client {
             return Err(io::Error::other("邮件服务器返回了无效的初始握手响应"));
         }
         Ok(client)
+    }
+
+    pub fn noop(&mut self) -> io::Result<()> {
+        let response = self.command(b"NOOP")?;
+        for line in &response.lines {
+            if let Ok(text) = std::str::from_utf8(line)
+                && let Some(n) = text
+                    .strip_prefix("* ")
+                    .and_then(|s| s.strip_suffix(" EXISTS"))
+                    .and_then(|s| s.parse::<u32>().ok())
+            {
+                self.exists = n;
+            }
+        }
+        Ok(())
+    }
+
+    /// 优雅退出 IMAP 会话，避免服务器残留幽灵连接占用并发名额。
+    pub fn logout(mut self) {
+        let _ = self.reader.get_ref().get_ref().set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = self.reader.get_ref().get_ref().set_write_timeout(Some(Duration::from_secs(2)));
+        let _ = self.command(b"LOGOUT");
+    }
+
+    /// 进入 RFC 2177 IMAP IDLE 长连接实时推送等待；收到新邮件或到达保活周期时自动发送 DONE 返回。
+    pub fn idle(
+        &mut self,
+        max_wait: Duration,
+        stopped: &AtomicBool,
+    ) -> io::Result<IdleOutcome> {
+        self.tag = self.tag.wrapping_add(1);
+        let tag = format!("A{:08} ", self.tag);
+        {
+            let tls = self.reader.get_mut();
+            tls.write_all(tag.as_bytes())?;
+            tls.write_all(b"IDLE\r\n")?;
+            tls.flush()?;
+        }
+        // 等待服务端返回 `+ idling` 续行确认
+        let ack = self.line()?;
+        if !ack.starts_with(b"+") {
+            return Err(io::Error::other(format!(
+                "服务器拒绝进入 IDLE 模式：{}",
+                String::from_utf8_lossy(&ack)
+            )));
+        }
+
+        // 缩短单次读超时以便快速响应退出信号，同时持续阻塞等待服务器推送
+        let _ = self
+            .reader
+            .get_ref()
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(2)));
+
+        let deadline = Instant::now() + max_wait;
+        let mut changed = false;
+        let mut read_err = None;
+        while Instant::now() < deadline && !stopped.load(Ordering::Acquire) {
+            match self.line() {
+                Ok(line) => {
+                    let upper = String::from_utf8_lossy(&line).to_ascii_uppercase();
+                    if let Some(n) = upper
+                        .strip_prefix("* ")
+                        .and_then(|s| s.strip_suffix(" EXISTS"))
+                        .and_then(|s| s.parse::<u32>().ok())
+                    {
+                        self.exists = n;
+                        changed = true;
+                        break;
+                    }
+                    if upper.starts_with("* ") && upper.ends_with(" RECENT") {
+                        changed = true;
+                        break;
+                    }
+                    if line.starts_with(tag.as_bytes()) {
+                        // 服务器主动结束了 IDLE
+                        let _ = self
+                            .reader
+                            .get_ref()
+                            .get_ref()
+                            .set_read_timeout(Some(TIMEOUT));
+                        return Ok(IdleOutcome::TimeoutOrStopped);
+                    }
+                }
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
+                Err(err) => {
+                    read_err = Some(err);
+                    break;
+                }
+            }
+        }
+
+        let _ = self
+            .reader
+            .get_ref()
+            .get_ref()
+            .set_read_timeout(Some(TIMEOUT));
+        if let Some(err) = read_err {
+            return Err(err);
+        }
+
+        // 发送 DONE 退出 IDLE 状态并读完带 tag 的结束响应
+        {
+            let tls = self.reader.get_mut();
+            tls.write_all(b"DONE\r\n")?;
+            tls.flush()?;
+        }
+        let done_deadline = Instant::now() + TIMEOUT;
+        for _ in 0..256 {
+            if Instant::now() >= done_deadline {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "结束 IDLE 超时"));
+            }
+            let line = self.line()?;
+            if let Some(status) = line.strip_prefix(tag.as_bytes()) {
+                return if status == b"OK" || status.starts_with(b"OK ") {
+                    Ok(if changed {
+                        IdleOutcome::MailboxChanged
+                    } else {
+                        IdleOutcome::TimeoutOrStopped
+                    })
+                } else {
+                    Err(io::Error::other(String::from_utf8_lossy(status).into_owned()))
+                };
+            }
+            let upper = String::from_utf8_lossy(&line).to_ascii_uppercase();
+            if upper.starts_with("* ") && (upper.ends_with(" EXISTS") || upper.ends_with(" RECENT")) {
+                changed = true;
+            }
+        }
+        Err(io::Error::other("结束 IDLE 时服务器响应异常"))
     }
 
     pub fn unseen(&mut self) -> io::Result<Vec<u32>> {
@@ -401,6 +546,64 @@ impl Client {
             .capabilities
             .as_ref()
             .is_some_and(|caps| caps.iter().any(|item| item == &target)))
+    }
+
+    /// 切换当前选中的 IMAP 文件夹（如 Junk/Spam 或切回 INBOX），更新 exists 与 uid_validity。
+    pub fn select_mailbox(&mut self, mailbox: &str) -> io::Result<u32> {
+        let mut cmd = b"SELECT ".to_vec();
+        quote(&mut cmd, mailbox.as_bytes())?;
+        let response = self.command(&cmd)?;
+        self.exists = response
+            .lines
+            .iter()
+            .find_map(|line| {
+                std::str::from_utf8(line)
+                    .ok()?
+                    .strip_prefix("* ")?
+                    .strip_suffix(" EXISTS")?
+                    .parse()
+                    .ok()
+            })
+            .unwrap_or_default();
+        self.uid_validity = response
+            .lines
+            .iter()
+            .find_map(|line| {
+                let line = String::from_utf8_lossy(line);
+                let value = line.split_once("[UIDVALIDITY ")?.1.split_once(']')?.0;
+                value.parse::<u32>().ok()
+            })
+            .ok_or_else(|| io::Error::other("切换文件夹后未返回有效 UIDVALIDITY"))?;
+        Ok(self.uid_validity)
+    }
+
+    /// 查找垃圾箱（Junk/Spam）文件夹名称，供可选垃圾箱验证码扫描使用。
+    pub fn find_junk_mailbox(&mut self) -> io::Result<Option<String>> {
+        let response = self.command(br#"LIST "" "*""#)?;
+        let mut fallback = None;
+        for line in &response.lines {
+            let text = String::from_utf8_lossy(line);
+            let Some(rest) = text.strip_prefix("* LIST ") else {
+                continue;
+            };
+            let Some((attrs, after_attrs)) = rest.strip_prefix('(').and_then(|s| s.split_once(')'))
+            else {
+                continue;
+            };
+            let Some(mailbox) = parse_list_mailbox_name(after_attrs.trim()) else {
+                continue;
+            };
+            if attrs
+                .split_ascii_whitespace()
+                .any(|attr| attr.eq_ignore_ascii_case("\\Junk"))
+            {
+                return Ok(Some(mailbox));
+            }
+            if fallback.is_none() && is_known_junk_name(&mailbox) {
+                fallback = Some(mailbox);
+            }
+        }
+        Ok(fallback)
     }
 
     pub fn find_trash_mailbox(&mut self) -> io::Result<Option<String>> {
@@ -598,6 +801,23 @@ fn parse_list_mailbox_name(after_attrs: &str) -> Option<String> {
     } else {
         Some(rest.to_owned())
     }
+}
+
+fn is_known_junk_name(name: &str) -> bool {
+    let tail = name.rsplit(['/', '.']).next().unwrap_or(name).trim();
+    let lower = tail.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "junk"
+            | "spam"
+            | "bulk mail"
+            | "junk e-mail"
+            | "junk email"
+            | "[gmail]/spam"
+            | "垃圾邮件"
+            | "&v4nuxl9h-"
+            | "&g0wy4vd2-"
+    )
 }
 
 fn is_known_trash_name(name: &str) -> bool {

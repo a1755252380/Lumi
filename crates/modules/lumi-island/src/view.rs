@@ -1,5 +1,6 @@
 use std::{borrow::Cow, sync::OnceLock, time::Instant};
 
+mod navigation;
 mod slot_surfaces;
 
 use lumi_audio::AudioEndpoint;
@@ -83,8 +84,8 @@ mod motion;
 mod slots;
 mod weather;
 const ROW_STRIDE: f32 = 28.0;
-const AUDIO_TOP: f32 = 66.0;
-const ROW_TOP: f32 = 88.0;
+const AUDIO_OFFSET: f32 = 24.0;
+const ROW_OFFSET: f32 = 22.0;
 
 struct Palette {
     fill: D2D1_COLOR_F,
@@ -250,6 +251,8 @@ fn notch_ear(width: f32, height: f32, state: &IslandState) -> f32 {
 const LYRIC_OFFSETS: [i32; 2] = [-500, 500];
 
 struct Layout {
+    navigation: Option<navigation::Navigation>,
+    size: (f32, f32),
     content: D2D_RECT_F,
     viewport: D2D_RECT_F,
     progress: D2D_RECT_F,
@@ -268,17 +271,32 @@ struct Layout {
 
 impl Layout {
     fn new(width: f32, height: f32, state: &IslandState) -> Self {
+        Self::for_page(width, height, state, state.panel_page())
+    }
+
+    // 每一帧用同一套几何计算绘制和命中，横滑时两侧页面各自保留侧栏宽度。
+    fn for_page(width: f32, height: f32, state: &IslandState, index: usize) -> Self {
         let ear = notch_ear(width, height, state);
         let left = ear + 20.0;
         let right = width - ear - 20.0;
         let middle = (left + right) / 2.0;
-        let dock = height - 52.0;
+        let modern = state.island_icon_nav && height >= 280.0;
+        let top = if modern { 16.0 } else { 42.0 };
+        let viewport_top = if modern { 8.0 } else { 38.0 };
         let capacity = if state.plugin_cards.is_empty() { 4 } else { 3 };
-        let content = rect(left, 42.0, right, height - 22.0);
+        let mut content = rect(left, top, right, height - if modern { navigation::FOOTER } else { 22.0 });
+        let dock = content.bottom - if modern { 34.0 } else { 30.0 };
         let split = Self::media_split(content);
         let pages = state.visible_pages();
         let page_count = pages.len();
-        let settings = rect(right - 54.0, 10.0, right - 30.0, 34.0);
+        let navigation = modern.then(|| navigation::Navigation::new(content, &pages, index));
+        if let Some(nav) = &navigation {
+            content.left += nav.inset();
+        }
+        let (end, cy) = navigation.as_ref().map_or((right, 22.0), |nav| {
+            (nav.actions_right(), (nav.bar.top + nav.bar.bottom) * 0.5)
+        });
+        let settings = rect(end - 54.0, cy - 12.0, end - 30.0, cy + 12.0);
         let extra_width = |page| match page {
             IslandPage::Devices => 12.0,
             _ => 0.0,
@@ -287,22 +305,24 @@ impl Layout {
         let tab_width = ((settings.left - 11.0 - left - extra) / page_count as f32).min(50.0);
         Self {
             content,
-            viewport: rect(left - 6.0, 38.0, right + 6.0, height - 20.0),
-            progress: rect(left, 114.0, split - 14.0, 119.5),
-            header: rect(left, 9.0, right, 34.0),
+            navigation,
+            size: (width, height),
+            viewport: rect(left - 6.0, viewport_top, right + 6.0, content.bottom + 2.0),
+            progress: rect(left, top + 72.0, split - 14.0, top + 77.5),
+            header: if modern { rect(left, 0.0, right, viewport_top) } else { rect(left, 9.0, right, 34.0) },
             settings,
-            collapse: rect(right - 24.0, 10.0, right, 34.0),
-            tabs: pages.into_iter().scan(left + 3.0, |x, page| {
+            collapse: rect(end - 24.0, cy - 12.0, end, cy + 12.0),
+            tabs: if modern { Vec::new() } else { pages.into_iter().scan(left + 3.0, |x, page| {
                 let width = tab_width + extra_width(page);
                 let bounds = rect(*x, 12.0, *x + width - 3.0, 32.0);
                 *x += width;
                 Some(bounds)
-            }).collect(),
-            dots: (0..page_count).map(|i| {
+            }).collect() },
+            dots: (0..if modern { 0 } else { page_count }).map(|i| {
                 let x = middle + (i as f32 - (page_count - 1) as f32 / 2.0) * (16.0_f32.min((right - left) / page_count as f32));
                 rect(x - 8.0, height - 18.0, x + 8.0, height - 4.0)
             }).collect(),
-            player: rect(left + 126.0, 74.0, split - 14.0, 94.0),
+            player: rect(left + 126.0, top + 32.0, split - 14.0, top + 52.0),
             transport: std::array::from_fn(|index| {
                 let x = middle + (index as f32 - 1.0) * 48.0;
                 rect(x - 16.0, dock, x + 16.0, dock + 32.0)
@@ -311,8 +331,8 @@ impl Layout {
             peek_lyrics: rect(right - 102.0, dock - 34.0, right - 6.0, dock - 12.0),
             volume: rect(right - 28.0, dock + 2.0, right, dock + 30.0),
             columns: [
-                Column::new(left + 6.0, middle - 10.0, capacity, state, AudioFlow::Render),
-                Column::new(middle + 10.0, right - 6.0, capacity, state, AudioFlow::Capture),
+                Column::new(left + 6.0, middle - 10.0, top + AUDIO_OFFSET, capacity, state, AudioFlow::Render),
+                Column::new(middle + 10.0, right - 6.0, top + AUDIO_OFFSET, capacity, state, AudioFlow::Capture),
             ],
         }
     }
@@ -354,6 +374,7 @@ struct Column {
     flow: AudioFlow,
     left: f32,
     right: f32,
+    top: f32,
     start: usize,
     count: usize,
     page: usize,
@@ -361,7 +382,7 @@ struct Column {
 }
 
 impl Column {
-    fn new(left: f32, right: f32, capacity: usize, state: &IslandState, flow: AudioFlow) -> Self {
+    fn new(left: f32, right: f32, top: f32, capacity: usize, state: &IslandState, flow: AudioFlow) -> Self {
         let len = state.devices(flow).len();
         let pages = len.div_ceil(capacity).max(1);
         let page = state.page(flow) % pages;
@@ -370,6 +391,7 @@ impl Column {
             flow,
             left,
             right,
+            top,
             start,
             count: (len - start).min(capacity),
             page,
@@ -378,12 +400,12 @@ impl Column {
     }
 
     fn row(&self, index: usize) -> D2D_RECT_F {
-        let top = ROW_TOP + index as f32 * ROW_STRIDE;
+        let top = self.top + ROW_OFFSET + index as f32 * ROW_STRIDE;
         rect(self.left, top, self.right, top + ROW_HEIGHT)
     }
 
     fn pager(&self) -> Option<D2D_RECT_F> {
-        (self.pages > 1).then(|| rect(self.right - 42.0, AUDIO_TOP, self.right, AUDIO_TOP + 20.0))
+        (self.pages > 1).then(|| rect(self.right - 42.0, self.top, self.right, self.top + 20.0))
     }
 
     fn visible<'a>(&self, state: &'a IslandState) -> &'a [AudioEndpoint] {
@@ -399,6 +421,14 @@ pub fn hit_test(width: f32, height: f32, x: f32, y: f32, state: &IslandState) ->
         return Some(IslandHit::ToggleExpand);
     }
     if state.mode() != IslandMode::Expanded || content_alphas(height, state).1 <= 0.0 {
+        if state.quick_music_visible() && width - 2.0 * notch_ear(width, height, state) >= 232.0 {
+            let right = width - notch_ear(width, height, state) - 14.0;
+            if let Some((_, hit)) = quick_transport(right, height.min(36.0) / 2.0)
+                .into_iter().zip(MEDIA_HITS).find(|(bounds, _)| contains(*bounds, x, y))
+            {
+                return Some(hit);
+            }
+        }
         return match state.mode() {
             IslandMode::Peek if state.pending_otp(Instant::now()).is_some() && x >= width - 90.0 => Some(IslandHit::CopyOtp),
             IslandMode::Peek
@@ -415,6 +445,9 @@ pub fn hit_test(width: f32, height: f32, x: f32, y: f32, state: &IslandState) ->
     }
     let (layout, offset_x, offset_y) = Layout::expanded_frame(width, height, state);
     let (x, y) = (x - offset_x, y - offset_y);
+    if let Some(hit) = layout.navigation.as_ref().and_then(|nav| nav.hit(x, y)) {
+        return Some(hit);
+    }
     for (index, (tab, dot)) in layout.tabs.iter().copied().zip(layout.dots.iter().copied()).enumerate() {
         if contains(tab, x, y) || contains(dot, x, y) {
             return Some(IslandHit::PanelPage(index));
@@ -565,7 +598,7 @@ impl IslandFrame {
 
     pub fn companion_gaze(&self, x: f32, y: f32, state: &IslandState) -> [f32; 2] {
         let (layout, offset_x, offset_y) = Layout::expanded_frame(self.width, self.height, state);
-        let robot = dashboard::Board::new(layout.content, state.salary.is_some()).robot;
+        let robot = dashboard::Board::new(&layout, state.salary.is_some()).robot;
         let center_x = self.x + offset_x + (robot.left + robot.right) / 2.0;
         let center_y = self.y + offset_y + (robot.top + robot.bottom) / 2.0 - 6.0;
         [
@@ -1010,7 +1043,7 @@ pub(crate) fn salary_fx_origin(state: &IslandState, from_button: bool) -> Option
         return Some((width * 0.62, height * 0.50));
     }
     let (layout, x, y) = Layout::expanded_frame(width, height, state);
-    let card = dashboard::Board::new(layout.content, true).salary?;
+    let card = dashboard::Board::new(&layout, true).salary?;
     let (bounds, launch_y) = if from_button {
         let button = dashboard::coin_button_rect(card);
         (button, button.top)
@@ -1654,7 +1687,8 @@ fn draw_peek(
     }
     // Leave room for the companion's hand gestures before the album cover.
     let content_left = left + 50.0;
-    let text_right = right - 22.0;
+    let quick = state.quick_music_visible() && body.right - body.left >= 232.0;
+    let text_right = right - if quick { 110.0 } else { 22.0 };
     canvas.with_jelly_transform(robot_x, y, 0.78, 0.78, 0.0, 0.0, || draw_robot(canvas, robot_x, y, state, palette))?;
     if text_right <= content_left {
         return Ok(());
@@ -1705,6 +1739,9 @@ fn draw_peek(
     } else {
         canvas.label_left(text, text_box, 12.0, palette.ink)?;
     }
+    if quick {
+        return draw_transport(canvas, quick_transport(right, y), state, palette);
+    }
     let heights = peek_wave_heights(state);
     let eq_color = if playing { rgb(0xfb, 0x92, 0x3c) } else { with_alpha(palette.muted, 0.5) };
     let bars = [
@@ -1750,18 +1787,20 @@ fn draw_expanded(
     palette: &Palette,
 ) -> Result<()> {
     let pages = state.visible_pages();
-    let tabs = rect(layout.tabs[0].left - 3.0, 9.0, layout.tabs[pages.len() - 1].right + 3.0, 35.0);
-    canvas.solid_round_rect(rounded(tabs, 13.0), palette.chip)?;
-    for (i, (&page, &tab)) in pages.iter().zip(&layout.tabs).enumerate() {
-        if page == IslandPage::Empty {
-            draw_empty_slot(canvas, (tab.left + tab.right) / 2.0, 22.0, (tab.right - tab.left) * 0.32, 5.0)?;
-        } else {
-            let label = state.plugin_tab(i).map_or(page.label(), |tab| tab.title.as_str());
-            tab_pill(canvas, state, palette, tab, label, i, state.panel_page() == i)?;
-        }
-        if page == IslandPage::Mail && state.otp.is_some() {
-            let x = tab.right - 2.0;
-            canvas.solid_round_rect(rounded(rect(x - 2.5, 10.0, x + 2.5, 15.0), 2.5), rgb(244, 63, 94))?;
+    if layout.navigation.is_none() {
+        let tabs = rect(layout.tabs[0].left - 3.0, 9.0, layout.tabs[pages.len() - 1].right + 3.0, 35.0);
+        canvas.solid_round_rect(rounded(tabs, 13.0), palette.chip)?;
+        for (i, (&page, &tab)) in pages.iter().zip(&layout.tabs).enumerate() {
+            if page == IslandPage::Empty {
+                draw_empty_slot(canvas, (tab.left + tab.right) / 2.0, 22.0, (tab.right - tab.left) * 0.32, 5.0)?;
+            } else {
+                let label = state.plugin_tab(i).map_or(page.label(), |tab| tab.title.as_str());
+                tab_pill(canvas, state, palette, tab, label, i, state.panel_page() == i)?;
+            }
+            if page == IslandPage::Mail && state.otp.is_some() {
+                let x = tab.right - 2.0;
+                canvas.solid_round_rect(rounded(rect(x - 2.5, 10.0, x + 2.5, 15.0), 2.5), rgb(244, 63, 94))?;
+            }
         }
     }
     let s_hover = state.hovered_hit == Some(IslandHit::OpenSettings);
@@ -1769,7 +1808,13 @@ fn draw_expanded(
     canvas.label("⚙", layout.settings, 12.0, palette.ink80)?;
     let c_hover = state.hovered_hit == Some(IslandHit::ToggleExpand);
     canvas.solid_round_rect(rounded(layout.collapse, 12.0), palette.chip_fill(c_hover))?;
-    canvas.label("✕", layout.collapse, 10.5, palette.muted)?;
+    if layout.navigation.is_some() {
+        let x = layout.collapse.left + 12.0;
+        let y = layout.collapse.top + 12.0;
+        canvas.stroke_polyline(&[(x - 5.0, y - 2.0), (x, y + 3.0), (x + 5.0, y - 2.0)], 1.7, palette.ink80)?;
+    } else {
+        canvas.label("✕", layout.collapse, 10.5, palette.muted)?;
+    }
     let offset = state.page_offset();
     for (i, dot) in layout.dots.iter().enumerate() {
         let x = (dot.left + dot.right) / 2.0;
@@ -1782,8 +1827,22 @@ fn draw_expanded(
     let first = offset.floor() as usize;
     canvas.with_clip(layout.viewport, || {
         let visible = first..=offset.ceil() as usize;
-        for (index, &page) in visible.zip(&pages[first..]) {
-            canvas.with_translation((index as f32 - offset) * width, 0.0, || {
+        for position in visible {
+            let index = state.slide_page(position);
+            let Some(&page) = pages.get(index) else { continue };
+            canvas.with_translation((position as f32 - offset) * width, 0.0, || {
+                let other;
+                let layout = if index != state.panel_page() && layout.navigation.as_ref().is_some_and(|nav|
+                    nav.inset() > 0.0 || matches!(page, IslandPage::Extensions | IslandPage::Empty)
+                ) {
+                    other = Layout::for_page(layout.size.0, layout.size.1, state, index);
+                    &other
+                } else {
+                    layout
+                };
+                if let Some(nav) = &layout.navigation {
+                    nav.draw_rail(canvas, state, palette, &pages)?;
+                }
                 if state.plugin_tab(index).is_some() {
                     return slots::draw_plugin_tab(canvas, state, layout, palette, index);
                 }
@@ -1812,7 +1871,11 @@ fn draw_expanded(
             slots::draw_card(canvas, state, area, item, palette)?;
         }
         Ok(())
-    })
+    })?;
+    if let Some(nav) = &layout.navigation {
+        nav.draw_bar(canvas, state, palette)?;
+    }
+    Ok(())
 }
 
 fn stars(canvas: &Canvas, x: f32, y: f32, state: &IslandState) -> Result<()> {
@@ -1883,6 +1946,11 @@ fn quota_provider_label(provider: &str) -> &str {
     }
 }
 
+// 窄屏保留横向账户选择，避免挤掉模型名及重置时间。
+fn quota_rail(layout: &Layout) -> bool {
+    layout.navigation.is_some() && layout.content.right - layout.content.left >= 530.0
+}
+
 fn quota_actions(layout: &Layout, state: &IslandState) -> Vec<MonitorAction> {
     let area = layout.content;
     let top = area.top;
@@ -1894,8 +1962,12 @@ fn quota_actions(layout: &Layout, state: &IslandState) -> Vec<MonitorAction> {
         return actions;
     };
     if state.quota_groups().len() > 1 {
-        let center_y = top + 94.0;
-        for (left, forward) in [(area.left, false), (area.right - 26.0, true)] {
+        let (center_y, start, end) = if quota_rail(layout) {
+            (top + 14.0, area.right - 60.0, area.right - 26.0)
+        } else {
+            (top + 94.0, area.left, area.right - 26.0)
+        };
+        for (left, forward) in [(start, false), (end, true)] {
             actions.push(MonitorAction {
                 bounds: rect(left, center_y - 13.0, left + 26.0, center_y + 13.0),
                 label: if forward { "›" } else { "‹" }.into(),
@@ -1928,7 +2000,12 @@ fn quota_actions(layout: &Layout, state: &IslandState) -> Vec<MonitorAction> {
             format!("{provider} · {account}")
         };
         actions.push(MonitorAction {
-            bounds: rect(left + 3.0, top + 4.0, left + tab_width - 3.0, top + 26.0),
+            bounds: if quota_rail(layout) {
+                let y = top + 36.0 + offset as f32 * 32.0;
+                rect(area.left, y, area.left + 115.0, y + 29.0)
+            } else {
+                rect(left + 3.0, top + 4.0, left + tab_width - 3.0, top + 26.0)
+            },
             label: label.into(),
             hit: IslandHit::SelectQuota(index),
             active: same_quota_account(item, selected),
@@ -2033,15 +2110,35 @@ fn draw_quota_metric(
 }
 
 fn quota_reset_time(value: &str) -> Option<String> {
+    quota_reset_clock(value).map(|clock| format!("重置时间  {clock}"))
+}
+
+fn quota_reset_clock(value: &str) -> Option<String> {
     chrono::DateTime::parse_from_rfc3339(value).ok().map(|time| {
-        format!("重置时间  {}", time.with_timezone(&chrono::Local).format("%m-%d %H:%M"))
+        time.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string()
     })
 }
 
 fn draw_quota(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: &Palette) -> Result<()> {
-    let area = layout.content;
+    let mut area = layout.content;
+    let rail = quota_rail(layout);
     for action in quota_actions(layout, state) {
-        chip(canvas, state, palette, action.bounds, &action.label, action.hit, action.active)?;
+        if rail && let IslandHit::SelectQuota(index) = action.hit {
+            let b = action.bounds;
+            let hovered = state.hovered_hit == Some(IslandHit::SelectQuota(index));
+            if action.active || hovered {
+                let fill = if action.active { with_alpha(palette.blue, 0.25) } else { palette.chip_hover };
+                canvas.solid_round_rect(rounded(b, 10.0), fill)?;
+            }
+            let account = &state.quota[index];
+            let brand = quota_provider_label(&account.provider);
+            let name = if state.quota.iter().any(|row| row.provider == account.provider
+                && row.source_account != account.source_account) { &action.label } else { brand };
+            let text = rect(b.left + 11.0, b.top, b.right - 6.0, b.bottom);
+            canvas.label_left(name, text, 11.5, if action.active { palette.ink } else { palette.ink80 })?;
+        } else {
+            chip(canvas, state, palette, action.bounds, &action.label, action.hit, action.active)?;
+        }
     }
     let Some(item) = state.quota.get(state.quota_page).filter(|_| state.quota_enabled) else {
         let message = if state.quota_enabled { "暂无额度数据" } else { "AI 额度监控未开启" };
@@ -2049,6 +2146,47 @@ fn draw_quota(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: &P
     };
     use crate::quota_windows::{group_label, percent, windows};
 
+    if rail {
+        let x = area.left + 127.0;
+        canvas.label_left("额度", rect(area.left + 10.0, area.top, x, area.top + 28.0), 14.0, palette.ink)?;
+        canvas.stroke_polyline(&[(x, area.top), (x, area.bottom)], 1.0, palette.divider)?;
+        area.left = x + 10.0;
+        let provider = quota_provider_label(&item.provider);
+        let name = if item.source_account.is_empty() || item.source_account == provider {
+            provider.to_owned()
+        } else {
+            format!("{provider}   {}", item.source_account)
+        };
+        canvas.label_left(&name, rect(area.left + 12.0, area.top, area.right - 66.0, area.top + 28.0), 13.0, palette.ink)?;
+        area.top += ((area.bottom - area.top - 166.0) * 0.45).max(0.0);
+    }
+    let comparison = state.quota_comparison(item);
+    if !comparison.is_empty() {
+        let inks = [palette.blue, palette.emerald, palette.rose, palette.amber];
+        let left = area.left + if rail { 130.0 } else { 160.0 };
+        let right = area.right - if rail { 4.0 } else { 32.0 };
+        let cell = |x, end, top| rect(x, top, end, top + 23.0);
+        let header = area.top + 34.0;
+        let metric = if state.quota_show_remaining { "剩余" } else { "已用" };
+        canvas.label_left("模型与周期", cell(left, right, header), 10.5, palette.muted)?;
+        canvas.label_right(metric, cell(left, right - 100.0, header), 10.5, palette.muted)?;
+        canvas.label_right("重置时间", cell(right - 96.0, right, header), 10.5, palette.muted)?;
+        for (i, window) in comparison.iter().enumerate() {
+            let value = percent(window, state.quota_show_remaining).unwrap_or_default();
+            let cx = area.left + if rail { 62.0 } else { 90.0 };
+            dashboard::ring(canvas, cx, area.top + 99.0,
+                48.0 - 11.0 * i as f32, value, inks[i], palette.track)?;
+            let y = header + 26.0 * (i + 1) as f32;
+            let caption = crate::quota_windows::label(window);
+            canvas.label_left(caption, cell(left, right - 146.0, y), 11.0, inks[i])?;
+            let amount = format!("{:.0}%", value * 100.0);
+            canvas.label_right(&amount, cell(right - 145.0, right - 100.0, y), 11.0, palette.ink)?;
+            let reset = window.reset_at.as_deref().and_then(quota_reset_clock)
+                .unwrap_or_else(|| "—".into());
+            canvas.label_right(&reset, cell(right - 96.0, right, y), 10.5, palette.muted)?;
+        }
+        return Ok(());
+    }
     let periods = windows(&state.quota, item);
     if periods.iter().all(Option::is_none) {
         return draw_quota_metric(canvas, state, area, item, palette);
@@ -2213,13 +2351,13 @@ fn draw_devices(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: 
 }
 
 fn plugin_card(layout: &Layout) -> D2D_RECT_F {
-    rect(layout.content.left, 173.0, layout.content.right, layout.content.bottom)
+    rect(layout.content.left, layout.content.top + 131.0, layout.content.right, layout.content.bottom)
 }
 
 fn draw_audio(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: &Palette) -> Result<()> {
-    let bottom = if state.plugin_cards.is_empty() { layout.content.bottom } else { 171.0 };
+    let bottom = if state.plugin_cards.is_empty() { layout.content.bottom } else { plugin_card(layout).top - 2.0 };
     for column in &layout.columns {
-        canvas.solid_round_rect(rounded(rect(column.left - 4.0, AUDIO_TOP - 2.0, column.right + 4.0, bottom), 12.0), palette.chip)?;
+        canvas.solid_round_rect(rounded(rect(column.left - 4.0, column.top - 2.0, column.right + 4.0, bottom), 12.0), palette.chip)?;
         draw_column(canvas, state, column, palette)?;
     }
     if state.plugin_cards.is_empty() {
@@ -2284,23 +2422,55 @@ fn draw_notice_detail(
 
 fn draw_otp_banner(canvas: &Canvas, state: &IslandState, area: D2D_RECT_F, palette: &Palette) -> Result<()> {
     let now = Instant::now();
-    let Some((alert, _)) = state.otp.as_ref().filter(|(_, deadline)| now < *deadline) else {
+    let Some((alert, deadline)) = state.otp.as_ref().filter(|(_, deadline)| now < *deadline) else {
         return Ok(());
     };
-    let y = (area.top + area.bottom) / 2.0;
-    let src = if alert.source.is_empty() {
-        if alert.account_label.is_empty() { "验证码" } else { &alert.account_label }
+    let y = (area.top + area.bottom) / 2.0 - 1.0;
+    // 优先展示可读的服务商/发件人名称（如 GitHub、Apple），而不是原始 IMAP 服务器地址
+    let sender_label = if !alert.sender.is_empty() {
+        alert.sender.as_str()
+    } else if !alert.account_label.is_empty() {
+        alert.account_label.as_str()
+    } else if !alert.source.is_empty() {
+        alert.source.as_str()
     } else {
-        &alert.source
+        "验证码"
     };
-    let badge = rect(area.left, y - 9.0, area.left + 54.0, y + 9.0);
+    let badge_w = ((area.right - area.left) * 0.28).clamp(54.0, 74.0);
+    let badge = rect(area.left, y - 9.0, area.left + badge_w, y + 9.0);
     canvas.solid_round_rect(rounded(badge, 5.0), with_alpha(palette.emerald, 0.18))?;
-    canvas.label(src, badge, 10.0, palette.emerald)?;
+    canvas.label(sender_label, badge, 10.0, palette.emerald)?;
     let copy = rect(area.right - 48.0, y - 11.0, area.right, y + 11.0);
     let hovered = state.hovered_hit == Some(IslandHit::CopyOtp);
-    canvas.solid_round_rect(rounded(copy, 11.0), if hovered { rgb(0x05, 0x96, 0x69) } else { rgb(0x10, 0xb9, 0x81) })?;
+    canvas.solid_round_rect(
+        rounded(copy, 11.0),
+        if hovered { rgb(0x05, 0x96, 0x69) } else { rgb(0x10, 0xb9, 0x81) },
+    )?;
     canvas.label("复制", copy, 11.0, rgb(255, 255, 255))?;
-    canvas.label(&alert.code, rect(badge.right + 6.0, area.top, copy.left - 6.0, area.bottom), 14.0, palette.ink)
+    canvas.label(
+        &alert.code,
+        rect(badge.right + 6.0, area.top, copy.left - 6.0, area.bottom - 2.0),
+        14.0,
+        palette.ink,
+    )?;
+
+    // 底部 2px 剩余有效期倒计时进度条
+    let total = alert.expires_secs.max(1) as f32;
+    let remaining = deadline.saturating_duration_since(now).as_secs_f32();
+    let ratio = (remaining / total).clamp(0.0, 1.0);
+    let bar_left = area.left + 2.0;
+    let bar_right = area.right - 2.0;
+    let bar_y = area.bottom - 3.0;
+    if bar_right > bar_left {
+        let track = rect(bar_left, bar_y, bar_right, bar_y + 2.0);
+        canvas.solid_round_rect(rounded(track, 1.0), with_alpha(palette.emerald, 0.16))?;
+        let fill_w = (bar_right - bar_left) * ratio;
+        if fill_w >= 2.0 {
+            let fill = rect(bar_left, bar_y, bar_left + fill_w, bar_y + 2.0);
+            canvas.solid_round_rect(rounded(fill, 1.0), with_alpha(palette.emerald, 0.85))?;
+        }
+    }
+    Ok(())
 }
 
 fn draw_recent_notices(
@@ -2467,6 +2637,9 @@ fn draw_progress(
                 state.last_lyric_timestamp().map_or(0.0, f64::from),
             )
         });
+    if duration <= 0.0 && state.island_icon_nav {
+        return Ok(());
+    }
     let fill = if duration > 0.0 {
         (position / duration).clamp(0.0, 1.0) as f32
     } else {
@@ -2709,6 +2882,51 @@ fn draw_skip_icon(canvas: &Canvas, bounds: D2D_RECT_F, next: bool, ink: D2D1_COL
     }
 }
 
+fn quick_transport(right: f32, y: f32) -> [D2D_RECT_F; 3] {
+    std::array::from_fn(|index| {
+        let x = right - 14.0 - (2 - index) as f32 * 35.0;
+        rect(x - 14.0, y - 14.0, x + 14.0, y + 14.0)
+    })
+}
+
+fn draw_transport(
+    canvas: &Canvas, buttons: [D2D_RECT_F; 3], state: &IslandState, palette: &Palette,
+) -> Result<()> {
+    let media = state.media.as_ref();
+    let playing = is_playing(state);
+    for (index, (bounds, hit)) in buttons.into_iter().zip(MEDIA_HITS).enumerate() {
+        let hovered = state.hovered_hit.as_ref() == Some(&hit);
+        if index == 1 {
+            let bg = if media.is_some() { palette.btn_bg } else { palette.chip_fill(hovered) };
+            let fg = if media.is_some() { palette.btn_fg } else { palette.muted };
+            canvas.solid_round_rect(rounded(bounds, 16.0), bg)?;
+            if playing {
+                let x = (bounds.left + bounds.right - 10.0) / 2.0;
+                pause_bars(canvas, x, (bounds.top + bounds.bottom) / 2.0, 3.5, 12.0, fg)?;
+            } else {
+                let cx = (bounds.left + bounds.right) / 2.0 + 1.0;
+                let cy = (bounds.top + bounds.bottom) / 2.0;
+                canvas.fill_polygon(
+                    &[
+                        D2D_POINT_2F { x: cx - 4.5, y: cy - 5.5 },
+                        D2D_POINT_2F { x: cx + 5.5, y: cy },
+                        D2D_POINT_2F { x: cx - 4.5, y: cy + 5.5 },
+                    ],
+                    fg,
+                )?;
+            }
+        } else {
+            if hovered {
+                canvas.solid_round_rect(rounded(bounds, 14.0), palette.chip_fill(true))?;
+            }
+            let ink = if media.is_some() { palette.ink80 } else { palette.muted };
+            draw_skip_icon(canvas, bounds, index == 2, ink)?;
+        }
+    }
+
+    Ok(())
+}
+
 fn draw_media(
     canvas: &Canvas,
     state: &IslandState,
@@ -2717,7 +2935,6 @@ fn draw_media(
     palette: &Palette,
 ) -> Result<()> {
     let media = state.media.as_ref();
-    let playing = is_playing(state);
     let area = layout.content;
     let split = Layout::media_split(area);
     let cover = rect(area.left, area.top + 6.0, area.left + 48.0, area.top + 54.0);
@@ -2764,36 +2981,7 @@ fn draw_media(
     }
     let div_y = layout.transport[0].top - 6.0;
     canvas.solid_round_rect(rounded(rect(area.left, div_y, area.right, div_y + 1.0), 0.5), palette.divider)?;
-    for (index, (bounds, hit)) in layout.transport.into_iter().zip(MEDIA_HITS).enumerate() {
-        let hovered = state.hovered_hit.as_ref() == Some(&hit);
-        if index == 1 {
-            let bg = if media.is_some() { palette.btn_bg } else { palette.chip_fill(hovered) };
-            let fg = if media.is_some() { palette.btn_fg } else { palette.muted };
-            canvas.solid_round_rect(rounded(bounds, 16.0), bg)?;
-            if playing {
-                let x = (bounds.left + bounds.right - 10.0) / 2.0;
-                pause_bars(canvas, x, (bounds.top + bounds.bottom) / 2.0, 3.5, 12.0, fg)?;
-            } else {
-                let cx = (bounds.left + bounds.right) / 2.0 + 1.0;
-                let cy = (bounds.top + bounds.bottom) / 2.0;
-                canvas.fill_polygon(
-                    &[
-                        D2D_POINT_2F { x: cx - 4.5, y: cy - 5.5 },
-                        D2D_POINT_2F { x: cx + 5.5, y: cy },
-                        D2D_POINT_2F { x: cx - 4.5, y: cy + 5.5 },
-                    ],
-                    fg,
-                )?;
-            }
-        } else {
-            if hovered {
-                canvas.solid_round_rect(rounded(bounds, 14.0), palette.chip_fill(true))?;
-            }
-            let ink = if media.is_some() { palette.ink80 } else { palette.muted };
-            draw_skip_icon(canvas, bounds, index == 2, ink)?;
-        }
-    }
-
+    draw_transport(canvas, layout.transport, state, palette)?;
     let lyric_active = state.show_lyric_controls;
     let lyric_hover = state.hovered_hit == Some(IslandHit::TogglePanelLyrics);
     canvas.solid_round_rect(
@@ -2819,14 +3007,14 @@ fn draw_column(
     let label_right = (column.left + 56.0).min(hint_right);
     canvas.label_left_regular(
         label,
-        rect(column.left + 4.0, AUDIO_TOP, label_right, AUDIO_TOP + 20.0),
+        rect(column.left + 4.0, column.top, label_right, column.top + 20.0),
         10.5,
         palette.muted,
     )?;
     if hint_right > label_right {
         canvas.label_right(
             shortcut,
-            rect(label_right, AUDIO_TOP, hint_right, AUDIO_TOP + 20.0),
+            rect(label_right, column.top, hint_right, column.top + 20.0),
             10.5,
             palette.muted,
         )?;
@@ -3001,7 +3189,7 @@ mod tests {
         let (width, height) = state.current_size_dips();
         let (layout, x, y) = Layout::expanded_frame(width, height, &state);
         assert_eq!(
-            hit_test(width, height, x + layout.settings.left + 2.0, y + 15.0, &state),
+            hit_test(width, height, x + layout.settings.left + 2.0, y + layout.settings.top + 5.0, &state),
             Some(IslandHit::OpenSettings),
         );
         let copy = mailbox::MailLayout::new(layout.content).copy();
@@ -3013,7 +3201,7 @@ mod tests {
 
     #[test]
     fn notice_detail_replaces_page_hits_but_keeps_tabs_and_dots() {
-        let mut state = IslandState::new(&Island::default());
+        let mut state = IslandState::new(&Island { island_icon_nav: false, ..Island::default() });
         state.set_mode(IslandMode::Expanded);
         state.select_page(IslandPage::Companion);
         state.advance(std::time::Duration::from_secs(2));
@@ -3027,7 +3215,7 @@ mod tests {
         let hit = |bounds: D2D_RECT_F, state: &IslandState| {
             hit_test(width, height, x + (bounds.left + bounds.right) / 2.0, y + (bounds.top + bounds.bottom) / 2.0, state)
         };
-        let board = dashboard::Board::new(layout.content, false);
+        let board = dashboard::Board::new(&layout, false);
         let row = recent_notice_row(board.notices, 0);
         assert_eq!(hit(row, &state), Some(IslandHit::OpenNoticeDetail(0)));
         assert_ne!(hit(panel_back(&layout), &state), Some(IslandHit::BackToPanel));
@@ -3038,6 +3226,29 @@ mod tests {
         assert_eq!(hit(layout.dots[1], &state), Some(IslandHit::PanelPage(1)));
         state.close_panel_detail();
         assert_eq!(hit(row, &state), Some(IslandHit::OpenNoticeDetail(0)));
+    }
+
+    #[test]
+    fn music_hover_keeps_transport_until_leave_and_respects_toasts() {
+        let mut state = IslandState::new(&Island::default());
+        let now = Instant::now();
+        let dwell = std::time::Duration::from_millis(100);
+        let mut track = MediaSessionInfo { is_playing: true, ..Default::default() };
+        state.update_media(Some(track.clone()));
+        state.set_interaction(true, true);
+        assert!(state.update_hover(true, now, dwell));
+        assert!(state.hover_deadline().is_none());
+        let button = quick_transport(376.0 - NOTCH_EAR - 14.0, 18.0)[1];
+        let hit = |s: &IslandState| hit_test(376.0, 36.0, button.left + 14.0, 18.0, s);
+        assert_eq!(hit(&state), Some(IslandHit::MediaPlayPause));
+        state.show_toast(IslandToast { title: "提示".into(), detail: String::new(), expires_at: now + dwell });
+        assert_eq!(hit(&state), Some(IslandHit::ToggleExpand));
+        state.expire_toast(now + dwell);
+        track.is_playing = false;
+        state.update_media(Some(track));
+        assert_eq!(hit(&state), Some(IslandHit::MediaPlayPause));
+        state.update_hover(false, now + dwell, dwell);
+        assert_eq!(state.mode(), IslandMode::Idle);
     }
 
     #[test]
@@ -3120,7 +3331,7 @@ mod tests {
         assert_eq!((frame.width, frame.height), (700.0, 360.0));
         let (layout, x, y) = Layout::expanded_frame(frame.width, frame.height, &state);
         assert_eq!(
-            frame.hit_test(frame.x + x + layout.settings.left + 2.0, frame.y + y + 15.0, &state),
+            frame.hit_test(frame.x + x + layout.settings.left + 2.0, frame.y + y + layout.settings.top + 5.0, &state),
             Some(IslandHit::OpenSettings),
         );
 
@@ -3169,7 +3380,7 @@ mod tests {
 
     #[test]
     fn panel_pages_expose_only_their_own_controls() {
-        let mut state = IslandState::new(&Island::default());
+        let mut state = IslandState::new(&Island { island_icon_nav: false, ..Island::default() });
         assert_eq!(hit_test(104.0, 26.0, 35.0, 76.0, &state), None);
         state.set_mode(IslandMode::Expanded);
         state.update_media(Some(MediaSessionInfo {
@@ -3189,6 +3400,7 @@ mod tests {
             vec![device(AudioFlow::Render, "speakers")],
         );
         state.update_endpoints(AudioFlow::Capture, vec![device(AudioFlow::Capture, "mic")]);
+        state.select_page(IslandPage::Media);
         state.advance(std::time::Duration::from_secs(1));
         let (width, height) = state.expanded_size_dips();
         let hit = |state: &IslandState, x, y| hit_test(width, height, x, y, state);
@@ -3212,7 +3424,7 @@ mod tests {
         state.select_page(IslandPage::Devices);
         state.advance(std::time::Duration::from_secs(1));
         let col_x = layout.columns[0].left + 16.0;
-        let row_y = ROW_TOP + 12.0;
+        let row_y = layout.columns[0].row(0).top + 12.0;
         assert_eq!(
             hit(&state, col_x, row_y),
             Some(IslandHit::SelectEndpoint {
@@ -3234,7 +3446,7 @@ mod tests {
     fn monitor_tabs_and_dots_fit_and_follow_visibility() {
         use lumi_core::config::{Devices, Quota, Weather};
 
-        let mut config = Island::default();
+        let mut config = Island { island_icon_nav: false, ..Island::default() };
         let mut state = IslandState::new(&config);
         state.set_mode(IslandMode::Expanded);
         state.select_page(IslandPage::Mail);
@@ -3405,7 +3617,7 @@ mod tests {
         state.advance(std::time::Duration::from_secs(1));
         let (width, height) = state.expanded_size_dips();
         let layout = Layout::new(width, height, &state);
-        let board = dashboard::Board::new(layout.content, false);
+        let board = dashboard::Board::new(&layout, false);
         let hit = |bounds: D2D_RECT_F, state: &IslandState| {
             hit_test(width, height, bounds.left + 10.0, bounds.top + 10.0, state)
         };
@@ -3446,8 +3658,8 @@ mod tests {
             reaction: None,
         }], now));
         assert!(state.slots.grid().next().is_none());
-        let configured = dashboard::Board::new(layout.content, true);
-        assert!(board.monitors.right > configured.monitors.right);
+        let configured = dashboard::Board::new(&layout, true);
+        assert!(board.robot.bottom > configured.robot.bottom);
         let salary = configured.salary.unwrap();
         assert_eq!(hit(salary, &state), Some(IslandHit::OpenSalarySettings));
         assert_eq!(hit(dashboard::coin_button_rect(salary), &state), Some(IslandHit::SalaryCoinRain));
@@ -3461,7 +3673,9 @@ mod tests {
         assert_eq!(hit(salary, &state), None);
         state.select_page(IslandPage::Extensions);
         state.advance(std::time::Duration::from_secs(1));
-        assert_eq!(hit(layout.content, &state), None);
+        let extensions = Layout::new(width, height, &state);
+        assert_eq!(hit(extensions.content, &state), None);
+        assert_eq!(hit(layout.content, &state), Some(IslandHit::PanelPage(state.panel_page())));
     }
 
     #[test]
@@ -3532,5 +3746,21 @@ mod tests {
             })
         );
         assert_eq!(hit_test(width, 80.0, row_x, row_y, &state), None);
+    }
+
+    #[test]
+    fn modern_icon_nav_removes_top_header_blank_area() {
+        let state = IslandState::new(&Island {
+            island_icon_nav: true,
+            ..Island::default()
+        });
+        let (width, height) = state.expanded_size_dips();
+        let layout = Layout::new(width, height, &state);
+        assert!(layout.navigation.is_some());
+        assert_eq!(layout.content.top, 16.0);
+        assert!(layout.header.bottom <= layout.viewport.top);
+        assert_eq!(layout.player.top, layout.content.top + 32.0);
+        assert_eq!(layout.progress.top, layout.content.top + 72.0);
+        assert_eq!(layout.columns[0].top, layout.content.top + AUDIO_OFFSET);
     }
 }

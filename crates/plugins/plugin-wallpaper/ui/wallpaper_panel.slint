@@ -313,7 +313,7 @@ component WallpaperCard inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 source: root.item.preview;
-                image-fit: cover;
+                image-fit: contain;
             }
         }
         VerticalLayout {
@@ -390,7 +390,8 @@ export component AppWindow inherits Window {
     }
     changed is-light => { Palette.light = root.is-light; }
     property <int> rows: Math.floor((root.wallpapers.length + root.columns - 1) / root.columns);
-    property <int> columns: self.width >= 830px ? 4 : self.width >= 620px ? 3 : 2;
+    property <int> columns: self.width >= 1080px ? 4 : self.width >= 740px ? 3 : self.width >= 480px ? 2 : 1;
+    property <length> card-height: 280px;
 
     VerticalLayout {
         padding: 16px;
@@ -482,7 +483,7 @@ export component AppWindow inherits Window {
             }
             if root.wallpapers.length > 0 : ScrollView {
                 content-width: self.visible-width;
-                content-height: root.rows * 160px + max(0, root.rows - 1) * 12px + 8px;
+                content-height: root.rows * root.card-height + max(0, root.rows - 1) * 12px + 8px;
                 VerticalLayout {
                     width: parent.width;
                     padding-top: 2px;
@@ -490,7 +491,7 @@ export component AppWindow inherits Window {
                     padding-right: 12px;
                     spacing: 12px;
                     for row in root.rows : HorizontalLayout {
-                        height: 160px;
+                        height: root.card-height;
                         spacing: 12px;
                         for col in root.columns : Rectangle {
                             property <int> index: row * root.columns + col;
