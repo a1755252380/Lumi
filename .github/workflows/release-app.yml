@@ -186,5 +186,5 @@ jobs:
           $authUrl = $env:GITEE_REPO -replace "^https://", "https://oauth2:$($env:GITEE_TOKEN)@"
           git push --force $authUrl "refs/remotes/origin/*:refs/heads/*"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git push $authUrl --tags
+          git push --force $authUrl --tags
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
