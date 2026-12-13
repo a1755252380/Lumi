@@ -26,6 +26,7 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use crate::{
     DeviceRow, DockDisplayRow, FacePreview, Field, IslandSlotPosition, OptionItem, Settings, SettingsCenter, SupportedDeviceRow, Theme,
     WirelessDeviceIcon, WirelessDeviceRow,
+    dock_canvas,
     model::{Change, ConfigFile, Edit, SETTINGS_ACCENTS, THEMES},
     native::{self, MessageHost},
     pages::{AudioDeviceEntry, Control, DEVICES_ENABLED_ROW, DEVICES_TAB, DOCK_TAB, ISLAND_LOOK_TAB, MAIL_TAB, PRESETS, QUOTA_TAB, Row, TABS},
@@ -107,16 +108,50 @@ fn dock_display_rows(bar: &DockBarConfig, displays: &[Monitor]) -> (Vec<DockDisp
     (rows, status)
 }
 
-fn sync_dock_display_controls(settings: &Settings<'_>, bar: Option<&DockBarConfig>) {
-    let Some(bar) = bar else { return; };
-    let (rows, status) = dock_display_rows(bar, &topology());
-    if !settings.get_dock_displays().iter().eq(rows.iter().cloned()) {
-        settings.set_dock_display_names(model(rows.iter().map(|row| row.name.clone()).collect()));
-        settings.set_dock_display_index(rows.iter().position(|row| row.selected).map_or(-1, |i| i as i32));
-        settings.set_dock_displays(model(rows));
+fn sync_dock_display_controls(settings: &Settings<'_>, config: &AppConfig, selected_dock: usize) {
+    let displays = topology();
+    if let Some(bar) = config.dock.bars.get(selected_dock) {
+        let (rows, status) = dock_display_rows(bar, &displays);
+        if !settings.get_dock_displays().iter().eq(rows.iter().cloned()) {
+            settings.set_dock_display_names(model(rows.iter().map(|row| row.name.clone()).collect()));
+            settings.set_dock_display_index(rows.iter().position(|row| row.selected).map_or(-1, |i| i as i32));
+            settings.set_dock_displays(model(rows));
+        }
+        settings.set_dock_display_status(status.into());
+        settings.set_dock_edge_hint(bar.edge_hint);
     }
-    settings.set_dock_display_status(status.into());
-    settings.set_dock_edge_hint(bar.edge_hint);
+
+    let layout = dock_canvas::build_layout(&config.dock.bars, selected_dock, &displays);
+    sync_vec_model(
+        settings.get_dock_canvas_screens(),
+        layout.screens,
+        |next| settings.set_dock_canvas_screens(next),
+    );
+    sync_vec_model(
+        settings.get_dock_canvas_items(),
+        layout.items,
+        |next| settings.set_dock_canvas_items(next),
+    );
+    settings.set_dock_global_enabled(config.dock.enabled);
+}
+
+/// 长度一致时原地更新 `VecModel`，让 Slint 保留节点身份以平滑过渡动画；长度变化时整体替换。
+fn sync_vec_model<T: Clone + PartialEq + 'static>(
+    current: ModelRc<T>,
+    next: Vec<T>,
+    replace: impl FnOnce(ModelRc<T>),
+) {
+    if current.row_count() == next.len()
+        && let Some(vec_model) = current.as_any().downcast_ref::<VecModel<T>>()
+    {
+        for (index, item) in next.into_iter().enumerate() {
+            if vec_model.row_data(index).as_ref() != Some(&item) {
+                vec_model.set_row_data(index, item);
+            }
+        }
+        return;
+    }
+    replace(model(next));
 }
 
 struct State {
@@ -673,7 +708,8 @@ impl Controller {
                         if state.page == DOCK_TAB {
                             sync_dock_display_controls(
                                 &ui.global::<Settings>(),
-                                state.file.config.dock.bars.get(state.dock_index()),
+                                &state.file.config,
+                                state.dock_index(),
                             );
                         }
                     }
@@ -1175,7 +1211,7 @@ impl Controller {
             settings.set_dock_response_row(index("自动隐藏响应速度"));
             settings.set_dock_appearance_start(index("图标大小"));
             settings.set_dock_hint_style_row(index("边缘提示样式"));
-            sync_dock_display_controls(&settings, config.dock.bars.get(dock));
+            sync_dock_display_controls(&settings, config, dock);
         }
         if settings.get_docks().row_count() != config.dock.bars.len() {
             settings.set_docks(model(config.dock.bars.iter().enumerate().map(|(i, _)| {

@@ -1264,6 +1264,11 @@ pub(super) const TABS: [Tab; 12] = [
                 general.autostart
             ),
             toggle!(
+                "高优先级提前自启",
+                "需开启「开机自动启动」。通过系统计划任务在登录时立即启动，跳过 Windows 启动延迟并提升启动优先级（切换时可能需要管理员授权）。",
+                general.autostart_high_priority
+            ),
+            toggle!(
                 "防截屏与录屏保护",
                 "截屏、录屏或共享屏幕时自动隐藏 Lumi 悬浮组件。",
                 general.exclude_from_capture
@@ -1384,15 +1389,22 @@ mod tests {
         let Control::Toggle(autostart) = &TABS[program].rows[1].control else {
             panic!("expected the program page's autostart toggle");
         };
+        let Control::Toggle(high_priority) = &TABS[program].rows[2].control else {
+            panic!("expected the program page's high-priority autostart toggle");
+        };
         autostart.write(&mut config, 0, true);
+        high_priority.write(&mut config, 0, true);
         reset_tab(3, &mut config, 0);
         assert!(config.general.autostart);
+        assert!(config.general.autostart_high_priority);
         assert!(*autostart.read(&config, 0));
+        assert!(*high_priority.read(&config, 0));
 
         config.taskbar.enabled = !AppConfig::default().taskbar.enabled;
         let taskbar = config.taskbar.clone();
         reset_tab(program, &mut config, 0);
         assert!(!config.general.autostart);
+        assert!(!config.general.autostart_high_priority);
         assert_eq!(config.taskbar, taskbar);
     }
 

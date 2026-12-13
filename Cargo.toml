@@ -1,6 +1,6 @@
 [package]
 name = "lumi"
-version = "1.6.0"
+version = "1.6.2"
 edition = "2024"
 
 [workspace]
@@ -63,7 +63,7 @@ windows = { workspace = true, features = [
     "implement", "Win32_Security_Cryptography", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell_Common",
     "Win32_Graphics_Dwm", "Win32_System_Registry",
     "Data_Json", "Win32_Networking_WinHttp", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_WinRT",
-    "Win32_Security", "Win32_Storage_Packaging_Appx", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
+    "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_Packaging_Appx", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
 ] }
 
 [profile.release.package.lumi-taskbar-tap]

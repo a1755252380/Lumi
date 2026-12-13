@@ -1,14 +1,14 @@
 use std::{cell::Cell, os::windows::io::AsRawHandle, process::Command};
 
-use lumi_core::settings_ipc::SETTINGS_TITLE;
+use lumi_core::settings_ipc::{SETTINGS_TITLE, UPDATE_DIALOG_TITLE};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, LPARAM, WPARAM},
         System::{
             JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-                SetInformationJobObject,
+                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JobObjectExtendedLimitInformation, SetInformationJobObject,
             },
             Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
         },
@@ -31,7 +31,10 @@ impl PanelWindows {
         let job = unsafe {
             CreateJobObjectW(None, None).and_then(|job| {
                 let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                // 允许更新器子进程通过 CREATE_BREAKAWAY_FROM_JOB 脱离宿主 Job，
+                // 避免静默更新关闭主程序时误杀正在覆盖文件的安装进程。
+                limits.BasicLimitInformation.LimitFlags =
+                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
                 if let Err(error) = SetInformationJobObject(
                     job, JobObjectExtendedLimitInformation,
                     (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
@@ -53,7 +56,7 @@ impl PanelWindows {
 
 impl Drop for PanelWindows {
     fn drop(&mut self) {
-        let processes = [SETTINGS_TITLE, crate::modules::mail::TITLE].map(|title| unsafe {
+        let processes = [SETTINGS_TITLE, UPDATE_DIALOG_TITLE, crate::modules::mail::TITLE].map(|title| unsafe {
             let hwnd = FindWindowW(None, title).ok()?;
             let mut pid = 0;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));

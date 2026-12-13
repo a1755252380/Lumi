@@ -2,7 +2,7 @@
 ; 可通过 build/build_installer.bat 一键编译打包
 
 #ifndef AppVersion
-  #define AppVersion "1.6.0"
+  #define AppVersion "1.6.2"
 #endif
 
 #define MyAppName "Lumi"
@@ -149,12 +149,21 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ConfigDir: String;
+  ResultCode: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
-    // 无论开机自启是在安装器还是软件设置中开启的，卸载时统一清理
+    // 无论开机自启是在安装器还是软件设置中开启的，卸载时统一清理（含高优先级计划任务）
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Lumi');
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'AetherBar');
+    Exec(
+      ExpandConstant('{sys}\schtasks.exe'),
+      '/Delete /TN "LumiAutoStart" /F',
+      '',
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode
+    );
   end
   else if CurUninstallStep = usPostUninstall then
   begin

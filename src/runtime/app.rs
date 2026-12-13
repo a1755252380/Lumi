@@ -148,9 +148,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut preview_reply_to: Option<HWND> = None;
     let mut last_media_playing = false;
     let mut startup_device_notified = false;
-    if let Err(error) = autostart::set_autostart(config.general.autostart) {
-        eprintln!("Unable to configure Lumi startup: {error}");
-    }
+    autostart::apply_process_priority(
+        config.general.autostart && config.general.autostart_high_priority,
+    );
+    autostart::sync_autostart_async(
+        config.general.autostart,
+        config.general.autostart_high_priority,
+        false,
+    );
     let (sender, receiver) = mpsc::channel();
     let events = EventSink {
         sender,
@@ -1325,9 +1330,17 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     hotkeys.register(&updated.audio);
                 }
                 if config.general.autostart != updated.general.autostart
-                    && let Err(error) = autostart::set_autostart(updated.general.autostart)
+                    || config.general.autostart_high_priority
+                        != updated.general.autostart_high_priority
                 {
-                    eprintln!("Unable to configure Lumi startup: {error}");
+                    autostart::apply_process_priority(
+                        updated.general.autostart && updated.general.autostart_high_priority,
+                    );
+                    autostart::sync_autostart_async(
+                        updated.general.autostart,
+                        updated.general.autostart_high_priority,
+                        true,
+                    );
                 }
                 if config.taskbar != updated.taskbar
                     || config.general.game_mode_suspend != updated.general.game_mode_suspend

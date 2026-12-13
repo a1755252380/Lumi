@@ -6,7 +6,7 @@ use std::{
 use lumi_core::{
     config::{AppConfig, ConfigResult},
     event::LumiEvent,
-    settings_ipc::SETTINGS_TITLE,
+    settings_ipc::{SETTINGS_TITLE, UPDATE_DIALOG_TITLE},
 };
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::KillTimer};
 
@@ -84,5 +84,5 @@ pub fn open_update_settings() {
 }
 
 pub fn open_update_dialog() {
-    super::panels::open_panel(windows::core::w!("Lumi 发现新版本"), "--update-dialog");
+    super::panels::open_panel(UPDATE_DIALOG_TITLE, "--update-dialog");
 }

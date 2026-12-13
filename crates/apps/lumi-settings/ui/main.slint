@@ -287,7 +287,7 @@ export component SettingsCenter inherits Window {
                             }
                         }
                         Text {
-                            text: Settings.app-update-downloading ? "正在下载更新…" : "点击前往在线更新 →";
+                            text: Settings.app-update-downloading ? "正在自动更新…" : "点击前往自动更新 →";
                             font-size: 11px;
                             color: Theme.text-secondary;
                             overflow: elide;
@@ -721,7 +721,7 @@ export component SettingsCenter inherits Window {
                                         Rectangle { horizontal-stretch: 1; }
                                     }
                                     Text {
-                                        text: Settings.app-update-status != "" ? Settings.app-update-status : "自动检测 GitHub 最新版本并支持校验后一键升级。";
+                                        text: Settings.app-update-status != "" ? Settings.app-update-status : "自动检测 GitHub 最新版本，校验后自动更新并重启。";
                                         color: Settings.app-update-available ? Theme.accent-text : Theme.text-secondary;
                                         font-size: 12px;
                                         wrap: word-wrap;
@@ -742,7 +742,7 @@ export component SettingsCenter inherits Window {
                                     if Settings.app-update-available: VerticalLayout {
                                         alignment: center;
                                         QuietButton {
-                                            label: Settings.app-update-downloading ? "下载中…" : "立即更新";
+                                            label: Settings.app-update-downloading ? "更新中…" : "立即更新";
                                             emphasized: true;
                                             width: self.min-width;
                                             height: 28px;
@@ -766,7 +766,7 @@ export component SettingsCenter inherits Window {
                                 spacing: 4px;
                                 HorizontalLayout {
                                     Text {
-                                        text: Settings.app-update-status != "" ? Settings.app-update-status : "正在下载安装包…";
+                                        text: Settings.app-update-status != "" ? Settings.app-update-status : "正在下载更新…";
                                         font-size: 11.5px;
                                         color: Theme.accent-text;
                                         horizontal-stretch: 1;

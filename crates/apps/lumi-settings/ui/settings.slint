@@ -21,6 +21,33 @@ export struct Field {
 
 export struct DeviceRow { name: string, subtitle: string, shown: bool }
 export struct DockDisplayRow { name: string, device-id: string, selected: bool }
+export struct DockCanvasScreen {
+    label: string,
+    resolution: string,
+    primary: bool,
+    active: bool,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+}
+export struct DockCanvasItem {
+    index: int,
+    name: string,
+    short-name: string,
+    edge-label: string,
+    detail: string,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    vertical: bool,
+    selected: bool,
+    offline: bool,
+    auto-hide: bool,
+    locked: bool,
+    dot-count: int,
+}
 export enum WirelessDeviceIcon { mouse, keyboard, headset, earbuds, controller, generic }
 export struct WirelessDeviceRow {
     name: string,
@@ -121,6 +148,9 @@ export global Settings {
     in property <int> dock-response-row: -1;
     in property <int> dock-appearance-start: -1;
     in property <int> dock-hint-style-row: -1;
+    in property <[DockCanvasScreen]> dock-canvas-screens;
+    in property <[DockCanvasItem]> dock-canvas-items;
+    in property <bool> dock-global-enabled: true;
     in property <[DeviceRow]> outputs;
     in property <[DeviceRow]> inputs;
     in property <bool> devices-enabled;

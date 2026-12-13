@@ -23,6 +23,10 @@ pub const OPEN_SALARY_SETTINGS: PCWSTR = w!("Lumi.Settings.OpenSalary");
 pub const MAIL_TITLE: PCWSTR = w!("Lumi 收件箱");
 /// Named mutex that keeps a single settings process alive.
 pub const SETTINGS_MUTEX: PCWSTR = w!("Local\\Lumi.Settings.Singleton");
+/// Title of the standalone app update prompt window.
+pub const UPDATE_DIALOG_TITLE: PCWSTR = w!("Lumi 发现新版本");
+/// Named mutex that keeps a single standalone update dialog alive.
+pub const UPDATE_DIALOG_MUTEX: PCWSTR = w!("Local\\Lumi.UpdateDialog.Singleton");
 
 pub const PREVIEW_REQUEST: PCWSTR = w!("Lumi.Settings.PreviewRequest");
 pub const PREVIEW_STATE: PCWSTR = w!("Lumi.Settings.PreviewState");

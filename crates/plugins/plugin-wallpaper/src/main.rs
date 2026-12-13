@@ -15,7 +15,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use lumi_sdk::{
@@ -47,8 +47,10 @@ use windows::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON},
             WindowsAndMessaging::{
-                FindWindowExW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_RESTORE, SW_SHOW, WindowFromPoint,
-                SetForegroundWindow, ShowWindow,
+                BringWindowToTop, FindWindowExW, GetCursorPos, GetForegroundWindow,
+                GetWindowThreadProcessId, HWND_TOP, IsIconic, SW_RESTORE, SW_SHOW, SWP_NOMOVE,
+                SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+                WindowFromPoint,
             },
         },
     },
@@ -310,8 +312,16 @@ fn pointer_over_panel_process() -> bool {
     unsafe { GetCursorPos(&mut point).is_ok() && same_process(WindowFromPoint(point)) }
 }
 
-fn should_hide_panel(was_focused: bool, focused: bool, pressed: bool, inside: impl FnOnce() -> bool) -> bool {
-    (was_focused && !focused) || (pressed && !inside())
+const OPEN_FOCUS_GRACE: Duration = Duration::from_millis(450);
+
+fn should_hide_panel(
+    was_focused: bool,
+    focused: bool,
+    pressed: bool,
+    allow_focus_loss: bool,
+    inside: impl FnOnce() -> bool,
+) -> bool {
+    (allow_focus_loss && was_focused && !focused) || (pressed && !inside())
 }
 
 fn focus_panel_window() {
@@ -321,6 +331,16 @@ fn focus_panel_window() {
             unsafe {
                 let cmd = if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW };
                 let _ = ShowWindow(hwnd, cmd);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+                let _ = BringWindowToTop(hwnd);
                 let _ = SetForegroundWindow(hwnd);
             }
             break;
@@ -877,8 +897,10 @@ fn main() -> io::Result<()> {
         let mut anchor = None;
         let mut had_focus = false;
         let mut was_down = false;
+        let mut opened_at: Option<Instant> = None;
         cmd_timer.start(TimerMode::Repeated, Duration::from_millis(32), move || {
             let Some(ui) = ui_weak.upgrade() else { return };
+            let mut opened_this_tick = false;
             for cmd in cmd_rx.try_iter() {
                 match cmd {
                     UiCommand::OpenPanel => {
@@ -889,6 +911,8 @@ fn main() -> io::Result<()> {
                         focus_panel_window();
                         had_focus = same_process(unsafe { GetForegroundWindow() });
                         was_down = pointer_down();
+                        opened_at = Some(Instant::now());
+                        opened_this_tick = true;
                     }
                     UiCommand::Anchor(next) => {
                         let was_anchored = anchor.is_some();
@@ -954,8 +978,19 @@ fn main() -> io::Result<()> {
             if ui.window().is_visible() {
                 let focused = same_process(unsafe { GetForegroundWindow() });
                 let down = pointer_down();
-                if should_hide_panel(had_focus, focused, down && !was_down, || pointer_over_panel_process()) {
+                let allow_focus_loss = opened_at
+                    .map_or(true, |instant| instant.elapsed() >= OPEN_FOCUS_GRACE);
+                if !opened_this_tick
+                    && should_hide_panel(
+                        had_focus,
+                        focused,
+                        down && !was_down,
+                        allow_focus_loss,
+                        || pointer_over_panel_process(),
+                    )
+                {
                     let _ = ui.hide();
+                    opened_at = None;
                 }
                 had_focus = focused;
                 was_down = down;
@@ -1129,10 +1164,12 @@ mod tests {
 
     #[test]
     fn dismisses_on_outside_press_or_focus_loss() {
-        assert!(should_hide_panel(false, false, true, || false));
-        assert!(should_hide_panel(true, false, false, || unreachable!()));
-        assert!(!should_hide_panel(true, true, true, || true));
-        assert!(!should_hide_panel(false, false, false, || unreachable!()));
+        assert!(should_hide_panel(false, false, true, true, || false));
+        assert!(should_hide_panel(true, false, false, true, || unreachable!()));
+        assert!(!should_hide_panel(true, false, false, false, || unreachable!()));
+        assert!(should_hide_panel(false, false, true, false, || false));
+        assert!(!should_hide_panel(true, true, true, true, || true));
+        assert!(!should_hide_panel(false, false, false, true, || unreachable!()));
     }
 
     #[test]

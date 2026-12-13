@@ -1,5 +1,6 @@
 mod controller;
 mod diagnostics;
+mod dock_canvas;
 mod extensions;
 mod island_preview;
 mod mail;
@@ -60,7 +61,7 @@ fn run(open_salary: bool, open_update: bool) -> Result<(), Box<dyn Error>> {
         }
     });
     let weak_controller = std::rc::Rc::downgrade(&controller);
-    updater::bind(&ui, move |ui, message| {
+    updater::bind(&ui, !open_update, move |ui, message| {
         if let Some(controller) = weak_controller.upgrade() {
             controller.status(ui, message);
         }

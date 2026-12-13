@@ -309,7 +309,7 @@ export component AppUpdateCard inherits VerticalLayout {
                     padding: 12px;
                     spacing: 6px;
                     Text {
-                        text: root.release-notes != "" ? root.release-notes : "点击下方「立即更新」即可在线下载安装包并完成升级。";
+                        text: root.release-notes != "" ? root.release-notes : "点击下方「立即更新」即可自动下载更新并重启应用。";
                         color: Theme.text-secondary;
                         font-size: 12.5px;
                         wrap: word-wrap;
@@ -322,7 +322,7 @@ export component AppUpdateCard inherits VerticalLayout {
             HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    text: root.status-text != "" ? root.status-text : "正在下载安装包…";
+                    text: root.status-text != "" ? root.status-text : "正在下载更新…";
                     color: root.downloading ? Theme.accent-text : Theme.text-secondary;
                     font-size: 12px;
                     horizontal-stretch: 1;
@@ -368,7 +368,7 @@ export component AppUpdateCard inherits VerticalLayout {
                 activated => { root.dismissed(); }
             }
             QuietButton {
-                label: root.downloading ? "下载中…" : "立即更新";
+                label: root.downloading ? "更新中…" : "立即更新";
                 emphasized: true;
                 width: self.min-width;
                 height: 30px;

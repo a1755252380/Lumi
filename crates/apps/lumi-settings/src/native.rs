@@ -2,7 +2,8 @@ use std::{cell::RefCell, os::windows::ffi::OsStrExt, path::Path};
 
 use lumi_core::settings_ipc::{
     HOST_CLASS, MAIL_TITLE, OPEN_SALARY_SETTINGS, PREVIEW_REQUEST, PREVIEW_STATE,
-    SETTINGS_MESSAGE_CLASS, SETTINGS_MUTEX, SETTINGS_TITLE,
+    SETTINGS_MESSAGE_CLASS, SETTINGS_MUTEX, SETTINGS_TITLE, UPDATE_DIALOG_MUTEX,
+    UPDATE_DIALOG_TITLE,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::{
@@ -46,6 +47,40 @@ impl Instance {
 }
 
 impl Drop for Instance {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// 独立更新弹窗的单实例互斥锁，防止同时弹出多个「发现新版本」窗口。
+pub struct UpdateDialogInstance(HANDLE);
+
+impl UpdateDialogInstance {
+    pub fn acquire() -> Result<Option<Self>> {
+        unsafe {
+            SetLastError(ERROR_SUCCESS);
+            let instance = Self(CreateMutexW(None, false, UPDATE_DIALOG_MUTEX)?);
+            Ok((GetLastError() != ERROR_ALREADY_EXISTS).then_some(instance))
+        }
+    }
+
+    pub fn focus_existing() {
+        if let Ok(hwnd) = unsafe { FindWindowW(None, UPDATE_DIALOG_TITLE) } {
+            unsafe {
+                let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    }
+
+    pub fn close_existing() {
+        if let Ok(hwnd) = unsafe { FindWindowW(None, UPDATE_DIALOG_TITLE) } {
+            let _ = unsafe { PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        }
+    }
+}
+
+impl Drop for UpdateDialogInstance {
     fn drop(&mut self) {
         let _ = unsafe { CloseHandle(self.0) };
     }

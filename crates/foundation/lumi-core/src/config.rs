@@ -90,6 +90,8 @@ pub struct General {
     pub settings_accent: String,
     pub settings_animations: bool,
     pub autostart: bool,
+    /// 开启后使用 Windows 计划任务（登录触发 + 高于普通优先级）替代注册表 Run，跳过系统启动延迟提前自启
+    pub autostart_high_priority: bool,
     pub exclude_from_capture: bool,
     pub oled_pixel_shift: bool,
     pub game_mode_suspend: bool,
@@ -101,6 +103,7 @@ impl Default for General {
             settings_accent: "violet".into(),
             settings_animations: true,
             autostart: false,
+            autostart_high_priority: false,
             exclude_from_capture: false,
             oled_pixel_shift: false,
             game_mode_suspend: true,
@@ -2003,6 +2006,9 @@ pause_fullscreen = false
     fn legacy_general_uses_system_settings_theme() {
         let config = AppConfig::parse("[general]\nautostart = true").unwrap();
         assert!(config.general.autostart);
+        assert!(!config.general.autostart_high_priority);
+        let high_prio = AppConfig::parse("[general]\nautostart = true\nautostart_high_priority = true").unwrap();
+        assert!(high_prio.general.autostart_high_priority);
         assert_eq!(config.general.settings_theme, "system");
         assert_eq!(config.general.settings_accent, "violet");
         assert!(config.general.settings_animations);
