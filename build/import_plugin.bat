@@ -105,6 +105,80 @@ function Register-PackScript {
     Write-Host "[同步] 已注册到 scripts/pack_plugins.ps1（pack_plugins.bat 可直接打包）" -ForegroundColor Green
 }
 
+function Register-ReleaseWorkflow {
+    param([Parameter(Mandatory)][string]$Id)
+
+    $workflowPath = Join-Path $RepoRoot '.github\workflows\release-plugins.yml'
+    if (-not (Test-Path -LiteralPath $workflowPath)) {
+        return
+    }
+
+    $content = [IO.File]::ReadAllText($workflowPath, $Utf8NoBom)
+    $newline = if ($content.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $optionsPattern = '(?ms)(^\s*options:\s*\r?\n)((?:\s*-\s*[^\r\n]+\r?\n)+)'
+    $match = [regex]::Match($content, $optionsPattern)
+    if (-not $match.Success) {
+        Write-Host "[提示] 未能在 .github/workflows/release-plugins.yml 中定位 options 列表，跳过同步。" -ForegroundColor Yellow
+        return
+    }
+
+    $block = $match.Groups[2].Value
+    if ($block -match ("(?m)^\s*-\s*" + [regex]::Escape($Id) + "\s*$")) {
+        Write-Host "[跳过] .github/workflows/release-plugins.yml 已包含插件选项: $Id" -ForegroundColor DarkGray
+        return
+    }
+
+    $indentMatch = [regex]::Match($block, '(?m)^(\s*)-\s+')
+    $indent = if ($indentMatch.Success) { $indentMatch.Groups[1].Value } else { '          ' }
+    $newBlock = $block + "$indent- $Id$newline"
+    $updated = $content.Substring(0, $match.Groups[2].Index) + $newBlock + $content.Substring($match.Groups[2].Index + $match.Groups[2].Length)
+    [IO.File]::WriteAllText($workflowPath, $updated, $Utf8NoBom)
+    Write-Host "[同步] 已注册到 .github/workflows/release-plugins.yml（GitHub 云端发版可用）" -ForegroundColor Green
+}
+
+function Register-GithubReleaseScript {
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [Parameter(Mandatory)][string]$DisplayName
+    )
+
+    $releaseBat = Join-Path $ScriptDir 'github_release.bat'
+    if (-not (Test-Path -LiteralPath $releaseBat)) {
+        return
+    }
+
+    $content = [IO.File]::ReadAllText($releaseBat, $Utf8NoBom)
+    if ($content -match 'function\s+Get-AllPlugins\b') {
+        Write-Host "[同步] build/github_release.bat 已启用自动扫描插件，已自动识别: $Id" -ForegroundColor Green
+        return
+    }
+
+    if ($content -match ("Id\s*=\s*'" + [regex]::Escape($Id) + "'")) {
+        Write-Host "[跳过] build/github_release.bat 已注册: $Id" -ForegroundColor DarkGray
+        return
+    }
+
+    $newline = if ($content.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $listPattern = '(?ms)(\$AllPlugins\s*=\s*@\()(.*?)(\r?\n\s*\))'
+    $match = [regex]::Match($content, $listPattern)
+    if (-not $match.Success) {
+        Write-Host "[提示] 未能在 build/github_release.bat 中定位插件列表，请手动检查。" -ForegroundColor Yellow
+        return
+    }
+
+    $body = $match.Groups[2].Value
+    $trimmedBody = $body.TrimEnd()
+    if (-not $trimmedBody.EndsWith(',')) {
+        $trimmedBody = $trimmedBody + ','
+    }
+    $safeTitle = ($DisplayName.Replace("'", "''")) + " ($Id)"
+    $entry = "        @{ Id = '$Id'; Dir = 'crates\plugins\plugin-$Id'; Title = '$safeTitle' }"
+    $newBody = "$trimmedBody$newline$entry"
+    $updated = $content.Substring(0, $match.Groups[2].Index) + $newBody + $content.Substring($match.Groups[2].Index + $match.Groups[2].Length)
+    [IO.File]::WriteAllText($releaseBat, $updated, $Utf8NoBom)
+    Write-Host "[同步] 已注册到 build/github_release.bat" -ForegroundColor Green
+}
+
 function Import-BinaryPlugin {
     param(
         [Parameter(Mandatory)][string]$StageDir,
@@ -282,11 +356,14 @@ function Import-PluginZip {
 
         Register-WorkspaceMember -MemberPath $targetRel
         Register-PackScript -Id $id -DisplayName $name -Description $desc
+        Register-ReleaseWorkflow -Id $id
+        Register-GithubReleaseScript -Id $id -DisplayName $name
 
         Write-Host ''
         Write-Host "[完成] 插件 plugin-$id 已导入并完成项目注册。" -ForegroundColor Cyan
         Write-Host "  - 校验编译: cargo check -p plugin-$id"
-        Write-Host '  - 打包发布: 运行 build\pack_plugins.bat'
+        Write-Host '  - 本地打包: 运行 build\pack_plugins.bat'
+        Write-Host '  - 云端发版: 运行 build\github_release.bat'
     } finally {
         if (Test-Path -LiteralPath $StageDir) {
             Remove-Item -LiteralPath $StageDir -Recurse -Force -ErrorAction SilentlyContinue

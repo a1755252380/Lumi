@@ -4,9 +4,7 @@ on:
   push:
     tags:
       - "plugins-v*"
-      - "plugins-salary-v*"
-      - "plugins-wallpaper-v*"
-      - "plugins-notify-v*"
+      - "plugins-*-v*"
   workflow_dispatch:
     inputs:
       plugins:
@@ -19,6 +17,8 @@ on:
           - salary
           - wallpaper
           - notify
+          - startup
+          - netguard
       tag_name:
         description: "Release tag (e.g. plugins-v20261212 or plugins-wallpaper-v1.0.3)"
         required: true
@@ -47,7 +47,9 @@ jobs:
             $target = "${{ inputs.plugins }}".Trim()
           } else {
             $tag = "${{ github.ref_name }}".Trim()
-            if ($tag -match '^plugins-(salary|wallpaper|notify)-v') {
+            if ($tag -match '^plugins-v') {
+              $target = "all"
+            } elseif ($tag -match '^plugins-([a-z0-9][a-z0-9_-]*)-v') {
               $target = $Matches[1]
             } else {
               $target = "all"
