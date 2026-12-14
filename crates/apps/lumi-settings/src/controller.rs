@@ -293,7 +293,7 @@ pub struct Controller {
     closed: Cell<bool>,
 }
 
-const RULE_MODES: [&str; 4] = ["clear", "blur", "acrylic", "normal"];
+const RULE_MODES: [&str; 7] = lumi_core::config::TASKBAR_MATERIAL_MODES;
 
 fn edited_rules(taskbar: &lumi_core::config::Taskbar, target: &str, index: i32) -> Result<String, &'static str> {
     let key = target.trim().to_lowercase();
@@ -1929,7 +1929,10 @@ mod tests {
         cfg.rules = edited_rules(&cfg, "DISPLAY2", 2).unwrap();
         cfg.rules = edited_rules(&cfg, "CODE.EXE", 3).unwrap();
         assert_eq!(cfg.rules, "code.exe=normal;display2=acrylic");
-        assert_eq!(edited_rules(&cfg, "display2", -1).unwrap(), "code.exe=normal");
+        cfg.rules = edited_rules(&cfg, "edge.exe", 4).unwrap();
+        cfg.rules = edited_rules(&cfg, "DISPLAY3", 6).unwrap();
+        assert_eq!(cfg.rules, "code.exe=normal;display2=acrylic;edge.exe=mica;display3=gradient");
+        assert_eq!(edited_rules(&cfg, "display2", -1).unwrap(), "code.exe=normal;edge.exe=mica;display3=gradient");
         for target in ["", "bad", "app.exe;other.exe", "display0", "c:/app.exe"] {
             assert!(edited_rules(&cfg, target, 0).is_err());
         }

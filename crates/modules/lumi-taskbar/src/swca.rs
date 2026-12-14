@@ -68,7 +68,10 @@ struct CompositionData {
 
 type SetComposition = unsafe extern "system" fn(HWND, *mut CompositionData) -> BOOL;
 
-pub(crate) struct Swca(SetComposition);
+pub(crate) struct Swca {
+    set_composition: SetComposition,
+    mica_windows: std::collections::HashSet<isize>,
+}
 
 impl Swca {
     pub fn load() -> Result<Self> {
@@ -76,9 +79,12 @@ impl Swca {
         let function = unsafe { GetProcAddress(user32, s!("SetWindowCompositionAttribute")) }
             .ok_or_else(Error::from_win32)?;
         // The host keeps user32 loaded. The export takes WINDOWCOMPOSITIONATTRIBDATA.
-        Ok(Self(unsafe {
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, SetComposition>(function)
-        }))
+        Ok(Self {
+            set_composition: unsafe {
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, SetComposition>(function)
+            },
+            mica_windows: std::collections::HashSet::new(),
+        })
     }
 }
 
@@ -93,10 +99,24 @@ impl Backend for Swca {
             data: &raw mut policy,
             size: size_of::<AccentPolicy>(),
         };
-        let applied = unsafe { (self.0)(window.hwnd, &mut data) }.as_bool();
-        // Win11 22H2+ 云母材质优先尝试 DWM SystemBackdrop，恢复原生时重置为 AUTO。
-        if matches!(style.mode, TaskbarMode::Mica | TaskbarMode::Normal) {
-            let backdrop: i32 = if style.mode == TaskbarMode::Mica { 2 } else { 0 };
+        let applied = unsafe { (self.set_composition)(window.hwnd, &mut data) }.as_bool();
+        // Win11 22H2+ 云母材质优先尝试 DWM SystemBackdrop；切出云母或恢复原生时重置为 AUTO，避免背景材质残留。
+        let key = window.hwnd.0 as isize;
+        let should_reset_backdrop =
+            style.mode == TaskbarMode::Normal || self.mica_windows.remove(&key);
+        if style.mode == TaskbarMode::Mica {
+            self.mica_windows.insert(key);
+            let backdrop: i32 = 2;
+            let _ = unsafe {
+                windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                    window.hwnd,
+                    windows::Win32::Graphics::Dwm::DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&raw const backdrop).cast(),
+                    size_of::<i32>() as u32,
+                )
+            };
+        } else if should_reset_backdrop {
+            let backdrop: i32 = 0;
             let _ = unsafe {
                 windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
                     window.hwnd,

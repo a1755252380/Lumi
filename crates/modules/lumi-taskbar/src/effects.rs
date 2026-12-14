@@ -820,8 +820,18 @@ impl Surface {
         if next != self.applied {
             self.set(HWND(bar.hwnd as *mut _), next);
         }
-        // 同步边框、阴影、渐变与分段材质覆盖层（完全按需创建）。
-        let chrome_needed = super::chrome::ChromeOverlay::needed(c) && self.progress < 1.;
+        // 同步边框、阴影、渐变、分段材质以及 Win11 TAP 下的圆角分段底板（完全按需创建）。
+        let policy = state_machine::Policy::new_for_theme(c, false, light);
+        let active_mode = if c.hover_mode != "inherit" && inside(r, p) {
+            c.hover_mode.as_str().into()
+        } else {
+            policy.resolve(bar.scene)
+        };
+        let shaped_backdrop = c.use_win11_tap
+            && policy.is_shaped(bar.scene)
+            && active_mode != super::TaskbarMode::Normal;
+        let chrome_needed =
+            (super::chrome::ChromeOverlay::needed(c) || shaped_backdrop) && self.progress < 1.;
         if chrome_needed {
             let full_shape = Shape {
                 spans: vec![(0, r.right - r.left)],
@@ -834,7 +844,16 @@ impl Surface {
                 self.overlay = super::chrome::ChromeOverlay::new();
             }
             if let Some(overlay) = &mut self.overlay {
-                overlay.sync(HWND(bar.hwnd as *mut _), r, Some(visual_shape), c, bar.scale);
+                overlay.sync(
+                    HWND(bar.hwnd as *mut _),
+                    r,
+                    Some(visual_shape),
+                    c,
+                    bar.scale,
+                    active_mode,
+                    shaped_backdrop,
+                    light,
+                );
             }
         } else if self.overlay.is_some() {
             self.overlay = None;

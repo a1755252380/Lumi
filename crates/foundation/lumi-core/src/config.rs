@@ -1688,7 +1688,25 @@ impl AppConfig {
         };
         let written = file.write_all(data).and_then(|()| file.sync_all());
         drop(file);
-        if let Err(error) = written.and_then(|()| fs::rename(&temp, path)) {
+        let renamed = written.and_then(|()| {
+            // Windows 下宿主进程监听配置并读取时可能短暂占用目标文件，重命名遇到共享冲突时做短重试。
+            let mut attempt = 0;
+            loop {
+                match fs::rename(&temp, path) {
+                    Ok(()) => break Ok(()),
+                    Err(error)
+                        if attempt < 5
+                            && (error.kind() == io::ErrorKind::PermissionDenied
+                                || matches!(error.raw_os_error(), Some(5 | 32))) =>
+                    {
+                        attempt += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(error) => break Err(error),
+                }
+            }
+        });
+        if let Err(error) = renamed {
             let _ = fs::remove_file(temp);
             return Err(error);
         }
@@ -2007,12 +2025,12 @@ impl AppConfig {
             (
                 "taskbar.desktop_mode",
                 &config.taskbar.desktop_mode,
-                &["clear", "blur", "acrylic", "normal"][..],
+                &TASKBAR_MATERIAL_MODES[..],
             ),
             (
                 "taskbar.maximized_mode",
                 &config.taskbar.maximized_mode,
-                &["clear", "blur", "acrylic", "normal"],
+                &TASKBAR_MATERIAL_MODES[..],
             ),
             (
                 "island.edge",
@@ -2134,6 +2152,16 @@ mod tests {
         }
         assert!(AppConfig::parse("[taskbar]\ntint_hex='not-hex'").is_err());
         assert!(AppConfig::parse("[taskbar]\ntint_opacity=101").is_err());
+    }
+
+    #[test]
+    fn taskbar_all_material_modes_roundtrip_through_parse() {
+        for mode in TASKBAR_MATERIAL_MODES {
+            let text = format!("[taskbar]\ndesktop_mode='{mode}'\nmaximized_mode='{mode}'\n");
+            let parsed = AppConfig::parse(&text).unwrap_or_else(|e| panic!("mode {mode} failed: {e}"));
+            assert_eq!(parsed.taskbar.desktop_mode, mode);
+            assert_eq!(parsed.taskbar.maximized_mode, mode);
+        }
     }
 
     #[test]

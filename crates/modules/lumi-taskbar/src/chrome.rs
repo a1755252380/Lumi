@@ -16,7 +16,7 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-use super::effects::Shape;
+use super::{TaskbarMode, effects::Shape, state_machine};
 
 const CHROME_CLASS: PCWSTR = w!("LumiTaskbarChromeOverlay");
 const ADV_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
@@ -65,9 +65,13 @@ struct RenderKey {
     border_opacity: u32,
     shadow_enabled: bool,
     gradient: bool,
-    tint_hex: String,
+    shaped_backdrop: bool,
+    active_mode: u8,
+    light: bool,
+    base_rgb: (u8, u8, u8),
     gradient_end_hex: String,
     tint_opacity: u32,
+    tinted: bool,
     segment_materials: bool,
     seg_modes: [String; 3],
 }
@@ -92,7 +96,11 @@ impl ChromeOverlay {
         // SAFETY: 仅创建不可激活、鼠标完全穿透的轻量分层窗口，不拦截任何任务栏交互。
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TOPMOST,
                 CHROME_CLASS,
                 w!(""),
                 WS_POPUP,
@@ -113,16 +121,29 @@ impl ChromeOverlay {
         })
     }
 
-    pub fn sync(&mut self, bar_hwnd: HWND, bar_rect: RECT, shape: Option<&Shape>, c: &Taskbar, scale: f32) {
+    pub fn sync(
+        &mut self,
+        bar_hwnd: HWND,
+        bar_rect: RECT,
+        shape: Option<&Shape>,
+        c: &Taskbar,
+        scale: f32,
+        active_mode: TaskbarMode,
+        shaped_backdrop: bool,
+        light: bool,
+    ) {
         let Some(shape) = shape else {
             self.hide();
             return;
         };
         let w = (bar_rect.right - bar_rect.left).max(1);
         let h = (bar_rect.bottom - bar_rect.top).max(1);
-        let gradient = c.desktop_mode == "gradient"
-            || c.maximized_mode == "gradient"
-            || c.window_mode == "gradient";
+        let gradient = active_mode == TaskbarMode::Gradient
+            || (!shaped_backdrop
+                && (c.desktop_mode == "gradient"
+                    || c.maximized_mode == "gradient"
+                    || c.window_mode == "gradient"));
+        let base_rgb = resolve_base_rgb(c, light, gradient);
         let key = RenderKey {
             rect: [bar_rect.left, bar_rect.top, bar_rect.right, bar_rect.bottom],
             shape: shape.clone(),
@@ -131,9 +152,13 @@ impl ChromeOverlay {
             border_opacity: c.border_opacity,
             shadow_enabled: c.shadow_enabled,
             gradient,
-            tint_hex: c.tint_hex.clone(),
+            shaped_backdrop,
+            active_mode: mode_tag(active_mode),
+            light,
+            base_rgb,
             gradient_end_hex: c.gradient_end_hex.clone(),
             tint_opacity: c.tint_opacity,
+            tinted: c.wallpaper_tint || c.custom_tint,
             segment_materials: c.segment_materials,
             seg_modes: [
                 c.segment_left_mode.clone(),
@@ -157,7 +182,19 @@ impl ChromeOverlay {
             return;
         }
         let mut pixels = vec![0u32; (w as usize) * (h as usize)];
-        render_chrome(&mut pixels, w, h, shape, c, scale, gradient);
+        render_chrome(
+            &mut pixels,
+            w,
+            h,
+            shape,
+            c,
+            scale,
+            gradient,
+            active_mode,
+            shaped_backdrop,
+            light,
+            base_rgb,
+        );
         if self.upload(bar_hwnd, bar_rect, w, h, &pixels) {
             self.last_key = Some(key);
         }
@@ -318,7 +355,54 @@ pub(super) fn sdf_rounded_rect(
     qx.max(0.).hypot(qy.max(0.)) + qx.max(qy).min(0.) - r
 }
 
-fn segment_fill_mode(c: &Taskbar, span_idx: usize, span_count: usize, gradient: bool) -> Option<&str> {
+fn mode_tag(mode: TaskbarMode) -> u8 {
+    match mode {
+        TaskbarMode::Clear => 0,
+        TaskbarMode::Blur => 1,
+        TaskbarMode::Acrylic => 2,
+        TaskbarMode::Mica => 3,
+        TaskbarMode::Solid => 4,
+        TaskbarMode::Gradient => 5,
+        TaskbarMode::Normal => 6,
+    }
+}
+
+fn mode_name(mode: TaskbarMode) -> &'static str {
+    match mode {
+        TaskbarMode::Clear => "clear",
+        TaskbarMode::Blur => "blur",
+        TaskbarMode::Acrylic => "acrylic",
+        TaskbarMode::Mica => "mica",
+        TaskbarMode::Solid => "solid",
+        TaskbarMode::Gradient => "gradient",
+        TaskbarMode::Normal => "normal",
+    }
+}
+
+fn resolve_base_rgb(c: &Taskbar, light: bool, gradient: bool) -> (u8, u8, u8) {
+    if c.wallpaper_tint
+        && let Some(bgr) = state_machine::sample_wallpaper_bgr()
+    {
+        return (
+            (bgr & 0xff) as u8,
+            ((bgr >> 8) & 0xff) as u8,
+            ((bgr >> 16) & 0xff) as u8,
+        );
+    }
+    if c.custom_tint || gradient {
+        return parse_hex_rgb(&c.tint_hex);
+    }
+    if light { (245, 247, 252) } else { (24, 26, 32) }
+}
+
+fn segment_fill_mode(
+    c: &Taskbar,
+    span_idx: usize,
+    span_count: usize,
+    gradient: bool,
+    active_mode: TaskbarMode,
+    shaped_backdrop: bool,
+) -> Option<&str> {
     if c.segment_materials && span_count >= 2 {
         let mode = if span_count == 2 {
             if span_idx == 0 {
@@ -337,9 +421,16 @@ fn segment_fill_mode(c: &Taskbar, span_idx: usize, span_count: usize, gradient: 
             return Some(mode);
         }
     }
-    gradient.then_some("gradient")
+    if gradient {
+        return Some("gradient");
+    }
+    if shaped_backdrop && active_mode != TaskbarMode::Normal {
+        return Some(mode_name(active_mode));
+    }
+    None
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_chrome(
     pixels: &mut [u32],
     w: i32,
@@ -348,13 +439,31 @@ pub(super) fn render_chrome(
     c: &Taskbar,
     scale: f32,
     gradient: bool,
+    active_mode: TaskbarMode,
+    shaped_backdrop: bool,
+    light: bool,
+    base_rgb: (u8, u8, u8),
 ) {
-    let (sr, sg, sb) = parse_hex_rgb(&c.tint_hex);
+    let (sr, sg, sb) = base_rgb;
     let (er, eg, eb) = parse_hex_rgb(&c.gradient_end_hex);
-    let (br, bg, bb) = parse_hex_rgb(&c.border_hex);
+    let (br, bg, bb, border_a, bw) = if c.border_width > 0 {
+        let (r, g, b) = parse_hex_rgb(&c.border_hex);
+        let a = ((c.border_opacity.min(100) * 255 + 50) / 100) as u8;
+        let width = (c.border_width as f32 * scale).max(1.);
+        (r, g, b, a, width)
+    } else if shaped_backdrop && active_mode != TaskbarMode::Normal {
+        // TAP + 自定义布局启用时补充 1px 柔和玻璃高光边，保证圆角与分段轮廓在全透明下清晰可辨。
+        let (r, g, b, a) = if light {
+            (0, 0, 0, 28)
+        } else {
+            (255, 255, 255, 42)
+        };
+        (r, g, b, a, scale.max(1.))
+    } else {
+        (0, 0, 0, 0, 0.)
+    };
     let tint_a = ((c.tint_opacity.min(100) * 255 + 50) / 100) as u8;
-    let border_a = ((c.border_opacity.min(100) * 255 + 50) / 100) as u8;
-    let bw = (c.border_width as f32 * scale).max(if c.border_width > 0 { 1. } else { 0. });
+    let tinted = c.wallpaper_tint || c.custom_tint;
     let shadow_r = (6. * scale).max(3.);
     let radii = shape.radius.map(|v| v as f32);
     let top = shape.top as f32;
@@ -364,7 +473,7 @@ pub(super) fn render_chrome(
         let lf = l as f32;
         let rf = r as f32;
         let span_w = (rf - lf).max(1.);
-        let fill = segment_fill_mode(c, idx, shape.spans.len(), gradient);
+        let fill = segment_fill_mode(c, idx, shape.spans.len(), gradient, active_mode, shaped_backdrop);
         let pad = if c.shadow_enabled { shadow_r.ceil() as i32 + 2 } else { 2 };
         let x0 = (l - pad).max(0);
         let x1 = (r + pad).min(w);
@@ -395,9 +504,33 @@ pub(super) fn render_chrome(
                                     tint_a.max(120),
                                 )
                             }
+                            "clear" => (
+                                sr,
+                                sg,
+                                sb,
+                                if tinted {
+                                    tint_a.clamp(32, 195)
+                                } else if light {
+                                    72
+                                } else {
+                                    48
+                                },
+                            ),
                             "solid" => (sr, sg, sb, 255),
-                            "mica" => (sr, sg, sb, 185),
-                            "blur" => (sr, sg, sb, 96),
+                            "mica" => (sr, sg, sb, 205),
+                            "blur" => (sr, sg, sb, if light { 165 } else { 135 }),
+                            "acrylic" => (
+                                sr,
+                                sg,
+                                sb,
+                                if tinted {
+                                    tint_a.clamp(80, 225)
+                                } else if light {
+                                    195
+                                } else {
+                                    172
+                                },
+                            ),
                             _ => (sr, sg, sb, tint_a.max(110)),
                         };
                         blend_pixel(slot, fr, fg, fb, (fa as f32 * cov).round() as u8);
@@ -577,7 +710,19 @@ mod tests {
             ..Default::default()
         };
         let mut pixels = vec![0u32; 200 * 48];
-        render_chrome(&mut pixels, 200, 48, &shape, &c, 1.0, true);
+        render_chrome(
+            &mut pixels,
+            200,
+            48,
+            &shape,
+            &c,
+            1.0,
+            true,
+            TaskbarMode::Gradient,
+            false,
+            false,
+            (255, 0, 0),
+        );
         // 中心区域应有渐变填充
         assert_ne!(pixels[24 * 200 + 100], 0);
         // 顶部边缘外侧应有阴影
@@ -587,5 +732,40 @@ mod tests {
         let right_px = pixels[24 * 200 + 175];
         assert!(((left_px >> 16) & 0xff) > ((right_px >> 16) & 0xff));
         assert!((right_px & 0xff) > (left_px & 0xff));
+    }
+
+    #[test]
+    fn shaped_backdrop_renders_capsules_and_keeps_segment_gaps_transparent() {
+        let shape = Shape {
+            spans: vec![(10, 80), (140, 210)],
+            top: 4,
+            bottom: 44,
+            radius: [12, 12, 12, 12],
+        };
+        let c = Taskbar {
+            use_win11_tap: true,
+            desktop_mode: "clear".into(),
+            layout: "two".into(),
+            ..Default::default()
+        };
+        let mut pixels = vec![0u32; 240 * 48];
+        render_chrome(
+            &mut pixels,
+            240,
+            48,
+            &shape,
+            &c,
+            1.0,
+            false,
+            TaskbarMode::Clear,
+            true,
+            false,
+            (24, 26, 32),
+        );
+        // 胶囊内部应有半透明玻璃底色
+        assert_ne!(pixels[24 * 240 + 45], 0);
+        assert_ne!(pixels[24 * 240 + 175], 0);
+        // 两段之间的间隙必须完全透明
+        assert_eq!(pixels[24 * 240 + 110], 0);
     }
 }
