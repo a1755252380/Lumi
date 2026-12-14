@@ -134,7 +134,7 @@ fn wallpaper_smoke(exe: &Path) -> Result<(), Box<dyn std::error::Error>> {
         core::w,
     };
 
-    let title = w!("Lumi · 壁纸联动");
+    let title = w!("Lumi · 光影随行");
     let panels = || {
         let mut previous = HWND::default();
         let mut windows = Vec::new();
@@ -366,6 +366,11 @@ fn plugin() -> io::Result<()> {
         }),
     )?;
     client.receive(WAIT)?.result(registered)?;
+    if id == "fixture-0" {
+        client.notify(rpc::PANEL_OVERLAY, json!({
+            "token": pid, "kind": "confirm", "message": "测试确认"
+        }))?;
+    }
     fs::write(directory.join(format!("{tag}.ready")), initial)?;
     let crash = directory.join(format!("{tag}.crash"));
     loop {
@@ -377,6 +382,11 @@ fn plugin() -> io::Result<()> {
             result => result?,
         };
         let Message::Call(call) = frame else { continue };
+        if call.method == rpc::PANEL_OVERLAY_RESULT {
+            assert_eq!(call.params, json!({"token": pid, "confirmed": true}));
+            fs::write(directory.join(format!("{tag}.overlay")), b"confirmed")?;
+            continue;
+        }
         let Some(request) = call.id else { continue };
         match call.method.as_str() {
             rpc::PING => client.reply(request, Value::Null)?,
@@ -470,6 +480,18 @@ fn managed_plugins() -> Result<(), Box<dyn std::error::Error>> {
     let saved_order: Value = serde_json::from_slice(&fs::read(directory.join("slot-order.json"))?)?;
     assert_eq!(saved_order, reordered["slot_order"]);
     let first = wait_until(|| marker(directory, id, "ready", "first"));
+    // 真实子进程经插件管道请求确认，只有对应管理会话能读取及应答。
+    let overlay = wait_until(|| {
+        let data = call(&endpoint, "extensions.overlay", json!({"id":id})).unwrap();
+        (data["kind"] == "confirm").then_some(data)
+    });
+    assert_eq!(overlay["message"], "测试确认");
+    assert!(call(&endpoint, "extensions.overlay", json!({"id":"fixture-1"}))?.is_null());
+    let result = call(&endpoint, "extensions.overlay", json!({
+        "id":id, "answer":{"token":overlay["token"], "confirmed":true}
+    }))?;
+    assert!(result.is_null());
+    assert_eq!(wait_until(|| marker(directory, id, "overlay", "confirmed")), first);
     wait_until(|| (host.slots().len() == 9).then_some(()));
     let priority = |id: &str| host.slots().into_iter()
         .find(|slot| slot.key.plugin_id == id).unwrap().spec.priority;

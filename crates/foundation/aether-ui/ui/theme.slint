@@ -1,0 +1,85 @@
+export global Theme {
+    in property <bool> dark-mode: false;
+    in property <int> accent-index;
+    out property <duration> standard-motion: 260ms;
+    out property <duration> cycle-motion: 1200ms;
+    out property <length> title-size: 22px;
+    in property <duration> anim-duration: standard-motion;
+
+    out property <length> body-size: 13px;
+    out property <length> heading-size: 15px;
+    out property <length> item-gap: 12px;
+    out property <length> motion-offset: 12px;
+    out property <duration> toast-time: 2400ms;
+    out property <length> window-radius: 20px;
+    out property <length> panel-radius: 18px;
+    out property <length> dialog-radius: 16px;
+    out property <length> shell-inset: 12px;
+    out property <length> body-inset: 24px;
+    out property <length> content-width: 780px;
+    out property <length> sidebar-width: 210px;
+    out property <length> drawer-width: 400px;
+    out property <length> section-gap: 20px;
+    out property <length> row-height: 48px;
+    out property <length> row-inset: 16px;
+    out property <length> card-radius: 15px;
+    out property <length> control-radius: 9px;
+    out property <length> island-stage-height: 168px;
+    out property <length> titlebar-height: 46px;
+    out property <length> dialog-width: 380px;
+    out property <length> overlay-padding: 20px;
+    out property <duration> drawer-motion: anim-duration == 0ms ? 0ms : 340ms;
+
+    out property <color> bg-canvas: dark-mode ? #141519 : #EEF0F5;
+    out property <color> bg-sidebar: dark-mode ? #1A1B22 : #F5F6FA;
+    out property <color> bg-card: dark-mode ? #202128 : #F8F9FC;
+    out property <color> bg-card-hover: dark-mode ? #282A34 : #E6E9F0;
+    out property <color> bg-control: dark-mode ? #16171D : #E3E6EE;
+    out property <color> border-subtle: #80809420;
+    out property <color> border-strong: #80809436;
+    out property <color> text-primary: dark-mode ? #F3F4F6 : #18181B;
+    out property <color> text-secondary: dark-mode ? #A1A1AE : #52525B;
+    out property <color> text-muted: dark-mode ? #858694 : #676D77;
+    out property <[color]> accent-palette: [#9380ED, #5B9BF8, #4CC38A, #E5A055];
+    out property <color> accent-primary: accent-palette[accent-index];
+    out property <color> accent-hover: accent-primary.brighter(0.08);
+    out property <color> accent-soft: accent-primary.transparentize(0.84);
+    out property <color> accent-text: dark-mode ? accent-primary.brighter(0.18) : accent-primary.darker(0.37);
+    out property <[brush]> taskbar-previews: [
+        @linear-gradient(90deg, #9380ED2E 0%, #5B9BF82E 100%),
+        @linear-gradient(90deg, #FFFFFF33 0%, #FFFFFF14 100%),
+        @linear-gradient(90deg, #202128D9 0%, #343644D9 100%),
+        @linear-gradient(90deg, #2C2F3A 0%, #23252E 100%)
+    ];
+    out property <[brush]> dock-material-previews: [
+        @linear-gradient(135deg, dark-mode ? #FFFFFF14 : #0F172A12 0%, dark-mode ? #FFFFFF06 : #0F172A06 100%),
+        @linear-gradient(135deg, dark-mode ? #FFFFFF38 : #FFFFFFE0 0%, dark-mode ? #FFFFFF10 : #CBD5E166 100%),
+        @linear-gradient(135deg, #2A2C38 0%, #1D1F29 100%),
+        @linear-gradient(135deg, #323544 0%, #232530 100%),
+        @linear-gradient(135deg, #9380ED6B 0%, #5B9BF847 100%),
+        @linear-gradient(135deg, #4CC38A59 0%, #9380ED59 100%),
+        @linear-gradient(135deg, #252732 0%, #181A22 100%)
+    ];
+    out property <color> visual-card-bg: dark-mode ? #24262F : #FFFFFF;
+    out property <color> visual-card-hover: dark-mode ? #2B2D38 : #F1F3F9;
+    out property <color> accent-glow: accent-primary.transparentize(0.76);
+    out property <color> accent-ink: #17112C;
+    out property <color> card-shadow: dark-mode ? #00000054 : #0F172A16;
+    out property <color> groove-shadow: dark-mode ? #00000065 : #0F172A22;
+    out property <color> danger: #EF5350;
+    out property <color> coral: #EF5350;
+    out property <color> mint: #4CC38A;
+    out property <color> violet: #9380ED;
+    out property <color> switch-off: bg-card-hover;
+    out property <color> island-bg: bg-card;
+    out property <color> island-fg: text-primary;
+    out property <color> panel-shadow: dark-mode ? #00000080 : #0F172A25;
+    out property <color> drawer-scrim: #0000006B;
+    out property <color> dialog-scrim: #00000085;
+    out property <color> stage-wall-start: dark-mode ? #1B2845 : #D9E8FF;
+    out property <color> stage-wall-mid: dark-mode ? #261F42 : #E7E0FF;
+    out property <color> stage-wall-end: dark-mode ? #35212E : #FFE5DE;
+    out property <color> mock-win-bg: dark-mode ? #1B202C : #FFFFFF;
+    out property <color> mock-win-bar: dark-mode ? #232A3A : #F1F5F9;
+    out property <color> mascot-warm: dark-mode ? #FF8270 : #FF6B57;
+}

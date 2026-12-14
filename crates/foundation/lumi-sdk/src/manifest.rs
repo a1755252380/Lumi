@@ -19,6 +19,8 @@ pub struct Manifest {
     pub protocol: ProtocolRange,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_icon: Option<String>,
     #[serde(default)]
     pub slots: Vec<SlotSpec>,
     #[serde(default)]
@@ -202,6 +204,24 @@ impl Manifest {
                 .any(|name| name == "sidecar-anchor")
         {
             return Err(invalid("sidecar-anchor requires a sidecar plugin"));
+        }
+        if let Some(icon) = &self.sidebar_icon {
+            let trimmed = icon.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > 512
+                || !trimmed.bytes().all(|b| {
+                    b.is_ascii_digit()
+                        || matches!(
+                            b,
+                            b' ' | b',' | b'.' | b'-' | b'+'
+                                | b'M' | b'm' | b'L' | b'l' | b'H' | b'h' | b'V' | b'v'
+                                | b'C' | b'c' | b'S' | b's' | b'Q' | b'q' | b'T' | b't'
+                                | b'A' | b'a' | b'Z' | b'z'
+                        )
+                })
+            {
+                return Err(invalid("invalid sidebar_icon SVG path"));
+            }
         }
         let mut slots = BTreeSet::new();
         for slot in &self.slots {

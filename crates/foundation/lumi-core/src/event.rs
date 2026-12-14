@@ -280,7 +280,7 @@ pub enum PluginUiPayload {
     Toast(PluginToast),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WeatherForecastSlot {
     pub hour: String,
     pub temp_c: f32,
@@ -289,7 +289,7 @@ pub struct WeatherForecastSlot {
     pub is_night: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WeatherDailySlot {
     pub day: String,
     pub code: u16,
@@ -301,7 +301,7 @@ pub struct WeatherDailySlot {
     pub uv_max: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WeatherSnapshot {
     pub city: String,
     pub latitude: f64,

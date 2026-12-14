@@ -1,5 +1,9 @@
 # Lumi（微光）项目目录结构说明
 
+[Aether UI](AETHER_UI.md) 的独立组件包位于 `crates/foundation/aether-ui`，交互展示程序位于 `crates/apps/aether-gallery`，展示程序不参与宿主运行时注册。
+
+设置中心按职责拆分。ui/main.slint 负责导航和页面，ui/feedback.slint 管理根层浮窗，ui/overlays.slint 保留专用抽屉表单、日志与更新内容。src/panel_overlay.rs 串行转发插件浮层请求和回答，src/extensions.rs 负责面板嵌入与配置请求。通用控件统一从 aether-ui/ui/index.slint 导出。
+
 本项目采用 **「四层 Cargo Workspace + 轻量宿主注册中心」** 的模块化架构，兼顾大型子系统的增量编译速度与新功能的「粘贴即接入」开发效率。
 
 ---
@@ -27,7 +31,7 @@ AetherBar/
 ├── examples/                  # 外部插件示例脚本与开发插件映射
 ├── installer/                # Inno Setup 安装器定义
 └── scripts/
-    ├── pack_plugins.ps1       # 打包实时工资、壁纸联动并生成 registry.json
+    ├── pack_plugins.ps1       # 打包五个官方插件并生成 registry.json
     ├── plugin_versions.ps1    # 插件版本计算
     ├── import_emoji_script.ps1 # 表情脚本导入实现
     ├── Test-M0.ps1 … Test-M4.ps1
@@ -114,8 +118,11 @@ crates/
 │   ├── lumi-settings/       # Slint 设置中心与扩展中心/插件市场（lumi.exe --settings）
 │   └── lumi-taskbar-tap/    # Win11 任务栏外观注入 cdylib DLL
 └── plugins/                   # 独立可执行插件
-    ├── plugin-salary/         # 实时工资插件，向搭子面板推送工资快照
-    └── plugin-wallpaper/      # 壁纸联动独立窗口 Sidecar 插件
+    ├── plugin-netguard/       # 静界，提供应用联网管理
+    ├── plugin-notify/         # 消息捕手，推送即时消息通知
+    ├── plugin-startup/        # 序曲，提供设置侧边栏入口和独立管理面板
+    ├── plugin-salary/         # 碎银几两插件，向搭子面板推送工资快照
+    └── plugin-wallpaper/      # 光影随行独立窗口 Sidecar 插件
 ```
 
 ---

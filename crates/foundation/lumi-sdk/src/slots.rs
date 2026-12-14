@@ -157,7 +157,7 @@ impl SlotContent {
             | Self::Progress { title, .. }
             | Self::List { title, .. }
             | Self::Notice { title, .. } => title,
-            Self::Salary(_) => "实时工资",
+            Self::Salary(_) => "碎银几两",
             Self::Badge(badge) => &badge.label,
             Self::FeedItem(item) => &item.title,
             Self::Metric(item) => &item.title,

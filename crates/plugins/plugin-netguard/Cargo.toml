@@ -1,0 +1,36 @@
+[package]
+name = "plugin-netguard"
+version = "1.0.0"
+metadata.lumi.package-source = "083e342557c31e2baca5ebed679a70201abb53b3421f527aa691a4bac816a933"
+edition = "2021"
+description = "Lumi Sidecar 插件：应用一键断网、临时放行更新与 GitHub 版本代查（支持设置中心原生嵌入）"
+
+[[bin]]
+name = "plugin-netguard"
+path = "src/main.rs"
+
+[dependencies]
+lumi-sdk = { path = "../../foundation/lumi-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+slint = { version = "1.9", features = ["raw-window-handle-06"] }
+raw-window-handle = "0.6"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+rfd = "0.15"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_EventLog",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+aether-ui = { path = "../../foundation/aether-ui", version = "=0.1.0" }
+slint-build = "1.9"

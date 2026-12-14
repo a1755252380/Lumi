@@ -3,6 +3,7 @@ export { SettingSelectOption }
 import { OptionItem } from "components.slint";
 
 export struct FacePreview { name: string, artwork: image }
+export struct TaskbarRule { target: string, mode: int }
 export struct Field {
     heading: string,
     description: string,
@@ -137,7 +138,7 @@ export global Settings {
     in-out property <bool> app-update-modal-open;
     in-out property <int> jump-section: -1;
     in property <int> theme-mode;
-    in property <bool> animations-enabled: true;
+    in-out property <bool> appearance-open;
     in property <int> dock;
     in property <[string]> docks;
     in property <[string]> dock-display-names;
@@ -247,6 +248,11 @@ export global Settings {
     callback move-island-slot(int, int, int);
     callback edit(int, int);
     callback record-hotkey(int, string);
+    callback taskbar-text(int, string);
+    in-out property <[TaskbarRule]> taskbar-rules;
+    in-out property <int> taskbar-tab;
+    callback taskbar-rule(string, int) -> bool;
+    callback reset-taskbar-section(int);
     callback change-device(bool, int, bool);
     callback set-devices-filter(int);
     callback move-wireless-device(int, int);
@@ -255,7 +261,7 @@ export global Settings {
     callback toggle-dock-edge-hint(bool);
     callback change-theme(int);
     callback change-accent(int);
-    callback change-animations(bool);
+    callback apply-appearance(int, int);
     callback action(string);
     callback connect-mail(int, string, string, string, string, bool);
     callback disconnect-mail(int);

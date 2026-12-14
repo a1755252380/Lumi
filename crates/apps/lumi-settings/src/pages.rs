@@ -234,6 +234,7 @@ pub(super) enum Control {
     Choices(Choices),
     StandbyIcon(usize),
     Hotkey(Binding<String>),
+    TaskbarText(Binding<String>),
     OpenDiagnostics,
     OpenDataDirectory,
     ExpressionPreviews(&'static str),
@@ -326,7 +327,14 @@ macro_rules! choices {
     };
     ($title:literal, $desc:literal, taskbar.$field:ident, TASKBAR_MODES) => {
         choices!($title, $desc, taskbar.$field, &[
-            ("全透明", "clear"), ("毛玻璃", "blur"), ("亚克力", "acrylic"), ("系统默认", "normal")
+            ("全透明", "clear"), ("毛玻璃", "blur"), ("亚克力", "acrylic"), ("系统默认", "normal"),
+            ("云母", "mica"), ("纯色", "solid"), ("渐变", "gradient")
+        ])
+    };
+    ($title:literal, $desc:literal, taskbar.$field:ident, TASKBAR_MODES_OR_INHERIT) => {
+        choices!($title, $desc, taskbar.$field, &[
+            ("继承默认", "inherit"), ("全透明", "clear"), ("毛玻璃", "blur"), ("亚克力", "acrylic"),
+            ("系统默认", "normal"), ("云母", "mica"), ("纯色", "solid"), ("渐变", "gradient")
         ])
     };
 }
@@ -413,7 +421,7 @@ impl Tab {
                 Control::StandbyIcon(slot) => {
                     config.island.standby_icons[*slot] = defaults.island.standby_icons[*slot].clone();
                 }
-                Control::Hotkey(binding) => binding.reset(config, dock, &defaults),
+                Control::Hotkey(binding) | Control::TaskbarText(binding) => binding.reset(config, dock, &defaults),
                 Control::OpenDiagnostics
                 | Control::OpenDataDirectory
                 | Control::ResetAll
@@ -435,13 +443,106 @@ pub(super) fn reset_tab(tab: usize, config: &mut AppConfig, dock: usize) {
     }
 }
 
+/// 按任务栏子分区独立恢复默认设置（0=外观 1=布局 2=智能隐藏 3=鼠标手势 4=动画）。
+pub(super) fn reset_taskbar_section(section: usize, config: &mut AppConfig) {
+    let d = lumi_core::config::Taskbar::default();
+    let t = &mut config.taskbar;
+    match section {
+        0 => {
+            t.enabled = d.enabled;
+            t.use_win11_tap = d.use_win11_tap;
+            t.desktop_mode = d.desktop_mode;
+            t.maximized_mode = d.maximized_mode;
+            t.smart_scenes = d.smart_scenes;
+            t.window_mode = d.window_mode;
+            t.search_mode = d.search_mode;
+            t.fullscreen_mode = d.fullscreen_mode;
+            t.rules = d.rules;
+            t.custom_tint = d.custom_tint;
+            t.tint_hex = d.tint_hex;
+            t.tint_opacity = d.tint_opacity;
+            t.wallpaper_tint = d.wallpaper_tint;
+            t.gradient_end_hex = d.gradient_end_hex;
+            t.separate_theme_modes = d.separate_theme_modes;
+            t.light_desktop_mode = d.light_desktop_mode;
+            t.light_maximized_mode = d.light_maximized_mode;
+            t.hover_mode = d.hover_mode;
+            t.battery_saver_downgrade = d.battery_saver_downgrade;
+            t.rdp_downgrade = d.rdp_downgrade;
+        }
+        1 => {
+            t.layout = d.layout;
+            t.floating = d.floating;
+            t.radius = d.radius;
+            t.individual_corners = d.individual_corners;
+            t.radius_tl = d.radius_tl;
+            t.radius_tr = d.radius_tr;
+            t.radius_bl = d.radius_bl;
+            t.radius_br = d.radius_br;
+            t.separate_sides = d.separate_sides;
+            t.side_margin = d.side_margin;
+            t.right_margin = d.right_margin;
+            t.top_margin = d.top_margin;
+            t.bottom_margin = d.bottom_margin;
+            t.full_on_maximize = d.full_on_maximize;
+            t.border_width = d.border_width;
+            t.border_hex = d.border_hex;
+            t.border_opacity = d.border_opacity;
+            t.shadow_enabled = d.shadow_enabled;
+            t.segment_materials = d.segment_materials;
+            t.segment_left_mode = d.segment_left_mode;
+            t.segment_center_mode = d.segment_center_mode;
+            t.segment_right_mode = d.segment_right_mode;
+            t.experimental_metrics = d.experimental_metrics;
+            t.taskbar_size = d.taskbar_size;
+            t.icon_spacing = d.icon_spacing;
+            t.hide_widgets = d.hide_widgets;
+            t.hide_search = d.hide_search;
+            t.hide_task_view = d.hide_task_view;
+        }
+        2 => {
+            t.hide_mode = d.hide_mode;
+            t.hide_apps = d.hide_apps;
+            t.release_workarea = d.release_workarea;
+            t.show_delay = d.show_delay;
+            t.hide_delay = d.hide_delay;
+            t.wake_edge = d.wake_edge;
+        }
+        3 => {
+            t.middle_open = d.middle_open;
+            t.middle_action = d.middle_action;
+            t.double_desktop = d.double_desktop;
+            t.double_action = d.double_action;
+            t.clock_double_click = d.clock_double_click;
+            t.wheel_volume = d.wheel_volume;
+            t.wheel_desktop = d.wheel_desktop;
+            t.wheel_brightness = d.wheel_brightness;
+            t.corner_bl_action = d.corner_bl_action;
+            t.corner_br_action = d.corner_br_action;
+        }
+        4 => {
+            t.motion = d.motion;
+            t.show_duration_ms = d.show_duration_ms;
+            t.hide_duration_ms = d.hide_duration_ms;
+        }
+        5 => {
+            t.info_widget_enabled = d.info_widget_enabled;
+            t.info_widget_mode = d.info_widget_mode;
+            t.info_widget_side = d.info_widget_side;
+            t.info_widget_refresh_ms = d.info_widget_refresh_ms;
+        }
+        _ => {}
+    }
+}
+
 pub(super) const MAIL_TAB: usize = 8;
 pub(super) const QUOTA_TAB: usize = 9;
 #[cfg(test)]
 const PROGRAM_TAB: usize = 10;
 pub(super) const EXTENSIONS_TAB: usize = 11;
+pub(super) const PLUGIN_SETTINGS_TAB: usize = 12;
 
-pub(super) const TABS: [Tab; 12] = [
+pub(super) const TABS: [Tab; 13] = [
     Tab {
         nav: "灵动岛交互",
         title: "灵动岛 · 交互与动效",
@@ -766,10 +867,10 @@ pub(super) const TABS: [Tab; 12] = [
     Tab {
         nav: "任务栏",
         title: "任务栏",
-        description: "设置 Windows 任务栏在桌面和窗口最大化时的外观。",
+        description: "关闭美化即可恢复系统任务栏，并保留当前方案。",
         rows: &[
             toggle!(
-                "美化系统任务栏",
+                "任务栏美化（关闭恢复原生）",
                 "自动将系统任务栏设为透明、毛玻璃或亚克力效果。",
                 taskbar.enabled
             ),
@@ -790,6 +891,186 @@ pub(super) const TABS: [Tab; 12] = [
                 taskbar.maximized_mode,
                 TASKBAR_MODES
             ),
+            toggle!("智能场景", "关闭后固定使用桌面材质。", taskbar.smart_scenes),
+            choices!("普通窗口", "", taskbar.window_mode, &[
+                ("跟随桌面", "inherit"), ("全透明", "clear"), ("毛玻璃", "blur"),
+                ("亚克力", "acrylic"), ("系统默认", "normal")
+            ]),
+            choices!("开始菜单与搜索", "", taskbar.search_mode, TASKBAR_MODES),
+            choices!("全屏", "", taskbar.fullscreen_mode, &[
+                ("跟随游戏模式", "inherit"), ("全透明", "clear"), ("毛玻璃", "blur"),
+                ("亚克力", "acrylic"), ("系统默认", "normal")
+            ]),
+            Row {
+                title: "应用与屏幕规则",
+                description: "code.exe=blur；DISPLAY2=clear",
+                control: Control::TaskbarText(binding!(taskbar.rules)),
+                presets: false,
+            },
+            toggle!("自定义着色（透明与亚克力）", "", taskbar.custom_tint),
+            Row {
+                title: "背景色",
+                description: "#RRGGBB",
+                control: Control::TaskbarText(binding!(taskbar.tint_hex)),
+                presets: false,
+            },
+            slider!("着色不透明度", "", taskbar.tint_opacity, 0, 100, 1, "%", false),
+            choice_row!("布局", "", |config, _| {
+                let t = &config.taskbar;
+                if !t.enabled
+                    && t.layout == "keep"
+                    && t.hide_mode == "system"
+                    && !t.gestures_enabled()
+                    && !t.hot_corners_enabled()
+                    && !t.chrome_or_shell_enabled()
+                {
+                    "native"
+                } else { t.layout.as_str() }
+            }, |config: &mut AppConfig, _, value: String| {
+                let t = &mut config.taskbar;
+                if value == "native" {
+                    t.enabled = false;
+                    t.layout = "keep".into();
+                    t.floating = false;
+                    t.hide_mode = "system".into();
+                    t.release_workarea = false;
+                    t.middle_open = false;
+                    t.double_desktop = false;
+                    t.clock_double_click = false;
+                    t.wheel_volume = false;
+                    t.wheel_brightness = false;
+                    t.wheel_desktop = false;
+                    t.corner_bl_action = "none".into();
+                    t.corner_br_action = "none".into();
+                    t.border_width = 0;
+                    t.shadow_enabled = false;
+                    t.segment_materials = false;
+                    t.experimental_metrics = false;
+                    t.taskbar_size = "system".into();
+                    t.icon_spacing = 0;
+                    t.hide_widgets = false;
+                    t.hide_search = false;
+                    t.hide_task_view = false;
+                    t.hover_mode = "inherit".into();
+                    t.info_widget_enabled = false;
+                } else { t.layout = value; }
+            }, |_, _, _| true, [
+                ("保持系统布局", "keep"), ("整体", "whole"), ("三段", "three"),
+                ("双段", "two"), ("动态", "dynamic"), ("原生（关闭全部增强）", "native")
+            ]),
+            toggle!("悬浮", "", taskbar.floating),
+            slider!("圆角", "", taskbar.radius, 0, 32, 1, " DIP", false),
+            slider!("左右边距", "", taskbar.side_margin, 0, 100, 1, " DIP", false),
+            slider!("顶部边距", "", taskbar.top_margin, 0, 24, 1, " DIP", false),
+            slider!("底部边距", "", taskbar.bottom_margin, 0, 48, 1, " DIP", false),
+            toggle!("最大化时恢复完整布局", "", taskbar.full_on_maximize),
+            choices!("隐藏策略", "", taskbar.hide_mode, &[
+                ("跟随系统", "system"), ("始终显示", "always"), ("自动隐藏", "auto"),
+                ("窗口重叠时", "overlap"), ("窗口最大化时", "maximized"),
+                ("全屏时", "fullscreen"), ("按应用隐藏", "app")
+            ]),
+            slider!("唤醒延迟", "", taskbar.show_delay, 0, 2000, 50, " ms", false),
+            slider!("隐藏延迟", "", taskbar.hide_delay, 0, 5000, 50, " ms", false),
+            slider!("底边唤醒区域", "", taskbar.wake_edge, 1, 16, 1, " DIP", false),
+            toggle!("空白区中键触发", "", taskbar.middle_open),
+            toggle!("空白区双击触发", "", taskbar.double_desktop),
+            toggle!("空白区滚轮调节音量", "", taskbar.wheel_volume),
+            choices!("过渡动画风格", "", taskbar.motion, &[
+                ("无", "off"), ("轻柔", "gentle"), ("流畅", "smooth"), ("弹性", "spring")
+            ]),
+            toggle!("空白区 Ctrl + 滚轮切换虚拟桌面", "", taskbar.wheel_desktop),
+            toggle!("空白区 Shift + 滚轮调节亮度（DDC/CI）", "", taskbar.wheel_brightness),
+            toggle!("分别设置四角", "", taskbar.individual_corners),
+            slider!("左上", "", taskbar.radius_tl, 0, 32, 1, " DIP", false),
+            slider!("右上", "", taskbar.radius_tr, 0, 32, 1, " DIP", false),
+            slider!("左下", "", taskbar.radius_bl, 0, 32, 1, " DIP", false),
+            slider!("右下", "", taskbar.radius_br, 0, 32, 1, " DIP", false),
+            toggle!("分别设置左右边距", "", taskbar.separate_sides),
+            slider!("右边距", "", taskbar.right_margin, 0, 100, 1, " DIP", false),
+            Row {
+                title: "按应用隐藏列表",
+                description: "填写 .exe 文件名，分号分隔，如 code.exe；chrome.exe",
+                control: Control::TaskbarText(binding!(taskbar.hide_apps)),
+                presets: false,
+            },
+            toggle!(
+                "隐藏后释放工作区空间",
+                "隐藏完成后将底部空间释放给最大化窗口，唤醒或退出时自动还原。",
+                taskbar.release_workarea
+            ),
+            slider!("显示动画时长", "", taskbar.show_duration_ms, 0, 1000, 20, " ms", false),
+            slider!("隐藏动画时长", "", taskbar.hide_duration_ms, 0, 1000, 20, " ms", false),
+            choices!("中键动作", "", taskbar.middle_action, &[
+                ("打开微光设置", "open_lumi"), ("显示桌面", "show_desktop"),
+                ("任务管理器", "task_manager"), ("切换灵动岛", "toggle_island"),
+                ("显示/隐藏 Dock", "toggle_dock"), ("切换任务栏美化", "toggle_taskbar"),
+                ("静音切换", "mute"), ("播放/暂停", "play_pause")
+            ]),
+            choices!("双击空白区动作", "", taskbar.double_action, &[
+                ("显示桌面", "show_desktop"), ("打开微光设置", "open_lumi"),
+                ("任务管理器", "task_manager"), ("切换灵动岛", "toggle_island"),
+                ("显示/隐藏 Dock", "toggle_dock"), ("切换任务栏美化", "toggle_taskbar"),
+                ("静音切换", "mute"), ("播放/暂停", "play_pause")
+            ]),
+            toggle!("双击时钟打开日历", "双击系统时钟区域弹出日历与通知中心。", taskbar.clock_double_click),
+            choices!("左下角热角动作", "", taskbar.corner_bl_action, &[
+                ("关闭", "none"), ("打开微光设置", "open_lumi"), ("显示桌面", "show_desktop"),
+                ("任务管理器", "task_manager"), ("切换灵动岛", "toggle_island"),
+                ("显示/隐藏 Dock", "toggle_dock"), ("切换任务栏美化", "toggle_taskbar"),
+                ("静音切换", "mute"), ("播放/暂停", "play_pause")
+            ]),
+            choices!("右下角热角动作", "", taskbar.corner_br_action, &[
+                ("关闭", "none"), ("打开微光设置", "open_lumi"), ("显示桌面", "show_desktop"),
+                ("任务管理器", "task_manager"), ("切换灵动岛", "toggle_island"),
+                ("显示/隐藏 Dock", "toggle_dock"), ("切换任务栏美化", "toggle_taskbar"),
+                ("静音切换", "mute"), ("播放/暂停", "play_pause")
+            ]),
+            toggle!("壁纸自动取色", "根据当前桌面壁纸底部主色自动调整任务栏着色。", taskbar.wallpaper_tint),
+            Row {
+                title: "渐变结束色",
+                description: "#RRGGBB（选择“渐变”材质时生效）",
+                control: Control::TaskbarText(binding!(taskbar.gradient_end_hex)),
+                presets: false,
+            },
+            toggle!("深色 / 浅色模式独立配置", "开启后可为浅色主题单独指定桌面与最大化材质。", taskbar.separate_theme_modes),
+            choices!("浅色模式 · 桌面材质", "", taskbar.light_desktop_mode, TASKBAR_MODES_OR_INHERIT),
+            choices!("浅色模式 · 最大化材质", "", taskbar.light_maximized_mode, TASKBAR_MODES_OR_INHERIT),
+            choices!("鼠标悬停材质", "鼠标停留在任务栏上时临时切换材质以提升可读性。", taskbar.hover_mode, TASKBAR_MODES_OR_INHERIT),
+            toggle!("节能模式自动降级", "Windows 节电模式开启时自动降级高开销模糊特效。", taskbar.battery_saver_downgrade),
+            toggle!("远程桌面自动降级", "远程桌面会话下自动降级为轻量外观。", taskbar.rdp_downgrade),
+            slider!("边框宽度", "为任务栏轮廓添加细边框（0 为关闭）。", taskbar.border_width, 0, 3, 1, " px", false),
+            Row {
+                title: "边框颜色",
+                description: "#RRGGBB",
+                control: Control::TaskbarText(binding!(taskbar.border_hex)),
+                presets: false,
+            },
+            slider!("边框不透明度", "", taskbar.border_opacity, 0, 100, 1, "%", false),
+            toggle!("悬浮阴影", "在悬浮或圆角轮廓下方渲染柔和阴影。", taskbar.shadow_enabled),
+            toggle!("分段独立材质", "三段或双段布局下为各段分别指定外观表面。", taskbar.segment_materials),
+            choices!("左段材质", "", taskbar.segment_left_mode, TASKBAR_MODES_OR_INHERIT),
+            choices!("中段材质", "", taskbar.segment_center_mode, TASKBAR_MODES_OR_INHERIT),
+            choices!("右段材质", "", taskbar.segment_right_mode, TASKBAR_MODES_OR_INHERIT),
+            toggle!("实验性尺寸与间距调整", "独立实验性开关，关闭或退出微光时自动还原系统原值。", taskbar.experimental_metrics),
+            choices!("任务栏高度与图标尺寸", "修改 Windows TaskbarSi 偏好（部分系统版本需重启资源管理器生效）。", taskbar.taskbar_size, &[
+                ("跟随系统", "system"), ("紧凑（小）", "small"), ("标准（中）", "medium"), ("宽松（大）", "large")
+            ]),
+            slider!("分段内边距扩展", "调整各分段轮廓的额外留白间距。", taskbar.icon_spacing, 0, 24, 1, " DIP", false),
+            toggle!("隐藏天气 / 小组件按钮", "关闭或退出时自动恢复系统原设置。", taskbar.hide_widgets),
+            toggle!("隐藏搜索按钮", "关闭或退出时自动恢复系统原设置。", taskbar.hide_search),
+            toggle!("隐藏任务视图按钮", "关闭或退出时自动恢复系统原设置。", taskbar.hide_task_view),
+            toggle!(
+                "启用任务栏信息组件",
+                "在任务栏空白区域显示实时网速或系统状态；空间不足时自动避让隐藏，不强制改造布局。",
+                taskbar.info_widget_enabled
+            ),
+            choices!("显示内容", "", taskbar.info_widget_mode, &[
+                ("仅网速", "net"), ("CPU 与内存", "system"), ("网速 + 系统状态", "all")
+            ]),
+            choices!("显示位置", "", taskbar.info_widget_side, &[
+                ("托盘左侧空白区", "right"), ("任务栏左侧空白区", "left")
+            ]),
+            slider!("刷新间隔", "", taskbar.info_widget_refresh_ms, 500, 5000, 250, " ms", false),
         ],
     },
     Tab {
@@ -1162,7 +1443,7 @@ pub(super) const TABS: [Tab; 12] = [
     Tab {
         nav: "伴侣与天气",
         title: "伴侣与天气",
-        description: "管理灵动岛天气与扩展页面显示；壁纸联动已迁移至扩展中心。",
+        description: "管理灵动岛天气与扩展页面显示；光影随行已迁移至扩展中心。",
         rows: &[
             section("天气"),
             toggle!("显示天气与扩展页", "在灵动岛中显示独立的「天气」页与扩展内容。", island.show_overview_tab),
@@ -1265,7 +1546,7 @@ pub(super) const TABS: [Tab; 12] = [
             ),
             toggle!(
                 "高优先级提前自启",
-                "需开启「开机自动启动」。通过系统计划任务在登录时立即启动，跳过 Windows 启动延迟并提升启动优先级（切换时可能需要管理员授权）。",
+                "需开启「开机自动启动」。登录时通过计划任务 LumiAutoStart 提前启动，注册成功后不显示在任务管理器的启动应用中。切换时可能需要管理员授权。",
                 general.autostart_high_priority
             ),
             toggle!(
@@ -1342,6 +1623,13 @@ pub(super) const TABS: [Tab; 12] = [
     Tab {
         nav: "扩展中心",
         title: "扩展中心",
+        description: "",
+        rows: &[],
+    },
+    // 所有主动声明侧边栏的插件共用此页，具体身份由插件 ID 决定。
+    Tab {
+        nav: "插件设置",
+        title: "插件设置",
         description: "",
         rows: &[],
     },

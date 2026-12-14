@@ -1,0 +1,58 @@
+import { Theme } from "theme.slint";
+import { QuietButton } from "QuietButton.slint";
+export component SettingsDrawer inherits FocusScope {
+    in property <bool> opened;
+    in property <string> heading;
+    callback dismissed;
+    // 只动画化开合进度，拖动窗口边框时抽屉始终跟随窗口右边缘。
+    private property <float> open-progress: opened ? 1.0 : 0.0;
+    animate open-progress { duration: Theme.drawer-motion; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    enabled: opened;
+    forward-focus: close-button;
+    key-pressed(event) => {
+        if event.text == Key.Escape { root.dismissed(); return accept; }
+        return reject;
+    }
+
+    Rectangle {
+        width: parent.width; height: parent.height;
+        background: Theme.drawer-scrim;
+        opacity: root.opened ? 1 : 0;
+        animate opacity { duration: Theme.anim-duration; }
+        TouchArea { enabled: root.opened; clicked => { root.dismissed(); } }
+    }
+
+    panel := Rectangle {
+        x: parent.width + Theme.shell-inset - (self.width + 2 * Theme.shell-inset) * root.open-progress;
+        y: Theme.shell-inset;
+        width: min(Theme.drawer-width, parent.width - 2 * Theme.shell-inset);
+        height: parent.height - 2 * Theme.shell-inset;
+        border-radius: Theme.panel-radius;
+        background: Theme.bg-card;
+        drop-shadow-color: Theme.panel-shadow;
+        drop-shadow-blur: 26px;
+        drop-shadow-offset-y: 6px;
+        TouchArea {} // 吞掉面板空白处的点击，避免穿透到遮罩。
+        VerticalLayout {
+            HorizontalLayout {
+                height: 54px;
+                padding-top: 11px;
+                padding-bottom: 11px;
+                padding-left: Theme.overlay-padding;
+                padding-right: Theme.overlay-padding;
+                spacing: 8px;
+                Text {
+                    text: root.heading; color: Theme.text-primary; font-size: 14px; font-weight: 650;
+                    vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                }
+                close-button := QuietButton {
+                    label: "×"; accessible-label: "关闭"; width: 28px; ghost: true; vertical-stretch: 0;
+                    enabled: root.opened;
+                    activated => { root.dismissed(); }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+            @children
+        }
+    }
+}

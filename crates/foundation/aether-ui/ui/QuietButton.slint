@@ -1,0 +1,62 @@
+import { Theme } from "theme.slint";
+export component QuietButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> label-visible: true;
+    in property <bool> enabled: true;
+    in property <bool> emphasized: false;
+    in property <bool> primary: emphasized;
+    in property <bool> danger: false;
+    in property <bool> ghost: false;
+    callback activated;
+    forward-focus: keyboard;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    min-width: max(58px, caption.preferred-width + 16px);
+    preferred-height: 32px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    Rectangle {
+        width: parent.width - (area.pressed ? 4px : 0px);
+        height: parent.height - (area.pressed ? 3px : 0px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.control-radius;
+        border-width: keyboard.has-focus ? 1px : 0px;
+        border-color: keyboard.has-focus ? Theme.accent-text : root.danger ? Theme.danger : root.primary ? Theme.accent-primary : Theme.border-subtle;
+        background: !root.enabled ? (root.ghost ? transparent : Theme.bg-control) : root.ghost ? (area.has-hover ? Theme.bg-card-hover : transparent) : root.danger ? Theme.danger.transparentize(area.has-hover ? 0.78 : 0.86) : root.primary ? (area.has-hover ? Theme.accent-hover : Theme.accent-primary) : (area.has-hover ? Theme.bg-card-hover : Theme.bg-card);
+        drop-shadow-color: root.ghost || !root.enabled || area.pressed ? transparent : Theme.card-shadow;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-blur: 6px;
+        animate width, height { duration: Theme.anim-duration; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    }
+
+    caption := Text {
+        visible: root.label-visible;
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.label;
+        color: !root.enabled ? Theme.text-muted : root.danger ? Theme.danger : root.primary ? #FFFFFF : root.ghost ? Theme.text-secondary : Theme.text-primary;
+        font-size: 13px;
+        font-weight: root.primary ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    keyboard := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.activated();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { keyboard.focus(); root.activated(); }
+    }
+}

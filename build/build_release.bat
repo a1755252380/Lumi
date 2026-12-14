@@ -36,7 +36,7 @@ if "!WAS_RUNNING!"=="0" (
 echo.
 echo [2/2] 正在执行 cargo build --release %* ...
 echo.
-cargo build --release -p lumi %*
+cargo build --release -p lumi -p lumi-taskbar-tap %*
 if !errorlevel! neq 0 (
     echo.
     echo [失败] 编译出错，请检查上方错误信息。

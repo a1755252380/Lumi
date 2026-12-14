@@ -13,7 +13,7 @@ extern crate alloc;
 
 mod protocol;
 
-use alloc::{boxed::Box, sync::Arc};
+use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
 use core::{
     cell::UnsafeCell,
     ffi::c_void,
@@ -76,6 +76,9 @@ const IID_ICOREDISPATCHER: Guid = Guid::from_u128(0x60db_2fa8_b705_4fde_a7d6_ebb
 const IID_IDISPATCHEDHANDLER: Guid = Guid::from_u128(0xd1f2_76c4_98d8_4636_bf49_eb79_5075_48e9);
 const IID_IAGILEOBJECT: Guid = Guid::from_u128(0x94ea_2b94_e9cc_49e0_c0ff_ee64_ca8f_5b90);
 const IID_IUIELEMENT: Guid = Guid::from_u128(0x676d_0be9_b65c_41c6_ba40_58cf_87f2_01c1);
+const IID_IDESKTOPWINDOWXAMLSOURCENATIVE: Guid =
+    Guid::from_u128(0x3cbc_f1bf_2f76_4e9c_96ab_e84b_3797_2554);
+const GA_ROOT: u32 = 2;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -122,6 +125,11 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn SysStringLen(bstr: *const u16) -> u32;
     fn SysFreeString(bstr: *mut u16);
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetAncestor(hwnd: *mut c_void, flags: u32) -> *mut c_void;
 }
 
 #[cfg(all(not(test), not(debug_assertions)))]
@@ -260,6 +268,13 @@ struct IUIElementVtbl {
     _put_is_hit_test_visible: *const c_void,
     _get_visibility: *const c_void,
     put_visibility: unsafe extern "system" fn(*mut c_void, i32) -> Hresult,
+}
+
+#[repr(C)]
+struct IDesktopWindowXamlSourceNativeVtbl {
+    base: IUnknownVtbl,
+    _attach_to_window: *const c_void,
+    get_window_handle: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> Hresult,
 }
 
 struct ComPtr(*mut c_void);
@@ -458,61 +473,142 @@ struct VisualElement {
 struct Decoration {
     handle: u64,
     kind: DecorationKind,
+    owner_hwnd: usize,
+}
+
+#[derive(Default)]
+struct TaskbarNode {
+    parent: u64,
+    children: Vec<u64>,
 }
 
 struct TrackedTree {
-    frames: [u64; 16],
-    frame_len: usize,
+    /// 全量视觉树父链（仅存轻量句柄映射），用于从任务栏装饰回溯至宿主 DesktopWindowXamlSource。
+    ancestors: BTreeMap<u64, u64>,
+    /// 已解析出的 XAML 岛根句柄 -> 顶层任务栏 HWND 缓存。
+    root_hwnds: BTreeMap<u64, usize>,
+    nodes: BTreeMap<u64, TaskbarNode>,
     decorations: [Decoration; 24],
     decoration_len: usize,
     last_mode: Option<Mode>,
+    window_modes: BTreeMap<usize, Mode>,
     closing: bool,
 }
 
 impl Default for TrackedTree {
     fn default() -> Self {
         Self {
-            frames: [0; 16],
-            frame_len: 0,
+            ancestors: BTreeMap::new(),
+            root_hwnds: BTreeMap::new(),
+            nodes: BTreeMap::new(),
             decorations: [Decoration {
                 handle: 0,
                 kind: DecorationKind::Fill,
+                owner_hwnd: 0,
             }; 24],
             decoration_len: 0,
             last_mode: None,
+            window_modes: BTreeMap::new(),
             closing: false,
         }
     }
 }
 
 impl TrackedTree {
+    fn record_ancestor(&mut self, parent: u64, handle: u64) {
+        if handle != 0 && parent != 0 && handle != parent {
+            self.ancestors.insert(handle, parent);
+        }
+    }
+
+    fn ancestor_chain(&self, start: u64) -> Vec<u64> {
+        let mut chain = Vec::new();
+        let mut cur = start;
+        for _ in 0..64 {
+            if cur == 0 || chain.contains(&cur) {
+                break;
+            }
+            chain.push(cur);
+            let Some(&p) = self.ancestors.get(&cur) else {
+                break;
+            };
+            cur = p;
+        }
+        chain
+    }
+
+    fn mode_for(&self, owner_hwnd: usize) -> Mode {
+        if owner_hwnd != 0
+            && let Some(&mode) = self.window_modes.get(&owner_hwnd)
+        {
+            return mode;
+        }
+        self.last_mode.unwrap_or(Mode::Normal)
+    }
+
     fn on_add(
         &mut self,
-        _parent: u64,
+        parent: u64,
         handle: u64,
         type_name: &[u16],
         name: &[u16],
     ) -> Option<DecorationKind> {
-        if is_taskbar_frame_wide(type_name) {
-            let exists = self
-                .frames
-                .get(..self.frame_len)
-                .is_some_and(|s| s.contains(&handle));
-            if !exists && let Some(slot) = self.frames.get_mut(self.frame_len) {
-                *slot = handle;
-                self.frame_len += 1;
+        self.record_ancestor(parent, handle);
+        // Explorer 的缩略图和浮层也使用 BackgroundFill / BackgroundStroke。
+        // 仅从任务栏专属类型建立父子关系，不能凭通用元素名修改其他 XAML 树。
+        let frame = is_taskbar_frame_wide(type_name);
+        let inside = self.nodes.contains_key(&parent);
+        if handle == 0
+            || (!inside && !frame && !eq_wide_ascii(type_name, b"Taskbar.TaskbarBackground"))
+        {
+            self.on_remove(handle);
+            return None;
+        }
+        let parent = if inside { parent } else { 0 };
+        if self
+            .nodes
+            .get(&handle)
+            .is_some_and(|node| node.parent != parent)
+        {
+            self.on_remove(handle);
+        }
+        if !self.nodes.contains_key(&handle) {
+            if let Some(owner) = self.nodes.get_mut(&parent) {
+                owner.children.push(handle);
             }
+            self.nodes.insert(
+                handle,
+                TaskbarNode {
+                    parent,
+                    children: Vec::new(),
+                },
+            );
+        }
+        if frame {
             return None;
         }
         if let Some(kind) = classify_wide(type_name, name) {
+            let cached_hwnd = self
+                .ancestor_chain(handle)
+                .into_iter()
+                .find_map(|h| self.root_hwnds.get(&h).copied())
+                .unwrap_or(0);
             if let Some(entry) = self
                 .decorations
                 .get_mut(..self.decoration_len)
                 .and_then(|s| s.iter_mut().find(|d| d.handle == handle))
             {
                 entry.kind = kind;
-            } else if let Some(slot) = self.decorations.get_mut(self.decoration_len) {
-                *slot = Decoration { handle, kind };
+                if cached_hwnd != 0 {
+                    entry.owner_hwnd = cached_hwnd;
+                }
+            } else {
+                let slot = self.decorations.get_mut(self.decoration_len)?;
+                *slot = Decoration {
+                    handle,
+                    kind,
+                    owner_hwnd: cached_hwnd,
+                };
                 self.decoration_len += 1;
             }
             return Some(kind);
@@ -521,45 +617,97 @@ impl TrackedTree {
     }
 
     fn on_remove(&mut self, handle: u64) {
-        if let Some(pos) = self
-            .frames
-            .get(..self.frame_len)
-            .and_then(|s| s.iter().position(|&h| h == handle))
-        {
-            self.frame_len -= 1;
-            if let Some(&last) = self.frames.get(self.frame_len)
-                && let Some(dst) = self.frames.get_mut(pos)
-            {
-                *dst = last;
+        self.ancestors.remove(&handle);
+        self.root_hwnds.remove(&handle);
+        let Some(node) = self.nodes.remove(&handle) else {
+            return;
+        };
+        if let Some(owner) = self.nodes.get_mut(&node.parent) {
+            owner.children.retain(|&child| child != handle);
+        }
+        // Explorer 可能只通知容器移除。按子树迭代清理，避免句柄复用和递归占用栈。
+        let mut removed = node.children;
+        while let Some(child) = removed.pop() {
+            self.ancestors.remove(&child);
+            self.root_hwnds.remove(&child);
+            if let Some(node) = self.nodes.remove(&child) {
+                removed.extend(node.children);
             }
         }
-        if let Some(pos) = self
-            .decorations
-            .get(..self.decoration_len)
-            .and_then(|s| s.iter().position(|d| d.handle == handle))
-        {
-            self.decoration_len -= 1;
-            if let Some(&last) = self.decorations.get(self.decoration_len)
-                && let Some(dst) = self.decorations.get_mut(pos)
-            {
-                *dst = last;
+        let mut len = 0;
+        for i in 0..self.decoration_len {
+            let entry = self.decorations[i];
+            if self.nodes.contains_key(&entry.handle) {
+                self.decorations[len] = entry;
+                len += 1;
             }
         }
+        self.decoration_len = len;
     }
 
-    fn snapshot_decorations(&self) -> ([Decoration; 24], usize, Mode) {
-        (
-            self.decorations,
-            self.decoration_len,
-            self.last_mode.unwrap_or(Mode::Normal),
-        )
+    fn snapshot_decorations(&self) -> ([Decoration; 24], usize) {
+        (self.decorations, self.decoration_len)
     }
 
     fn clear(&mut self) {
-        self.frame_len = 0;
+        self.ancestors.clear();
+        self.root_hwnds.clear();
+        self.nodes.clear();
         self.decoration_len = 0;
         self.last_mode = None;
+        self.window_modes.clear();
     }
+}
+
+/// 在 XAML UI 线程沿视觉树父链查询宿主 DesktopWindowXamlSource 的顶层任务栏 HWND。
+unsafe fn resolve_owner_hwnd(
+    diagnostics: &ComPtr,
+    tree: &Arc<SrwLock<TrackedTree>>,
+    handle: u64,
+) -> usize {
+    let chain = tree.with(|g| g.ancestor_chain(handle));
+    for &anc in &chain {
+        if let Some(hwnd) = tree.with(|g| g.root_hwnds.get(&anc).copied()) {
+            return hwnd;
+        }
+        let mut insp_raw: *mut c_void = core::ptr::null_mut();
+        let hr = unsafe {
+            let vtbl = &*(*(diagnostics.0 as *const *const IXamlDiagnosticsVtbl));
+            (vtbl.get_inspectable_from_handle)(diagnostics.0, anc, &mut insp_raw)
+        };
+        if hr < 0 || insp_raw.is_null() {
+            continue;
+        }
+        let insp = ComPtr(insp_raw);
+        let Ok(native) = insp.query(&IID_IDESKTOPWINDOWXAMLSOURCENATIVE) else {
+            continue;
+        };
+        let mut island_hwnd: *mut c_void = core::ptr::null_mut();
+        let hr = unsafe {
+            let vtbl = &*(*(native.0 as *const *const IDesktopWindowXamlSourceNativeVtbl));
+            (vtbl.get_window_handle)(native.0, &mut island_hwnd)
+        };
+        if hr >= 0 && !island_hwnd.is_null() {
+            let root = unsafe { GetAncestor(island_hwnd, GA_ROOT) };
+            let hwnd = if root.is_null() {
+                island_hwnd as usize
+            } else {
+                root as usize
+            };
+            if hwnd != 0 {
+                tree.with(|g| {
+                    g.root_hwnds.insert(anc, hwnd);
+                    for d in g.decorations.iter_mut().take(g.decoration_len) {
+                        if d.handle == handle {
+                            d.owner_hwnd = hwnd;
+                        }
+                    }
+                });
+                return hwnd;
+            }
+        }
+    }
+    0
 }
 
 /// Applies `IUIElement::put_Opacity` and `put_Visibility` on the XAML UI thread.
@@ -590,9 +738,12 @@ unsafe fn apply_all(
     tree: &Arc<SrwLock<TrackedTree>>,
     override_mode: Option<Mode>,
 ) {
-    let (items, len, last_mode) = tree.with(|g| g.snapshot_decorations());
-    let mode = override_mode.unwrap_or(last_mode);
-    for dec in items.iter().take(len).copied() {
+    let (items, len) = tree.with(|g| g.snapshot_decorations());
+    for mut dec in items.iter().take(len).copied() {
+        if override_mode.is_none() && dec.owner_hwnd == 0 {
+            dec.owner_hwnd = unsafe { resolve_owner_hwnd(diagnostics, tree, dec.handle) };
+        }
+        let mode = override_mode.unwrap_or_else(|| tree.with(|g| g.mode_for(dec.owner_hwnd)));
         unsafe { apply_one(diagnostics, dec, mode) };
     }
 }
@@ -880,8 +1031,11 @@ unsafe extern "system" fn watch_thread_proc(param: *mut c_void) -> u32 {
     loop {
         if ctx.mapping.page().status.load(Ordering::Acquire) == READY
             && sync_slots(&ctx.mapping, &ctx.tree)
+            && !RawDispatchedHandler::schedule(&ctx, false)
         {
-            RawDispatchedHandler::schedule(&ctx, false);
+            // 调度器可能随 Explorer 的 XAML 岛销毁。不能让失效会话继续报告 READY。
+            ctx.mapping.page().status.store(FAILED, Ordering::Release);
+            break;
         }
         let wait =
             unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, INFINITE) };
@@ -905,24 +1059,52 @@ unsafe extern "system" fn watch_thread_proc(param: *mut c_void) -> u32 {
 }
 
 fn sync_slots(mapping: &TapMapping, tree: &Arc<SrwLock<TrackedTree>>) -> bool {
-    let page = mapping.page();
+    let mut per_window = BTreeMap::new();
+    let desired = collect_slot_modes(&mapping.page().slots, &mut per_window);
+    tree.with(|guard| {
+        let changed = guard.last_mode != desired || guard.window_modes != per_window;
+        guard.last_mode = desired;
+        guard.window_modes = per_window;
+        changed || desired.is_some()
+    })
+}
+
+fn collect_slot_modes(
+    slots: &[protocol::Slot],
+    per_window: &mut BTreeMap<usize, Mode>,
+) -> Option<Mode> {
+    // 无法确认装饰节点归属 HWND 时，回退到共享层“原生优先”策略；
+    // 已映射 HWND 的装饰则按 per_window 逐屏独立应用。
+    let priority = |mode| match mode {
+        Mode::Normal => 0,
+        Mode::Clear => 1,
+        Mode::Blur => 2,
+        Mode::AcrylicDark => 3,
+        Mode::AcrylicLight => 4,
+    };
     let mut desired: Option<Mode> = None;
-    for slot in &page.slots {
-        let hwnd = slot.window.load(Ordering::Acquire);
-        if hwnd == 0 {
+    for slot in slots {
+        let window = slot.window.load(Ordering::Acquire);
+        let req = slot.request.load(Ordering::Acquire);
+        if window == 0 {
             continue;
         }
-        let req = slot.request.load(Ordering::Acquire);
         if let Some(mode) = Mode::decode(req) {
-            desired = Some(mode);
+            per_window.insert(window, mode);
+            if desired.is_none_or(|current| priority(mode) < priority(current)) {
+                desired = Some(mode);
+            }
+            // 回执仅表示已读取请求，即使已有更高优先级也要处理剩余槽位。
             slot.reply.store(req, Ordering::Release);
         }
     }
-    tree.with(|guard| {
-        let changed = guard.last_mode != desired;
-        guard.last_mode = desired;
-        changed || desired.is_some()
-    })
+    desired
+}
+
+#[cfg(test)]
+fn shared_mode(slots: &[protocol::Slot]) -> Option<Mode> {
+    let mut map = BTreeMap::new();
+    collect_slot_modes(slots, &mut map)
 }
 
 #[repr(C)]
@@ -1030,7 +1212,7 @@ impl RawTreeCallback {
                         Ordering::Relaxed,
                     );
                 }
-                kind.map(|k| (k, guard.last_mode.unwrap_or(Mode::Normal)))
+                kind.map(|k| (k, element.handle))
             }
             1 => {
                 guard.on_remove(element.handle);
@@ -1038,18 +1220,21 @@ impl RawTreeCallback {
             }
             _ => None,
         });
-        if let Some((kind, mode)) = added
-            && mode != Mode::Normal
-        {
-            unsafe {
-                apply_one(
-                    &obj.diagnostics,
-                    Decoration {
-                        handle: element.handle,
-                        kind,
-                    },
-                    mode,
-                );
+        if let Some((kind, handle)) = added {
+            let owner_hwnd = unsafe { resolve_owner_hwnd(&obj.diagnostics, &obj.tree, handle) };
+            let mode = obj.tree.with(|g| g.mode_for(owner_hwnd));
+            if mode != Mode::Normal {
+                unsafe {
+                    apply_one(
+                        &obj.diagnostics,
+                        Decoration {
+                            handle,
+                            kind,
+                            owner_hwnd,
+                        },
+                        mode,
+                    );
+                }
             }
         }
         S_OK
@@ -1296,6 +1481,28 @@ pub unsafe extern "system" fn DllCanUnloadNow() -> Hresult {
 mod tests {
     use super::*;
 
+    #[test]
+    fn shared_xaml_respects_native_regardless_of_slot_order() {
+        let slot = |mode: Mode| protocol::Slot {
+            window: 1.into(),
+            request: mode.encode(1).into(),
+            reply: 0.into(),
+        };
+        for (a, b) in [(Mode::Normal, Mode::Clear), (Mode::Clear, Mode::Normal)] {
+            let slots = [slot(a), slot(b)];
+            assert_eq!(shared_mode(&slots), Some(Mode::Normal));
+            assert!(slots.iter().all(|s| s.reply.load(Ordering::Acquire) != 0));
+        }
+        assert_eq!(shared_mode(&[]), None);
+        assert_eq!(
+            shared_mode(&[slot(Mode::Clear), slot(Mode::Blur)]),
+            Some(Mode::Clear)
+        );
+        let stale = slot(Mode::Normal);
+        stale.window.store(0, Ordering::Release);
+        assert_eq!(shared_mode(&[stale, slot(Mode::Blur)]), Some(Mode::Blur));
+    }
+
     fn wide(s: &str) -> alloc::vec::Vec<u16> {
         s.encode_utf16().collect()
     }
@@ -1381,6 +1588,27 @@ mod tests {
     }
 
     #[test]
+    fn preview_backgrounds_remain_native_even_after_frame_rebuild() {
+        let mut tree = TrackedTree::default();
+        let rect = wide("Windows.UI.Xaml.Shapes.Rectangle");
+        tree.on_add(0, 1, &wide("Taskbar.TaskbarFrame"), &[]);
+        tree.on_add(1, 2, &wide("Grid"), &[]);
+        tree.on_add(2, 3, &rect, &wide("BackgroundFill"));
+        for name in ["BackgroundFill", "BackgroundStroke", "TaskbarFrameStroke"] {
+            assert_eq!(tree.on_add(90, 91, &rect, &wide(name)), None);
+        }
+        assert_eq!(tree.decoration_len, 1);
+        tree.on_remove(1);
+        assert_eq!(tree.decoration_len, 0);
+        assert_eq!(tree.on_add(2, 3, &rect, &wide("BackgroundFill")), None);
+        tree.on_add(0, 1, &wide("Taskbar.TaskbarFrame"), &[]);
+        assert_eq!(
+            tree.on_add(1, 3, &rect, &wide("BackgroundFill")),
+            Some(DecorationKind::Fill)
+        );
+    }
+
+    #[test]
     fn maps_mode_to_opacity_and_visibility() {
         assert_eq!(
             target_appearance(Mode::Normal, DecorationKind::Fill),
@@ -1412,5 +1640,43 @@ mod tests {
         assert_eq!(hr, CLASS_E_CLASSNOTAVAILABLE);
         assert!(out.is_null());
         assert_eq!(unsafe { DllCanUnloadNow() }, S_OK);
+    }
+
+    #[test]
+    fn per_monitor_hwnd_mapping_isolates_monitors_and_falls_back_safely() {
+        let mut tree = TrackedTree::default();
+        // 模拟两块屏幕各自的 XAML 岛根句柄 -> 任务栏 HWND 缓存
+        tree.root_hwnds.insert(10, 0x1001);
+        tree.root_hwnds.insert(20, 0x2002);
+        tree.record_ancestor(10, 11);
+        tree.record_ancestor(20, 21);
+
+        let frame = wide("Taskbar.TaskbarFrame");
+        let rect = wide("Windows.UI.Xaml.Shapes.Rectangle");
+        let fill = wide("BackgroundFill");
+
+        tree.on_add(10, 11, &frame, &[]);
+        assert_eq!(tree.on_add(11, 12, &rect, &fill), Some(DecorationKind::Fill));
+        tree.on_add(20, 21, &frame, &[]);
+        assert_eq!(tree.on_add(21, 22, &rect, &fill), Some(DecorationKind::Fill));
+
+        // 屏幕 1 回退原生，屏幕 2 保持透明；未归属装饰回退共享层原生优先
+        tree.last_mode = Some(Mode::Normal);
+        tree.window_modes.insert(0x1001, Mode::Normal);
+        tree.window_modes.insert(0x2002, Mode::Clear);
+
+        let (decs, len) = tree.snapshot_decorations();
+        assert_eq!(len, 2);
+        assert_eq!(decs[0].owner_hwnd, 0x1001);
+        assert_eq!(decs[1].owner_hwnd, 0x2002);
+        assert_eq!(tree.mode_for(decs[0].owner_hwnd), Mode::Normal);
+        assert_eq!(tree.mode_for(decs[1].owner_hwnd), Mode::Clear);
+        assert_eq!(tree.mode_for(0), Mode::Normal);
+
+        // 移除屏幕 1 节点不影响屏幕 2 的归属与装饰
+        tree.on_remove(11);
+        let (decs, len) = tree.snapshot_decorations();
+        assert_eq!(len, 1);
+        assert_eq!(decs[0].owner_hwnd, 0x2002);
     }
 }

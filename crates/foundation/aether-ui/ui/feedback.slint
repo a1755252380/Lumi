@@ -1,0 +1,132 @@
+import { Theme } from "theme.slint";
+import { QuietButton } from "QuietButton.slint";
+
+// 始终挂载，关闭时保留退场过渡。调用方负责禁用被遮挡内容。
+export component Modal inherits FocusScope {
+    in property <bool> opened;
+    in property <string> heading;
+    in property <string> message;
+    in property <string> confirm-label: "确认";
+    in property <string> cancel-label: "取消";
+    in property <bool> danger;
+    in property <bool> confirm-enabled: true;
+    in property <length> dialog-width: Theme.dialog-width;
+    callback presented;
+    callback dismissed;
+    callback confirmed;
+    private property <float> progress: opened ? 1 : 0;
+    animate progress { duration: Theme.anim-duration; easing: ease-out; }
+    enabled: opened;
+    visible: opened || progress > 0;
+    forward-focus: cancel;
+    changed opened => { if self.opened { cancel.focus(); root.presented(); } }
+    key-pressed(e) => {
+        if e.text == Key.Escape { root.dismissed(); return accept; }
+        return reject;
+    }
+    Rectangle {
+        background: Theme.dialog-scrim;
+        opacity: root.progress;
+        TouchArea { enabled: root.opened; }
+    }
+    Rectangle {
+        width: min(root.dialog-width, parent.width - 2 * Theme.overlay-padding);
+        height: body.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 + Theme.motion-offset * (1 - root.progress);
+        opacity: root.progress;
+        background: Theme.bg-card;
+        border-radius: Theme.dialog-radius;
+        body := VerticalLayout {
+            padding: Theme.overlay-padding;
+            spacing: Theme.item-gap;
+            Text { text: root.heading; color: Theme.text-primary; font-size: Theme.heading-size; font-weight: 650; wrap: word-wrap; }
+            if root.message != "": Text { text: root.message; color: Theme.text-secondary; font-size: Theme.body-size; wrap: word-wrap; }
+            @children
+            HorizontalLayout {
+                spacing: Theme.item-gap;
+                Rectangle { horizontal-stretch: 1; }
+                cancel := QuietButton { label: root.cancel-label; activated => { root.dismissed(); } }
+                QuietButton { enabled: root.confirm-enabled; label: root.confirm-label; primary: !root.danger; danger: root.danger; activated => { root.confirmed(); } }
+            }
+        }
+    }
+}
+
+export component LoadingOverlay inherits Rectangle {
+    in property <bool> busy;
+    in property <string> message: "加载中…";
+    in property <bool> cancellable;
+    in property <float> progress: -1;
+    callback cancelled;
+    visible: busy;
+    background: Theme.drawer-scrim;
+    TouchArea {}
+    Rectangle {
+        width: min(Theme.dialog-width, parent.width - 2 * Theme.overlay-padding);
+        height: content.preferred-height;
+        background: Theme.bg-card;
+        border-radius: Theme.dialog-radius;
+        content := VerticalLayout {
+            padding: Theme.overlay-padding;
+            spacing: Theme.item-gap;
+            Text {
+                text: root.message + (root.progress < 0 ? "" : "  " + round(min(1,root.progress)*100) + "%");
+                color: Theme.text-primary; font-size: Theme.body-size; wrap: word-wrap;
+            }
+            track := Rectangle {
+                height: Theme.item-gap / 3;
+                background: Theme.accent-soft;
+                border-radius: self.height / 2;
+                private property <bool> moving: root.busy && root.progress < 0 && Theme.anim-duration > 0ms;
+                Rectangle {
+                    background: Theme.accent-primary;
+                    border-radius: parent.border-radius;
+                    width: parent.width * (root.progress < 0 ? 0.28 : min(1, root.progress));
+                    x: track.moving ? (parent.width - self.width) * (0.5 - 0.5 * Math.cos(360deg * (mod(animation-tick(), Theme.cycle-motion) / Theme.cycle-motion))) : 0px;
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.item-gap;
+                Rectangle { horizontal-stretch: 1; }
+                if root.cancellable: QuietButton { label: "取消"; activated => { root.cancelled(); } }
+                @children
+            }
+        }
+    }
+}
+
+export component Toast inherits Rectangle {
+    private property <string> message;
+    public function show(value: string) {
+        root.message = value;
+        expiry.restart();
+    }
+    public function clear() { root.message = ""; }
+    expiry := Timer {
+        interval: Theme.toast-time;
+        running: root.message != "";
+        triggered => { root.clear(); }
+    }
+    visible: message != "";
+    width: min(Theme.dialog-width, caption.preferred-width + 2 * Theme.overlay-padding);
+    height: caption.preferred-height + 2 * Theme.item-gap;
+    border-radius: Theme.control-radius;
+    background: Theme.island-bg;
+    drop-shadow-color: Theme.panel-shadow;
+    drop-shadow-blur: Theme.item-gap;
+    caption := Text {
+        width: parent.width - 2 * Theme.overlay-padding;
+        text: root.message; color: Theme.island-fg; font-size: Theme.body-size; wrap: word-wrap;
+    }
+}
+
+export component PageTransition inherits Rectangle {
+    in property <bool> active;
+    private property <float> progress: active ? 1 : 0;
+    animate progress { duration: Theme.anim-duration; easing: ease-out; }
+    visible: active;
+    opacity: progress;
+    y: Theme.motion-offset * (1 - progress);
+    @children
+}

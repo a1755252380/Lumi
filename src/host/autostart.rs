@@ -171,7 +171,8 @@ fn set_registry_run(enabled: bool) -> io::Result<()> {
         let command: Vec<u16> = [b'"' as u16]
             .into_iter()
             .chain(exe.as_os_str().encode_wide())
-            .chain([b'"' as u16, 0])
+            .chain("\" --lumi-login".encode_utf16())
+            .chain([0])
             .collect();
         unsafe {
             RegSetKeyValueW(
@@ -476,7 +477,7 @@ fn build_task_xml(user_sid: &str, exe: &Path) -> String {
   </Settings>\r\n\
   <Actions Context=\"Author\">\r\n\
     <Exec>\r\n\
-      <Command>{cmd_escaped}</Command>{dir_tag}\r\n\
+      <Command>{cmd_escaped}</Command><Arguments>--lumi-login</Arguments>{dir_tag}\r\n\
     </Exec>\r\n\
   </Actions>\r\n\
 </Task>\r\n"
@@ -492,6 +493,9 @@ fn extract_xml_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
 }
 
 fn task_xml_matches(xml: &str, exe: &Path) -> bool {
+    if extract_xml_tag(xml, "Arguments") != Some("--lumi-login") {
+        return false;
+    }
     let Some(cmd) = extract_xml_tag(xml, "Command") else {
         return false;
     };

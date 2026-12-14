@@ -118,6 +118,73 @@ pub struct Taskbar {
     pub use_win11_tap: bool,
     pub desktop_mode: String,
     pub maximized_mode: String,
+    pub smart_scenes: bool,
+    pub window_mode: String,
+    pub search_mode: String,
+    pub fullscreen_mode: String,
+    pub custom_tint: bool,
+    pub tint_hex: String,
+    pub tint_opacity: u32,
+    pub rules: String,
+    pub layout: String,
+    pub floating: bool,
+    pub radius: u32,
+    pub side_margin: u32,
+    pub top_margin: u32,
+    pub bottom_margin: u32,
+    pub full_on_maximize: bool,
+    pub hide_mode: String,
+    pub show_delay: u32,
+    pub hide_delay: u32,
+    pub wake_edge: u32,
+    pub middle_open: bool,
+    pub double_desktop: bool,
+    pub wheel_volume: bool,
+    pub motion: String,
+    pub wheel_desktop: bool,
+    pub wheel_brightness: bool,
+    pub individual_corners: bool,
+    pub radius_tl: u32,
+    pub radius_tr: u32,
+    pub radius_bl: u32,
+    pub radius_br: u32,
+    pub separate_sides: bool,
+    pub right_margin: u32,
+    pub hide_apps: String,
+    pub release_workarea: bool,
+    pub show_duration_ms: u32,
+    pub hide_duration_ms: u32,
+    pub middle_action: String,
+    pub double_action: String,
+    pub clock_double_click: bool,
+    pub corner_bl_action: String,
+    pub corner_br_action: String,
+    pub wallpaper_tint: bool,
+    pub gradient_end_hex: String,
+    pub separate_theme_modes: bool,
+    pub light_desktop_mode: String,
+    pub light_maximized_mode: String,
+    pub hover_mode: String,
+    pub battery_saver_downgrade: bool,
+    pub rdp_downgrade: bool,
+    pub border_width: u32,
+    pub border_hex: String,
+    pub border_opacity: u32,
+    pub shadow_enabled: bool,
+    pub segment_materials: bool,
+    pub segment_left_mode: String,
+    pub segment_center_mode: String,
+    pub segment_right_mode: String,
+    pub experimental_metrics: bool,
+    pub taskbar_size: String,
+    pub icon_spacing: u32,
+    pub hide_widgets: bool,
+    pub hide_search: bool,
+    pub hide_task_view: bool,
+    pub info_widget_enabled: bool,
+    pub info_widget_mode: String,
+    pub info_widget_side: String,
+    pub info_widget_refresh_ms: u32,
 }
 impl Default for Taskbar {
     fn default() -> Self {
@@ -126,7 +193,232 @@ impl Default for Taskbar {
             use_win11_tap: true,
             desktop_mode: "clear".into(),
             maximized_mode: "acrylic".into(),
+            smart_scenes: true,
+            window_mode: "inherit".into(),
+            search_mode: "normal".into(),
+            fullscreen_mode: "inherit".into(),
+            custom_tint: false,
+            tint_hex: "#181818".into(),
+            tint_opacity: 40,
+            rules: String::new(),
+            layout: "keep".into(),
+            floating: false,
+            radius: 16,
+            side_margin: 12,
+            top_margin: 0,
+            bottom_margin: 8,
+            full_on_maximize: true,
+            hide_mode: "system".into(),
+            show_delay: 100,
+            hide_delay: 500,
+            wake_edge: 3,
+            middle_open: false,
+            double_desktop: false,
+            wheel_volume: false,
+            motion: "smooth".into(),
+            wheel_desktop: false,
+            wheel_brightness: false,
+            individual_corners: false,
+            radius_tl: 16,
+            radius_tr: 16,
+            radius_bl: 16,
+            radius_br: 16,
+            separate_sides: false,
+            right_margin: 12,
+            hide_apps: String::new(),
+            release_workarea: false,
+            show_duration_ms: 220,
+            hide_duration_ms: 180,
+            middle_action: "open_lumi".into(),
+            double_action: "show_desktop".into(),
+            clock_double_click: false,
+            corner_bl_action: "none".into(),
+            corner_br_action: "none".into(),
+            wallpaper_tint: false,
+            gradient_end_hex: "#2B4C7E".into(),
+            separate_theme_modes: false,
+            light_desktop_mode: "inherit".into(),
+            light_maximized_mode: "inherit".into(),
+            hover_mode: "inherit".into(),
+            battery_saver_downgrade: false,
+            rdp_downgrade: false,
+            border_width: 0,
+            border_hex: "#FFFFFF".into(),
+            border_opacity: 28,
+            shadow_enabled: false,
+            segment_materials: false,
+            segment_left_mode: "inherit".into(),
+            segment_center_mode: "inherit".into(),
+            segment_right_mode: "inherit".into(),
+            experimental_metrics: false,
+            taskbar_size: "system".into(),
+            icon_spacing: 0,
+            hide_widgets: false,
+            hide_search: false,
+            hide_task_view: false,
+            info_widget_enabled: false,
+            info_widget_mode: "net".into(),
+            info_widget_side: "right".into(),
+            info_widget_refresh_ms: 1000,
         }
+    }
+}
+
+pub const TASKBAR_MATERIAL_MODES: [&str; 7] = [
+    "clear", "blur", "acrylic", "normal", "mica", "solid", "gradient",
+];
+
+pub const TASKBAR_GESTURE_ACTIONS: [&str; 8] = [
+    "open_lumi",
+    "show_desktop",
+    "task_manager",
+    "toggle_island",
+    "toggle_dock",
+    "toggle_taskbar",
+    "mute",
+    "play_pause",
+];
+
+impl Taskbar {
+    /// 任务栏和灵动岛按需共享宿主的鼠标钩子。
+    pub fn gestures_enabled(&self) -> bool {
+        self.middle_open
+            || self.double_desktop
+            || self.wheel_volume
+            || self.wheel_desktop
+            || self.wheel_brightness
+            || self.clock_double_click
+    }
+
+    /// 是否启用了任务栏热角动作。
+    pub fn hot_corners_enabled(&self) -> bool {
+        self.corner_bl_action != "none" || self.corner_br_action != "none"
+    }
+
+    /// 是否启用了需要独立覆盖层或 Shell 原生属性管理的 P2 扩展。
+    pub fn chrome_or_shell_enabled(&self) -> bool {
+        self.border_width > 0
+            || self.shadow_enabled
+            || self.segment_materials
+            || self.desktop_mode == "gradient"
+            || self.maximized_mode == "gradient"
+            || self.window_mode == "gradient"
+            || self.hover_mode != "inherit"
+            || (self.experimental_metrics && self.taskbar_size != "system")
+            || self.hide_widgets
+            || self.hide_search
+            || self.hide_task_view
+            || self.info_widget_enabled
+    }
+
+    /// 校验按应用隐藏列表，只接受安全的 .exe 文件名。
+    pub fn validated_hide_apps(&self) -> Result<Vec<String>, &'static str> {
+        let mut apps = Vec::new();
+        if self.hide_apps.trim().is_empty() {
+            return Ok(apps);
+        }
+        if self.hide_apps.len() > 4096 {
+            return Err("按应用隐藏列表过长");
+        }
+        for entry in self.hide_apps.split([';', '；', ',', '，']) {
+            let key = entry.trim().to_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+            let valid = key.len() > 4
+                && key.ends_with(".exe")
+                && !key.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+                && !key.chars().any(char::is_control);
+            if !valid {
+                return Err("按应用隐藏仅支持 .exe 文件名，如 code.exe；chrome.exe");
+            }
+            if !apps.contains(&key) {
+                apps.push(key);
+            }
+        }
+        Ok(apps)
+    }
+
+    /// 设置中心和配置加载共用校验，只接受文件名或显示设备编号，不执行路径或命令。
+    pub fn validated_rules(&self) -> Result<Vec<(String, String)>, &'static str> {
+        if !["keep", "whole", "three", "two", "dynamic"].contains(&self.layout.as_str())
+            || !["system", "always", "auto", "overlap", "maximized", "fullscreen", "app"]
+                .contains(&self.hide_mode.as_str())
+            || !["off", "gentle", "smooth", "spring"].contains(&self.motion.as_str())
+            || [self.radius, self.radius_tl, self.radius_tr, self.radius_bl, self.radius_br]
+                .into_iter()
+                .any(|r| r > 32)
+            || self.side_margin > 100
+            || self.right_margin > 100
+            || self.top_margin > 24
+            || self.bottom_margin > 48
+            || self.show_delay > 2000
+            || self.hide_delay > 5000
+            || self.show_duration_ms > 1000
+            || self.hide_duration_ms > 1000
+            || !(1..=16).contains(&self.wake_edge)
+            || !TASKBAR_GESTURE_ACTIONS.contains(&self.middle_action.as_str())
+            || !TASKBAR_GESTURE_ACTIONS.contains(&self.double_action.as_str())
+            || (self.corner_bl_action != "none"
+                && !TASKBAR_GESTURE_ACTIONS.contains(&self.corner_bl_action.as_str()))
+            || (self.corner_br_action != "none"
+                && !TASKBAR_GESTURE_ACTIONS.contains(&self.corner_br_action.as_str()))
+            || self.border_width > 3
+            || self.border_opacity > 100
+            || !["system", "small", "medium", "large"].contains(&self.taskbar_size.as_str())
+            || self.icon_spacing > 24
+            || !["net", "system", "all"].contains(&self.info_widget_mode.as_str())
+            || !["right", "left"].contains(&self.info_widget_side.as_str())
+            || !(500..=5000).contains(&self.info_widget_refresh_ms)
+        {
+            return Err("任务栏布局、隐藏或手势参数无效");
+        }
+        let _ = self.validated_hide_apps()?;
+        let modes = TASKBAR_MATERIAL_MODES;
+        let is_mode_or_inherit = |m: &str| m == "inherit" || modes.contains(&m);
+        if !modes.contains(&self.desktop_mode.as_str())
+            || !modes.contains(&self.maximized_mode.as_str())
+            || !modes.contains(&self.search_mode.as_str())
+            || !is_mode_or_inherit(&self.window_mode)
+            || !is_mode_or_inherit(&self.fullscreen_mode)
+            || !is_mode_or_inherit(&self.light_desktop_mode)
+            || !is_mode_or_inherit(&self.light_maximized_mode)
+            || !is_mode_or_inherit(&self.hover_mode)
+            || !is_mode_or_inherit(&self.segment_left_mode)
+            || !is_mode_or_inherit(&self.segment_center_mode)
+            || !is_mode_or_inherit(&self.segment_right_mode)
+        {
+            return Err("不支持的任务栏场景材质");
+        }
+        let valid_hex = |s: &str| {
+            s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|v| v.is_ascii_hexdigit())
+        };
+        if !valid_hex(&self.tint_hex)
+            || !valid_hex(&self.gradient_end_hex)
+            || !valid_hex(&self.border_hex)
+            || self.tint_opacity > 100
+        {
+            return Err("颜色须为 #RRGGBB，不透明度须在 0 到 100 之间");
+        }
+        let mut rules = Vec::new();
+        if self.rules.trim().is_empty() { return Ok(rules); }
+        if self.rules.len() > 4096 { return Err("任务栏规则过长"); }
+        for entry in self.rules.split([';', '；']) {
+            let (target, value) = entry.split_once('=').ok_or("示例：code.exe=blur；DISPLAY2=clear")?;
+            let key = target.trim().to_lowercase();
+            let mode = value.trim().to_ascii_lowercase();
+            let display = key.strip_prefix("display").and_then(|n| n.parse::<u32>().ok())
+                .is_some_and(|n| n > 0 && key == format!("display{n}"));
+            let app = key.len() > 4 && key.ends_with(".exe")
+                && !key.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+                && !key.chars().any(char::is_control);
+            if !(display || app) || !modes.contains(&mode.as_str()) {
+                return Err("使用应用名或 DISPLAY 编号，材质可选 clear、blur、acrylic、normal");
+            }
+            if rules.iter().any(|(old, _)| old == &key) { return Err("任务栏规则中的应用或屏幕重复"); }
+            rules.push((key, mode));
+        }
+        Ok(rules)
     }
 }
 
@@ -1605,6 +1897,7 @@ impl AppConfig {
 
     pub fn save(&self, path: &Path) -> ConfigResult<()> {
         self.salary.validate()?;
+        self.taskbar.validated_rules()?;
         self.dock.validate()?;
         for bar in &self.dock.bars {
             let existing = fs::read_to_string(Self::dock_bar_path(path, &bar.id));
@@ -1661,6 +1954,7 @@ impl AppConfig {
             .is_some_and(|dock| !dock.contains_key("bars") && !dock.contains_key("bar_ids"));
         let mut config: Self = document.try_into()?;
         config.salary.validate()?;
+        config.taskbar.validated_rules()?;
         for (axis, value) in config.island.custom_expanded_size.into_iter().enumerate() {
             let bounds = Island::STANDARD_EXPANDED_SIZE[axis]..=Island::MAX_EXPANDED_SIZE[axis];
             if !bounds.contains(&value) {
@@ -1823,6 +2117,24 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taskbar_legacy_defaults_and_validated_rules_roundtrip() {
+        let mut config = AppConfig::parse("[taskbar]\ndesktop_mode='blur'\nmaximized_mode='normal'").unwrap();
+        assert!(config.taskbar.smart_scenes && !config.taskbar.custom_tint);
+        assert_eq!(config.taskbar.window_mode, "inherit");
+        config.taskbar.rules = "Code.EXE=blur；DISPLAY2=clear".into();
+        config.taskbar.tint_hex = "#FFA020".into();
+        config.taskbar.custom_tint = true;
+        let saved = toml::to_string(&config).unwrap();
+        assert_eq!(AppConfig::parse(&saved).unwrap().taskbar, config.taskbar);
+        for invalid in ["file.exe=blur;FILE.EXE=normal", "DISPLAY0=clear", "x.exe=bad", "../foo.exe=clear"] {
+            config.taskbar.rules = invalid.into();
+            assert!(config.taskbar.validated_rules().is_err());
+        }
+        assert!(AppConfig::parse("[taskbar]\ntint_hex='not-hex'").is_err());
+        assert!(AppConfig::parse("[taskbar]\ntint_opacity=101").is_err());
+    }
 
     #[test]
     fn island_slot_arrangement_persists_and_old_configs_keep_the_default_order() {

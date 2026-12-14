@@ -1,0 +1,267 @@
+export component MechaSplashWindow inherits Window {
+    title: "Lumi Mecha Boot";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    in property <string> monitor-tag: "DISPLAY 01 // PRIMARY";
+    in property <string> status-title: "LUMI OS // MECHA BOOT SEQUENCE";
+    in property <string> current-task: "正在初始化调度核心...";
+    in property <float> progress: 0.0;
+    in property <int> completed-count: 0;
+    in property <int> total-count: 0;
+    in property <float> pulse-phase: 0.0;
+    in property <bool> collapsing: false;
+    in property <color> accent-color: #00e5ff;
+    in property <string> log-line-1: "[SYS] LUMI CORE ONLINE";
+    in property <string> log-line-2: "[NET] LINK CHECK STANDBY";
+    in property <string> log-line-3: "[SEQ] AWAITING QUEUE...";
+
+    in property <image> backdrop;
+    in property <bool> custom-background;
+    callback request-dismiss();
+    if root.custom-background: Image {source: root.backdrop; image-fit: cover; width:100%; height:100%;}
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: collapsing ? #04081200 : root.custom-background ? #04081288 : #040812ea;
+        animate background { duration: 320ms; easing: ease-out; }
+
+        Rectangle {
+            x: 0;
+            y: collapsing ? -48px : 0;
+            width: 100%;
+            height: 44px;
+            background: #071122e0;
+            border-width: 1px;
+            border-color: accent-color.with-alpha(0.35);
+            animate y { duration: 280ms; easing: ease-in-out; }
+
+            HorizontalLayout {
+                padding-left: 28px;
+                padding-right: 28px;
+                alignment: space-between;
+
+                Text {
+                    text: status-title;
+                    color: accent-color;
+                    font-size: 13px;
+                    font-weight: 700;
+                    letter-spacing: 2px;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: monitor-tag;
+                    color: #94a3b8;
+                    font-size: 12px;
+                    letter-spacing: 1.5px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Rectangle {
+            x: 0;
+            y: parent.height * pulse-phase;
+            width: 100%;
+            height: 2px;
+            background: accent-color.with-alpha(0.28);
+            visible: !collapsing;
+        }
+
+        Rectangle {
+            x: 36px;
+            y: parent.height * 0.24;
+            width: 300px;
+            height: 210px;
+            border-radius: 6px;
+            background: #081426b8;
+            border-width: 1px;
+            border-color: accent-color.with-alpha(0.45);
+            opacity: collapsing ? 0.0 : 1.0;
+            animate opacity { duration: 220ms; }
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                Text {
+                    text: "TELEMETRY // BOOT STREAM";
+                    color: accent-color;
+                    font-size: 12px;
+                    font-weight: 700;
+                    letter-spacing: 1.4px;
+                }
+
+                Rectangle { height: 1px; background: accent-color.with-alpha(0.25); }
+
+                Text { text: log-line-1; color: #cbd5e1; font-size: 12px; overflow: elide; }
+                Text { text: log-line-2; color: #94a3b8; font-size: 12px; overflow: elide; }
+                Text { text: log-line-3; color: accent-color; font-size: 12px; overflow: elide; }
+            }
+        }
+
+        Rectangle {
+            x: parent.width - 336px;
+            y: parent.height * 0.24;
+            width: 300px;
+            height: 210px;
+            border-radius: 6px;
+            background: #081426b8;
+            border-width: 1px;
+            border-color: accent-color.with-alpha(0.45);
+            opacity: collapsing ? 0.0 : 1.0;
+            animate opacity { duration: 220ms; }
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+
+                Text {
+                    text: "DISPATCH // QUEUE MATRIX";
+                    color: accent-color;
+                    font-size: 12px;
+                    font-weight: 700;
+                    letter-spacing: 1.4px;
+                }
+
+                Rectangle { height: 1px; background: accent-color.with-alpha(0.25); }
+
+                Text {
+                    text: "ACTIVE: " + current-task;
+                    color: #f8fafc;
+                    font-size: 13px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: "COMPLETED: " + completed-count + " / " + total-count;
+                    color: accent-color;
+                    font-size: 22px;
+                    font-weight: 700;
+                }
+
+                Text {
+                    text: "SYNC MODE: MULTI-MONITOR LOCKED";
+                    color: #64748b;
+                    font-size: 11px;
+                }
+            }
+        }
+
+        Rectangle {
+            width: collapsing ? 120px : 320px;
+            height: collapsing ? 28px : 320px;
+            x: (parent.width - self.width) / 2;
+            y: collapsing ? 10px : (parent.height - self.height) / 2;
+            border-radius: self.height / 2;
+            background: accent-color.with-alpha(collapsing ? 0.35 : 0.06);
+            border-width: 2px;
+            border-color: accent-color.with-alpha(0.75);
+            animate width, height, y { duration: 300ms; easing: ease-in-out; }
+
+            Rectangle {
+                width: parent.width * 0.72;
+                height: parent.height * 0.72;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: self.height / 2;
+                border-width: 1.5px;
+                border-color: accent-color.with-alpha(0.5);
+                visible: !collapsing;
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+
+                    Text {
+                        text: "LUMI";
+                        color: #f8fafc;
+                        font-size: 30px;
+                        font-weight: 800;
+                        letter-spacing: 6px;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: Math.round(progress * 100) + "%";
+                        color: accent-color;
+                        font-size: 18px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            x: 0;
+            y: parent.height - 76px;
+            width: 100%;
+            height: 76px;
+            background: #071122cc;
+            opacity: collapsing ? 0.0 : 1.0;
+            animate opacity { duration: 220ms; }
+
+            VerticalLayout {
+                padding-left: 36px;
+                padding-right: 36px;
+                padding-top: 14px;
+                spacing: 10px;
+
+                Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
+                    background: #1e293b;
+
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * Math.clamp(progress, 0.0, 1.0);
+                        height: 100%;
+                        border-radius: 3px;
+                        background: accent-color;
+                        animate width { duration: 180ms; easing: ease-out; }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    Text {
+                        text: current-task;
+                        color: #e2e8f0;
+                        font-size: 13px;
+                    }
+
+                    TouchArea {
+                        width: 210px;
+                        height: 24px;
+                        clicked => { root.request-dismiss(); }
+
+                        Text {
+                            text: "[ESC] 或点击此处收起至灵动岛";
+                            color: #94a3b8;
+                            font-size: 12px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.request-dismiss();
+                    accept
+                } else {
+                    reject
+                }
+            }
+        }
+    }
+}

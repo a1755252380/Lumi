@@ -1,8 +1,8 @@
 {
   "manifest_version": 1,
   "id": "wallpaper",
-  "name": "壁纸联动",
-  "version": "2.0.1",
+  "name": "光影随行",
+  "version": "3.0.0",
   "kind": "sidecar",
   "entry": "plugin-wallpaper.exe",
   "protocol": {
@@ -15,7 +15,7 @@
       "id": "panel",
       "mode": "grid",
       "surface": "panel_tab",
-      "tab_title": "壁纸",
+      "tab_title": "光影随行",
       "group": "wallpaper",
       "priority": 15,
       "template": "status",

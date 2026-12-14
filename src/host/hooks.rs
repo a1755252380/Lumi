@@ -103,16 +103,30 @@ pub fn set_pointer_inside(inside: bool) {
     POINTER_INSIDE.set(inside);
 }
 
-pub struct MouseHook(HHOOK);
+thread_local! {
+    static SHARED_MOUSE: std::cell::RefCell<std::rc::Weak<InstalledMouse>> = const { std::cell::RefCell::new(std::rc::Weak::new()) };
+}
+
+struct InstalledMouse(HHOOK);
+pub struct MouseHook {
+    _hook: std::rc::Rc<InstalledMouse>,
+}
 
 impl MouseHook {
     pub fn new() -> WinResult<Self> {
+        if let Some(hook) = SHARED_MOUSE.with(|slot| slot.borrow().upgrade()) {
+            return Ok(Self { _hook: hook });
+        }
         let instance = unsafe { GetModuleHandleW(None)? };
-        unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_event), instance, 0) }.map(Self)
+        let hook = std::rc::Rc::new(InstalledMouse(unsafe {
+            SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_event), instance, 0)?
+        }));
+        SHARED_MOUSE.with(|slot| slot.replace(std::rc::Rc::downgrade(&hook)));
+        Ok(Self { _hook: hook })
     }
 }
 
-impl Drop for MouseHook {
+impl Drop for InstalledMouse {
     fn drop(&mut self) {
         let _ = unsafe { UnhookWindowsHookEx(self.0) };
         HOVER_REGION.set(None);
@@ -121,6 +135,18 @@ impl Drop for MouseHook {
 }
 
 unsafe extern "system" fn mouse_event(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32
+        && matches!(
+            wp.0 as u32,
+            WM_MBUTTONDOWN | WM_LBUTTONDOWN | WM_MBUTTONUP | WM_LBUTTONUP | WM_MOUSEWHEEL
+        )
+    {
+        // SAFETY: HC_ACTION 下系统在回调期间提供有效的鼠标数据。仅异步投递，不拦截系统输入。
+        let event = unsafe { &*(lp.0 as *const MSLLHOOKSTRUCT) };
+        if event.flags & LLMHF_INJECTED == 0 {
+            lumi_taskbar::pointer(wp.0 as u32, event.pt, (event.mouseData >> 16) as i16);
+        }
+    }
     if code == HC_ACTION as i32
         && let Some(region) = HOVER_REGION.get()
     {

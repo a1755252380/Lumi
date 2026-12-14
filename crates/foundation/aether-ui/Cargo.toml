@@ -1,0 +1,5 @@
+[package]
+name = "aether-ui"
+version = "0.1.0"
+edition = "2024"
+description = "Aether UI Slint components for Lumi and standalone panels"

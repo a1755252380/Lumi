@@ -87,7 +87,7 @@ impl Services {
         }
     }
 
-    fn configure_dev_plugins(&mut self, enabled: bool, thread: u32) {
+    pub(crate) fn configure_dev_plugins(&mut self, enabled: bool, thread: u32) {
         if !enabled {
             self.dev_plugins = None;
         } else if self.dev_plugins.is_none() {

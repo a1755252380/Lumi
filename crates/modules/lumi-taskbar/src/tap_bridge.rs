@@ -25,7 +25,7 @@ use windows::{
     core::{GUID, HRESULT, PCWSTR, Result, s, w},
 };
 
-use super::{Policy, TaskbarContext, TaskbarMode, TaskbarWindow};
+use super::{TaskbarMode, TaskbarWindow};
 use crate::{
     protocol::{self, Mode, Page},
     tap_ipc::{Mapping, owned},
@@ -46,6 +46,17 @@ pub(crate) struct TapBridge {
 }
 
 impl TapBridge {
+    // 统计本轮仍未被 DLL 读取的请求。回执不能证明屏幕已完成绘制。
+    pub fn diagnostics(&self) -> (bool, u8, Option<u32>, usize) {
+        let pending = self.session.as_ref().map_or(0, Session::pending);
+        (
+            self.enabled,
+            self.attempts,
+            self.session.as_ref().map(Session::status),
+            pending,
+        )
+    }
+
     pub fn enabled(&self) -> bool {
         self.enabled
     }
@@ -77,8 +88,7 @@ impl TapBridge {
     pub fn update(
         &mut self,
         host: HWND,
-        windows: &[(TaskbarWindow, TaskbarContext)],
-        policy: Policy,
+        windows: &[(TaskbarWindow, TaskbarMode)],
         light: bool,
         force: bool,
         retry: bool,
@@ -112,14 +122,54 @@ impl TapBridge {
         {
             self.session = None;
         }
+        // 启动时若全部屏幕都要求原生外观，等首次需要材质时再探测。
+        // 已建立的会话必须继续接收原生请求，才能撤销之前的 XAML 修改。
+        if self.session.is_none()
+            && self.probe.is_none()
+            && !windows
+                .iter()
+                .any(|(window, context)| window.pid() == pid && *context != TaskbarMode::Normal)
+        {
+            return false;
+        }
         if self.attempts == 0 || (retry && self.retry_pending()) {
             self.pid = Some(pid);
             self.attempts += 1;
             let retiring = self.retiring.take().filter(|session| session.pid == pid);
             self.probe = Probe::start(host, pid, retiring);
         }
+        self.update_session(windows, light, force, retry)
+    }
+
+    fn update_session(
+        &mut self,
+        windows: &[(TaskbarWindow, TaskbarMode)],
+        light: bool,
+        force: bool,
+        retry: bool,
+    ) -> bool {
         if let Some(session) = &mut self.session {
-            session.publish(windows, policy, light, force);
+            let changed = session.publish(windows, light, force);
+            // 仅在发出请求之后复查。定时重试只补发通知，保持序号以识别迟到的回执。
+            if changed {
+                session.missed = 0;
+                return true;
+            }
+            if session.pending() == 0 {
+                session.missed = 0;
+                return false;
+            }
+            if !retry {
+                return true;
+            }
+            session.missed += 1;
+            if session.missed < MAX_ATTEMPTS {
+                session.notify();
+                return true;
+            }
+            // 连续无回执时先关闭旧会话，沿用现有探测上限，避免反复重连。
+            session.stop();
+            self.retiring = self.session.take();
         }
         self.retry_pending()
     }
@@ -132,12 +182,6 @@ struct Probe {
 
 impl Probe {
     fn start(host: HWND, pid: u32, retiring: Option<Session>) -> Option<Self> {
-        let dll = std::env::current_exe()
-            .ok()?
-            .with_file_name("lumi_taskbar_tap.dll");
-        if !dll.is_file() {
-            return None;
-        }
         let (send, result) = mpsc::channel();
         let canceled = Arc::new(AtomicBool::new(false));
         let cancellation = Arc::clone(&canceled);
@@ -156,13 +200,21 @@ impl Probe {
                     {
                         return None;
                     }
+                    // 文件系统探测也留在工作线程，避免阻塞宿主窗口消息循环。
+                    let dll = std::env::current_exe()
+                        .ok()?
+                        .with_file_name("lumi_taskbar_tap.dll");
+                    if !dll.is_file() {
+                        return None;
+                    }
                     let staged = stage_tap_dll(&dll).unwrap_or(dll);
                     let dll: Vec<u16> = staged.as_os_str().encode_wide().chain([0]).collect();
                     attach(pid, &dll, &cancellation)
                 });
+                let ready = usize::from(session.is_some());
                 if !cancellation.load(Ordering::Acquire) && send.send(session).is_ok() {
                     let _ = unsafe {
-                        PostMessageW(HWND(host as *mut _), TAP_RESULT, WPARAM(0), LPARAM(0))
+                        PostMessageW(HWND(host as *mut _), TAP_RESULT, WPARAM(ready), LPARAM(0))
                     };
                 }
             })
@@ -184,6 +236,7 @@ struct Session {
     change: OwnedHandle,
     stop: OwnedHandle,
     sequence: u32,
+    missed: u8,
 }
 
 impl Session {
@@ -215,6 +268,7 @@ impl Session {
             change,
             stop,
             sequence: 0,
+            missed: 0,
         })
     }
 
@@ -226,13 +280,29 @@ impl Session {
         let _ = unsafe { SetEvent(crate::tap_ipc::raw(&self.stop)) };
     }
 
+    fn pending(&self) -> usize {
+        self.mapping
+            .page()
+            .slots
+            .iter()
+            .filter(|slot| {
+                let request = slot.request.load(Ordering::Acquire);
+                request != 0 && request != slot.reply.load(Ordering::Acquire)
+            })
+            .count()
+    }
+
+    fn notify(&self) {
+        // SAFETY: 会话在通知期间持有事件句柄。
+        let _ = unsafe { SetEvent(crate::tap_ipc::raw(&self.change)) };
+    }
+
     fn publish(
         &mut self,
-        windows: &[(TaskbarWindow, TaskbarContext)],
-        policy: Policy,
+        windows: &[(TaskbarWindow, TaskbarMode)],
         light: bool,
         force: bool,
-    ) {
+    ) -> bool {
         let page = self.mapping.page();
         let mut changed = false;
         for slot in &page.slots {
@@ -264,7 +334,7 @@ impl Session {
             else {
                 break;
             };
-            let mode = as_mode(policy.resolve(context), light);
+            let mode = as_mode(context, light);
             if !force && Mode::decode(slot.request.load(Ordering::Relaxed)) == Some(mode) {
                 continue;
             }
@@ -275,8 +345,9 @@ impl Session {
             changed = true;
         }
         if changed {
-            let _ = unsafe { SetEvent(crate::tap_ipc::raw(&self.change)) };
+            self.notify();
         }
+        changed
     }
 }
 
@@ -305,7 +376,9 @@ impl Names {
 fn as_mode(mode: TaskbarMode, light: bool) -> Mode {
     match mode {
         TaskbarMode::Normal => Mode::Normal,
-        TaskbarMode::Clear => Mode::Clear,
+        TaskbarMode::Clear | TaskbarMode::Mica | TaskbarMode::Solid | TaskbarMode::Gradient => {
+            Mode::Clear
+        }
         TaskbarMode::Blur => Mode::Blur,
         TaskbarMode::Acrylic if light => Mode::AcrylicLight,
         TaskbarMode::Acrylic => Mode::AcrylicDark,
@@ -444,17 +517,51 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "使用桌面窗口标识和独立共享内存，不连接 Explorer"]
+    fn live_isolated_session_retries_and_late_reply() {
+        let mut bars = [(
+            crate::state_machine::snapshot(true)[0].0,
+            TaskbarMode::Clear,
+        )];
+        let pid = bars[0].0.pid();
+        // SAFETY: 新 GUID 仅用于测试进程独占的映射和事件，测试不启动探测线程。
+        let token: Vec<_> = format!("{:032x}", unsafe { CoCreateGuid().unwrap() }.to_u128())
+            .encode_utf16()
+            .collect();
+        let mut tap = TapBridge {
+            enabled: true,
+            pid: Some(pid),
+            attempts: MAX_ATTEMPTS,
+            session: Some(Session::new(pid, &token).unwrap()),
+            ..Default::default()
+        };
+        assert!(tap.update_session(&bars, false, false, false));
+        assert_eq!(tap.diagnostics().3, 1);
+        assert!(tap.update_session(&bars, false, false, true));
+        let session = tap.session.as_ref().unwrap();
+        assert_eq!(session.missed, 1);
+        assert_eq!(session.sequence, 1);
+        let slot = &session.mapping.page().slots[0];
+        slot.reply
+            .store(slot.request.load(Ordering::Acquire), Ordering::Release);
+        assert!(!tap.update_session(&bars, false, false, true));
+        assert_eq!(tap.diagnostics().3, 0);
+        bars[0].1 = TaskbarMode::Normal;
+        assert!(tap.update_session(&bars, false, false, false));
+        for attempt in 1..=MAX_ATTEMPTS {
+            assert_eq!(
+                tap.update_session(&bars, false, false, true),
+                attempt < MAX_ATTEMPTS
+            );
+        }
+        assert!(tap.session.is_none() && tap.retiring.is_some());
+    }
+
+    #[test]
     fn missing_tap_keeps_the_bridge_in_fallback() {
         let mut tap = TapBridge::default();
         tap.set_enabled(true);
-        tap.update(
-            HWND::default(),
-            &[],
-            Policy::new(&lumi_core::config::Taskbar::default(), true),
-            true,
-            false,
-            false,
-        );
+        tap.update(HWND::default(), &[], true, false, false);
         assert!(tap.session.is_none());
     }
 

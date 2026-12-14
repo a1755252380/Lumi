@@ -36,13 +36,17 @@ static GENERATION: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct Status {
     pub state: &'static str,
     pub detail: String,
+    #[serde(skip)]
+    overlay: Option<(rpc::PanelOverlay, Instant)>,
 }
 
 fn publish(status: &Mutex<Status>, state: &'static str, detail: impl Into<String>) {
-    *status.lock().unwrap() = Status {
-        state,
-        detail: detail.into(),
-    };
+    let mut status = status.lock().unwrap();
+    status.state = state;
+    status.detail = detail.into();
+    if state != "running" {
+        status.overlay = None;
+    }
 }
 
 pub(crate) struct Worker {
@@ -63,6 +67,7 @@ impl Worker {
         let status = Arc::new(Mutex::new(Status {
             state: "starting",
             detail: String::new(),
+            overlay: None,
         }));
         let config = Arc::new(Mutex::new(None));
         let notifications = Arc::new(Mutex::new(VecDeque::new()));
@@ -110,6 +115,24 @@ impl Worker {
         queue.push_back((method.into(), params));
     }
 
+    // 每个会话最多保留一层。只允许与当前令牌匹配的回复，超时和重启均失效。
+    pub fn overlay(&self, answer: Option<rpc::OverlayResult>) -> Option<rpc::PanelOverlay> {
+        let mut status = self.status.lock().unwrap();
+        let (overlay, since) = status.overlay.as_ref()?;
+        if since.elapsed() > Duration::from_secs(120) {
+            status.overlay = None;
+            return None;
+        }
+        if let Some(mut answer) = answer.filter(|a| a.token == overlay.token) {
+            answer.confirmed &= overlay.kind == rpc::OverlayKind::Confirm;
+            status.overlay = None;
+            drop(status);
+            self.notify(rpc::PANEL_OVERLAY_RESULT, json!(answer));
+            return None;
+        }
+        Some(overlay.clone())
+    }
+
     pub fn signal_stop(&self) {
         self.stop.store(true, Relaxed);
     }
@@ -124,6 +147,24 @@ impl Worker {
     }
 }
 
+/// 只有首个序控工作线程可领取登录任务。握手前失败可在原线程重试，
+/// ready 已应答后插件可能已开始执行队列，后续崩溃重启或热重载都不能重复执行。
+struct LoginTicket(bool);
+
+impl LoginTicket {
+    fn claim(claimed: &AtomicBool, eligible: bool) -> Self {
+        Self(eligible && !claimed.swap(true, Relaxed))
+    }
+
+    fn pending(&self, age: Duration) -> bool {
+        self.0 && age < Duration::from_secs(90)
+    }
+
+    fn acknowledge(&mut self) {
+        self.0 = false;
+    }
+}
+
 fn supervise(
     candidate: &Candidate,
     stop: &AtomicBool,
@@ -133,17 +174,25 @@ fn supervise(
     slots: &Arc<SlotHub>,
     host_events: &Mutex<VecDeque<HostPluginEvent>>,
 ) -> bool {
+    static CLAIMED: AtomicBool = AtomicBool::new(false);
+    static WINDOW: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let window = *WINDOW.get_or_init(Instant::now);
+    let mut login = LoginTicket::claim(
+        &CLAIMED,
+        candidate.manifest.id == "startup" && std::env::args_os().any(|a| a == "--lumi-login"),
+    );
     let mut failures = 0;
     while !stop.load(Relaxed) {
         publish(status, "starting", "");
         let started = Instant::now();
-        let (result, exited) = match launch(candidate) {
+        let (result, exited) = match launch(candidate, login.pending(window.elapsed())) {
             Ok((mut child, mut pipe, initial)) => {
                 let result = serve(
                     &mut pipe,
                     &child,
                     candidate,
                     initial,
+                    &mut login,
                     stop,
                     status,
                     config,
@@ -190,11 +239,11 @@ fn supervise(
     true
 }
 
-fn launch(candidate: &Candidate) -> io::Result<(Child, Pipe, PluginConfig)> {
+fn launch(candidate: &Candidate, login: bool) -> io::Result<(Child, Pipe, PluginConfig)> {
     let config = candidate.effective_config()?;
     let name = format!(r"\\.\pipe\lumi-managed-{}", random_suffix()?);
     let pipe = Pipe::listen(&name)?;
-    let child = Child::spawn(&candidate.executable, &name)?;
+    let child = Child::spawn(&candidate.executable, &name, login)?;
     Ok((child, pipe, config))
 }
 
@@ -204,6 +253,7 @@ fn serve(
     child: &Child,
     candidate: &Candidate,
     initial: PluginConfig,
+    login: &mut LoginTicket,
     stop: &AtomicBool,
     status: &Mutex<Status>,
     config: &Mutex<Option<PluginConfig>>,
@@ -278,6 +328,7 @@ fn serve(
         .id
         .ok_or_else(|| invalid("plugin.ready must be a request"))?;
     pipe.send(&Message::success(id, Value::Null), WRITE)?;
+    login.acknowledge();
     publish(status, "running", "");
     let slot_session = slots.open(&candidate.manifest, hello.generation, &candidate.package_dir);
 
@@ -350,6 +401,20 @@ fn serve(
                     Message::Call(call) => {
                         let outcome = match call.method.as_str() {
                             rpc::PING => Ok(()),
+                            rpc::PANEL_OVERLAY => serde_json::from_value::<rpc::PanelOverlay>(call.params)
+                                .map_err(io::Error::from)
+                                .and_then(|overlay| {
+                                    if !overlay.valid() {
+                                        return Err(invalid("invalid panel overlay"));
+                                    }
+                                    let mut state = status.lock().unwrap();
+                                    if overlay.kind != rpc::OverlayKind::Close {
+                                        state.overlay = Some((overlay, Instant::now()));
+                                    } else if state.overlay.as_ref().is_some_and(|(o, _)| o.token == overlay.token) {
+                                        state.overlay = None;
+                                    }
+                                    Ok(())
+                                }),
                             SLOT_UPSERT => serde_json::from_value(call.params)
                                 .map_err(io::Error::from)
                                 .and_then(|update| {
@@ -483,4 +548,46 @@ fn shutdown(pipe: &mut Pipe, child: &Child, id: u64) -> io::Result<()> {
             "plugin acknowledged shutdown but did not exit",
         ))
     }
+}
+
+#[test]
+fn login_retries_until_ready_once_within_window() {
+    let claimed = AtomicBool::new(false);
+    assert!(!LoginTicket::claim(&claimed, false).pending(Duration::ZERO));
+    let mut first = LoginTicket::claim(&claimed, true);
+    assert!(first.pending(Duration::ZERO));
+    assert!(first.pending(Duration::from_secs(6)));
+    assert!(!first.pending(Duration::from_secs(90)));
+    first.acknowledge();
+    assert!(!first.pending(Duration::from_secs(7)));
+    assert!(!LoginTicket::claim(&claimed, true).pending(Duration::from_secs(8)));
+}
+
+#[test]
+fn overlay_answers_are_scoped_and_consumed_once() {
+    let overlay = rpc::PanelOverlay {
+        token: 17,
+        kind: rpc::OverlayKind::Confirm,
+        message: "确认操作".into(),
+    };
+    let worker = Worker {
+        stop: Arc::new(AtomicBool::new(false)),
+        thread: thread::spawn(|| false),
+        status: Arc::new(Mutex::new(Status {
+            state: "running",
+            detail: String::new(),
+            overlay: Some((overlay.clone(), Instant::now())),
+        })),
+        config: Arc::new(Mutex::new(None)),
+        notifications: Arc::new(Mutex::new(VecDeque::new())),
+    };
+    let answer = |token| Some(rpc::OverlayResult { token, confirmed: true });
+    assert_eq!(worker.overlay(answer(16)), Some(overlay));
+    assert!(worker.notifications.lock().unwrap().is_empty());
+    assert!(worker.overlay(answer(17)).is_none());
+    assert!(worker.overlay(answer(17)).is_none());
+    let queue = worker.notifications.lock().unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].0, rpc::PANEL_OVERLAY_RESULT);
+    assert_eq!(queue[0].1, json!({"token":17, "confirmed":true}));
 }

@@ -1,0 +1,181 @@
+{
+  "manifest_version": 1,
+  "id": "startup",
+  "name": "序曲",
+  "version": "2.0.0",
+  "kind": "sidecar",
+  "entry": "plugin-startup.exe",
+  "protocol": {
+    "min": 1,
+    "max": 1
+  },
+  "capabilities": [
+    "sidecar-anchor",
+    "settings-sidebar"
+  ],
+  "sidebar_icon": "M 13 2 L 4 14 H 11 L 10 22 L 20 10 H 13 Z",
+  "slots": [
+    {
+      "id": "boot_progress",
+      "mode": "exclusive",
+      "group": "startup",
+      "priority": 80,
+      "template": "progress",
+      "action": "open_panel",
+      "extra_actions": [
+        {
+          "id": "skip_current",
+          "label": "跳过"
+        },
+        {
+          "id": "abort_queue",
+          "label": "中止"
+        }
+      ]
+    },
+    {
+      "id": "boot_done",
+      "mode": "preemptive",
+      "group": "startup",
+      "priority": 90,
+      "template": "notice",
+      "ttl_ms": 4000,
+      "action": "open_panel"
+    },
+    {
+      "id": "manager_entry",
+      "mode": "grid",
+      "group": "startup",
+      "priority": 20,
+      "template": "status",
+      "action": "open_panel",
+      "extra_actions": [
+        {
+          "id": "preview_splash",
+          "label": "模拟演练"
+        },
+        {
+          "id": "backup_now",
+          "label": "立即备份"
+        }
+      ]
+    }
+  ],
+  "settings_schema": [
+    {
+      "key": "enabled",
+      "label": "启用开机排队调度",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "login_mode",
+      "label": "登录启动方式",
+      "type": "enum",
+      "options": ["解锁后启动", "静默预启动"],
+      "default": "解锁后启动"
+    },
+    {
+      "key": "auto_backup",
+      "label": "接管变更前自动备份注册表快照",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "splash_enabled",
+      "label": "启用全屏机甲开屏动画",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "multi_monitor_sync",
+      "label": "多屏同步播放开屏动画",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "theme_preset",
+      "label": "机甲视觉配色",
+      "type": "enum",
+      "options": [
+        "cyan",
+        "amber",
+        "violet"
+      ],
+      "default": "cyan"
+    },
+    {
+      "key": "sound_enabled",
+      "label": "启用开屏音效（默认或自定义）",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "sound_volume",
+      "label": "启动音效音量",
+      "type": "slider",
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.05,
+      "default": 0.7
+    },
+    {
+      "key": "night_quiet_mode",
+      "label": "夜间自动降音（00:00–07:00）",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "splash_timeout_secs",
+      "label": "开屏动画最长超时（秒）",
+      "type": "integer",
+      "min": 3,
+      "max": 30,
+      "default": 10
+    },
+    {
+      "key": "auto_repress",
+      "label": "启动后复检并压制软件自修复",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "parallelism",
+      "label": "同阶段最大并发",
+      "type": "integer",
+      "default": 1,
+      "min": 1,
+      "max": 6
+    },
+    {
+      "key": "stage_gap",
+      "label": "阶段间隔（秒）",
+      "type": "integer",
+      "default": 0,
+      "min": 0,
+      "max": 60
+    },
+    {
+      "key": "wait_timeout",
+      "label": "条件超时后跳过（秒）",
+      "type": "integer",
+      "default": 30,
+      "min": 3,
+      "max": 180
+    },
+    {
+      "key": "retries",
+      "label": "启动失败重试次数",
+      "type": "integer",
+      "default": 1,
+      "min": 0,
+      "max": 3
+    },
+    {
+      "key": "adaptive",
+      "label": "CPU 或内存繁忙时暂缓启动",
+      "type": "boolean",
+      "default": false
+    }
+  ]
+}

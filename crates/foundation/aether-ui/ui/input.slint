@@ -1,0 +1,60 @@
+import { Theme } from "theme.slint";
+import { QuietButton } from "QuietButton.slint";
+
+export component SettingInput inherits Rectangle {
+    callback accepted;
+    callback edited(string);
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder-text;
+    in property <string> input-label;
+    in property <InputType> input-type: InputType.text;
+    in property <bool> enabled: true;
+    in property <bool> clearable;
+    in property <bool> invalid;
+    private property <bool> show-clear: clearable && enabled && text != "";
+    forward-focus: input;
+    horizontal-stretch: 1;
+    min-width: 72px;
+    min-height: 34px;
+    vertical-stretch: 0;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: invalid ? Theme.danger : input.has-focus ? Theme.accent-primary : Theme.border-strong;
+    background: input.has-focus && root.clearable ? Theme.bg-card : Theme.bg-control;
+    animate border-color, background { duration: Theme.anim-duration; }
+
+    if root.text == "": Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.placeholder-text;
+        color: Theme.text-secondary;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    input := TextInput {
+        x: 10px;
+        width: parent.width - 20px - (root.show-clear ? Theme.row-height / 2 : 0px);
+        height: parent.height;
+        enabled: root.enabled;
+        input-type: root.input-type;
+        accessible-label: root.input-label;
+        accessible-placeholder-text: root.placeholder-text;
+        single-line: true;
+        accepted => { root.accepted(); }
+        edited => { root.edited(self.text); }
+        vertical-alignment: center;
+        color: root.enabled ? Theme.text-primary : Theme.text-muted;
+        selection-background-color: Theme.accent-primary;
+        selection-foreground-color: white;
+        font-size: 13px;
+    }
+    if root.show-clear: QuietButton {
+        label: "×"; accessible-label: "清空" + root.input-label; ghost: true;
+        min-width: 0px; width: Theme.row-height / 2; height: self.width;
+        x: parent.width - self.width - Theme.item-gap / 2;
+        activated => { root.text = ""; input.focus(); root.edited(""); }
+    }
+}

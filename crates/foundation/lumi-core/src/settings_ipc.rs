@@ -39,7 +39,7 @@ pub const PREVIEW_ON: usize = 1;
 pub const PREVIEW_UNAVAILABLE: usize = 2;
 
 /// Title of the Slint top-level wallpaper window.
-pub const WALLPAPER_TITLE: PCWSTR = w!("Lumi · 壁纸联动");
+pub const WALLPAPER_TITLE: PCWSTR = w!("Lumi · 光影随行");
 /// Named mutex that keeps a single wallpaper panel process alive.
 pub const WALLPAPER_MUTEX: PCWSTR = w!("Local\\Lumi.Wallpaper.Singleton");
 /// Registered window message posted by the wallpaper subprocess to `HOST_CLASS`

@@ -244,6 +244,10 @@ impl State {
                     }
                 }).collect());
             }
+            Control::TaskbarText(binding) => {
+                field.kind = 12;
+                field.key = binding.read(config, dock).as_str().into();
+            }
             Control::Hotkey(binding) => {
                 field.kind = 3;
                 field.key = binding.read(config, dock).as_str().into();
@@ -287,6 +291,30 @@ pub struct Controller {
     quota: RefCell<QuotaPreview>,
     weather: crate::weather::WeatherSettings,
     closed: Cell<bool>,
+}
+
+const RULE_MODES: [&str; 4] = ["clear", "blur", "acrylic", "normal"];
+
+fn edited_rules(taskbar: &lumi_core::config::Taskbar, target: &str, index: i32) -> Result<String, &'static str> {
+    let key = target.trim().to_lowercase();
+    if key.is_empty() || key.contains([';', '；', '=']) {
+        return Err("请输入一个应用文件名或屏幕编号");
+    }
+    let mut rules = taskbar.validated_rules()?;
+    if index == -1 {
+        rules.retain(|(name, _)| name != &key);
+    } else {
+        let mode = RULE_MODES.get(index as usize).ok_or("未知材质")?;
+        if let Some((_, value)) = rules.iter_mut().find(|(name, _)| name == &key) {
+            *value = (*mode).into();
+        } else {
+            rules.push((key, (*mode).into()));
+        }
+    }
+    let mut updated = taskbar.clone();
+    updated.rules = rules.into_iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join(";");
+    updated.validated_rules()?;
+    Ok(updated.rules)
 }
 
 impl Controller {
@@ -363,6 +391,10 @@ impl Controller {
                 }
                 ctl.state.borrow_mut().page = page;
                 let extensions = ui.global::<crate::Extensions>();
+                if !extensions.get_feature_id().is_empty() {
+                    extensions.invoke_request("close".into(), "".into());
+                    extensions.set_active_plugin(Default::default());
+                }
                 extensions.set_feature_id("".into());
                 extensions.set_feature_error("".into());
                 ctl.render(&ui);
@@ -406,6 +438,51 @@ impl Controller {
             ) {
                 ctl.move_island_slot(&ui, track, from, to);
             }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_taskbar_rule(move |target, mode| {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return false };
+            let tab = ctl.state.borrow().page;
+            if tab != 3 { return false; }
+            let result = edited_rules(&ctl.state.borrow().file.config.taskbar, &target, mode);
+            match result {
+                Ok(value) => {
+                    ctl.apply(&ui, Change::TaskbarText { tab, row: 8, value });
+                    true
+                }
+                Err(error) => {
+                    ctl.status(&ui, error);
+                    false
+                }
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_reset_taskbar_section(move |section| {
+            if let (Some(ctl), Some(ui), Ok(section)) =
+                (ctl.upgrade(), weak.upgrade(), usize::try_from(section))
+            {
+                ctl.apply(&ui, Change::ResetTaskbarSection(section));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_taskbar_text(move |row, value| {
+            let (Some(ctl), Some(ui), Ok(row)) = (ctl.upgrade(), weak.upgrade(), usize::try_from(row)) else { return };
+            let tab = ctl.state.borrow().page;
+            let Some(Control::TaskbarText(binding)) = TABS[tab].rows.get(row).map(|r| &r.control) else { return };
+            let value = value.trim().to_string();
+            let mut candidate = ctl.state.borrow().file.config.clone();
+            binding.write(&mut candidate, 0, value.clone());
+            if let Err(error) = candidate.taskbar.validated_rules() {
+                ctl.status(&ui, error);
+                return;
+            }
+            ctl.apply(&ui, Change::TaskbarText { tab, row, value });
         });
 
         let ctl = Rc::downgrade(self);
@@ -514,10 +591,13 @@ impl Controller {
 
         let ctl = Rc::downgrade(self);
         let weak = ui.as_weak();
-        settings.on_change_animations(move |enabled| {
-            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
-                ctl.apply(&ui, Change::SettingsAnimations(enabled));
-                ctl.sync_frame_timer(&ui);
+        settings.on_apply_appearance(move |mode, accent| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                && (mode as usize) < THEMES.len()
+                && (accent as usize) < SETTINGS_ACCENTS.len()
+            {
+                // 同一份草稿一次提交，避免两次渲染和中间配置落盘。
+                ctl.apply(&ui, Change::Appearance(mode as usize, accent as usize));
             }
         });
 
@@ -1167,6 +1247,7 @@ impl Controller {
         self.display_timer.stop();
         self.status_timer.stop();
         self.device_monitor.borrow_mut().take();
+        crate::extensions::detach_embedded_panel();
         self.flush(ui);
         self.ipc.preview(PREVIEW_END);
     }
@@ -1184,6 +1265,15 @@ impl Controller {
         settings.set_page(state.page as i32);
         settings.set_heading(tab.title.into());
         settings.set_description(tab.description.into());
+        if state.page == 3 {
+            let rules = state.file.config.taskbar.validated_rules().unwrap_or_default();
+            settings.set_taskbar_rules(model(rules.into_iter().filter_map(|(key, value)| {
+                Some(crate::TaskbarRule {
+                    target: if key.starts_with("display") && !key.ends_with(".exe") { key.to_ascii_uppercase() } else { key }.into(),
+                    mode: RULE_MODES.iter().position(|s| *s == value)? as i32,
+                })
+            }).collect()));
+        }
         if same_page {
             for (index, row) in tab.rows.iter().enumerate() {
                 let Some(current) = fields.row_data(index) else { continue };
@@ -1421,7 +1511,6 @@ impl Controller {
         let accent = SETTINGS_ACCENTS.iter().position(|value| *value == general.settings_accent)
             .unwrap_or(0);
         slint_theme.set_accent_index(accent as i32);
-        ui.global::<Settings>().set_animations_enabled(general.settings_animations);
         slint_theme.set_anim_duration(if general.settings_animations && native::animations_enabled() { 260 } else { 0 });
     }
 
@@ -1785,6 +1874,66 @@ pub(crate) fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
 mod tests {
     use super::*;
     use lumi_core::display::PhysicalDisplay;
+
+    #[test]
+    fn taskbar_page_renders_fixed_and_smart_settings() {
+        use slint::{PhysicalSize, Rgb8Pixel, platform::{Platform, WindowAdapter,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType}}};
+        struct TestPlatform(Rc<MinimalSoftwareWindow>);
+        impl Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(TestPlatform(window.clone()))).unwrap();
+        let ui = SettingsCenter::new().unwrap();
+        ui.global::<Theme>().set_anim_duration(0);
+        let settings = ui.global::<Settings>();
+        let mut state = State {
+            file: ConfigFile::new(AppConfig::default()), page: 3, dock: None,
+            outputs: vec![], inputs: vec![], wireless_devices: vec![], devices_filter: 0,
+        };
+        settings.set_page(3);
+        settings.set_taskbar_rules(model(vec![crate::TaskbarRule { target: "code.exe".into(), mode: 1 }]));
+        let mut previous = None;
+        for (tab, smart) in [(0,true),(0,false),(1,true),(2,true),(3,true),(4,true)] {
+            settings.set_taskbar_tab(tab);
+            state.file.config.taskbar.layout = "three".into();
+            state.file.config.taskbar.floating = true;
+            state.file.config.taskbar.hide_mode = "auto".into();
+            state.file.config.taskbar.smart_scenes = smart;
+            state.file.config.taskbar.custom_tint = true;
+            settings.set_fields(model(TABS[3].rows.iter().map(|row| state.field(row)).collect()));
+            ui.show().unwrap();
+            window.set_size(PhysicalSize::new(1050, 820));
+            let mut buffer = vec![Rgb8Pixel::default(); 1050 * 820];
+            ui.window().request_redraw();
+            window.draw_if_needed(|renderer| { renderer.render(&mut buffer, 1050); });
+            assert!(buffer.windows(2).any(|pair| pair[0] != pair[1]));
+            if let Some(first) = previous { assert!(first != buffer); }
+            if let Some(dir) = std::env::var_os("LUMI_TEST_SCREENSHOTS") {
+                let mut ppm = b"P6\n1050 820\n255\n".to_vec();
+                for pixel in &buffer { ppm.extend([pixel.r, pixel.g, pixel.b]); }
+                std::fs::write(PathBuf::from(dir).join(format!("taskbar-{tab}-{smart}.ppm")), ppm).unwrap();
+            }
+            previous = Some(buffer);
+        }
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn taskbar_rules_add_update_remove_and_reject_invalid_targets() {
+        let mut cfg = lumi_core::config::Taskbar::default();
+        cfg.rules = edited_rules(&cfg, " Code.exe ", 1).unwrap();
+        cfg.rules = edited_rules(&cfg, "DISPLAY2", 2).unwrap();
+        cfg.rules = edited_rules(&cfg, "CODE.EXE", 3).unwrap();
+        assert_eq!(cfg.rules, "code.exe=normal;display2=acrylic");
+        assert_eq!(edited_rules(&cfg, "display2", -1).unwrap(), "code.exe=normal");
+        for target in ["", "bad", "app.exe;other.exe", "display0", "c:/app.exe"] {
+            assert!(edited_rules(&cfg, target, 0).is_err());
+        }
+    }
 
     #[test]
     fn display_choices_show_physical_names_and_keep_missing_bindings_offline() {

@@ -1,3 +1,4 @@
+import { Theme, StringSelect } from "@aether-ui";
 import { ScrollView } from "std-widgets.slint";
 
 export struct WallpaperItem {
@@ -94,182 +95,6 @@ component Action inherits Rectangle {
     }
 }
 
-component TargetSelect inherits Rectangle {
-    in property <[string]> model;
-    in-out property <int> current-index: 0;
-    in property <string> label;
-    in property <bool> enabled: true;
-    callback selected(int);
-
-    property <int> highlighted: -1;
-    property <bool> popup-has-focus: false;
-    property <length> row-height: 32px;
-    property <string> display-text: root.current-index >= 0 && root.current-index < root.model.length
-        ? root.model[root.current-index] : "";
-
-    forward-focus: trigger;
-    min-width: 140px;
-    height: 32px;
-    vertical-stretch: 0;
-    border-radius: 9px;
-    border-width: 1px;
-    border-color: trigger.has-focus || root.popup-has-focus ? Palette.accent
-        : (root.enabled && trigger-area.has-hover ? Palette.line-strong : Palette.line);
-    background: root.enabled && (trigger-area.has-hover || root.popup-has-focus) ? Palette.hover : Palette.control;
-    animate background, border-color { duration: 140ms; }
-
-    accessible-role: combobox;
-    accessible-label: root.label;
-    accessible-value: root.display-text;
-    accessible-enabled: root.enabled;
-    accessible-expandable: true;
-    accessible-expanded: root.popup-has-focus;
-    accessible-action-expand => { root.open-menu(); }
-
-    function open-menu() {
-        if !root.enabled || root.model.length == 0 { return; }
-        root.highlighted = max(0, root.current-index);
-        menu.show();
-    }
-
-    function choose(index: int) {
-        if index < 0 || index >= root.model.length { return; }
-        menu.close();
-        trigger.focus();
-        root.current-index = index;
-        root.selected(index);
-    }
-
-    Text {
-        x: 11px;
-        width: parent.width - 34px;
-        height: parent.height;
-        text: root.display-text;
-        vertical-alignment: center;
-        overflow: elide;
-        font-size: 12.5px;
-        color: root.enabled ? Palette.text : Palette.muted;
-        accessible-role: none;
-    }
-
-    Path {
-        x: parent.width - 20px;
-        y: (parent.height - self.height) / 2;
-        width: 10px;
-        height: 6px;
-        viewbox-width: 10;
-        viewbox-height: 6;
-        commands: root.popup-has-focus ? "M 1 5 L 5 1 L 9 5" : "M 1 1 L 5 5 L 9 1";
-        stroke: root.popup-has-focus ? Palette.accent : Palette.secondary;
-        stroke-width: 1.6px;
-        fill: transparent;
-    }
-
-    trigger := FocusScope {
-        enabled: root.enabled;
-        key-pressed(event) => {
-            if event.text == Key.Return || event.text == " " || event.text == Key.DownArrow || event.text == Key.UpArrow {
-                root.open-menu();
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    trigger-area := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { trigger.focus(); root.open-menu(); }
-    }
-
-    menu := PopupWindow {
-        y: root.height + 6px;
-        width: root.width;
-        height: min(7, root.model.length) * (root.row-height + 2px) + 10px;
-        close-policy: close-on-click-outside;
-        forward-focus: menu-focus;
-
-        menu-focus := FocusScope {
-            focus-changed-event => {
-                root.popup-has-focus = self.has-focus;
-            }
-
-            key-pressed(event) => {
-                if event.text == Key.Escape {
-                    menu.close();
-                    trigger.focus();
-                    return accept;
-                }
-                if event.text == Key.Return || event.text == " " {
-                    root.choose(root.highlighted);
-                    return accept;
-                }
-                if event.text == Key.UpArrow || event.text == Key.DownArrow {
-                    root.highlighted = clamp(root.highlighted + (event.text == Key.UpArrow ? -1 : 1), 0, root.model.length - 1);
-                    return accept;
-                }
-                return reject;
-            }
-
-            Rectangle {
-                border-radius: 12px;
-                border-width: 1px;
-                border-color: Palette.line-strong;
-                background: Palette.surface;
-                drop-shadow-color: Palette.panel-shadow;
-                drop-shadow-offset-y: 8px;
-                drop-shadow-blur: 24px;
-                clip: true;
-
-                ScrollView {
-                    x: 1px;
-                    y: 1px;
-                    width: parent.width - 2px;
-                    height: parent.height - 2px;
-                    VerticalLayout {
-                        padding: 5px;
-                        spacing: 2px;
-                        alignment: start;
-                        for option[index] in root.model: Rectangle {
-                            height: root.row-height;
-                            border-radius: 8px;
-                            background: index == root.current-index ? Palette.accent-soft
-                                : (opt-touch.has-hover || index == root.highlighted) ? Palette.hover : transparent;
-                            Text {
-                                x: 10px;
-                                width: parent.width - (index == root.current-index ? 34px : 20px);
-                                height: parent.height;
-                                text: option;
-                                font-size: 12.5px;
-                                font-weight: index == root.current-index ? 600 : 400;
-                                color: index == root.current-index ? Palette.accent-text : Palette.text;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                            if index == root.current-index: Path {
-                                x: parent.width - 21px;
-                                y: (parent.height - self.height) / 2;
-                                width: 11px;
-                                height: 9px;
-                                viewbox-width: 12;
-                                viewbox-height: 10;
-                                commands: "M 1.5 5.2 L 4.6 8.2 L 10.5 1.8";
-                                stroke: Palette.accent;
-                                stroke-width: 1.8px;
-                                fill: transparent;
-                            }
-                            opt-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.choose(index); }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 component WallpaperCard inherits Rectangle {
     in property <WallpaperItem> item;
     in property <bool> active;
@@ -353,7 +178,7 @@ component WallpaperCard inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "Lumi · 壁纸联动";
+    title: "Lumi · 光影随行";
     icon: @image-url("../../../../assets/Lumi_Glass_Icons/03_settings_center/lumi_settings_64x64.png");
     preferred-width: 920px;
     preferred-height: 660px;
@@ -388,7 +213,8 @@ export component AppWindow inherits Window {
         root.status-tip = message;
         root.status-tip-changed();
     }
-    changed is-light => { Palette.light = root.is-light; }
+    init => { Theme.dark-mode = !root.is-light; }
+    changed is-light => { Palette.light = root.is-light; Theme.dark-mode = !root.is-light; }
     property <int> rows: Math.floor((root.wallpapers.length + root.columns - 1) / root.columns);
     property <int> columns: self.width >= 1080px ? 4 : self.width >= 740px ? 3 : self.width >= 480px ? 2 : 1;
     property <length> card-height: 280px;
@@ -450,11 +276,11 @@ export component AppWindow inherits Window {
                     if root.targets.length > 1 : VerticalLayout {
                         alignment: center;
                         horizontal-stretch: 1;
-                        TargetSelect {
+                        StringSelect {
                             model: root.targets;
-                            current-index <=> root.target-index;
+                            current-index: root.target-index;
                             label: "目标屏幕";
-                            selected(_) => { root.select-target(); }
+                            selected(index, value) => { root.target-index = index; root.select-target(); }
                         }
                     }
                     if root.targets.length <= 1 : Text {

@@ -648,7 +648,7 @@ fn draw_salary(
         let middle = (area.left + area.right) / 2.0;
         let height = area.bottom - area.top;
         let title_row = row(area, if wide { height * 0.10 } else { 8.0 }, 17.0);
-        let title = if state.salary_title.is_empty() { "实时工资" } else { &state.salary_title };
+        let title = if state.salary_title.is_empty() { "碎银几两" } else { &state.salary_title };
         canvas.label_left(title, title_row, 10.5, palette.ink)?;
         if earned.rate > 0.0 {
             let rate_w = (canvas.label_width_semibold(&rate_text, 9.0)? + 10.0).min(68.0);

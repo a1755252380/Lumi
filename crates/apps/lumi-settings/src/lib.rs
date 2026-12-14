@@ -7,6 +7,7 @@ mod mail;
 mod model;
 mod native;
 mod pages;
+mod panel_overlay;
 mod quota;
 mod spectrum_canvas;
 mod updater;

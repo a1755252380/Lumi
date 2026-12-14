@@ -12,6 +12,62 @@ pub const PING: &str = "plugin.ping";
 pub const SHUTDOWN: &str = "plugin.shutdown";
 pub const CONFIG_APPLY: &str = "config.apply";
 pub const SIDECAR_ANCHOR: &str = "sidecar.anchor";
+pub const PANEL_EMBED: &str = "panel.embed";
+
+/// 面板只能请求固定的展示类型。插件身份取自 RPC 会话，不接受自报 HWND、路由或命令。
+pub const PANEL_OVERLAY: &str = "panel.overlay";
+pub const PANEL_OVERLAY_RESULT: &str = "panel.overlay.result";
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayKind {
+    Loading,
+    Confirm,
+    Drawer,
+    Close,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PanelOverlay {
+    pub token: u64,
+    pub kind: OverlayKind,
+    pub message: String,
+}
+
+impl PanelOverlay {
+    /// 限制面板文本长度，避免遮挡宿主标识和操作按钮。
+    pub fn valid(&self) -> bool {
+        self.token != 0
+            && self.message.chars().count() <= 120
+            && !self.message.chars().any(char::is_control)
+            && (self.kind == OverlayKind::Close || !self.message.trim().is_empty())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverlayResult {
+    pub token: u64,
+    pub confirmed: bool,
+}
+
+/// 宿主请求将插件管理面板嵌入设置中心内容区。
+/// `parent_hwnd == 0` 或 `visible == false` 时脱离宿主并隐藏。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PanelEmbed {
+    pub parent_hwnd: u64,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub visible: bool,
+    #[serde(default)]
+    pub dark_mode: bool,
+    #[serde(default)]
+    pub accent_index: i32,
+}
 
 /// 虚拟桌面的物理像素坐标。窗口隐藏时通过 null 清除锚点。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -231,5 +287,28 @@ mod tests {
                 .encode()
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    #[test]
+    fn overlay_is_bounded_and_legacy_embed_still_decodes() {
+        let legacy: PanelEmbed = serde_json::from_str(
+            r#"{"parent_hwnd":1,"x":0,"y":0,"width":640,"height":480,"visible":true}"#,
+        ).unwrap();
+        assert!(!legacy.dark_mode);
+        let mut layer = PanelOverlay { token: 3, kind: OverlayKind::Confirm, message: "移出队列？".into() };
+        assert!(layer.valid());
+        layer.message = "a".repeat(121);
+        assert!(!layer.valid());
+        layer.message.clear();
+        assert!(!layer.valid());
+        layer.kind = OverlayKind::Close;
+        assert!(layer.valid());
+        layer.token = 0;
+        assert!(!layer.valid());
     }
 }

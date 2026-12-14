@@ -123,7 +123,8 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_POWERBROADCAST => {
                 // 在宿主消息循环更新省电策略，不重建显示设备。
-                let _ = PostMessageW(hwnd, DISPLAY_CHANGED, WPARAM(2), LPARAM(0));
+                // 保留电源事件类型，避免普通电量变化触发任务栏重绘。
+                let _ = PostMessageW(hwnd, DISPLAY_CHANGED, WPARAM(2), LPARAM(wp.0 as isize));
             }
             WM_DISPLAYCHANGE => {
                 let _ = PostMessageW(hwnd, DISPLAY_CHANGED, WPARAM(0), LPARAM(0));

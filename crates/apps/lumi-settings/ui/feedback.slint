@@ -1,0 +1,96 @@
+import { Modal, LoadingOverlay, Drawer, StringSelect, Theme } from "../../../foundation/aether-ui/ui/index.slint";
+import { Settings } from "settings.slint";
+import { Extensions } from "pages/extensions.slint";
+
+// 窗口根层统一管理遮罩。后台轮询不抢焦点，也不应导致原生子窗口反复脱离。
+export component SettingsFeedback inherits Rectangle {
+    callback confirmed;
+    callback restored;
+    private property <string> operation: Extensions.busy-operation;
+    private property <bool> pending: Extensions.busy && operation != "list" && operation != "open_panel"
+        && (Settings.page == 11 || Settings.page == 12);
+    private property <bool> loading;
+    changed pending => {
+        if root.pending { delay.restart(); } else { root.loading = false; }
+    }
+    delay := Timer {
+        interval: 180ms;
+        running: root.pending && !root.loading;
+        triggered => { root.loading = root.pending; }
+    }
+    out property <bool> covered: Extensions.overlay-kind != "" || Settings.confirm-command != "" || Settings.appearance-open || loading;
+    changed covered => { if !root.covered { root.restored(); } }
+    private property <int> mode;
+    private property <int> accent;
+    Modal {
+        opened: Settings.confirm-command != "";
+        heading: Settings.confirm-title;
+        message: Settings.confirm-message;
+        danger: true;
+        dismissed => { Settings.confirm-command = ""; }
+        confirmed => { root.confirmed(); }
+    }
+    Modal {
+        opened: Settings.appearance-open;
+        heading: "编辑外观方案";
+        confirm-label: "保存";
+        presented => {
+            root.mode = Settings.theme-mode;
+            root.accent = Theme.accent-index;
+            mode-field.focus();
+        }
+        dismissed => { Settings.appearance-open = false; }
+        confirmed => {
+            Settings.appearance-open = false;
+            Settings.apply-appearance(root.mode, root.accent);
+        }
+        Text { text: "主题模式"; font-size: Theme.body-size; color: Theme.text-primary; }
+        mode-field := StringSelect {
+            label: "主题模式"; model: ["跟随系统", "浅色", "深色"];
+            current-index: root.mode;
+            selected(index, value) => { root.mode = index; }
+        }
+        Text { text: "主题强调色"; font-size: Theme.body-size; color: Theme.text-primary; }
+        StringSelect {
+            label: "主题强调色"; model: ["紫罗兰", "晴空蓝", "薄荷绿", "琥珀金"];
+            swatches: Theme.accent-palette;
+            current-index: root.accent;
+            selected(index, value) => { root.accent = index; }
+        }
+    }
+    LoadingOverlay {
+        busy: root.loading && root.pending;
+        progress: root.operation == "store_install" ? Extensions.update-progress : -1;
+        message: root.operation == "store_install" ? Extensions.update-status
+            : root.operation == "store_list" ? "正在检测版本…"
+            : root.operation == "read" ? "正在读取配置…"
+            : root.operation == "save" ? "正在保存配置…"
+            : root.operation == "reset_settings" ? "正在恢复默认配置…"
+            : root.operation == "store_uninstall" ? "正在卸载插件…"
+            : root.operation == "reload" ? "正在启动插件…"
+            : "正在处理插件操作…";
+    }
+    // 只展示宿主提供的插件名称和纯文本。按钮语义由宿主固定。
+    Modal {
+        opened: Extensions.overlay-kind == "confirm";
+        heading: Extensions.active-plugin.title + " · 确认操作";
+        message: Extensions.overlay-message;
+        danger: true;
+        dismissed => { Extensions.overlay-answer(false); }
+        confirmed => { Extensions.overlay-answer(true); }
+    }
+    Drawer {
+        opened: Extensions.overlay-kind == "drawer";
+        heading: Extensions.active-plugin.title;
+        dismissed => { Extensions.overlay-answer(false); }
+        VerticalLayout {
+            padding: Theme.overlay-padding;
+            Text { text: Extensions.overlay-message; wrap: word-wrap; color: Theme.text-primary; font-size: Theme.body-size; }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+    LoadingOverlay {
+        busy: Extensions.overlay-kind == "loading";
+        message: Extensions.active-plugin.title + " · " + Extensions.overlay-message;
+    }
+}

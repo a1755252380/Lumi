@@ -5,6 +5,14 @@ import { Settings } from "../settings.slint";
 import { Slider } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 
+export struct SidebarPlugin {
+    id: string,
+    title: string,
+    icon: string,
+    panel-slot: string,
+    running: bool,
+}
+
 export struct ExtensionEntry {
     id: string,
     title: string,
@@ -17,6 +25,7 @@ export struct ExtensionEntry {
     diagnostic: string,
     running: bool,
     is-dev: bool,
+    in-sidebar: bool,
 }
 
 export struct StorePluginEntry {
@@ -31,6 +40,7 @@ export struct StorePluginEntry {
     installed: bool,
     updatable: bool,
     is-dev: bool,
+    in-sidebar: bool,
 }
 
 export struct ExtensionField {
@@ -48,8 +58,14 @@ export struct ExtensionField {
 }
 
 export global Extensions {
+    in property <string> overlay-kind;
+    in property <string> overlay-message;
+    callback overlay-answer(bool);
     in-out property <int> active-tab;
+    in-out property <int> plugin-tab;
     in property <[ExtensionEntry]> entries;
+    in property <[SidebarPlugin]> sidebar-plugins;
+    in property <SidebarPlugin> active-plugin;
     in property <[StorePluginEntry]> store-entries;
     in property <[ExtensionField]> fields;
     in property <[string]> clock-hours;
@@ -70,6 +86,7 @@ export global Extensions {
     in property <bool> web-active;
     in property <string> feature-id;
     in property <string> feature-error;
+    callback open-sidebar(string);
     callback request(string, string);
     callback edit(string, string);
     callback slide(string, float);
@@ -299,6 +316,7 @@ export component FeatureForm inherits VerticalLayout {
                 }
                 if field.kind >= 2 && field.kind <= 5: SettingInput {
                     input-label: field.label;
+                    clearable: field.kind == 2 || field.kind == 5;
                     input-type: field.kind == 4 ? InputType.password : field.kind == 3 ? InputType.decimal : InputType.text;
                     placeholder-text: field.kind == 5 ? "JSON 数组" : field.kind == 4 ? "密钥引用 ID" : field.kind == 3 ? "数字" : "";
                     text: field.value;
@@ -361,7 +379,7 @@ export component ExtensionsPage inherits VerticalLayout {
                 activated => { Extensions.request("open_panel", entry.id); }
             }
         }
-        VerticalLayout {
+        if !entry.in-sidebar: VerticalLayout {
             alignment: center;
             QuietButton {
                 label: "配置";
@@ -421,6 +439,7 @@ export component ExtensionsPage inherits VerticalLayout {
                 horizontal-stretch: 1;
                 SettingInput {
                     input-label: "本地目录或插件索引地址";
+                    clearable: true;
                     placeholder-text: "输入本地插件目录或索引地址（留空使用默认官方源）";
                     text <=> Extensions.registry-url;
                     enabled: !Extensions.busy;
@@ -479,7 +498,7 @@ export component ExtensionsPage inherits VerticalLayout {
                 activated => { Extensions.request("store_uninstall", item.id); }
             }
         }
-        if item.installed: VerticalLayout {
+        if item.installed && !item.in-sidebar: VerticalLayout {
             alignment: center;
             QuietButton {
                 label: "配置";
@@ -504,8 +523,21 @@ export component ExtensionsPage inherits VerticalLayout {
 }
 
 export component BuiltinFeaturePage inherits VerticalLayout {
-    if Extensions.selected == Extensions.feature-id: FeatureForm {}
-    if Extensions.selected != Extensions.feature-id: SettingCard {
+    property <bool> show-embedded-panel: Extensions.active-plugin.panel-slot != "" && Extensions.plugin-tab == 0;
+    if root.show-embedded-panel && !Extensions.active-plugin.running: SettingCard {
+        heading: Extensions.active-plugin.title + "未运行";
+        description: "请先启动该插件，管理面板将自动嵌入此处。";
+        QuietButton {
+            label: "启动插件";
+            emphasized: true;
+            width: self.min-width;
+            height: 28px;
+            enabled: !Extensions.busy;
+            activated => { Extensions.request("reload", Extensions.feature-id); }
+        }
+    }
+    if !root.show-embedded-panel && Extensions.selected == Extensions.feature-id: FeatureForm {}
+    if !root.show-embedded-panel && Extensions.selected != Extensions.feature-id: SettingCard {
         heading: Extensions.feature-error == "" ? "正在读取设置…" : "无法读取设置";
         description: Extensions.feature-error;
         if Extensions.feature-error != "": QuietButton {

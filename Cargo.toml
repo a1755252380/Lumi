@@ -1,11 +1,12 @@
 [package]
 name = "lumi"
-version = "1.6.4"
+version = "1.7.0"
 edition = "2024"
 
 [workspace]
 members = [
     # Foundation
+    "crates/foundation/aether-ui",
     "crates/foundation/lumi-sdk",
     "crates/foundation/lumi-core",
     "crates/foundation/lumi-render",
@@ -22,12 +23,15 @@ members = [
     "crates/modules/lumi-dock",
     "crates/modules/lumi-taskbar",
     # Apps
+    "crates/apps/aether-gallery",
     "crates/apps/lumi-settings",
     "crates/apps/lumi-taskbar-tap",
     # Executable plugins
     "crates/plugins/plugin-salary",
     "crates/plugins/plugin-wallpaper",
-    "crates/plugins/plugin-notify"
+    "crates/plugins/plugin-notify",
+    "crates/plugins/plugin-startup",
+    "crates/plugins/plugin-netguard"
 ]
 resolver = "3"
 

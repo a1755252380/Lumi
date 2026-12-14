@@ -77,25 +77,59 @@ impl ProviderModule for WeatherProvider {
 fn worker(config: Weather, receiver: mpsc::Receiver<()>, events: &EventSink) {
     let client = OpenMeteoClient::new();
     let interval = Duration::from_secs(u64::from(config.refresh_interval_mins.clamp(10, 180)) * 60);
-    let mut previous: Option<WeatherSnapshot> = None;
-    let mut resolved_location: Option<(String, f64, f64)> = None;
+    let path = AppConfig::data_dir().join("cache").join("weather.json");
+    let mut cached = read_cache(&path, &config);
+    let mut previous = cached.as_ref().map(Cache::stale);
+    if let Some(snapshot) = previous.clone() {
+        events.send(LumiEvent::WeatherUpdated(snapshot));
+    }
+    let mut resolved_location = None;
+    let mut failures = 0u32;
 
     loop {
-        let snapshot = resolve_and_fetch(&client, &config, &mut resolved_location).unwrap_or_else(
-            |err| {
-                eprintln!("Open-Meteo fetch failed: {err}");
-                let mut snapshot = previous
-                    .clone()
-                    .unwrap_or_else(|| unavailable(config.city.clone()));
-                snapshot.error = Some(FETCH_ERROR.into());
-                snapshot
-            },
-        );
-
+        let result = resolve_and_fetch(&client, &config, &mut resolved_location);
+        // 配置变更会断开旧通道；旧请求结束后不能覆盖新城市或其缓存。
         let pending = match receiver.try_recv() {
             Ok(()) => true,
             Err(TryRecvError::Empty) => false,
             Err(TryRecvError::Disconnected) => break,
+        };
+        let (snapshot, wait) = match result {
+            Ok(snapshot) => {
+                failures = 0;
+                let entry = Cache {
+                    saved: std::time::SystemTime::now(),
+                    config: config.clone(),
+                    snapshot: snapshot.clone(),
+                };
+                if let Err(err) = entry.save(&path) {
+                    eprintln!("天气缓存写入失败：{err}");
+                }
+                cached = Some(entry);
+                (snapshot, interval)
+            }
+            Err(err) => {
+                eprintln!("天气更新失败：{err}");
+                failures = failures.saturating_add(1);
+                let limited = err.contains("限流");
+                let snapshot = cached
+                    .as_ref()
+                    .filter(|entry| entry.valid(&config, std::time::SystemTime::now()))
+                    .filter(|entry| {
+                        resolved_location.as_ref().is_none_or(|(_, lat, lon)| {
+                            entry.snapshot.latitude == *lat && entry.snapshot.longitude == *lon
+                        })
+                    })
+                    .map(Cache::stale)
+                    .unwrap_or_else(|| {
+                        let mut empty = unavailable(config.city.clone());
+                        if limited {
+                            empty.error = Some("天气服务限流，稍后自动重试".into());
+                        }
+                        empty
+                    });
+                (snapshot, retry_delay(failures, limited))
+            }
         };
         if previous.as_ref() != Some(&snapshot) {
             previous = Some(snapshot.clone());
@@ -103,13 +137,69 @@ fn worker(config: Weather, receiver: mpsc::Receiver<()>, events: &EventSink) {
         }
         if !pending
             && matches!(
-                receiver.recv_timeout(interval),
+                receiver.recv_timeout(wait),
                 Err(RecvTimeoutError::Disconnected)
             )
         {
             break;
         }
     }
+}
+
+// 开机网络尚未就绪时先快速恢复，连续失败后逐渐退避。
+fn retry_delay(failures: u32, limited: bool) -> Duration {
+    let seconds = if limited {
+        300
+    } else {
+        (30 << failures.saturating_sub(1).min(5)).min(600)
+    };
+    Duration::from_secs(seconds)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Cache {
+    saved: std::time::SystemTime,
+    config: Weather,
+    snapshot: WeatherSnapshot,
+}
+
+impl Cache {
+    fn valid(&self, config: &Weather, now: std::time::SystemTime) -> bool {
+        self.config.location_mode == config.location_mode
+            && self.config.city == config.city
+            && self.config.latitude == config.latitude
+            && self.config.longitude == config.longitude
+            && self.config.enable_aqi == config.enable_aqi
+            && self.snapshot.error.is_none()
+            && (1..=7).contains(&self.snapshot.slots.len())
+            && (1..=5).contains(&self.snapshot.daily.len())
+            && now
+                .duration_since(self.saved)
+                .is_ok_and(|age| age.as_secs() < 6 * 3600)
+    }
+
+    fn stale(&self) -> WeatherSnapshot {
+        let mut snapshot = self.snapshot.clone();
+        snapshot.error = Some("缓存".into());
+        // 旧实况不应继续标为“现在”，保留原始更新时间。
+        if let Some(slot) = snapshot.slots.first_mut() {
+            slot.hour.clone_from(&snapshot.updated_at);
+        }
+        snapshot
+    }
+
+    fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        AppConfig::atomic_write(path, &serde_json::to_vec(self)?)
+    }
+}
+
+fn read_cache(path: &std::path::Path, config: &Weather) -> Option<Cache> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let entry: Cache = serde_json::from_reader(file.take(64 * 1024)).ok()?;
+    entry
+        .valid(config, std::time::SystemTime::now())
+        .then_some(entry)
 }
 
 fn resolve_and_fetch(
@@ -173,5 +263,62 @@ fn unavailable(city: String) -> WeatherSnapshot {
         slots: Vec::new(),
         daily: Vec::new(),
         error: Some(FETCH_ERROR.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumi_core::event::{WeatherDailySlot, WeatherForecastSlot};
+
+    #[test]
+    fn retry_backoff_is_bounded() {
+        assert_eq!(retry_delay(1, false).as_secs(), 30);
+        assert_eq!(retry_delay(2, false).as_secs(), 60);
+        assert_eq!(retry_delay(u32::MAX, false).as_secs(), 600);
+        assert_eq!(retry_delay(1, true).as_secs(), 300);
+    }
+
+    #[test]
+    fn cache_survives_restart_but_rejects_other_locations_and_expired_data() {
+        let mut config = Weather::default();
+        let mut snapshot = unavailable(config.city.clone());
+        snapshot.error = None;
+        snapshot.slots.push(WeatherForecastSlot {
+            hour: "现在".into(),
+            temp_c: 18.,
+            code: 2,
+            precip_prob: 10,
+            is_night: false,
+        });
+        snapshot.daily.push(WeatherDailySlot {
+            day: "今天".into(),
+            code: 2,
+            precip_prob: 10,
+            min_c: 12.,
+            max_c: 22.,
+            sunrise: "06:00".into(),
+            sunset: "18:00".into(),
+            uv_max: 4.,
+        });
+        let now = std::time::SystemTime::now();
+        let cache = Cache {
+            saved: now,
+            config: config.clone(),
+            snapshot,
+        };
+        let path =
+            std::env::temp_dir().join(format!("lumi-weather-test-{}.json", std::process::id()));
+        cache.save(&path).unwrap();
+        let loaded = read_cache(&path, &config).unwrap();
+        assert!(loaded.stale().error.is_some());
+        assert_eq!(loaded.snapshot, cache.snapshot);
+        assert!(!loaded.valid(&config, now + Duration::from_secs(21600)));
+        assert!(!loaded.valid(&config, now - Duration::from_secs(1)));
+        config.longitude = Some(120.);
+        assert!(read_cache(&path, &config).is_none());
+        std::fs::write(&path, b"{").unwrap();
+        assert!(read_cache(&path, &Weather::default()).is_none());
+        std::fs::remove_file(path).unwrap();
     }
 }

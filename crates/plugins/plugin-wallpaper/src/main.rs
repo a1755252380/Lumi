@@ -326,7 +326,7 @@ fn should_hide_panel(
 
 fn focus_panel_window() {
     let mut previous = HWND::default();
-    while let Ok(hwnd) = unsafe { FindWindowExW(None, previous, None, w!("Lumi · 壁纸联动")) } {
+    while let Ok(hwnd) = unsafe { FindWindowExW(None, previous, None, w!("Lumi · 光影随行")) } {
         if same_process(hwnd) {
             unsafe {
                 let cmd = if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW };
@@ -418,7 +418,7 @@ fn publish_panel_slot(
         "panel",
         "wallpaper",
         SlotContent::Status {
-            title: "壁纸联动".into(),
+            title: "光影随行".into(),
             detail: preview(&detail, 160),
         },
     )));

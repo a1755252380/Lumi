@@ -1,5 +1,7 @@
 # Aether UI 组件库规范
 
+[Aether UI 0.1.0 组件接口、展示程序与完整调用示例](AETHER_UI.md)。运行 `cargo run -p aether-gallery` 预览。正式设置中心由 `SettingsFeedback` 挂载全窗反馈，外观方案通过 `Settings.apply-appearance(mode, accent)` 一次提交。嵌入面板参考[面板浮层协议](PLUGIN_DEVELOPMENT_GUIDE.md#面板浮层协议)。
+
 ## 分层
 L0 Tokens → L1 基础组件 → L2 复合组件 → L3 业务组件 → L4 页面。高层可依赖低层，反向依赖禁止。
 

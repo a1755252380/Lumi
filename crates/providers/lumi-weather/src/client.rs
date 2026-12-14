@@ -4,8 +4,8 @@ use std::{
     thread,
 };
 
-use lumi_core::event::{WeatherDailySlot, WeatherForecastSlot, WeatherSnapshot};
 use chrono::{Datelike, Local, NaiveDate, Timelike};
+use lumi_core::event::{WeatherDailySlot, WeatherForecastSlot, WeatherSnapshot};
 use serde::de::DeserializeOwned;
 use windows::{
     Win32::Networking::WinHttp::*,
@@ -14,6 +14,10 @@ use windows::{
 
 use crate::models::{AirQualityResponse, CityItem, ForecastResponse, GeocodingResponse};
 
+#[path = "backup.rs"]
+mod backup;
+
+const RATE_LIMIT: &str = "天气服务限流";
 const BODY_LIMIT: usize = 512 * 1024;
 
 /// 天气图标视觉分类
@@ -27,7 +31,7 @@ pub enum WmoKind {
     Storm,
 }
 
-/// Open-Meteo 单一模型客户端（基于 Windows 原生 WinHttp，自动遵守系统代理，免 API Key）
+/// Open-Meteo 天气客户端，预报失败时回退至 wttr.in（基于 Windows 原生 WinHttp，自动遵守系统代理，免 API Key）
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OpenMeteoClient;
 
@@ -85,17 +89,32 @@ impl OpenMeteoClient {
             lat, lon
         );
 
-        // 并发请求：主天气必须成功，AQI 失败静默降级为 None
+        // 两个天气源分别冷却，防止连续点刷新使限流持续。冷却期间不阻塞工作线程。
+        static AIR: Cooldown = Cooldown::new();
+        static BACKUP: Cooldown = Cooldown::new();
+        let fallback = |primary: String| {
+            BACKUP
+                .request(|| backup::fetch(city_name, lat, lon))
+                .map_err(|error| format!("{primary}；备用源：{error}"))
+        };
+        if PRIMARY.active() {
+            return fallback(RATE_LIMIT.into());
+        }
+        // 空气质量失败不影响天气预报。
         let (forecast_res, aqi_res) = thread::scope(|scope| {
             let f_handle = scope.spawn(|| {
-                get_json::<ForecastResponse>(w!("api.open-meteo.com"), &forecast_path)
+                PRIMARY.request(|| {
+                    get_json::<ForecastResponse>(w!("api.open-meteo.com"), &forecast_path)
+                })
             });
             let a_handle = scope.spawn(|| {
                 if !enable_aqi {
                     return Ok(None);
                 }
-                get_json::<AirQualityResponse>(w!("air-quality-api.open-meteo.com"), &aqi_path)
-                    .map(Some)
+                AIR.request(|| {
+                    get_json::<AirQualityResponse>(w!("air-quality-api.open-meteo.com"), &aqi_path)
+                })
+                .map(Some)
             });
             let f = f_handle
                 .join()
@@ -104,7 +123,11 @@ impl OpenMeteoClient {
             (f, a)
         });
 
-        let forecast = forecast_res?;
+        let forecast = match forecast_res {
+            Ok(value) if !value.hourly.time.is_empty() && !value.daily.time.is_empty() => value,
+            Ok(_) => return fallback("主源预报为空".into()),
+            Err(error) => return fallback(error),
+        };
         let current = forecast.current;
         let code = current.weather_code.max(0) as u16;
 
@@ -336,7 +359,14 @@ pub fn format_temp(temp_c: f32, fahrenheit: bool) -> i32 {
 
 pub fn wind_direction_zh(deg: f32) -> &'static str {
     const DIRS: [&str; 8] = [
-        "北风", "东北风", "东风", "东南风", "南风", "西南风", "西风", "西北风",
+        "北风",
+        "东北风",
+        "东风",
+        "东南风",
+        "南风",
+        "西南风",
+        "西风",
+        "西北风",
     ];
     let normalized = deg.rem_euclid(360.0);
     let idx = ((normalized / 45.0).round() as usize) % 8;
@@ -529,6 +559,34 @@ impl Drop for HttpHandle {
     }
 }
 
+static PRIMARY: Cooldown = Cooldown::new();
+
+struct Cooldown(std::sync::Mutex<Option<std::time::Instant>>);
+
+impl Cooldown {
+    const fn new() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+
+    fn active(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|start| start.elapsed().as_secs() < 300)
+    }
+
+    fn request<T>(&self, send: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        if self.active() {
+            return Err(RATE_LIMIT.into());
+        }
+        let result = send();
+        if result.as_ref().is_err_and(|e| e == RATE_LIMIT) {
+            *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        }
+        result
+    }
+}
+
 fn get_json<T: DeserializeOwned>(host: PCWSTR, path: &str) -> Result<T, String> {
     let session = HttpHandle::new(unsafe {
         WinHttpOpen(
@@ -560,8 +618,7 @@ fn get_json<T: DeserializeOwned>(host: PCWSTR, path: &str) -> Result<T, String> 
     unsafe {
         WinHttpSendRequest(request.0, None, None, 0, 0, 0)
             .map_err(|e| format!("发送请求失败: {e}"))?;
-        WinHttpReceiveResponse(request.0, null_mut())
-            .map_err(|e| format!("接收响应失败: {e}"))?;
+        WinHttpReceiveResponse(request.0, null_mut()).map_err(|e| format!("接收响应失败: {e}"))?;
     }
 
     let mut status = 0u32;
@@ -576,6 +633,9 @@ fn get_json<T: DeserializeOwned>(host: PCWSTR, path: &str) -> Result<T, String> 
             null_mut(),
         )
         .map_err(|e| format!("读取状态码失败: {e}"))?;
+    }
+    if status == 429 {
+        return Err(RATE_LIMIT.into());
     }
     if !(200..300).contains(&status) {
         return Err(format!("HTTP 状态异常: {status}"));
@@ -603,4 +663,18 @@ fn get_json<T: DeserializeOwned>(host: PCWSTR, path: &str) -> Result<T, String> 
         body.extend_from_slice(&buffer[..count as usize]);
     }
     serde_json::from_slice(&body).map_err(|e| format!("解析 JSON 失败: {e}"))
+}
+
+#[test]
+fn rate_limit_suppresses_requests_until_cooldown_expires() {
+    let limit = Cooldown::new();
+    assert!(limit.request::<()>(|| Err(RATE_LIMIT.into())).is_err());
+    assert!(
+        limit
+            .request::<()>(|| panic!("限流期间不应发起请求"))
+            .is_err()
+    );
+    *limit.0.lock().unwrap() =
+        Some(std::time::Instant::now() - std::time::Duration::from_secs(301));
+    assert!(limit.request(|| Ok(())).is_ok());
 }

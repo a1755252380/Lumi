@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    构建并打包 2 个官方可选插件（实时工资、壁纸联动），自动计算 SHA-256 并生成 dist/plugins/registry.json。
+    构建并打包 5 个官方可选插件，自动计算 SHA-256 并生成 dist/plugins/registry.json。
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\pack_plugins.ps1
@@ -16,8 +16,7 @@ param(
     [switch]$SkipBuild,
     [switch]$DebugBuild,
     [switch]$SalaryBundle,
-  [ValidateSet("salary", "wallpaper", "notify")]
-[string[]]$PluginId,
+    [string[]]$PluginId,
     [switch]$AutoVersion,
     [ValidateSet("Auto", "Major", "Minor", "Patch")]
     [string]$VersionBump = "Auto",
@@ -36,43 +35,73 @@ $Plugins = @(
     @{
         Package = "plugin-salary"
         Dir = "crates/plugins/plugin-salary"
+        DisplayName = "碎银几两"
         Description = "按月薪与班次实时估算今日工资，并与搭子面板联动。"
     },
     @{
         Package = "plugin-wallpaper"
         Dir = "crates/plugins/plugin-wallpaper"
-        Description = "独立窗口壁纸联动 Sidecar，支持本地壁纸与 Wallpaper Engine 控制及亮度主题同步。"
+        DisplayName = "光影随行"
+        Description = "独立壁纸管理窗口，支持本地壁纸与 Wallpaper Engine 控制及亮度主题同步。"
     },
     @{
         Package = "plugin-notify"
         Dir = "crates/plugins/plugin-notify"
-        Description = "监听微信与 QQ 消息通知，支持灵动岛弹窗、隐私模式旁侧小图标及最近通知直达。"
+        DisplayName = "消息捕手"
+        Description = "监听微信、QQ、飞书与企业微信消息通知，支持灵动岛弹窗、隐私模式旁侧小图标及最近通知直达。"
+    },
+    @{
+        Package = "plugin-startup"
+        Dir = "crates/plugins/plugin-startup"
+        DisplayName = "序曲"
+        Description = "Lumi（微光）开机启动顺序调度、备份恢复与全屏 3D 机甲开屏动画 Sidecar 插件"
+    },
+    @{
+        Package = "plugin-netguard"
+        Dir = "crates/plugins/plugin-netguard"
+        DisplayName = "静界"
+        Description = "Lumi Sidecar 插件：应用一键断网、临时放行更新与 GitHub 版本代查"
     }
 )
+
+$AllPluginIds = @($Plugins | ForEach-Object { $_.Package.Substring(7) })
+if ($PluginId.Count -gt 0) {
+    foreach ($pidItem in $PluginId) {
+        if ($pidItem -notin $AllPluginIds) {
+            throw "未知插件 ID: $pidItem（可选: $($AllPluginIds -join ', ')）"
+        }
+    }
+}
 
 if ($VersionBump -ne 'Auto') { $AutoVersion = $true }
 $MergeRegistry = $Interactive -or $PSBoundParameters.ContainsKey('PluginId')
 $LocalUrls = $Interactive -and -not $PSBoundParameters.ContainsKey('PrimaryBaseUrl')
 if ($Interactive) {
     $AutoVersion = $true
-    $AllPluginIds = @($Plugins | ForEach-Object { $_.Package.Substring(7) })
+    $AllChoice = [string]($Plugins.Count + 1)
     Write-Host "选择要打包的插件" -ForegroundColor Cyan
-    Write-Host "  1. 实时工资"
-    Write-Host "  2. 壁纸联动"
-    Write-Host "  3. 微信 / QQ 消息提醒"
-    Write-Host "  4. 全部插件"
+    for ($i = 0; $i -lt $Plugins.Count; $i++) {
+        $p = $Plugins[$i]
+        $label = if ($p.DisplayName) { $p.DisplayName } else { $p.Package }
+        Write-Host ("  {0}. {1}" -f ($i + 1), $label)
+    }
+    Write-Host ("  {0}. 全部插件" -f $AllChoice)
     Write-Host "  0. 退出"
     do {
         $Choice = Read-Host "请输入编号"
-        switch ($Choice) {
-            '0' { return }
-            '1' { $PluginId = @('salary') }
-            '2' { $PluginId = @('wallpaper') }
-            '3' { $PluginId = @('notify') }
-            '4' { $PluginId = $AllPluginIds }
-            default { Write-Host "请输入 0 至 4 的编号。" -ForegroundColor Yellow }
+        if ($Choice -eq '0') {
+            return
+        } elseif ($Choice -eq $AllChoice) {
+            $PluginId = $AllPluginIds
+            $valid = $true
+        } elseif ($Choice -match '^\d+$' -and [int]$Choice -ge 1 -and [int]$Choice -le $Plugins.Count) {
+            $PluginId = @($AllPluginIds[[int]$Choice - 1])
+            $valid = $true
+        } else {
+            $valid = $false
+            Write-Host "请输入 0 至 $AllChoice 的编号。" -ForegroundColor Yellow
         }
-    } until ($Choice -in '0', '1', '2', '3', '4')
+    } until ($valid)
 }
 if ($SalaryBundle) {
     $PluginId = @('salary')
@@ -129,7 +158,7 @@ try {
                 throw "$($Plan.DisplayName) 的版本预览已变化，请重新打开打包脚本。"
             }
             if ($SkipBuild -and $Plan.Previous -ne $Plan.Version) {
-                throw "实时工资插件源码已更新，请去掉 --skip-build 重新编译。"
+                throw "碎银几两插件源码已更新，请去掉 --skip-build 重新编译。"
             }
             if ($AutoVersion) {
                 $VersionPlans += $Plan
@@ -213,7 +242,7 @@ try {
         if ($SalaryBundle) {
             $VersionCheck = Start-Process -FilePath $ExePath -ArgumentList "--check-version=$Version" -Wait -PassThru -WindowStyle Hidden
             if ($VersionCheck.ExitCode -ne 0) {
-                throw "实时工资插件可执行文件与清单版本不匹配，请重新编译 plugin-salary。"
+                throw "碎银几两插件可执行文件与清单版本不匹配，请重新编译 plugin-salary。"
             }
         }
 
@@ -257,7 +286,7 @@ try {
 
         if ($SalaryBundle) {
             Copy-Item -LiteralPath $ManifestPath -Destination (Join-Path $OutAbs "salary.manifest.json") -Force
-            Write-Host "实时工资插件已打包至：$ZipPath" -ForegroundColor Green
+            Write-Host "碎银几两插件已打包至：$ZipPath" -ForegroundColor Green
             $PackSucceeded = $true
             return
         }

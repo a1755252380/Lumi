@@ -28,6 +28,9 @@ pub enum TaskbarMode {
     Clear,
     Blur,
     Acrylic,
+    Mica,
+    Solid,
+    Gradient,
     #[default]
     Normal,
 }
@@ -38,6 +41,9 @@ impl From<&str> for TaskbarMode {
             "clear" => Self::Clear,
             "blur" => Self::Blur,
             "acrylic" => Self::Acrylic,
+            "mica" => Self::Mica,
+            "solid" => Self::Solid,
+            "gradient" => Self::Gradient,
             _ => Self::Normal,
         }
     }
@@ -53,41 +59,305 @@ pub enum TaskbarContext {
     Fullscreen,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 采样当前桌面壁纸底部区域的平均色（返回 0x00BBGGRR），仅在开启壁纸取色时按需调用。
+pub(crate) fn sample_wallpaper_bgr() -> Option<u32> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<(String, Option<u32>)>> = OnceLock::new();
+    let mut buf = [0u16; 520];
+    // SAFETY: SPI_GETDESKWALLPAPER 只读当前桌面壁纸路径。
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buf.len() as u32,
+            Some(buf.as_mut_ptr().cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+    };
+    if !ok {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let path = String::from_utf16_lossy(&buf[..len]);
+    if path.is_empty() {
+        return None;
+    }
+    let cache = CACHE.get_or_init(|| Mutex::new((String::new(), None)));
+    if let Ok(guard) = cache.lock()
+        && guard.0 == path
+    {
+        return guard.1;
+    }
+    let sampled = image::open(&path).ok().map(|img| {
+        let rgb = img.thumbnail(64, 64).to_rgb8();
+        let (w, h) = rgb.dimensions();
+        let start_y = (h * 4 / 5).min(h.saturating_sub(1));
+        let (mut r_sum, mut g_sum, mut b_sum, mut count) = (0u64, 0u64, 0u64, 0u64);
+        for y in start_y..h {
+            for x in 0..w {
+                let p = rgb.get_pixel(x, y);
+                r_sum += p[0] as u64;
+                g_sum += p[1] as u64;
+                b_sum += p[2] as u64;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return 0x0018_1818;
+        }
+        let r = (r_sum / count) as u32;
+        let g = (g_sum / count) as u32;
+        let b = (b_sum / count) as u32;
+        (b << 16) | (g << 8) | r
+    });
+    if let Ok(mut guard) = cache.lock() {
+        *guard = (path, sampled);
+    }
+    sampled
+}
+
+/// 检测系统是否处于节能模式或远程桌面会话。
+pub(crate) fn system_downgrade_active(battery_saver: bool, rdp: bool) -> (bool, bool) {
+    let mut is_battery_saver = false;
+    if battery_saver {
+        let mut status = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
+        // SAFETY: 只读电源状态结构体。
+        if unsafe { windows::Win32::System::Power::GetSystemPowerStatus(&mut status) }.is_ok() {
+            is_battery_saver = status.SystemStatusFlag == 1;
+        }
+    }
+    // SAFETY: 只读系统指标。
+    let is_rdp = rdp && unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+    (is_battery_saver, is_rdp)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Policy {
     pub enabled: bool,
     pub desktop: TaskbarMode,
     pub maximized: TaskbarMode,
     pub suspend_fullscreen: bool,
+    window: TaskbarMode,
+    search: TaskbarMode,
+    fullscreen: Option<TaskbarMode>,
+    hover: Option<TaskbarMode>,
+    pub smart: bool,
+    rules: Vec<(String, TaskbarMode)>,
+    pub tint: Option<u32>,
+    pub battery_saver_downgrade: bool,
+    pub rdp_downgrade: bool,
+    pub motion: String,
+    pub fade_duration_ms: u32,
 }
 
 impl Policy {
+    #[cfg(test)]
     pub fn new(config: &Taskbar, game_mode_suspend: bool) -> Self {
+        Self::new_for_theme(config, game_mode_suspend, false)
+    }
+
+    pub fn new_for_theme(config: &Taskbar, game_mode_suspend: bool, light: bool) -> Self {
+        let desktop: TaskbarMode = if config.separate_theme_modes
+            && light
+            && config.light_desktop_mode != "inherit"
+        {
+            config.light_desktop_mode.as_str().into()
+        } else {
+            config.desktop_mode.as_str().into()
+        };
+        let maximized: TaskbarMode = if config.separate_theme_modes
+            && light
+            && config.light_maximized_mode != "inherit"
+        {
+            config.light_maximized_mode.as_str().into()
+        } else {
+            config.maximized_mode.as_str().into()
+        };
+        let alpha = (config.tint_opacity.min(100) * 255 + 50) / 100;
+        let tint = if config.wallpaper_tint {
+            sample_wallpaper_bgr().map(|bgr| (alpha << 24) | bgr)
+        } else if config.custom_tint {
+            config
+                .tint_hex
+                .strip_prefix('#')
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                .map(|rgb| (alpha << 24) | (rgb & 255) << 16 | (rgb & 0xff00) | (rgb >> 16 & 255))
+        } else {
+            None
+        };
         Self {
             enabled: config.enabled,
-            desktop: config.desktop_mode.as_str().into(),
-            maximized: config.maximized_mode.as_str().into(),
+            desktop,
+            maximized,
             suspend_fullscreen: game_mode_suspend,
+            window: if config.window_mode == "inherit" {
+                desktop
+            } else {
+                config.window_mode.as_str().into()
+            },
+            search: config.search_mode.as_str().into(),
+            fullscreen: (config.fullscreen_mode != "inherit")
+                .then(|| config.fullscreen_mode.as_str().into()),
+            hover: (config.hover_mode != "inherit").then(|| config.hover_mode.as_str().into()),
+            smart: config.smart_scenes,
+            rules: config
+                .validated_rules()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(key, value)| (key, value.as_str().into()))
+                .collect(),
+            tint,
+            battery_saver_downgrade: config.battery_saver_downgrade,
+            rdp_downgrade: config.rdp_downgrade,
+            motion: config.motion.clone(),
+            fade_duration_ms: config.show_duration_ms,
         }
     }
 
-    pub fn resolve(self, context: TaskbarContext) -> TaskbarMode {
+    pub fn active(&self) -> bool {
+        self.enabled
+            && ([
+                TaskbarContext::Desktop,
+                TaskbarContext::Normal,
+                TaskbarContext::Maximized,
+                TaskbarContext::StartSearch,
+                TaskbarContext::Fullscreen,
+            ]
+            .into_iter()
+            .any(|scene| self.resolve(scene) != TaskbarMode::Normal)
+                || self.hover.is_some_and(|m| m != TaskbarMode::Normal)
+                || (self.smart
+                    && self
+                        .rules
+                        .iter()
+                        .any(|(_, mode)| *mode != TaskbarMode::Normal)))
+    }
+
+    fn apply_downgrade(&self, mode: TaskbarMode, battery_saver: bool, rdp: bool) -> TaskbarMode {
+        if rdp {
+            return match mode {
+                TaskbarMode::Clear | TaskbarMode::Normal => mode,
+                _ => TaskbarMode::Normal,
+            };
+        }
+        if battery_saver {
+            return match mode {
+                TaskbarMode::Acrylic | TaskbarMode::Blur | TaskbarMode::Mica | TaskbarMode::Gradient => {
+                    TaskbarMode::Solid
+                }
+                _ => mode,
+            };
+        }
+        mode
+    }
+
+    pub fn resolve(&self, context: TaskbarContext) -> TaskbarMode {
         if !self.enabled {
             return TaskbarMode::Normal;
         }
-        match context {
-            TaskbarContext::Desktop | TaskbarContext::Normal => self.desktop,
-            TaskbarContext::Maximized => self.maximized,
-            TaskbarContext::Fullscreen if !self.suspend_fullscreen => self.maximized,
-            TaskbarContext::StartSearch | TaskbarContext::Fullscreen => TaskbarMode::Normal,
+        if !self.smart {
+            return self.desktop;
         }
+        match context {
+            TaskbarContext::Desktop => self.desktop,
+            TaskbarContext::Normal => self.window,
+            TaskbarContext::Maximized => self.maximized,
+            TaskbarContext::Fullscreen => self.fullscreen.unwrap_or(if self.suspend_fullscreen {
+                TaskbarMode::Normal
+            } else {
+                self.maximized
+            }),
+            TaskbarContext::StartSearch => self.search,
+        }
+    }
+
+    // 全屏和系统弹层有独立策略。应用规则只影响前台应用所在屏幕，优先于屏幕规则。
+    fn resolve_target(
+        &self,
+        scene: TaskbarContext,
+        app: Option<&str>,
+        display: Option<&str>,
+    ) -> TaskbarMode {
+        if self.enabled
+            && self.smart
+            && !matches!(
+                scene,
+                TaskbarContext::Fullscreen | TaskbarContext::StartSearch
+            )
+        {
+            for target in [app, display].into_iter().flatten() {
+                if let Some((_, mode)) = self.rules.iter().find(|(key, _)| key == target) {
+                    return *mode;
+                }
+            }
+        }
+        self.resolve(scene)
+    }
+
+    pub fn modes(
+        &self,
+        windows: &[(TaskbarWindow, TaskbarContext)],
+    ) -> Vec<(TaskbarWindow, TaskbarMode)> {
+        let (battery_saver, rdp) =
+            system_downgrade_active(self.battery_saver_downgrade, self.rdp_downgrade);
+        let mut cursor = windows::Win32::Foundation::POINT::default();
+        let has_cursor = self.hover.is_some() && unsafe { GetCursorPos(&mut cursor) }.is_ok();
+        let foreground = if self.smart && !self.rules.is_empty() {
+            unsafe { GetForegroundWindow() }
+        } else {
+            HWND::default()
+        };
+        let app_monitor = if foreground.0.is_null() {
+            HMONITOR::default()
+        } else {
+            monitor_for(foreground)
+        };
+        let app = if foreground.0.is_null() {
+            None
+        } else {
+            process_image(foreground)
+                .and_then(|path| path.rsplit('\\').next().map(str::to_lowercase))
+        };
+        windows
+            .iter()
+            .map(|&(bar, scene)| {
+                let mut hovered = false;
+                if has_cursor {
+                    let mut rect = RECT::default();
+                    if unsafe { GetWindowRect(bar.hwnd, &mut rect) }.is_ok() {
+                        hovered = cursor.x >= rect.left
+                            && cursor.x < rect.right
+                            && cursor.y >= rect.top
+                            && cursor.y < rect.bottom;
+                    }
+                }
+                let raw = if hovered
+                    && !matches!(scene, TaskbarContext::Fullscreen)
+                    && let Some(hover_mode) = self.hover
+                {
+                    hover_mode
+                } else if !self.smart || self.rules.is_empty() {
+                    self.resolve(scene)
+                } else {
+                    let monitor =
+                        unsafe { MonitorFromWindow(bar.hwnd, MONITOR_DEFAULTTONEAREST) };
+                    let display = lumi_core::display::monitor_info(monitor)
+                        .map(|info| info.name.trim_start_matches(r"\\.\").to_ascii_lowercase());
+                    let current = app
+                        .as_deref()
+                        .filter(|_| monitor == app_monitor && scene != TaskbarContext::Desktop);
+                    self.resolve_target(scene, current, display.as_deref())
+                };
+                (bar, self.apply_downgrade(raw, battery_saver, rdp))
+            })
+            .collect()
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TaskbarWindow {
     pub hwnd: HWND,
-    pid: u32,
+    pub(super) pid: u32,
 }
 
 impl std::hash::Hash for TaskbarWindow {
@@ -103,8 +373,12 @@ impl TaskbarWindow {
     }
 
     pub fn is_current(self) -> bool {
-        window_pid(self.hwnd) == self.pid && WindowClass::get(self.hwnd).is_taskbar()
+        window_pid(self.hwnd) == self.pid && is_taskbar_window(self.hwnd)
     }
+}
+
+pub(crate) fn is_taskbar_window(hwnd: HWND) -> bool {
+    WindowClass::get(hwnd).is_taskbar()
 }
 
 struct WindowClass {
@@ -167,8 +441,9 @@ impl<T: Copy + Eq> Observations<T> {
     }
 }
 
-pub(crate) fn snapshot() -> Vec<(TaskbarWindow, TaskbarContext)> {
+pub(crate) fn snapshot(smart: bool) -> Vec<(TaskbarWindow, TaskbarContext)> {
     let mut scan = Scan {
+        smart,
         foreground: unsafe { GetForegroundWindow() },
         desktop: unsafe { GetShellWindow() },
         monitors: Observations::new(),
@@ -182,6 +457,7 @@ pub(crate) fn snapshot() -> Vec<(TaskbarWindow, TaskbarContext)> {
 }
 
 struct Scan {
+    smart: bool,
     foreground: HWND,
     desktop: HWND,
     monitors: Observations<HMONITOR>,
@@ -204,7 +480,9 @@ impl Scan {
             }
             return;
         }
-        if hwnd == self.desktop
+        // 固定材质只需找到任务栏，跳过应用进程、窗口边界与全屏检测。
+        if !self.smart
+            || hwnd == self.desktop
             || class.is_shell_surface()
             || !unsafe { IsWindowVisible(hwnd).as_bool() }
             || unsafe { IsIconic(hwnd).as_bool() }
@@ -283,7 +561,7 @@ fn start_or_search(hwnd: HWND, class: &WindowClass) -> bool {
             && name.eq_ignore_ascii_case("ShellExperienceHost.exe"))
 }
 
-fn process_image(hwnd: HWND) -> Option<String> {
+pub(crate) fn process_image(hwnd: HWND) -> Option<String> {
     let pid = window_pid(hwnd);
     if pid == 0 {
         return None;
@@ -344,6 +622,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_scenes_and_foreground_rules_respect_fixed_mode() {
+        let mut cfg = Taskbar {
+            rules: "DISPLAY2=normal;Code.exe=acrylic".into(),
+            search_mode: "blur".into(),
+            window_mode: "blur".into(),
+            fullscreen_mode: "normal".into(),
+            custom_tint: true,
+            tint_hex: "#123456".into(),
+            tint_opacity: 50,
+            ..Default::default()
+        };
+        let policy = Policy::new(&cfg, false);
+        assert_eq!(policy.tint, Some(0x80563412));
+        let target = |scene| policy.resolve_target(scene, Some("code.exe"), Some("display2"));
+        assert_eq!(target(TaskbarContext::Normal), TaskbarMode::Acrylic);
+        assert_eq!(target(TaskbarContext::StartSearch), TaskbarMode::Blur);
+        assert_eq!(target(TaskbarContext::Fullscreen), TaskbarMode::Normal);
+        assert_eq!(
+            policy.resolve_target(TaskbarContext::Normal, None, Some("display2")),
+            TaskbarMode::Normal
+        );
+        assert_eq!(policy.resolve(TaskbarContext::Normal), TaskbarMode::Blur);
+        cfg.smart_scenes = false;
+        let fixed = Policy::new(&cfg, true);
+        for scene in [
+            TaskbarContext::Normal,
+            TaskbarContext::Maximized,
+            TaskbarContext::StartSearch,
+            TaskbarContext::Fullscreen,
+        ] {
+            assert_eq!(
+                fixed.resolve_target(scene, Some("code.exe"), Some("display2")),
+                TaskbarMode::Clear
+            );
+        }
+        cfg.desktop_mode = "normal".into();
+        assert!(!Policy::new(&cfg, true).active());
+        cfg.smart_scenes = true;
+        assert!(Policy::new(&cfg, true).active());
+    }
+
+    #[test]
     fn parses_all_modes_and_defaults_unknown_values_to_normal() {
         for (text, mode) in [
             ("clear", TaskbarMode::Clear),
@@ -366,7 +686,7 @@ mod tests {
         let policy = Policy::new(&config, true);
         let disabled = Policy {
             enabled: false,
-            ..policy
+            ..policy.clone()
         };
         for (context, mode) in [
             (TaskbarContext::Desktop, TaskbarMode::Blur),

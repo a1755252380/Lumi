@@ -53,17 +53,17 @@ fn raw(handle: &OwnedHandle) -> HANDLE {
 }
 
 impl Child {
-    pub fn spawn(exe: &Path, pipe: &str) -> io::Result<Self> {
+    pub fn spawn(exe: &Path, pipe: &str, login: bool) -> io::Result<Self> {
         if elevated().map_err(io::Error::other)? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "run Lumi without elevation to start development plugins",
             ));
         }
-        Self::create(exe, pipe).map_err(io::Error::other)
+        Self::create(exe, pipe, login).map_err(io::Error::other)
     }
 
-    fn create(exe: &Path, pipe: &str) -> windows::core::Result<Self> {
+    fn create(exe: &Path, pipe: &str, login: bool) -> windows::core::Result<Self> {
         let job =
             unsafe { OwnedHandle::from_raw_handle(CreateJobObjectW(None, PCWSTR::null())?.0) };
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -121,8 +121,8 @@ impl Child {
             .chain([0])
             .collect();
         let args = format!(
-            "\" --aether-pipe={pipe} --aether-host-pid={}",
-            std::process::id()
+            "\" --aether-pipe={pipe} --aether-host-pid={}{}",
+            std::process::id(), if login { " --boot-splash" } else { "" }
         );
         let mut command: Vec<_> = [b'"' as u16]
             .into_iter()

@@ -1,0 +1,48 @@
+[package]
+name = "plugin-startup"
+version = "2.0.0"
+metadata.lumi.package-source = "73af06676cefab61311102d9c0f2033a066bd6053d242c8688eeaef77e6db088"
+edition = "2021"
+description = "Lumi（微光）开机启动顺序调度、备份恢复与全屏 3D 机甲开屏动画 Sidecar 插件"
+
+[[bin]]
+name = "plugin-startup"
+path = "src/main.rs"
+
+[dependencies]
+# 运行时只依赖内部 SDK，共享 Slint 组件在构建阶段引入。
+lumi-sdk = { path = "../../foundation/lumi-sdk" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+raw-window-handle = "0.6"
+slint = { version = "1.9", features = ["raw-window-handle-06"] }
+image = { version = "0.25", default-features = false, features=["png","jpeg"] }
+rodio = { version = "0.19", default-features = false, features=["wav","mp3"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Ole",
+    "Win32_UI_Shell_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinInet",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+aether-ui = { path = "../../foundation/aether-ui", version = "=0.1.0" }
+slint-build = "1.9"

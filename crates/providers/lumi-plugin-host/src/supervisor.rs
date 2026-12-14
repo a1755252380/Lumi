@@ -319,6 +319,7 @@ impl Manager {
                 if !self.entries.contains_key(id) {
                     return Err(invalid("unknown plugin"));
                 }
+                self.check_startup_release(id)?;
                 self.stop(id)?;
                 Ok(self.list())
             }
@@ -331,6 +332,29 @@ impl Manager {
                     .into_iter()
                     .find(|item| item.key.plugin_id == id && item.spec.id == slot_id)
                     .is_some_and(|item| self.slots.action(&item.key, None));
+                Ok(json!({"ok": ok}))
+            }
+            "extensions.overlay" => {
+                let entry = self.entries.get(request_id(&params)?)
+                    .ok_or_else(|| invalid("unknown plugin"))?;
+                let answer = serde_json::from_value(params["answer"].clone())?;
+                Ok(json!(entry.worker.as_ref().and_then(|worker| worker.overlay(answer))))
+            }
+            "extensions.embed_panel" => {
+                let id = request_id(&params)?;
+                let embed: lumi_sdk::rpc::PanelEmbed = serde_json::from_value(params["embed"].clone())?;
+                let ok = self
+                    .entries
+                    .get(id)
+                    .and_then(|entry| entry.worker.as_ref())
+                    .is_some_and(|worker| {
+                        if worker.status().state == "running" {
+                            worker.notify(lumi_sdk::rpc::PANEL_EMBED, json!(embed));
+                            true
+                        } else {
+                            false
+                        }
+                    });
                 Ok(json!({"ok": ok}))
             }
             "config.read" => {
@@ -347,6 +371,9 @@ impl Manager {
                     .entries
                     .get(&args.id)
                     .ok_or_else(|| invalid("unknown plugin"))?;
+                if args.id == "startup" && args.config.values.get("enabled").and_then(Value::as_bool) == Some(false) {
+                    self.check_startup_release(&args.id)?;
+                }
                 let config = entry.candidate.save(args.config)?;
                 let queued = entry.worker.as_ref().is_some_and(|worker| {
                     if worker.status().state == "running" {
@@ -415,6 +442,7 @@ impl Manager {
                     "version": entry.candidate.manifest.version,
                     "kind": entry.candidate.manifest.kind,
                     "slots": entry.candidate.manifest.slots,
+                    "settings_sidebar": settings_sidebar(&entry.candidate.manifest),
                     "state": state,
                     "detail": detail,
                     "source": source,
@@ -505,7 +533,14 @@ impl Manager {
             self.replace(&id, None)?;
             reloaded += 1;
         }
-        for (id, candidate) in candidates {
+        // 登录首轮先派发序曲，仍走相同的配置校验和进程管理流程。
+        let startup = if self.entries.is_empty() && std::env::args_os().any(|a| a == "--lumi-login")
+        {
+            candidates.remove_entry("startup")
+        } else {
+            None
+        };
+        for (id, candidate) in startup.into_iter().chain(candidates) {
             if let Some(entry) = self.entries.get_mut(&id) {
                 if entry.candidate == candidate {
                     continue;
@@ -688,12 +723,39 @@ impl Manager {
         Ok(list)
     }
 
+    // 不允许在 Windows 启动项仍由插件接管时丢弃恢复信息。
+    fn check_startup_release(&self, id: &str) -> io::Result<()> {
+        if id != "startup" {
+            return Ok(());
+        }
+        let fallback = self.root.join("plugins/startup");
+        let dir = self.entries.get(id).map(|e| e.candidate.data_dir()).unwrap_or(&fallback);
+        let queue = dir.join("startup_queue.json");
+        let managed = if queue.try_exists()? {
+            let data: Value = serde_json::from_slice(&std::fs::read(queue)?)?;
+            data["items"].as_array().ok_or_else(|| invalid("启动队列损坏"))?
+                .iter().any(|item| item["managed"] != false)
+        } else {
+            false
+        };
+        if managed || dir.join("pending.json").try_exists()? {
+            return Err(invalid("请先在序曲中全部还原，再停用或卸载"));
+        }
+        Ok(())
+    }
+
     fn store_uninstall(&mut self, params: &Value) -> io::Result<Value> {
         let id = request_id(params)?.to_owned();
         if crate::bundled::contains(&id) {
             return Err(invalid("内置功能可在设置中心关闭"));
         }
+        self.check_startup_release(&id)?;
         self.stop(&id)?;
+        // 再次核对停止前最后一笔接管是否已经落盘。
+        if let Err(error) = self.check_startup_release(&id) {
+            let _ = self.reload(Some(&id));
+            return Err(error);
+        }
         self.slots.remove_plugin(&id);
         store::uninstall_plugin_dir(&self.root, &id)?;
         let _ = self.reload(Some(&id));
@@ -717,6 +779,23 @@ impl Manager {
             }
         }
     }
+}
+
+// 仅暴露声明式配置和可选的已有网格动作。插件不能指定宿主路由、窗口或可执行路径。
+fn settings_sidebar(manifest: &lumi_sdk::Manifest) -> Option<Value> {
+    if !manifest.capabilities.iter().any(|cap| cap == "settings-sidebar") {
+        return None;
+    }
+    let panel = manifest.slots.iter().find(|slot| {
+        slot.mode == lumi_sdk::SlotMode::Grid && slot.action.as_deref() == Some("open_panel")
+    });
+    if manifest.settings_schema.is_empty() && panel.is_none() {
+        return None;
+    }
+    Some(json!({
+        "panel_slot": panel.map(|slot| &slot.id),
+        "icon": manifest.sidebar_icon,
+    }))
 }
 
 fn request_id(params: &Value) -> io::Result<&str> {
@@ -789,6 +868,22 @@ fn should_trigger_rescan(root: &Path, event: &notify::Event) -> bool {
 mod tests {
     use super::*;
     use notify::{Event, event::ModifyKind};
+
+    #[test]
+    fn sidebar_is_opt_in_and_uses_only_the_management_grid_slot() {
+        let mut m: lumi_sdk::Manifest = serde_json::from_str(include_str!(
+            "../../../plugins/plugin-startup/manifest.json"
+        )).unwrap();
+        m.validate().unwrap();
+        assert_eq!(settings_sidebar(&m).unwrap()["panel_slot"], "manager_entry");
+        m.capabilities.clear();
+        assert!(settings_sidebar(&m).is_none());
+        m.capabilities.push("settings-sidebar".into());
+        m.slots.retain(|slot| slot.id != "manager_entry");
+        assert!(settings_sidebar(&m).unwrap()["panel_slot"].is_null());
+        m.settings_schema.clear();
+        assert!(settings_sidebar(&m).is_none());
+    }
 
     fn modify_event(paths: Vec<PathBuf>) -> Event {
         Event {

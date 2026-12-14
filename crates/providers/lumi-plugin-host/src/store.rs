@@ -761,6 +761,13 @@ fn unpack_package(staging: &Path, expected_id: Option<&str>, zip_path: &Path) ->
                 manifest.id, id
             )));
         }
+        if manifest.id == "startup" {
+            for name in ["startup_queue.json", "pending.json", "backups", "startup_queue.corrupt.json", "startup_history.json", "startup_sound.bin", "startup_background.bin"] {
+                if staging.join(name).try_exists()? {
+                    return Err(invalid("序曲安装包不能包含用户队列和备份"));
+                }
+            }
+        }
         let expected_exe = format!("plugin-{}.exe", manifest.id);
         if manifest.entry.file_name() != Some(OsStr::new(&expected_exe)) {
             return Err(invalid("manifest entry must be plugin-<id>.exe"));
@@ -796,6 +803,28 @@ where
     let live = plugins_dir.join(id);
     let backup = plugins_dir.join(format!("{id}.bak"));
 
+    // 用户队列和恢复文件随版本保留，不能从安装包注入启动指令。
+    if id == "startup" {
+        for file in ["startup_queue.json", "pending.json", "startup_queue.corrupt.json", "startup_history.json", "startup_sound.bin", "startup_background.bin"] {
+            let from = live.join(file);
+            if from.try_exists()? {
+                fs::copy(from, staging.join(file))?;
+            }
+        }
+        let backups = live.join("backups");
+        if backups.try_exists()? {
+            fs::create_dir_all(staging.join("backups"))?;
+            for file in fs::read_dir(backups)? {
+                let file = file?;
+                let name = file.file_name();
+                let text = name.to_string_lossy();
+                if file.file_type()?.is_file() && (matches!(text.as_ref(), "latest_backup.json" | "emergency_restore.reg")
+                    || (text.starts_with("startup_backup_") && text.ends_with(".json"))) {
+                    fs::copy(file.path(), staging.join("backups").join(name))?;
+                }
+            }
+        }
+    }
     // Preserve user config.json if updating an existing installation.
     let existing_config = live.join("config.json");
     if existing_config.is_file() {
@@ -1148,6 +1177,20 @@ mod tests {
         };
         let err = download_and_verify(root, &entry).unwrap_err();
         assert!(err.to_string().contains("SHA-256"));
+    }
+
+    #[test]
+    fn startup_upgrade_preserves_recovery_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let live = root.join("plugins/startup");
+        let staging = root.join("plugins/startup.new");
+        fs::create_dir_all(live.join("backups")).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        let files = ["startup_queue.json", "startup_history.json", "startup_sound.bin", "startup_background.bin", "pending.json", "backups/latest_backup.json", "backups/emergency_restore.reg", "backups/startup_backup_01.json"];
+        for file in files { fs::write(live.join(file), file).unwrap(); }
+        atomic_swap(root, "startup", &staging, || Ok(())).unwrap();
+        for file in files { assert_eq!(fs::read_to_string(live.join(file)).unwrap(), file); }
     }
 
     #[test]

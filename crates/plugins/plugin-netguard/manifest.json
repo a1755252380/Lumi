@@ -1,0 +1,102 @@
+{
+  "manifest_version": 1,
+  "id": "netguard",
+  "name": "静界",
+  "version": "1.0.0",
+  "kind": "sidecar",
+  "entry": "plugin-netguard.exe",
+  "protocol": {
+    "min": 1,
+    "max": 1
+  },
+  "capabilities": [
+    "sidecar-anchor",
+    "settings-sidebar"
+  ],
+  "sidebar_icon": "M 12 3 L 19 6 V 12 C 19 16.5 16 19.5 12 21 C 8 19.5 5 16.5 5 12 V 6 Z M 9 9 L 15 15 M 15 9 L 9 15",
+  "slots": [
+    {
+      "id": "manager_entry",
+      "mode": "grid",
+      "group": "netguard",
+      "priority": 25,
+      "template": "status",
+      "action": "open_panel"
+    },
+    {
+      "id": "temp_allow",
+      "mode": "queued",
+      "group": "netguard_live",
+      "priority": 40,
+      "template": "progress",
+      "duration_ms": 4000,
+      "action": "open_panel",
+      "extra_actions": [
+        {
+          "id": "relock_all",
+          "label": "立即重锁"
+        }
+      ]
+    },
+    {
+      "id": "update_notice",
+      "mode": "preemptive",
+      "group": "netguard_notice",
+      "priority": 50,
+      "template": "notice",
+      "ttl_ms": 6000,
+      "action": "open_panel"
+    }
+  ],
+  "settings_schema": [
+    {
+      "key": "default_allow_minutes",
+      "label": "默认临时放行时长（分钟）",
+      "type": "slider",
+      "min": 1,
+      "max": 30,
+      "step": 1,
+      "default": 5
+    },
+    {
+      "key": "auto_check_github",
+      "label": "自动代查 GitHub 更新",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "check_interval_hours",
+      "label": "GitHub 检查间隔（小时）",
+      "type": "slider",
+      "min": 1,
+      "max": 24,
+      "step": 1,
+      "default": 6
+    },
+    {
+      "key": "block_inbound_too",
+      "label": "同时阻止入站连接",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "key": "auto_relock_on_start",
+      "label": "启动时自动重锁已过期放行",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "alert_on_blocked_request",
+      "label": "拦截后台请求时在灵动岛提醒",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "rule_group_name",
+      "label": "防火墙规则分组名",
+      "type": "text",
+      "max_length": 64,
+      "default": "Lumi-NetGuard"
+    }
+  ]
+}

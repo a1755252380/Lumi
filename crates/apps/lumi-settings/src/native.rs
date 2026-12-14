@@ -176,6 +176,10 @@ pub fn hwnd(window: &slint::Window) -> Option<HWND> {
     }
 }
 
+pub fn is_minimized(window: &slint::Window) -> bool {
+    hwnd(window).is_some_and(|h| unsafe { IsIconic(h).as_bool() })
+}
+
 pub fn choose_plugin_package(window: &slint::Window) -> Option<std::path::PathBuf> {
     use windows::{
         Win32::UI::Controls::Dialogs::{

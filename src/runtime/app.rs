@@ -161,6 +161,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         sender,
         thread: unsafe { GetCurrentThreadId() },
     };
+    let mut services = Services::default();
+    // 登录时让插件宿主与任务栏、音频及场景初始化并行，避免序控等待所有桌面服务。
+    // configure 会复用已启动的宿主，启动失败时仍可重试。
+    if std::env::args_os().any(|arg| arg == "--lumi-login") {
+        services.configure_dev_plugins(config.plugins.enabled, events.thread);
+    }
     let config_events = events.clone();
     let _watcher = hot_reload::watch(&path, move |event| config_events.send(event))?;
     let _foreground = WinEventHook::new(EVENT_SYSTEM_FOREGROUND)?;
@@ -179,7 +185,20 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     .collect::<Result<Vec<_>, _>>()?;
 
     let mut light_taskbar = theme::is_system_light_theme();
+    lumi_taskbar::recover_layout();
     let mut taskbar = TaskbarController::new(host.0);
+    let mut taskbar_mouse = None;
+    let mut sync_taskbar_mouse = |options: &lumi_core::config::Taskbar| {
+        if options.gestures_enabled() {
+            if taskbar_mouse.is_none() {
+                match crate::host::MouseHook::new() {
+                    Ok(hook) => taskbar_mouse = Some(hook),
+                    Err(error) => eprintln!("任务栏手势无法启动：{error}"),
+                }
+            }
+        } else { taskbar_mouse = None; }
+    };
+    sync_taskbar_mouse(&config.taskbar);
     taskbar.configure(
         &config.taskbar,
         config.general.game_mode_suspend,
@@ -193,7 +212,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         &config.island, &config.quota, &config.devices, &config.weather,
     );
     scene.configure_dock(&config);
-    let mut services = Services::default();
     services.reload_packs(&config, &path, events.thread);
     scene.state.set_light_mode(services.light_mode(&config), false);
     let mut hotkeys = Hotkeys::new(host.0);
@@ -867,6 +885,15 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 None
             }
             DISPLAY_CHANGED if message.wParam.0 == 2 => {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL, PBT_APMRESUMESUSPEND,
+                };
+                if matches!(
+                    message.lParam.0 as u32,
+                    PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL | PBT_APMRESUMESUSPEND
+                ) {
+                    taskbar.shell_changed();
+                }
                 scene.set_visibility(host.0, &config, show_windows, foreground)?;
                 None
             }
@@ -875,7 +902,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 None
             }
             DISPLAY_CHANGED => {
-                taskbar.window_changed();
+                // 拓扑变化后 Explorer 可能保留句柄却重建背景，不能沿用材质缓存。
+                taskbar.shell_changed();
                 scene.display_changed(&config.island);
                 foreground = avoidance::foreground_window(unsafe { GetForegroundWindow() });
                 scene.configure_dock(&config);
@@ -1190,6 +1218,33 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 open_settings();
                 None
             }
+            lumi_taskbar::OPEN_LUMI if message.hwnd == host.0 => match message.wParam.0 {
+                lumi_taskbar::ACTION_TOGGLE_ISLAND => {
+                    let mut updated = config.clone();
+                    updated.island.enabled = !updated.island.enabled;
+                    local_edit = true;
+                    save_now = true;
+                    Some(LumiEvent::ConfigReloaded(Box::new(updated)))
+                }
+                lumi_taskbar::ACTION_TOGGLE_DOCK => {
+                    let mut updated = config.clone();
+                    updated.dock.enabled = !updated.dock.enabled;
+                    local_edit = true;
+                    save_now = true;
+                    Some(LumiEvent::ConfigReloaded(Box::new(updated)))
+                }
+                lumi_taskbar::ACTION_TOGGLE_TASKBAR => {
+                    let mut updated = config.clone();
+                    updated.taskbar.enabled = !updated.taskbar.enabled;
+                    local_edit = true;
+                    save_now = true;
+                    Some(LumiEvent::ConfigReloaded(Box::new(updated)))
+                }
+                _ => {
+                    open_settings();
+                    None
+                }
+            },
             TRAY_ACTION => match tray.menu(show_windows, &config, available_update.as_deref())? {
                 tray::OPEN_SETTINGS => {
                     open_settings();
@@ -1345,6 +1400,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 if config.taskbar != updated.taskbar
                     || config.general.game_mode_suspend != updated.general.game_mode_suspend
                 {
+                    sync_taskbar_mouse(&updated.taskbar);
                     taskbar.configure(
                         &updated.taskbar,
                         updated.general.game_mode_suspend,

@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import { JellyToggle, JellySegment, TactileSlider, SettingCard, QuietButton, VisualCard, HotkeyRecorder, OptionItem } from "components.slint";
 import { OptionSelect } from "setting-select.slint";
+import { SettingInput } from "components.slint";
 import { FacePreview, Field, Settings } from "settings.slint";
 
 component ChoiceGrid inherits Rectangle {
@@ -147,6 +148,21 @@ export component FieldRow inherits VerticalLayout {
             horizontal-stretch: 1;
             vertical-alignment: center;
             wrap: word-wrap;
+        }
+        if field.kind == 12: HorizontalLayout {
+            spacing: Theme.item-gap;
+            alignment: end;
+            entry := SettingInput {
+                min-width: Theme.row-height * 3;
+                input-label: root.title;
+                placeholder-text: root.field.description;
+                text: root.field.key;
+                accepted => { Settings.taskbar-text(root.index, self.text); }
+            }
+            QuietButton {
+                label: "应用";
+                activated => { Settings.taskbar-text(root.index, entry.text); }
+            }
         }
         if field.kind == 0 || root.as-switch: JellyToggle {
             checked: root.as-switch ? field.value == 0 : field.on;

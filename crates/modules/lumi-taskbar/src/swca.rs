@@ -24,10 +24,31 @@ impl From<Style> for AccentPolicy {
     fn from(style: Style) -> Self {
         let (state, flags, gradient_color) = match style.mode {
             TaskbarMode::Normal => (0, 0, 0),
-            TaskbarMode::Clear => (2, 2, 0x0000_0000),
+            TaskbarMode::Clear | TaskbarMode::Gradient => (2, 2, style.tint.unwrap_or(0)),
             TaskbarMode::Blur => (3, 0, 0),
             // SWCA takes AABBGGRR, with AccentFlags = 2 and translucent alpha for crisp acrylic blur.
-            TaskbarMode::Acrylic => (4, 2, if style.light { 0x80f4f6fa } else { 0x66181818 }),
+            TaskbarMode::Acrylic => (
+                4,
+                2,
+                style
+                    .tint
+                    .unwrap_or(if style.light { 0x80f4f6fa } else { 0x66181818 }),
+            ),
+            TaskbarMode::Mica => (
+                4,
+                2,
+                style
+                    .tint
+                    .unwrap_or(if style.light { 0xb8f3f5f9 } else { 0xb8202020 }),
+            ),
+            TaskbarMode::Solid => (
+                1,
+                2,
+                style
+                    .tint
+                    .map(|c| c | 0xff00_0000)
+                    .unwrap_or(if style.light { 0xfff3f5f9 } else { 0xff202020 }),
+            ),
         };
         Self {
             state,
@@ -73,6 +94,18 @@ impl Backend for Swca {
             size: size_of::<AccentPolicy>(),
         };
         let applied = unsafe { (self.0)(window.hwnd, &mut data) }.as_bool();
+        // Win11 22H2+ 云母材质优先尝试 DWM SystemBackdrop，恢复原生时重置为 AUTO。
+        if matches!(style.mode, TaskbarMode::Mica | TaskbarMode::Normal) {
+            let backdrop: i32 = if style.mode == TaskbarMode::Mica { 2 } else { 0 };
+            let _ = unsafe {
+                windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                    window.hwnd,
+                    windows::Win32::Graphics::Dwm::DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&raw const backdrop).cast(),
+                    size_of::<i32>() as u32,
+                )
+            };
+        }
         if applied && style.mode == TaskbarMode::Normal {
             let _ =
                 unsafe { SendNotifyMessageW(window.hwnd, WM_DWMCOMPOSITIONCHANGED, None, None) };
@@ -86,8 +119,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tint_does_not_change_native_or_blur() {
+        for mode in [
+            TaskbarMode::Clear,
+            TaskbarMode::Acrylic,
+            TaskbarMode::Blur,
+            TaskbarMode::Normal,
+        ] {
+            let style = Style::new(mode, true).tinted(Some(0x80563412));
+            let expected = if matches!(mode, TaskbarMode::Clear | TaskbarMode::Acrylic) {
+                0x80563412
+            } else {
+                0
+            };
+            assert_eq!(AccentPolicy::from(style).gradient_color, expected);
+        }
+    }
+
+    #[test]
     fn maps_swca_states_flags_and_theme_tints() {
-        let policy = |mode, light| AccentPolicy::from(Style { mode, light });
+        let policy = |mode, light| AccentPolicy::from(Style::new(mode, light));
         assert_eq!(
             policy(TaskbarMode::Clear, false),
             AccentPolicy {

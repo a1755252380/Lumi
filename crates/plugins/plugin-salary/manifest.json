@@ -1,8 +1,8 @@
 {
   "manifest_version": 1,
   "id": "salary",
-  "name": "实时工资",
-  "version": "1.0.1",
+  "name": "碎银几两",
+  "version": "2.0.0",
   "kind": "data",
   "entry": "plugin-salary.exe",
   "protocol": {

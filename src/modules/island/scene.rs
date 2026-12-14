@@ -1166,6 +1166,8 @@ impl Scene {
                 self.mouse_hook = Some(MouseHook::new()?);
             }
         } else if self.mouse_hook.take().is_some() {
+            set_hover_region(None);
+            set_pointer_inside(false);
             let _ = unsafe { KillTimer(host, HOVER_TIMER) };
         }
         self.sync_panel_timer(host)?;

@@ -414,7 +414,7 @@ fn draw_header(
         palette.muted
     };
     let time_label = if weather.error.is_some() {
-        "重试"
+        "缓存"
     } else if weather.updated_at.is_empty() {
         "--:--"
     } else {
@@ -513,7 +513,14 @@ fn draw_forecast_card(
         palette.muted
     };
     canvas.label("24小时", layout.tab_hourly, tab_font, hourly_fg)?;
-    canvas.label("未来5天", layout.tab_daily, tab_font, daily_fg)?;
+    let daily_label = match weather.daily.len() {
+        1 => "未来1天",
+        2 => "未来2天",
+        3 => "未来3天",
+        4 => "未来4天",
+        _ => "未来5天",
+    };
+    canvas.label(daily_label, layout.tab_daily, tab_font, daily_fg)?;
 
     // 右侧副标题：24小时模式悬停节点浮现明细；未来5天模式静谧展示区间温差。
     let hovered_node = match state.hovered_hit {

@@ -1,6 +1,6 @@
 use std::{io, path::Path};
 use lumi_core::config::{AppConfig, ConfigResult, IslandPanelSlot, QuotaSource, StandbyIcon};
-use crate::pages::{AudioDeviceEntry, Control, DOCK_TAB, TABS, reset_tab};
+use crate::pages::{AudioDeviceEntry, Control, DOCK_TAB, TABS, reset_tab, reset_taskbar_section};
 
 /// A replayable update to the host configuration.
 #[derive(Clone, Debug)]
@@ -17,6 +17,7 @@ enum DockTarget {
 
 #[derive(Clone, Debug)]
 pub enum Change {
+    TaskbarText { tab: usize, row: usize, value: String },
     Toggle {
         tab: usize,
         row: usize,
@@ -49,12 +50,13 @@ pub enum Change {
     DockEdgeHint(bool),
     Theme(usize),
     SettingsAccent(usize),
-    SettingsAnimations(bool),
+    Appearance(usize, usize),
     SpectrumColor([u8; 3]),
     AddQuotaSource(QuotaSource),
     RemoveQuotaSource(usize),
     Weather(lumi_core::config::Weather),
     Reset(usize),
+    ResetTaskbarSection(usize),
     ResetAll,
 }
 
@@ -74,7 +76,7 @@ impl Edit {
     }
 
     pub fn is_reset(&self) -> bool {
-        matches!(self.change, Change::Reset(_) | Change::ResetAll)
+        matches!(self.change, Change::Reset(_) | Change::ResetTaskbarSection(_) | Change::ResetAll)
     }
 
     fn slider_key(&self) -> Option<(usize, usize, &Option<DockTarget>)> {
@@ -97,6 +99,11 @@ impl Edit {
             _ => 0,
         };
         match self.change {
+            Change::TaskbarText { tab, row, ref value } => {
+                if let Control::TaskbarText(binding) = &TABS[tab].rows[row].control {
+                    binding.write(config, dock, value.clone());
+                }
+            }
             Change::Toggle { tab, row, on } => {
                 if let Control::Toggle(binding) = &TABS[tab].rows[row].control {
                     binding.write(config, dock, on);
@@ -155,7 +162,10 @@ impl Edit {
             Change::DeviceOrder(ref order) => config.devices.device_order.clone_from(order),
             Change::Theme(index) => config.general.settings_theme = THEMES[index].into(),
             Change::SettingsAccent(index) => config.general.settings_accent = SETTINGS_ACCENTS[index].into(),
-            Change::SettingsAnimations(enabled) => config.general.settings_animations = enabled,
+            Change::Appearance(mode, accent) => {
+                config.general.settings_theme = THEMES[mode].into();
+                config.general.settings_accent = SETTINGS_ACCENTS[accent].into();
+            }
             Change::SpectrumColor(rgb) => {
                 config.visualizer.color_rgb = Some(rgb);
                 config.visualizer.sync_album_color = false;
@@ -176,6 +186,7 @@ impl Edit {
                 }
             }
             Change::Reset(tab) => reset_tab(tab, config, dock),
+            Change::ResetTaskbarSection(section) => reset_taskbar_section(section, config),
             Change::ResetAll => {
                 // 主配置复位仅覆盖界面列出的模块；账号、扩展和 Dock 有独立的管理入口。
                 let defaults = AppConfig::default();
@@ -256,6 +267,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn taskbar_native_restores_every_enhancement_and_keeps_material_preferences() {
+        let mut config = AppConfig::default();
+        let tab=3;
+        for (row,choice) in [(12,2),(19,1),(26,3)] {
+            Edit::new(&config,0,Change::Choice{tab,row,choice}).apply(&mut config);
+        }
+        for row in [13,23,24,25] {
+            Edit::new(&config,0,Change::Toggle{tab,row,on:true}).apply(&mut config);
+        }
+        assert_eq!(config.taskbar.layout,"three");
+        assert!(config.taskbar.floating && config.taskbar.middle_open);
+        Edit::new(&config,0,Change::Choice{tab,row:12,choice:5}).apply(&mut config);
+        let t=&config.taskbar;
+        assert!(!t.enabled && !t.floating && !t.middle_open && !t.double_desktop && !t.wheel_volume);
+        assert_eq!(t.layout,"keep");
+        assert_eq!(t.hide_mode,"system");
+        assert_eq!(t.desktop_mode, "clear");
+    }
+
+    #[test]
+    fn taskbar_editor_preserves_scheme_after_disable_reload_and_reset() {
+        let folder = std::env::temp_dir().join(format!("lumi-taskbar-settings-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("config.toml");
+        let mut file = ConfigFile::new(AppConfig::default());
+        let tab = 3;
+        assert_eq!(TABS[tab].title, "任务栏");
+        for change in [
+            Change::Toggle { tab, row: 4, on: false },
+            Change::Choice { tab, row: 5, choice: 2 },
+            Change::TaskbarText { tab, row: 8, value: "code.exe=blur".into() },
+            Change::Toggle { tab, row: 9, on: true },
+            Change::TaskbarText { tab, row: 10, value: "#123456".into() },
+            Change::Slider { tab, row: 11, value: 55 },
+            Change::Toggle { tab, row: 0, on: false },
+        ] {
+            assert!(file.update(Edit::new(&file.config, 0, change)));
+        }
+        file.flush(&path).unwrap();
+        let mut loaded = AppConfig::load(&path).unwrap();
+        assert!(!loaded.taskbar.enabled && !loaded.taskbar.smart_scenes);
+        assert_eq!(loaded.taskbar.window_mode, "blur");
+        assert_eq!(loaded.taskbar.rules, "code.exe=blur");
+        assert_eq!(loaded.taskbar.tint_opacity, 55);
+        assert_eq!(loaded.taskbar.tint_hex, "#123456");
+        assert_eq!(loaded.taskbar, file.config.taskbar);
+        reset_tab(tab, &mut loaded, 0);
+        assert_eq!(loaded.taskbar, AppConfig::default().taskbar);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn display_and_hint_edits_follow_the_dock_id_after_reordering() {
         let mut config = AppConfig::default();
         config.dock.bars.push(lumi_core::config::DockBarConfig {
@@ -294,6 +358,27 @@ mod tests {
         assert!(config.quota.enabled);
         assert!(config.mail.enabled);
         assert_eq!(config.dock.bars[0].monitor, "DISPLAY2");
+    }
+
+    #[test]
+    fn appearance_round_trip_preserves_existing_settings() {
+        let dir = std::env::temp_dir().join(format!(
+            "lumi-appearance-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let mut cfg = AppConfig::default();
+        cfg.general.settings_animations = false;
+        cfg.general.autostart = true;
+        Edit::new(&cfg, 0, Change::Appearance(2, 3)).apply(&mut cfg);
+        cfg.save(&path).unwrap();
+        let restored = AppConfig::load(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(restored.general.settings_theme, "dark");
+        assert_eq!(restored.general.settings_accent, "amber");
+        assert!(!restored.general.settings_animations);
+        assert!(restored.general.autostart);
     }
 
     #[test]

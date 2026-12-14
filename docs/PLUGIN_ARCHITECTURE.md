@@ -1,17 +1,21 @@
 # Lumi（微光）插件架构与实施计划
 
-实时工资继续由独立插件计算和保存配置。插件通过工资快照驱动搭子面板里的原生工资卡，点击工资卡可打开扩展中心的工资设置。
+碎银几两继续由独立插件计算和保存配置。插件通过工资快照驱动搭子面板里的原生工资卡，点击工资卡可打开扩展中心的工资设置。
 
-> 本文保留插件拆分的阶段方案和验收记录。当前源码以 [项目目录结构](PROJECT_STRUCTURE.md) 为准。当前独立插件为实时工资和壁纸联动，天气、邮箱和 AI 额度由宿主内的实现提供。开发和打包流程见 [插件开发指南](PLUGIN_DEVELOPMENT_GUIDE.md)。
+> 本文保留插件拆分的阶段方案和验收记录。当前源码以 [项目目录结构](PROJECT_STRUCTURE.md) 为准。当前独立插件包括碎银几两、消息捕手、序曲、静界和光影随行，天气、邮箱和 AI 额度由宿主内的实现提供。开发和打包流程见 [插件开发指南](PLUGIN_DEVELOPMENT_GUIDE.md)。
 
 ## 当前挂载与贴岛协议
 
-当前仓库的独立插件是 `plugin-salary` 和 `plugin-wallpaper`。AI 额度仍由 `lumi-quota` 采集，灵动岛将其投影为通用 `Ring`。工资插件发布 `Metric`，宿主保留原工资交互。显式 `panel_tab` 由生效插槽动态生成，壁纸插件用该入口打开 Sidecar。Sidecar 声明 `sidecar-anchor` 后可接收宿主推送的锚点、DPI 和停靠方向。模板、生命周期及协议字段见 [插件开发指南](PLUGIN_DEVELOPMENT_GUIDE.md)。下文章节保留历史迁移计划。
+当前仓库的独立插件位于 `crates/plugins/`。AI 额度仍由 `lumi-quota` 采集，灵动岛将其投影为通用 `Ring`。工资插件发布 `Metric`，宿主保留原工资交互。显式 `panel_tab` 由生效插槽动态生成，壁纸插件用该入口打开 Sidecar。Sidecar 声明 `sidecar-anchor` 后可接收宿主推送的锚点、DPI 和停靠方向。模板、生命周期及协议字段见 [插件开发指南](PLUGIN_DEVELOPMENT_GUIDE.md)。下文章节保留历史迁移计划。
+
+### 设置中心侧边栏
+
+序曲通过 `settings-sidebar` 声明侧边栏独立页。宿主从清单生成 `extensions.list` 的可选 `settings_sidebar` 元数据，设置中心按插件 ID 复用原生配置页（通过 `config.read` 和 `config.write` 持久化），且已融入侧边栏的插件不再在扩展中心提供配置抽屉。带 `mode: "grid"` + `action: "open_panel"` 插槽的 Sidecar 管理面板通过 `extensions.embed_panel` → `panel.embed` 通知直接嵌入设置中心「管理面板」标签区，并与「参数配置」分段切换，同时保留灵动岛 `open_panel` 独立唤起能力。未声明的插件无需迁移。接入示例见[开发指南第 3.4 节](PLUGIN_DEVELOPMENT_GUIDE.md#34-设置中心侧边栏可选)。
 
 ## 1. 当前实现与目标边界
 
 - 根 [Cargo.toml](../Cargo.toml) 同时声明 Workspace 成员与宿主依赖。经过存量拆分范围评估，Dock、Taskbar（含 TAP DLL）、Visualizer、Clipboard 与 Workspace Panel 保留在主程序基本盘内不再拆出；存量业务仅迁出 4 个无可见窗口的轻量数据插件（`plugin-weather`、`plugin-ai-quota`、`plugin-mail`、`plugin-salary`）与 1 个独立窗口 Sidecar 插件（`plugin-wallpaper`），后续新增功能再严格按插件化开发。
-- [注册表](../src/runtime/registry.rs) 保留 Wallpaper provider（Phase 3 迁出）与 Workspace Panel feature；Mail provider、Mail feature 与 Quota/Mail 后台轮询服务在 Phase 2B 移除，由 `lumi-plugin-host` 托管独立可执行插件接管。设置中心 [Cargo.toml](../crates/apps/lumi-settings/Cargo.toml) 同步切断对 `lumi-quota` 与 `lumi-mail` 的静态依赖，并移除对应的旧设置页及硬编码的实时工资设置页。
+- [注册表](../src/runtime/registry.rs) 保留 Wallpaper provider（Phase 3 迁出）与 Workspace Panel feature；Mail provider、Mail feature 与 Quota/Mail 后台轮询服务在 Phase 2B 移除，由 `lumi-plugin-host` 托管独立可执行插件接管。设置中心 [Cargo.toml](../crates/apps/lumi-settings/Cargo.toml) 同步切断对 `lumi-quota` 与 `lumi-mail` 的静态依赖，并移除对应的旧设置页及硬编码的碎银几两设置页。
 - 重构前的 `aether-plugin` 有四部分，保留的实现现位于 [lumi-plugin-host](../crates/providers/lumi-plugin-host)。`pipe_host.rs` 提供本地双向 Named Pipe、异步 I/O、限流和会话清理，反向指令目前只发给当前媒体所有者。`protocol.rs` 使用换行分帧的 JSON-RPC 2.0，处理媒体、Dock 小组件、灵动岛卡片和 Toast。`registry.rs` 扫描和监听主题/HID 资源包。`native_loader.rs` 按显式配置加载导出 `aether_plugin_v1` 的 DLL。现有协议见 [PLUGIN_SPEC.md](PLUGIN_SPEC.md)。
 - [当前目录结构](PROJECT_STRUCTURE.md) 中，Clipboard 历史监听、Workspace Panel、Dock 拆分 TOML 持久化、Desktop Visualizer 与 Taskbar（含 TAP DLL）作为主程序基本盘继续留在宿主进程内，避免高频系统集成与桌面窗口联动的跨进程复杂度。
 
@@ -20,7 +24,7 @@
 | 宿主静态编译 | `src/host/`、`src/runtime/`、`lumi-core`、`lumi-render` |
 | 核心业务与桌面基本盘静态编译 | `lumi-audio`、`src/providers/audio.rs`、`src/providers/media.rs`、`src/providers/clipboard/`、`lumi-island`、`lumi-devices`、`lumi-dock`、`lumi-taskbar`（含 `lumi-taskbar-tap`）、`lumi-visualizer`、`src/modules/workspace_panel/`、`lumi-settings`。设置仍由 `lumi.exe --settings` 启动，可与常驻宿主分进程运行，共用宿主提供的扩展管理 API。 |
 | 插件宿主静态编译 | 将 `crates/providers/aether-plugin/` 更名为 `crates/providers/lumi-plugin-host/`。管理可执行插件发现、信任、启动、会话、配置与更新。主题/HID 资源包继续使用原有注册和监听逻辑。 |
-| 无可见窗口的轻量数据插件（存量 4 个） | `weather`（`plugin-weather`，Phase 2A 已完成）、`ai-quota`（`plugin-ai-quota`）、`mail`（`plugin-mail`）、`salary`（`plugin-salary`，实时工资）。每个独立 `[[bin]]`，通过 SDK 向宿主推送标准 JSON，岛内由宿主控件渲染。 |
+| 无可见窗口的轻量数据插件（存量 4 个） | `weather`（`plugin-weather`，Phase 2A 已完成）、`ai-quota`（`plugin-ai-quota`）、`mail`（`plugin-mail`）、`salary`（`plugin-salary`，碎银几两）。每个独立 `[[bin]]`，通过 SDK 向宿主推送标准 JSON，岛内由宿主控件渲染。 |
 | 独立窗口 Sidecar 插件（存量 1 个，Phase 3） | `wallpaper`（`plugin-wallpaper`，合并原 `aether-wallpaper` provider 与 app）。独立 `[[bin]]`，负责自己的 HWND 与消息循环，订阅宿主的主题、避让和配置。 |
 | 后续所有新功能 | 严格按插件化开发（归属 `crates/plugins/plugin-<id>/`），不再向主程序静态堆砌业务模块。 |
 
@@ -74,7 +78,7 @@ flowchart LR
 | `preemptive` 高优抢占 | 短时暂盖可抢占组的当前内容，保留中断项的轮播位置和剩余时长。按宿主批准的优先级、时长上限和冷却限流；结束后恢复仍有效的项。重复上报有去重窗口，Toast 使用可重置的单次消失计时器。 |
 | `grid` 展开态流式网格 | 展开才展示，按分组、用户顺序和稳定键布局，随可用宽度换行。卡片采用宿主模板，限制总量和内容尺寸，滚动时保持定位。收起后保留有效数据。 |
 
-首批映射：Weather 使用 `exclusive` 和 `grid`，AI Quota 使用 `queued` 和 `grid`，Salary（实时工资）使用 `metric` 模板，由搭子面板消费，Mail 移除独立收件箱浮窗：新验证码触发 `preemptive` 提醒并支持点击一键复制，展开态 `grid` 展示近期邮件并支持标记已读、忽略，动作通过 IPC 回调给插件。复制、标记已读、忽略等动作仅对当前可用会话发起。邮件正文与验证码默认不进入公开卡片、日志或诊断。
+首批映射：Weather 使用 `exclusive` 和 `grid`，AI Quota 使用 `queued` 和 `grid`，Salary（碎银几两）使用 `metric` 模板，由搭子面板消费，Mail 移除独立收件箱浮窗：新验证码触发 `preemptive` 提醒并支持点击一键复制，展开态 `grid` 展示近期邮件并支持标记已读、忽略，动作通过 IPC 回调给插件。复制、标记已读、忽略等动作仅对当前可用会话发起。邮件正文与验证码默认不进入公开卡片、日志或诊断。
 
 ## 4. 扩展中心与配置迁移
 
@@ -124,13 +128,13 @@ flowchart LR
 
 ### Phase 2 · 四类插槽、动态配置和四个轻量数据插件
 
-Phase 2A 落地插槽、动态表单和 `crates/plugins/plugin-weather/`。Phase 2B 仅迁出其余 3 个存量轻量数据插件：`crates/plugins/plugin-ai-quota/`、`crates/plugins/plugin-mail/`、`crates/plugins/plugin-salary/`（实时工资）；Dock、Taskbar（含 TAP DLL）、Visualizer、Clipboard 与 Workspace Panel 保留在主程序基本盘内不再拆出。每个插件独立配置写入 `%APPDATA%\\Lumi\\dev-plugin-config\\<id>\\config.json`，宿主首次发现旧配置时按旧 JSON、活跃 TOML 的顺序自动导入，已有插件配置优先。
+Phase 2A 落地插槽、动态表单和 `crates/plugins/plugin-weather/`。Phase 2B 仅迁出其余 3 个存量轻量数据插件：`crates/plugins/plugin-ai-quota/`、`crates/plugins/plugin-mail/`、`crates/plugins/plugin-salary/`（碎银几两）；Dock、Taskbar（含 TAP DLL）、Visualizer、Clipboard 与 Workspace Panel 保留在主程序基本盘内不再拆出。每个插件独立配置写入 `%APPDATA%\\Lumi\\dev-plugin-config\\<id>\\config.json`，宿主首次发现旧配置时按旧 JSON、活跃 TOML 的顺序自动导入，已有插件配置优先。
 
 - [x] 在 `crates/modules/lumi-island/` 增加确定性插槽调度，在 `src/modules/island/{mod,scene}.rs` 接收宿主快照和派发操作。用可注入时钟验证四类布局、抢占恢复、同键更新、公平轮转、断线撤卡和 TTL；旧卡片兼容接入。
 - [x] 扩展中心二级设置页按清单渲染开关、滑块、数字、文本、下拉框和重复组，接通宿主持久化及 IPC 在线应用。将 `src/providers/weather/` 迁为首个无可见窗口的独立 bin（`plugin-weather`）。
 - [x] Phase 2B · 迁出 `crates/plugins/plugin-ai-quota/`：迁移原 `lumi-quota` 逻辑，仅依赖 `lumi-sdk` 及必要第三方库，声明 `queued` 与 `grid` 插槽及 `settings_schema`，实现旧配置自动迁移，从主程序 `Cargo.toml`、`src/providers/`、`src/runtime/registry.rs` 与 `lumi-settings` 移除静态依赖与旧设置页。
 - [x] Phase 2B · 迁出 `crates/plugins/plugin-mail/`：迁移原 `lumi-mail` 与 `src/providers/mail/`，移除独立 `src/modules/mail/` 收件箱浮窗；验证码走 `preemptive` 抢占插槽（点击一键复制），近期邮件走 `grid` 插槽（标记已读/忽略经 IPC Action 回调）；实现旧配置自动迁移，从主程序与 `lumi-settings` 彻底解耦。
-- [x] Phase 2B · 迁出 `crates/plugins/plugin-salary/`（实时工资）：将灵动岛与设置中心中的实时工资计算、薪资与工时配置逻辑迁出为独立轻量数据插件，声明搭子面板消费的 `salary` 快照及薪资、工时等 `settings_schema`，实现旧配置自动迁移，由 `lumi-island` 渲染旧版工资卡片与互动。
+- [x] Phase 2B · 迁出 `crates/plugins/plugin-salary/`（碎银几两）：将灵动岛与设置中心中的工资实时计算、薪资与工时配置逻辑迁出为独立轻量数据插件，声明搭子面板消费的 `salary` 快照及薪资、工时等 `settings_schema`，实现旧配置自动迁移，由 `lumi-island` 渲染旧版工资卡片与互动。
 - [x] Phase 2B 验收：更新 `examples/dev_plugins.json` 补齐 `weather`、`ai-quota`、`mail`、`salary` 四个插件映射；运行 `cargo check --workspace` 与全量 `cargo test --workspace`（0 失败）；验证 `cargo tree -p lumi -e normal,build` 无 `lumi-quota`、`lumi-mail`。
 
 ### Phase 3 · 独立窗口 Sidecar（Wallpaper）
@@ -144,7 +148,7 @@ Phase 2A 落地插槽、动态表单和 `crates/plugins/plugin-weather/`。Phase
 ### Phase 4 · 安装更新、打包、故障恢复和最终切换
 
 - [x] 在宿主接入受信安装源、SHA-256 校验、`.new` 暂存、原子目录切换（`.bak` 备份）、配置保留、故障自动回滚与卸载。扩展中心接入「已安装 / 插件市场」双 Tab，支持版本对比、一键安装/更新/卸载与状态气泡提示；单元测试覆盖 SHA-256 校验失败拒绝安装、更新保留 `config.json`、切换失败自动回滚与多源兜底。
-- [x] `scripts/pack_plugins.ps1` 为 5 个官方插件生成独立 `.zip` 和 `dist/plugins/registry.json`。基础版随包提供天气、AI 额度和邮件。宿主为当前用户补齐缺少的内置功能，并保留已安装版本与配置。这三项在设置中心各自的页面启用、关闭和配置，实时工资和壁纸继续通过插件市场安装。
+- [x] `scripts/pack_plugins.ps1` 为 5 个官方插件生成独立 `.zip` 和 `dist/plugins/registry.json`。基础版随包提供天气、AI 额度和邮件。宿主为当前用户补齐缺少的内置功能，并保留已安装版本与配置。这三项在设置中心各自的页面启用、关闭和配置，碎银几两和壁纸继续通过插件市场安装。
 - [x] 清理已迁出模块的旧静态入口与旧 crate，同步 `PROJECT_STRUCTURE.md` 与 `PLUGIN_ARCHITECTURE.md`。
 - [x] 最终验收：`cargo check --workspace` 与 `cargo test --workspace`（0 警告、0 失败）通过；`cargo tree -p lumi -e normal,build` 无 5 个已迁出业务插件；执行 `codegraph index`。Release 构建由用户运行 `build_release.bat`。
 

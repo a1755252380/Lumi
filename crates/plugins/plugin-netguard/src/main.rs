@@ -1,0 +1,1404 @@
+#![windows_subsystem = "windows"]
+
+mod config;
+mod embed;
+mod firewall;
+mod github;
+mod monitor;
+mod storage;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use lumi_sdk::{
+    Client, PluginConfig,
+    data_plugin::preview,
+    rpc::{self, Message},
+    slots::{ACTION_INVOKE, SLOT_REMOVE, SLOT_UPSERT, SlotAction, SlotAddress, SlotContent, SlotUpdate},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use slint::{CloseRequestResponse, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+
+use crate::config::NetGuardConfig;
+use crate::embed::EmbedController;
+use crate::firewall::FirewallOp;
+use crate::monitor::{
+    BlockedLogStore, BlockedRequestRecord, MonitorController, format_local_time, load_logs,
+    normalize_exe_path, save_logs,
+};
+use crate::storage::{
+    ManagedApp, RuleState, RuleStore, load_store, make_app_id, make_rule_name, now_epoch_secs,
+    save_store,
+};
+
+slint::include_modules!();
+
+#[derive(Debug, Clone, Deserialize)]
+struct AnchorPayload {
+    bounds: [i32; 4],
+    #[allow(dead_code)]
+    dpi: Option<u32>,
+    #[allow(dead_code)]
+    edge: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ThemeChangedPayload {
+    light: bool,
+}
+
+enum HostNotify {
+    Overlay(rpc::PanelOverlay),
+    RefreshSlots,
+    PushNotice { title: String, detail: String },
+}
+
+struct SharedState {
+    data_dir: Option<PathBuf>,
+    config: NetGuardConfig,
+    store: RuleStore,
+    logs: BlockedLogStore,
+    monitor: MonitorController,
+    log_filter_app_id: String,
+    last_alert_at: HashMap<String, u64>,
+    anchor: Option<AnchorPayload>,
+}
+
+thread_local! {
+    static TOAST_TIMER: Timer = Timer::default();
+    static EMBED_CTRL: RefCell<EmbedController> = RefCell::new(EmbedController::default());
+}
+
+fn main() -> io::Result<()> {
+    // 若以 UAC 提权助手模式启动，执行对应任务后直接退出
+    if let Some(code) = firewall::maybe_run_elevated_helper() {
+        std::process::exit(code);
+    }
+    if let Some(code) = monitor::maybe_run_monitor_helper() {
+        std::process::exit(code);
+    }
+
+    let mut client = Client::from_host_args("netguard")?;
+    let data_dir = client.snapshot.data_dir.clone();
+    if let Some(dir) = data_dir.clone() {
+        lumi_sdk::storage::initialize(dir)?;
+    }
+
+    let initial_config = NetGuardConfig::from_plugin_config(&client.snapshot.config)
+        .unwrap_or_default();
+    let initial_store = load_store(data_dir.as_ref());
+    let initial_logs = load_logs(data_dir.as_ref());
+    let initial_revision = client.snapshot.config.revision;
+
+    let ready_id = client.ready()?;
+    client.receive(Duration::from_secs(3))?.result(ready_id)?;
+
+    let shared = Arc::new(Mutex::new(SharedState {
+        data_dir,
+        config: initial_config.clone(),
+        store: initial_store,
+        logs: initial_logs,
+        monitor: MonitorController::default(),
+        log_filter_app_id: String::new(),
+        last_alert_at: HashMap::new(),
+        anchor: None,
+    }));
+
+    // 创建无边框 Slint 窗口（默认隐藏，收到 panel.embed 或 open_panel 时显示）
+    let ui = NetGuardWindow::new()
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("创建窗口失败: {e}")))?;
+    ui.set_default_allow_minutes(initial_config.default_allow_minutes as i32);
+
+    // 拦截关闭事件仅隐藏窗口，避免进程退出触发宿主重试
+    let ui_weak_close = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        if let Some(win) = ui_weak_close.upgrade() {
+            EMBED_CTRL.with(|c| c.borrow_mut().detach(&win));
+        }
+        CloseRequestResponse::HideWindow
+    });
+
+    // 自定义无边框标题栏拖动与关闭按钮
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_drag_window(move || {
+            if let Some(win) = ui_weak.upgrade() {
+                let is_emb = EMBED_CTRL.with(|c| c.borrow().is_embedded());
+                if !is_emb {
+                    embed::start_window_drag(&win);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_close_standalone(move || {
+            if let Some(win) = ui_weak.upgrade() {
+                let _ = win.hide();
+            }
+        });
+    }
+
+    // 可重置单次定时器：2.4 秒后自动隐藏 Toast（Timer 仅在主线程访问）
+    let show_toast = {
+        let ui_weak = ui.as_weak();
+        move |msg: String| {
+            let ui_weak = ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(win) = ui_weak.upgrade() {
+                    win.set_toast_text(SharedString::from(msg));
+                    win.set_toast_visible(true);
+                    let w2 = win.as_weak();
+                    TOAST_TIMER.with(|t| {
+                        t.start(TimerMode::SingleShot, Duration::from_millis(2400), move || {
+                            if let Some(w) = w2.upgrade() {
+                                w.set_toast_visible(false);
+                            }
+                        });
+                    });
+                }
+            });
+        }
+    };
+
+    let (notify_tx, notify_rx) = mpsc::channel::<HostNotify>();
+
+    // 仅嵌入时才上报，脱离窗口后仍发关闭通知，防止宿主一直等待。
+    let overlay_tx = notify_tx.clone();
+    let panel = ui.as_weak();
+    let sequence = std::cell::Cell::new(0u64);
+    let active_overlay = std::cell::Cell::new(None);
+    ui.on_report_busy(move |busy| {
+        if busy && panel.upgrade().is_some_and(|win| win.get_embedded()) {
+            sequence.set(sequence.get() + 1);
+            active_overlay.set(Some(sequence.get()));
+            let _ = overlay_tx.send(HostNotify::Overlay(rpc::PanelOverlay {
+                token: sequence.get(),
+                kind: rpc::OverlayKind::Loading,
+                message: "正在处理应用规则…".into(),
+            }));
+        } else if !busy {
+            let Some(token) = active_overlay.take() else { return };
+            let _ = overlay_tx.send(HostNotify::Overlay(rpc::PanelOverlay {
+                token,
+                kind: rpc::OverlayKind::Close,
+                message: String::new(),
+            }));
+        }
+    });
+
+    // 刷新 UI 列表与拦截日志辅助闭包
+    let sync_ui_list = {
+        let ui_weak = ui.as_weak();
+        let shared = Arc::clone(&shared);
+        move || {
+            let (items, log_items, allow_mins, mon_active, total_blocked, filter_name) = {
+                let guard = shared.lock().unwrap();
+                let now = now_epoch_secs();
+                let list: Vec<AppRuleItem> = guard
+                    .store
+                    .apps
+                    .iter()
+                    .map(|app| to_ui_item(app, now, guard.logs.count_for_app(&app.id)))
+                    .collect();
+                let filter_id = guard.log_filter_app_id.as_str();
+                let logs: Vec<BlockedLogItem> = guard
+                    .logs
+                    .records
+                    .iter()
+                    .filter(|r| filter_id.is_empty() || r.app_id == filter_id)
+                    .take(200)
+                    .map(to_ui_log_item)
+                    .collect();
+                let filter_label = if filter_id.is_empty() {
+                    String::new()
+                } else {
+                    guard
+                        .store
+                        .apps
+                        .iter()
+                        .find(|a| a.id == filter_id)
+                        .map(|a| a.name.clone())
+                        .unwrap_or_else(|| filter_id.to_string())
+                };
+                (
+                    list,
+                    logs,
+                    guard.config.default_allow_minutes as i32,
+                    guard.monitor.is_active(),
+                    guard.logs.total_count() as i32,
+                    filter_label,
+                )
+            };
+            let ui_weak = ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(win) = ui_weak.upgrade() {
+                    win.set_default_allow_minutes(allow_mins);
+                    win.set_rules(ModelRc::new(VecModel::from(items)));
+                    win.set_blocked_logs(ModelRc::new(VecModel::from(log_items)));
+                    win.set_monitoring_active(mon_active);
+                    win.set_total_blocked_count(total_blocked);
+                    win.set_log_filter_name(SharedString::from(filter_name));
+                }
+            });
+        }
+    };
+
+    sync_ui_list();
+
+    // 启动时自动重锁已过期的临时放行
+    {
+        let shared_boot = Arc::clone(&shared);
+        let notify_boot = notify_tx.clone();
+        let sync_boot = sync_ui_list.clone();
+        thread::spawn(move || {
+            relock_expired_rules(&shared_boot, &notify_boot, false);
+            sync_boot();
+        });
+    }
+
+    // 绑定 UI 回调：浏览 EXE
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_browse_exe(move || {
+            let ui_weak = ui_weak.clone();
+            thread::spawn(move || {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("可执行文件", &["exe"])
+                    .pick_file()
+                {
+                    let p = path.display().to_string();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = ui_weak.upgrade() {
+                            win.set_input_exe_path(SharedString::from(p));
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    // 绑定 UI 回调：添加并断网
+    {
+        let ui_weak = ui.as_weak();
+        let shared = Arc::clone(&shared);
+        let notify_tx = notify_tx.clone();
+        let sync_ui = sync_ui_list.clone();
+        let toast = show_toast.clone();
+        ui.on_add_rule(move |exe_path, repo, version| {
+            let exe = exe_path.trim().trim_matches('"').to_string();
+            let repo_str = repo.trim().to_string();
+            let ver_str = version.trim().to_string();
+            if exe.is_empty() {
+                return;
+            }
+            let ui_weak = ui_weak.clone();
+            let shared = Arc::clone(&shared);
+            let notify_tx = notify_tx.clone();
+            let sync_ui = sync_ui.clone();
+            let toast = toast.clone();
+
+            set_busy(&ui_weak, true);
+            thread::spawn(move || {
+                let path = PathBuf::from(&exe);
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("app.exe")
+                    .to_string();
+                let id = make_app_id(&exe);
+                let (group, include_inbound) = {
+                    let g = shared.lock().unwrap();
+                    (g.config.rule_group_name.clone(), g.config.block_inbound_too)
+                };
+                let rule_name = make_rule_name(&group, &id);
+
+                let op = FirewallOp::Block {
+                    group,
+                    rule_name: rule_name.clone(),
+                    program: exe.clone(),
+                    include_inbound,
+                };
+
+                match firewall::run_elevated(&op) {
+                    Ok(_) => {
+                        {
+                            let mut g = shared.lock().unwrap();
+                            let normalized_repo = github::normalize_repo(&repo_str).unwrap_or_default();
+                            if let Some(existing) = g.store.apps.iter_mut().find(|a| a.id == id) {
+                                existing.state = RuleState::Blocked;
+                                existing.allow_started_at = None;
+                                existing.allow_until = None;
+                                if !normalized_repo.is_empty() {
+                                    existing.github_repo = normalized_repo;
+                                }
+                                if !ver_str.is_empty() {
+                                    existing.current_version = ver_str;
+                                }
+                            } else {
+                                g.store.apps.push(ManagedApp {
+                                    id,
+                                    name: name.clone(),
+                                    exe_path: exe,
+                                    rule_name,
+                                    state: RuleState::Blocked,
+                                    allow_started_at: None,
+                                    allow_until: None,
+                                    github_repo: normalized_repo,
+                                    current_version: ver_str,
+                                    latest_version: String::new(),
+                                    release_url: String::new(),
+                                    last_checked_at: None,
+                                });
+                            }
+                            let _ = save_store(g.data_dir.as_ref(), &g.store);
+                        }
+                        let _ = notify_tx.send(HostNotify::RefreshSlots);
+                        sync_ui();
+                        let _ = slint::invoke_from_event_loop({
+                            let ui_weak = ui_weak.clone();
+                            move || {
+                                if let Some(win) = ui_weak.upgrade() {
+                                    win.set_input_exe_path(SharedString::new());
+                                    win.set_input_github_repo(SharedString::new());
+                                    win.set_input_current_version(SharedString::new());
+                                }
+                            }
+                        });
+                        toast(format!("已阻止 {name} 联网"));
+                    }
+                    Err(e) => toast(format!("断网失败: {e}")),
+                }
+                set_busy(&ui_weak, false);
+            });
+        });
+    }
+
+    // 绑定 UI 回调：临时放行
+    {
+        let ui_weak = ui.as_weak();
+        let shared = Arc::clone(&shared);
+        let notify_tx = notify_tx.clone();
+        let sync_ui = sync_ui_list.clone();
+        let toast = show_toast.clone();
+        ui.on_temp_allow(move |app_id| {
+            let id = app_id.to_string();
+            let ui_weak = ui_weak.clone();
+            let shared = Arc::clone(&shared);
+            let notify_tx = notify_tx.clone();
+            let sync_ui = sync_ui.clone();
+            let toast = toast.clone();
+
+            set_busy(&ui_weak, true);
+            thread::spawn(move || {
+                let target = {
+                    let g = shared.lock().unwrap();
+                    g.store.apps.iter().find(|a| a.id == id).map(|a| {
+                        (
+                            a.name.clone(),
+                            a.rule_name.clone(),
+                            g.config.rule_group_name.clone(),
+                            g.config.default_allow_minutes,
+                        )
+                    })
+                };
+                if let Some((name, rule_name, group, mins)) = target {
+                    let op = FirewallOp::TempAllow { group, rule_name };
+                    match firewall::run_elevated(&op) {
+                        Ok(_) => {
+                            let now = now_epoch_secs();
+                            {
+                                let mut g = shared.lock().unwrap();
+                                if let Some(app) = g.store.apps.iter_mut().find(|a| a.id == id) {
+                                    app.state = RuleState::TempAllowed;
+                                    app.allow_started_at = Some(now);
+                                    app.allow_until = Some(now + (mins as u64) * 60);
+                                }
+                                let _ = save_store(g.data_dir.as_ref(), &g.store);
+                            }
+                            let _ = notify_tx.send(HostNotify::RefreshSlots);
+                            sync_ui();
+                            toast(format!("已临时放行 {name}（{mins} 分钟后自动重锁）"));
+                        }
+                        Err(e) => toast(format!("放行失败: {e}")),
+                    }
+                }
+                set_busy(&ui_weak, false);
+            });
+        });
+    }
+
+    // 绑定 UI 回调：单个重锁
+    {
+        let ui_weak = ui.as_weak();
+        let shared = Arc::clone(&shared);
+        let notify_tx = notify_tx.clone();
+        let sync_ui = sync_ui_list.clone();
+        let toast = show_toast.clone();
+        ui.on_relock_rule(move |app_id| {
+            let id = app_id.to_string();
+            let ui_weak = ui_weak.clone();
+            let shared = Arc::clone(&shared);
+            let notify_tx = notify_tx.clone();
+            let sync_ui = sync_ui.clone();
+            let toast = toast.clone();
+
+            set_busy(&ui_weak, true);
+            thread::spawn(move || {
+                let target = {
+                    let g = shared.lock().unwrap();
+                    g.store.apps.iter().find(|a| a.id == id).map(|a| {
+                        (a.name.clone(), a.rule_name.clone(), g.config.rule_group_name.clone())
+                    })
+                };
+                if let Some((name, rule_name, group)) = target {
+                    let op = FirewallOp::Relock { group, rule_name };
+                    match firewall::run_elevated(&op) {
+                        Ok(_) => {
+                            {
+                                let mut g = shared.lock().unwrap();
+                                if let Some(app) = g.store.apps.iter_mut().find(|a| a.id == id) {
+                                    app.state = RuleState::Blocked;
+                                    app.allow_started_at = None;
+                                    app.allow_until = None;
+                                }
+                                let _ = save_store(g.data_dir.as_ref(), &g.store);
+                            }
+                            let _ = notify_tx.send(HostNotify::RefreshSlots);
+                            sync_ui();
+                            toast(format!("已重新锁定 {name}"));
+                        }
+                        Err(e) => toast(format!("重锁失败: {e}")),
+                    }
+                }
+                set_busy(&ui_weak, false);
+            });
+        });
+    }
+
+    // 绑定 UI 回调：全部重锁
+    {
+        let ui_weak = ui.as_weak();
+        let shared = Arc::clone(&shared);
+        let notify_tx = notify_tx.clone();
+        let sync_ui = sync_ui_list.clone();
+        let toast = show_toast.clone();
+        ui.on_relock_all(move || {
+            let ui_weak = ui_weak.clone();
+            let shared = Arc::clone(&shared);
+            let notify_tx = notify_tx.clone();
+            let sync_ui = sync_ui.clone();
+            let toast = toast.clone();
+
+            set_busy(&ui_weak, true);
+            thread::spawn(move || {
+                match relock_all_active(&shared, &notify_tx) {
+                    Ok(0) => toast("当前没有处于临时放行状态的程序".to_string()),
+                    Ok(n) => {
+                        sync_ui();
+                        toast(format!("已全部重锁 {n} 个程序"));
+                    }
+                    Err(e) => toast(format!("批量重锁失败: {e}")),
+                }
+                set_busy(&ui_weak, false);
+            });
+        });
+    }
+
+    // 绑定 UI 回调：移除托管
+    {
+        let ui_weak = ui.as_weak();
+        let shared = Arc::clone(&shared);
+        let notify_tx = notify_tx.clone();
+        let sync_ui = sync_ui_list.clone();
+        let toast = show_toast.clone();
+        ui.on_remove_rule(move |app_id| {
+            let id = app_id.to_string();
+            let ui_weak = ui_weak.clone();
+            let shared = Arc::clone(&shared);
+            let notify_tx = notify_tx.clone();
+            let sync_ui = sync_ui.clone();
+            let toast = toast.clone();
+
+            set_busy(&ui_weak, true);
+            thread::spawn(move || {
+                let target = {
+                    let g = shared.lock().unwrap();
+                    g.store.apps.iter().find(|a| a.id == id).map(|a| {
+                        (a.name.clone(), a.rule_name.clone(), g.config.rule_group_name.clone())
+                    })
+                };
+                if let Some((name, rule_name, group)) = target {
+                    let op = FirewallOp::Remove { group, rule_name };
+                    match firewall::run_elevated(&op) {
+                        Ok(_) => {
+                            {
+                                let mut g = shared.lock().unwrap();
+                                g.store.apps.retain(|a| a.id != id);
+                                let _ = save_store(g.data_dir.as_ref(), &g.store);
+                            }
+                            let _ = notify_tx.send(HostNotify::RefreshSlots);
+                            sync_ui();
+                            toast(format!("已移除 {name} 的防火墙托管规则"));
+                        }
+                        Err(e) => toast(format!("移除失败: {e}")),
+                    }
+                }
+                set_busy(&ui_weak, false);
+            });
+        });
+    }
+
+    // 绑定 UI 回调：检查单个更新
+    {
+        let ui_weak = ui.as_weak();
+        let shared = Arc::clone(&shared);
+        let notify_tx = notify_tx.clone();
+        let sync_ui = sync_ui_list.clone();
+        let toast = show_toast.clone();
+        ui.on_check_update(move |app_id| {
+            let id = app_id.to_string();
+            let ui_weak = ui_weak.clone();
+            let shared = Arc::clone(&shared);
+            let notify_tx = notify_tx.clone();
+            let sync_ui = sync_ui.clone();
+            let toast = toast.clone();
+
+            set_busy(&ui_weak, true);
+            thread::spawn(move || {
+                let msg = check_single_github_update(&shared, &notify_tx, &id);
+                sync_ui();
+                toast(msg);
+                set_busy(&ui_weak, false);
+            });
+        });
+    }
+
+    // 绑定 UI 回调：检查全部更新
+    {
+        let ui_weak = ui.as_weak();
+        let shared = Arc::clone(&shared);
+        let notify_tx = notify_tx.clone();
+        let sync_ui = sync_ui_list.clone();
+        let toast = show_toast.clone();
+        ui.on_check_all_updates(move || {
+            let ui_weak = ui_weak.clone();
+            let shared = Arc::clone(&shared);
+            let notify_tx = notify_tx.clone();
+            let sync_ui = sync_ui.clone();
+            let toast = toast.clone();
+
+            set_busy(&ui_weak, true);
+            thread::spawn(move || {
+                let ids: Vec<String> = {
+                    let g = shared.lock().unwrap();
+                    g.store
+                        .apps
+                        .iter()
+                        .filter(|a| !a.github_repo.is_empty())
+                        .map(|a| a.id.clone())
+                        .collect()
+                };
+                if ids.is_empty() {
+                    toast("暂无绑定 GitHub 仓库的程序".to_string());
+                } else {
+                    for id in &ids {
+                        let _ = check_single_github_update(&shared, &notify_tx, id);
+                    }
+                    sync_ui();
+                    toast(format!("已完成 {} 个开源项目的更新检查", ids.len()));
+                }
+                set_busy(&ui_weak, false);
+            });
+        });
+    }
+
+    // 绑定 UI 回调：打开 GitHub Release 下载页
+    ui.on_open_release_url(move |url| {
+        let u = url.to_string();
+        if u.starts_with("https://") || u.starts_with("http://") {
+            let _ = open_url_in_browser(&u);
+        }
+    });
+
+    // 绑定 UI 回调：开关禁网程序请求监控
+    {
+        let ui_weak = ui.as_weak();
+        let shared = Arc::clone(&shared);
+        let sync_ui = sync_ui_list.clone();
+        let toast = show_toast.clone();
+        ui.on_toggle_monitor(move || {
+            let ui_weak = ui_weak.clone();
+            let shared = Arc::clone(&shared);
+            let sync_ui = sync_ui.clone();
+            let toast = toast.clone();
+
+            set_busy(&ui_weak, true);
+            thread::spawn(move || {
+                let is_active = shared.lock().unwrap().monitor.is_active();
+                if is_active {
+                    shared.lock().unwrap().monitor.stop();
+                    sync_ui();
+                    toast("已停止后台请求监控".to_string());
+                } else {
+                    // 提权启动放在独立 Controller 中，避免在等待 UAC 时长时间持有全局锁
+                    let mut starter = MonitorController::default();
+                    match starter.start() {
+                        Ok(msg) => {
+                            {
+                                let mut g = shared.lock().unwrap();
+                                g.monitor = starter;
+                            }
+                            sync_ui();
+                            toast(format!("{msg}（仅记录静界已禁网程序）"));
+                        }
+                        Err(e) => {
+                            sync_ui();
+                            toast(format!("启动监控失败: {e}"));
+                        }
+                    }
+                }
+                set_busy(&ui_weak, false);
+            });
+        });
+    }
+
+    // 绑定 UI 回调：按程序筛选并跳转拦截记录页
+    {
+        let ui_weak = ui.as_weak();
+        let shared = Arc::clone(&shared);
+        let sync_ui = sync_ui_list.clone();
+        ui.on_view_app_logs(move |app_id| {
+            {
+                let mut g = shared.lock().unwrap();
+                g.log_filter_app_id = app_id.to_string();
+            }
+            sync_ui();
+            let ui_weak = ui_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(win) = ui_weak.upgrade() {
+                    win.set_active_tab(1);
+                }
+            });
+        });
+    }
+
+    // 绑定 UI 回调：取消程序筛选，查看全部禁网程序记录
+    {
+        let shared = Arc::clone(&shared);
+        let sync_ui = sync_ui_list.clone();
+        ui.on_clear_log_filter(move || {
+            {
+                let mut g = shared.lock().unwrap();
+                g.log_filter_app_id.clear();
+            }
+            sync_ui();
+        });
+    }
+
+    // 绑定 UI 回调：清空拦截记录（若已筛选某程序则仅清空该程序记录）
+    {
+        let shared = Arc::clone(&shared);
+        let sync_ui = sync_ui_list.clone();
+        let toast = show_toast.clone();
+        ui.on_clear_logs(move || {
+            let cleared_scope = {
+                let mut g = shared.lock().unwrap();
+                let filter_id = g.log_filter_app_id.clone();
+                if filter_id.is_empty() {
+                    g.logs.clear();
+                    let _ = save_logs(g.data_dir.as_ref(), &g.logs);
+                    "已清空全部拦截记录".to_string()
+                } else {
+                    g.logs.clear_for_app(&filter_id);
+                    let _ = save_logs(g.data_dir.as_ref(), &g.logs);
+                    "已清空当前程序的拦截记录".to_string()
+                }
+            };
+            sync_ui();
+            toast(cleared_scope);
+        });
+    }
+
+    // 后台 IPC 与定时调度线程
+    let ui_weak_ipc = ui.as_weak();
+    let shared_ipc = Arc::clone(&shared);
+    let sync_ipc = sync_ui_list.clone();
+    let notify_tx_ipc = notify_tx.clone();
+
+    thread::spawn(move || {
+        let mut revision = initial_revision;
+        let mut last_tick = Instant::now();
+        let mut temp_slot_active = false;
+
+        // 首次上报管理入口插槽
+        let _ = push_slots(&mut client, &shared_ipc, &mut temp_slot_active);
+
+        loop {
+            while let Ok(evt) = notify_rx.try_recv() {
+                match evt {
+                    HostNotify::Overlay(overlay) => {
+                        let _ = client.notify(rpc::PANEL_OVERLAY, json!(overlay));
+                    }
+                    HostNotify::RefreshSlots => {
+                        let _ = push_slots(&mut client, &shared_ipc, &mut temp_slot_active);
+                    }
+                    HostNotify::PushNotice { title, detail } => {
+                        let _ = client.notify(
+                            SLOT_UPSERT,
+                            json!(SlotUpdate {
+                                address: SlotAddress {
+                                    slot_id: "update_notice".into(),
+                                    item_id: "main".into(),
+                                },
+                                content: SlotContent::Notice {
+                                    title: preview(&title, 64),
+                                    detail: preview(&detail, 192),
+                                },
+                                reaction: None,
+                            }),
+                        );
+                    }
+                }
+            }
+
+            // 每秒检查临时放行倒计时 & 拉取禁网程序拦截日志
+            if last_tick.elapsed() >= Duration::from_secs(1) {
+                last_tick = Instant::now();
+                let had_temp = {
+                    let g = shared_ipc.lock().unwrap();
+                    g.store.apps.iter().any(|a| a.state == RuleState::TempAllowed)
+                };
+                if had_temp {
+                    let expired = relock_expired_rules(&shared_ipc, &notify_tx_ipc, true);
+                    let _ = push_slots(&mut client, &shared_ipc, &mut temp_slot_active);
+                    if expired || temp_slot_active {
+                        sync_ipc();
+                    }
+                }
+
+                if poll_blocked_requests(&shared_ipc, &notify_tx_ipc) {
+                    sync_ipc();
+                }
+            }
+
+            let frame = match client.receive(Duration::from_millis(60)) {
+                Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+                    continue;
+                }
+                Ok(frame) => frame,
+                Err(_) => break,
+            };
+
+            let Message::Call(msg) = frame else {
+                continue;
+            };
+
+            match msg.method.as_str() {
+                rpc::PING => {
+                    if let Some(id) = msg.id {
+                        let _ = client.reply(id, Value::Null);
+                    }
+                }
+                rpc::SHUTDOWN => {
+                    if let Ok(mut g) = shared_ipc.lock() {
+                        g.monitor.stop();
+                    }
+                    if let Some(id) = msg.id {
+                        let _ = client.reply(id, Value::Null);
+                    }
+                    let ui_w = ui_weak_ipc.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = ui_w.upgrade() {
+                            EMBED_CTRL.with(|c| c.borrow_mut().detach(&win));
+                        }
+                        let _ = slint::quit_event_loop();
+                    });
+                    break;
+                }
+                rpc::CONFIG_APPLY => {
+                    let parsed: Result<PluginConfig, _> = serde_json::from_value(msg.params);
+                    match parsed {
+                        Ok(cfg) => {
+                            if cfg.revision > revision {
+                                match NetGuardConfig::from_plugin_config(&cfg) {
+                                    Ok(new_cfg) => {
+                                        revision = cfg.revision;
+                                        {
+                                            let mut g = shared_ipc.lock().unwrap();
+                                            g.config = new_cfg;
+                                        }
+                                        sync_ipc();
+                                        let _ = push_slots(&mut client, &shared_ipc, &mut temp_slot_active);
+                                        if let Some(id) = msg.id {
+                                            let _ = client.reply(id, Value::Null);
+                                        }
+                                    }
+                                    Err(err) => {
+                                        if let Some(id) = msg.id {
+                                            let _ = client.reject(id, -32602, &err.to_string());
+                                        }
+                                    }
+                                }
+                            } else if let Some(id) = msg.id {
+                                let _ = client.reply(id, Value::Null);
+                            }
+                        }
+                        Err(err) => {
+                            if let Some(id) = msg.id {
+                                let _ = client.reject(id, -32602, &format!("invalid config: {err}"));
+                            }
+                        }
+                    }
+                }
+                rpc::PANEL_EMBED => {
+                    if let Ok(req) = serde_json::from_value::<rpc::PanelEmbed>(msg.params) {
+                        let ui_w = ui_weak_ipc.clone();
+                        sync_ipc();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = ui_w.upgrade() {
+                                win.set_dark_mode(req.dark_mode);
+                                win.set_accent_index(req.accent_index.clamp(0, 3));
+                                if req.visible && req.parent_hwnd != 0 {
+                                    win.set_embedded(true);
+                                    EMBED_CTRL.with(|c| {
+                                        c.borrow_mut().attach(
+                                            &win,
+                                            req.parent_hwnd as isize,
+                                            req.x,
+                                            req.y,
+                                            req.width,
+                                            req.height,
+                                        );
+                                    });
+                                } else {
+                                    win.set_embedded(false);
+                                    EMBED_CTRL.with(|c| c.borrow_mut().detach(&win));
+                                }
+                            }
+                        });
+                    }
+                }
+                rpc::SIDECAR_ANCHOR => {
+                    let anchor: Option<AnchorPayload> = serde_json::from_value(msg.params).ok().flatten();
+                    if let Ok(mut g) = shared_ipc.lock() {
+                        g.anchor = anchor.clone();
+                    }
+                    if let Some(a) = anchor {
+                        let ui_w = ui_weak_ipc.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = ui_w.upgrade() {
+                                let is_emb = EMBED_CTRL.with(|c| c.borrow().is_embedded());
+                                if !is_emb && win.window().is_visible() {
+                                    position_near_anchor(&win, &a);
+                                }
+                            }
+                        });
+                    }
+                }
+                rpc::THEME_CHANGED => {
+                    if let Ok(theme) = serde_json::from_value::<ThemeChangedPayload>(msg.params) {
+                        let ui_w = ui_weak_ipc.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = ui_w.upgrade() {
+                                win.set_dark_mode(!theme.light);
+                            }
+                        });
+                    }
+                }
+                ACTION_INVOKE => {
+                    let act: Result<SlotAction, _> = serde_json::from_value(msg.params);
+                    match act {
+                        Ok(action) => match action.action.as_str() {
+                            "open_panel" => {
+                                let anchor = shared_ipc.lock().ok().and_then(|g| g.anchor.clone());
+                                let ui_w = ui_weak_ipc.clone();
+                                sync_ipc();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(win) = ui_w.upgrade() {
+                                        let brought_host = EMBED_CTRL.with(|c| {
+                                            let ctrl = c.borrow();
+                                            if ctrl.is_embedded() && win.window().is_visible() {
+                                                ctrl.bring_host_to_front()
+                                            } else {
+                                                false
+                                            }
+                                        });
+                                        if !brought_host {
+                                            win.set_embedded(false);
+                                            EMBED_CTRL.with(|c| c.borrow_mut().detach(&win));
+                                            if let Some(a) = anchor {
+                                                position_near_anchor(&win, &a);
+                                            }
+                                            let _ = win.show();
+                                        }
+                                    }
+                                });
+                                if let Some(id) = msg.id {
+                                    let _ = client.reply(id, Value::Null);
+                                }
+                            }
+                            "relock_all" => {
+                                let s = Arc::clone(&shared_ipc);
+                                let tx = notify_tx_ipc.clone();
+                                let sy = sync_ipc.clone();
+                                thread::spawn(move || {
+                                    let _ = relock_all_active(&s, &tx);
+                                    sy();
+                                });
+                                if let Some(id) = msg.id {
+                                    let _ = client.reply(id, Value::Null);
+                                }
+                            }
+                            _ => {
+                                if let Some(id) = msg.id {
+                                    let _ = client.reject(id, -32602, "unknown action");
+                                }
+                            }
+                        },
+                        Err(err) => {
+                            if let Some(id) = msg.id {
+                                let _ = client.reject(id, -32602, &format!("invalid action: {err}"));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+
+    // 运行 Slint 主事件循环（窗口默认隐藏，保持常驻直到 plugin.shutdown）
+    slint::run_event_loop_until_quit()
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("事件循环异常: {e}")))
+}
+
+fn push_slots(
+    client: &mut Client,
+    shared: &Arc<Mutex<SharedState>>,
+    temp_slot_active: &mut bool,
+) -> io::Result<()> {
+    let (total_count, blocked_count, active_temp) = {
+        let g = shared.lock().unwrap();
+        let now = now_epoch_secs();
+        let total = g.store.apps.len();
+        let blocked = g.store.apps.iter().filter(|a| a.state == RuleState::Blocked).count();
+        let temp = g
+            .store
+            .apps
+            .iter()
+            .filter_map(|a| {
+                let rem = a.remaining_seconds(now)?;
+                let total_secs = a
+                    .allow_until
+                    .zip(a.allow_started_at)
+                    .map(|(u, s)| u.saturating_sub(s).max(1))
+                    .unwrap_or(300);
+                Some((a.name.clone(), rem, total_secs))
+            })
+            .min_by_key(|(_, rem, _)| *rem);
+        (total, blocked, temp)
+    };
+
+    // 1. 持续发布管理入口卡片（供设置中心侧边栏 & 灵动岛网格触发 open_panel）
+    let detail = if total_count == 0 {
+        "点击打开面板添加需要断网的开源软件".to_string()
+    } else {
+        format!("共托管 {total_count} 个程序 · 已断网 {blocked_count} 个")
+    };
+    client.notify(
+        SLOT_UPSERT,
+        json!(SlotUpdate {
+            address: SlotAddress {
+                slot_id: "manager_entry".into(),
+                item_id: "main".into(),
+            },
+            content: SlotContent::Status {
+                title: preview("静界", 64),
+                detail: preview(&detail, 192),
+            },
+            reaction: None,
+        }),
+    )?;
+
+    // 2. 若有正在临时放行的程序，推送进度条到灵动岛；否则撤回
+    if let Some((name, rem, total_secs)) = active_temp {
+        let frac = (rem as f32 / total_secs as f32).clamp(0.0, 1.0);
+        let mm = rem / 60;
+        let ss = rem % 60;
+        client.notify(
+            SLOT_UPSERT,
+            json!(SlotUpdate {
+                address: SlotAddress {
+                    slot_id: "temp_allow".into(),
+                    item_id: "main".into(),
+                },
+                content: SlotContent::Progress {
+                    title: preview(&format!("放行中 · {name}"), 64),
+                    detail: preview(&format!("剩余 {mm:02}:{ss:02} 后自动重锁"), 192),
+                    fraction: frac,
+                },
+                reaction: None,
+            }),
+        )?;
+        *temp_slot_active = true;
+    } else if *temp_slot_active {
+        client.notify(
+            SLOT_REMOVE,
+            json!(SlotAddress {
+                slot_id: "temp_allow".into(),
+                item_id: "main".into(),
+            }),
+        )?;
+        *temp_slot_active = false;
+    }
+
+    Ok(())
+}
+
+fn relock_expired_rules(
+    shared: &Arc<Mutex<SharedState>>,
+    notify_tx: &Sender<HostNotify>,
+    emit_notice: bool,
+) -> bool {
+    let now = now_epoch_secs();
+    let (group, expired_rules, expired_names) = {
+        let g = shared.lock().unwrap();
+        if !emit_notice && !g.config.auto_relock_on_start {
+            return false;
+        }
+        let mut rules = Vec::new();
+        let mut names = Vec::new();
+        for app in &g.store.apps {
+            if app.state == RuleState::TempAllowed {
+                if app.allow_until.map(|u| now >= u).unwrap_or(true) {
+                    rules.push(app.rule_name.clone());
+                    names.push(app.name.clone());
+                }
+            }
+        }
+        (g.config.rule_group_name.clone(), rules, names)
+    };
+
+    if expired_rules.is_empty() {
+        return false;
+    }
+
+    let op = FirewallOp::BatchRelock {
+        group,
+        rule_names: expired_rules.clone(),
+    };
+    if firewall::run_elevated(&op).is_ok() {
+        {
+            let mut g = shared.lock().unwrap();
+            for app in &mut g.store.apps {
+                if expired_rules.contains(&app.rule_name) {
+                    app.state = RuleState::Blocked;
+                    app.allow_started_at = None;
+                    app.allow_until = None;
+                }
+            }
+            let _ = save_store(g.data_dir.as_ref(), &g.store);
+        }
+        let _ = notify_tx.send(HostNotify::RefreshSlots);
+        if emit_notice {
+            let _ = notify_tx.send(HostNotify::PushNotice {
+                title: "临时放行已结束".to_string(),
+                detail: format!("已自动重锁：{}", expired_names.join("、")),
+            });
+        }
+        return true;
+    }
+    false
+}
+
+fn relock_all_active(
+    shared: &Arc<Mutex<SharedState>>,
+    notify_tx: &Sender<HostNotify>,
+) -> Result<usize, String> {
+    let (group, rules) = {
+        let g = shared.lock().unwrap();
+        let list: Vec<String> = g
+            .store
+            .apps
+            .iter()
+            .filter(|a| a.state == RuleState::TempAllowed)
+            .map(|a| a.rule_name.clone())
+            .collect();
+        (g.config.rule_group_name.clone(), list)
+    };
+    if rules.is_empty() {
+        return Ok(0);
+    }
+    let count = rules.len();
+    firewall::run_elevated(&FirewallOp::BatchRelock {
+        group,
+        rule_names: rules.clone(),
+    })?;
+    {
+        let mut g = shared.lock().unwrap();
+        for app in &mut g.store.apps {
+            if rules.contains(&app.rule_name) {
+                app.state = RuleState::Blocked;
+                app.allow_started_at = None;
+                app.allow_until = None;
+            }
+        }
+        let _ = save_store(g.data_dir.as_ref(), &g.store);
+    }
+    let _ = notify_tx.send(HostNotify::RefreshSlots);
+    Ok(count)
+}
+
+fn check_single_github_update(
+    shared: &Arc<Mutex<SharedState>>,
+    notify_tx: &Sender<HostNotify>,
+    app_id: &str,
+) -> String {
+    let target = {
+        let g = shared.lock().unwrap();
+        g.store
+            .apps
+            .iter()
+            .find(|a| a.id == app_id)
+            .map(|a| (a.name.clone(), a.github_repo.clone(), a.current_version.clone()))
+    };
+    let Some((name, repo, cur_ver)) = target else {
+        return "未找到目标程序".to_string();
+    };
+    if repo.is_empty() {
+        return format!("{name} 未绑定 GitHub 仓库");
+    }
+
+    match github::fetch_latest_release(&repo) {
+        Ok(info) => {
+            let has_new = if cur_ver.is_empty() {
+                false
+            } else {
+                storage::is_newer_version(&cur_ver, &info.tag_name)
+            };
+            {
+                let mut g = shared.lock().unwrap();
+                if let Some(app) = g.store.apps.iter_mut().find(|a| a.id == app_id) {
+                    app.latest_version = info.tag_name.clone();
+                    app.release_url = info.html_url.clone();
+                    app.last_checked_at = Some(now_epoch_secs());
+                }
+                let _ = save_store(g.data_dir.as_ref(), &g.store);
+            }
+            if has_new {
+                let _ = notify_tx.send(HostNotify::PushNotice {
+                    title: format!("发现新版本 · {name}"),
+                    detail: format!("GitHub 最新版本 {}（当前 {}）", info.tag_name, cur_ver),
+                });
+                format!("{name} 有新版本：{}", info.tag_name)
+            } else {
+                format!("{name} 最新版本：{}", info.tag_name)
+            }
+        }
+        Err(e) => format!("{name} 检查更新失败: {e}"),
+    }
+}
+
+/// 轮询提权监控助手的新事件，仅记录静界当前已禁网的程序，并按冷却时间推送灵动岛告警
+fn poll_blocked_requests(
+    shared: &Arc<Mutex<SharedState>>,
+    notify_tx: &Sender<HostNotify>,
+) -> bool {
+    let mut dirty = false;
+    let mut alerts: Vec<(String, String)> = Vec::new();
+
+    {
+        let mut g = shared.lock().unwrap();
+        if !g.monitor.is_active() {
+            return false;
+        }
+        let (events, helper_died) = g.monitor.poll_new_events();
+        if helper_died {
+            dirty = true;
+        }
+
+        if !events.is_empty() {
+            let blocked_index: HashMap<String, (String, String, String)> = g
+                .store
+                .apps
+                .iter()
+                .filter(|a| a.state == RuleState::Blocked)
+                .map(|a| {
+                    (
+                        normalize_exe_path(&a.exe_path),
+                        (a.id.clone(), a.name.clone(), a.exe_path.clone()),
+                    )
+                })
+                .collect();
+
+            let alert_enabled = g.config.alert_on_blocked_request;
+            let mut matched_any = false;
+            let now = now_epoch_secs();
+
+            for evt in &events {
+                let norm = normalize_exe_path(&evt.exe_path);
+                let Some((app_id, app_name, canonical_exe)) = blocked_index.get(&norm) else {
+                    continue;
+                };
+                let rec = g.logs.record_event(app_id, app_name, canonical_exe, evt);
+                matched_any = true;
+
+                if alert_enabled {
+                    let last = g.last_alert_at.get(app_id).copied().unwrap_or(0);
+                    if now.saturating_sub(last) >= 30 {
+                        g.last_alert_at.insert(app_id.clone(), now);
+                        let target = if rec.domain.is_empty() {
+                            format!("{}:{}", rec.dest_ip, rec.dest_port)
+                        } else {
+                            format!("{} ({}:{})", rec.domain, rec.dest_ip, rec.dest_port)
+                        };
+                        alerts.push((
+                            format!("拦截后台请求 · {}", rec.app_name),
+                            format!("试图访问 {} [{} {}]", target, rec.protocol, rec.direction),
+                        ));
+                    }
+                }
+            }
+
+            if matched_any {
+                let _ = save_logs(g.data_dir.as_ref(), &g.logs);
+                dirty = true;
+            }
+        }
+    }
+
+    for (title, detail) in alerts {
+        let _ = notify_tx.send(HostNotify::PushNotice { title, detail });
+    }
+
+    dirty
+}
+
+fn to_ui_item(app: &ManagedApp, now: u64, blocked_count: u32) -> AppRuleItem {
+    let (status_text, is_temp) = match app.state {
+        RuleState::Blocked => ("已断网".to_string(), false),
+        RuleState::TempAllowed => {
+            let rem = app.remaining_seconds(now).unwrap_or(0);
+            (format!("放行中 {:02}:{:02}", rem / 60, rem % 60), true)
+        }
+    };
+    let version_text = match (app.current_version.is_empty(), app.latest_version.is_empty()) {
+        (true, true) => "未检查版本".to_string(),
+        (false, true) => format!("当前 {}", app.current_version),
+        (true, false) => format!("最新 {}", app.latest_version),
+        (false, false) => format!("当前 {} / 最新 {}", app.current_version, app.latest_version),
+    };
+    AppRuleItem {
+        id: SharedString::from(&app.id),
+        name: SharedString::from(&app.name),
+        exe_path: SharedString::from(&app.exe_path),
+        status_text: SharedString::from(status_text),
+        is_temp_allowed: is_temp,
+        github_repo: SharedString::from(&app.github_repo),
+        version_text: SharedString::from(version_text),
+        has_update: app.has_update(),
+        release_url: SharedString::from(&app.release_url),
+        blocked_count: blocked_count as i32,
+    }
+}
+
+fn to_ui_log_item(rec: &BlockedRequestRecord) -> BlockedLogItem {
+    let target_text = if rec.domain.is_empty() {
+        format!("{}:{}", rec.dest_ip, rec.dest_port)
+    } else {
+        format!("{}  ({}:{})", rec.domain, rec.dest_ip, rec.dest_port)
+    };
+    BlockedLogItem {
+        app_id: SharedString::from(&rec.app_id),
+        app_name: SharedString::from(&rec.app_name),
+        exe_path: SharedString::from(&rec.exe_path),
+        target_text: SharedString::from(target_text),
+        proto_text: SharedString::from(format!("{} {}", rec.protocol, rec.direction)),
+        time_text: SharedString::from(format_local_time(rec.last_seen)),
+        count: rec.count as i32,
+    }
+}
+
+fn set_busy(ui_weak: &slint::Weak<NetGuardWindow>, busy: bool) {
+    let ui_weak = ui_weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(win) = ui_weak.upgrade() {
+            win.set_busy(busy);
+        }
+    });
+}
+
+fn position_near_anchor(win: &NetGuardWindow, anchor: &AnchorPayload) {
+    let [left, _top, right, bottom] = anchor.bounds;
+    let center_x = (left + right) / 2;
+    let win_w = 720;
+    let x = (center_x - win_w / 2).max(16);
+    let y = (bottom + 12).max(16);
+    win.window().set_position(slint::PhysicalPosition::new(x, y));
+}
+
+fn open_url_in_browser(url: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(0x0800_0000)
+            .spawn()?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_is_valid_and_parses_default_config() {
+        let manifest: lumi_sdk::Manifest =
+            serde_json::from_str(include_str!("../manifest.json")).unwrap();
+        manifest.validate().unwrap();
+        let values = manifest.config_values(Default::default()).unwrap();
+        let cfg = PluginConfig {
+            schema_version: 1,
+            revision: 1,
+            values,
+        };
+        let parsed = NetGuardConfig::from_plugin_config(&cfg).unwrap();
+        assert_eq!(parsed.default_allow_minutes, 5);
+        assert!(parsed.auto_check_github);
+        assert_eq!(parsed.rule_group_name, "Lumi-NetGuard");
+    }
+
+    #[test]
+    fn version_comparison_works() {
+        assert!(storage::is_newer_version("1.2.0", "v1.2.1"));
+        assert!(storage::is_newer_version("v0.9.8", "1.0.0"));
+        assert!(!storage::is_newer_version("v1.4.3", "1.4.3"));
+        assert!(!storage::is_newer_version("2.0.0", "1.9.9"));
+    }
+
+    #[test]
+    fn github_repo_normalization_works() {
+        assert_eq!(
+            github::normalize_repo("https://github.com/a1755252380/Lumi/"),
+            Some("a1755252380/Lumi".to_string())
+        );
+        assert_eq!(
+            github::normalize_repo("owner/repo"),
+            Some("owner/repo".to_string())
+        );
+    }
+}

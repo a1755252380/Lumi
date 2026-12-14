@@ -1,0 +1,299 @@
+import { Theme, SettingInput, StringSelect, JellyToggle, JellySegment, SidebarBrand, SidebarItem, SidebarIndicator, QuietButton, Drawer, Modal, Toast, LoadingOverlay, PageTransition } from "@aether-ui";
+
+component Sample inherits Rectangle {
+    in property <string> heading;
+    in property <string> detail;
+    background: Theme.bg-card;
+    border-radius: Theme.card-radius;
+    height: row.preferred-height;
+    row := HorizontalLayout {
+
+        padding: Theme.overlay-padding;
+        spacing: Theme.item-gap;
+        VerticalLayout {
+            spacing: Theme.item-gap / 2;
+            horizontal-stretch: 1;
+            Text { text: root.heading; font-size: Theme.heading-size; font-weight: 650; color: Theme.text-primary; }
+            Text { overflow: elide; text: root.detail; font-size: Theme.body-size; color: Theme.text-secondary; }
+        }
+        @children
+    }
+}
+
+export component Gallery inherits Window {
+    title: "Aether UI · 组件预览";
+    min-width: 820px;
+    min-height: 540px;
+    preferred-width: 900px;
+    preferred-height: 600px;
+    default-font-family: "MiSans";
+    background: Theme.bg-canvas;
+    in-out property <bool> dark;
+    in-out property <bool> plugin;
+    private property <int> host-tab;
+    private property <int> plugin-tab;
+    private property <int> tab: plugin ? plugin-tab : host-tab;
+    in-out property <bool> drawer;
+    in-out property <bool> confirm;
+    in-out property <bool> leaving;
+    in-out property <bool> reading;
+    in-out property <bool> writing;
+    in-out property <int> percent;
+    private property <bool> busy: reading || writing;
+    private property <bool> editing;
+    private property <string> scheme: "默认方案";
+    private property <string> draft;
+    private property <int> draft-accent;
+    private property <[string]> accents: ["紫罗兰", "晴空蓝", "薄荷绿", "琥珀金"];
+    pure callback normalize-name(string) -> string;
+    private property <bool> invalid: root.normalize-name(root.draft) == "";
+    private property <bool> blocked: editing || busy || drawer || confirm || leaving;
+    changed dark => { Theme.dark-mode = root.dark; }
+
+    // 仅供交互验收，定时器模拟任务，不访问用户配置。
+    public function navigate() {
+        if root.writing { root.leaving = true; return; }
+        root.reading = false;
+        root.dismiss();
+        root.plugin = !root.plugin;
+    }
+    function save-scheme() {
+        if !root.editing || root.invalid { return; }
+        root.scheme = root.normalize-name(root.draft);
+        Theme.accent-index = root.draft-accent;
+        root.editing = false;
+        toast.show("外观方案已应用到本次预览");
+    }
+    function dismiss() {
+        root.confirm = false;
+        root.drawer = false;
+        root.leaving = false;
+        toast.clear();
+    }
+    Timer {
+        interval: 100ms;
+        running: root.busy && !root.leaving;
+        triggered => {
+            root.percent += 2;
+            if root.percent >= 100 {
+                toast.show(root.reading ? "读取完成" : "演示修改已完成");
+                root.reading = false;
+                root.writing = false;
+            }
+        }
+    }
+    sidebar := Rectangle {
+        x: Theme.shell-inset; y: Theme.shell-inset;
+        width: Theme.sidebar-width; height: parent.height - 2 * Theme.shell-inset;
+        border-radius: Theme.panel-radius;
+        background: Theme.bg-sidebar;
+        drop-shadow-color: Theme.panel-shadow;
+        drop-shadow-offset-y: 5px;
+        drop-shadow-blur: 18px;
+        VerticalLayout {
+            padding: Theme.shell-inset;
+            spacing: Theme.item-gap;
+            SidebarBrand { subtitle: "Aether UI · v0.1.0"; }
+            Rectangle {
+                vertical-stretch: 1;
+                SidebarIndicator { width: parent.width; selected: root.plugin ? 1 : 0; }
+                for entry[index] in [
+                    {label: "设置中心", icon: "M 4 6 H 20 M 4 12 H 20 M 4 18 H 20 M 8 3 V 9 M 16 9 V 15 M 10 15 V 21"},
+                    {label: "插件面板", icon: "M 4 4 H 10 V 10 H 4 Z M 14 4 H 20 V 10 H 14 Z M 4 14 H 10 V 20 H 4 Z M 14 14 H 20 V 20 H 14 Z"}
+                ]: SidebarItem {
+                    width: parent.width; y: index * 42px;
+                    label: entry.label; icon: entry.icon;
+                    enabled: !root.blocked;
+                    active: root.plugin == (index == 1);
+                    activated => { if !self.active { root.navigate(); } }
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        x: sidebar.x + sidebar.width;
+        width: root.width - self.x;
+        height: root.height;
+        padding: Theme.body-inset;
+        spacing: Theme.item-gap;
+        HorizontalLayout {
+            height: Theme.row-height;
+            spacing: Theme.item-gap;
+            Text { text: root.plugin ? "插件面板" : "设置中心"; font-size: Theme.heading-size; font-weight: 650; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: "深色模式"; font-size: Theme.body-size; color: Theme.text-primary; vertical-alignment: center; }
+            VerticalLayout {
+                alignment: center;
+                JellyToggle { label: "深色模式"; checked: root.dark; enabled: !root.blocked; changed(on) => { root.dark = on; } }
+            }
+            QuietButton { enabled: !root.blocked; label: "切换强调色"; activated => { Theme.accent-index = mod(Theme.accent-index + 1, 4); } }
+        }
+        HorizontalLayout {
+            height: Theme.row-height;
+            JellySegment {
+                width: 176px;
+                selected: root.tab;
+                options: [
+                    {label: "交互预览", enabled: !root.blocked, selected: root.tab == 0},
+                    {label: "外观设置", enabled: !root.blocked, selected: root.tab == 1}
+                ];
+                changed(index) => {
+                    toast.clear();
+                    if root.plugin { root.plugin-tab = index; } else { root.host-tab = index; }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Rectangle {
+            clip: true;
+            vertical-stretch: 1;
+            for page in 4: PageTransition {
+                active: page == (root.plugin ? 2 : 0) + root.tab;
+                width: parent.width; height: parent.height;
+                if mod(page, 2) == 0: VerticalLayout {
+                    spacing: Theme.item-gap;
+                    Sample {
+                        heading: "弹窗与抽屉";
+                        detail: "按 Esc 返回当前页面";
+                        QuietButton { label: "打开抽屉"; enabled: !root.blocked; activated => { toast.clear(); root.drawer = true; sheet.focus(); } }
+                        QuietButton { label: "确认弹窗"; primary: true; enabled: !root.blocked; activated => { toast.clear(); root.confirm = true; } }
+                    }
+                    Sample {
+                        heading: "外观方案";
+                        detail: root.scheme + " · " + root.accents[Theme.accent-index];
+                        QuietButton {
+                            label: "编辑方案"; enabled: !root.blocked;
+                            activated => {
+                                toast.clear();
+                                root.draft = root.scheme;
+                                root.draft-accent = Theme.accent-index;
+                                root.editing = true;
+                            }
+                        }
+                    }
+                    Sample {
+                        heading: "加载遮罩";
+                        detail: "切页取消读取，修改中离开需确认";
+                        QuietButton { label: "模拟读取"; enabled: !root.blocked; activated => { toast.clear(); root.percent = 0; root.reading = true; } }
+                        QuietButton { label: "模拟修改"; enabled: !root.blocked; activated => { toast.clear(); root.percent = 0; root.writing = true; } }
+                    }
+                    Sample {
+                        heading: "轻量提示";
+                        detail: "连续点击可重置显示时间";
+                        QuietButton { label: "成功"; enabled: !root.blocked; activated => { toast.show("设置已保存（演示）"); } }
+                        QuietButton { label: "失败"; danger: true; enabled: !root.blocked; activated => { toast.show("保存失败，请重试（演示）"); } }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+                if mod(page, 2) == 1: VerticalLayout {
+                    spacing: Theme.item-gap;
+                    Sample {
+                        heading: "强调色";
+                        detail: "跟随窗口主题即时预览";
+                        for color[index] in Theme.accent-palette: QuietButton {
+                            label: root.accents[index];
+                            ghost: true; label-visible: false; enabled: !root.blocked;
+                            activated => { Theme.accent-index = index; }
+                            Rectangle {
+                                width: Theme.body-inset; height: self.width; border-radius: self.width / 2;
+                                background: color; border-width: Theme.accent-index == index ? 2px : 0px;
+                                border-color: Theme.text-primary;
+                            }
+                        }
+                    }
+                    Sample {
+                        heading: "恢复默认外观";
+                        detail: "仅对本次预览生效";
+                        QuietButton { label: "恢复默认"; danger: true; enabled: !root.blocked; activated => { root.confirm = true; } }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+            toast := Toast {
+                x: parent.width - self.width - Theme.shell-inset;
+                y: parent.height - self.height - Theme.shell-inset;
+            }
+        }
+    }
+    // 两个预览页共用窗口根层，遮罩覆盖页签和工具栏。
+    Rectangle {
+        width: root.width;
+        height: root.height;
+        clip: true;
+        sheet := Drawer {
+            opened: root.drawer; heading: "外观预览";
+            dismissed => { root.drawer = false; }
+            VerticalLayout {
+                padding: Theme.overlay-padding;
+                JellySegment {
+                    options: [
+                        {label: "浅色", enabled: root.drawer, selected: !root.dark},
+                        {label: "深色", enabled: root.drawer, selected: root.dark}
+                    ];
+                    selected: root.dark ? 1 : 0;
+                    changed(index) => { root.dark = index == 1; }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+        LoadingOverlay {
+            busy: root.busy && !root.leaving;
+            progress: root.reading ? -1 : root.percent / 100;
+            message: root.reading ? "正在读取…" : "正在修改…";
+            cancellable: root.reading;
+            QuietButton {
+                enabled: root.busy && !root.leaving;
+                label: root.plugin ? "切换到设置中心" : "切换到插件面板";
+                activated => { root.navigate(); }
+            }
+            cancelled => { root.reading = false; toast.show("已取消读取"); }
+        }
+        Modal {
+            opened: root.editing;
+            heading: "编辑外观方案";
+            dialog-width: Theme.dialog-width + 2 * Theme.body-inset;
+            confirm-label: "保存";
+            confirm-enabled: !root.invalid;
+            presented => { name-field.focus(); }
+            dismissed => { root.editing = false; }
+            confirmed => { root.save-scheme(); }
+            VerticalLayout {
+                spacing: Theme.item-gap / 2;
+                Text { text: "方案名称"; font-size: Theme.body-size; color: Theme.text-primary; }
+                name-field := SettingInput {
+                    text <=> root.draft;
+                    input-label: "方案名称";
+                    placeholder-text: "输入方案名称";
+                    clearable: true;
+                    invalid: root.invalid;
+                    enabled: root.editing;
+                    accepted => { root.save-scheme(); }
+                }
+                Text { text: root.invalid ? "方案名称不能为空" : " "; color: Theme.danger; font-size: Theme.body-size; }
+            }
+            VerticalLayout {
+                spacing: Theme.item-gap / 2;
+                Text { text: "强调色"; font-size: Theme.body-size; color: Theme.text-primary; }
+                StringSelect {
+                    label: "强调色";
+                    enabled: root.editing;
+                    model: root.accents;
+                    swatches: Theme.accent-palette;
+                    current-index: root.draft-accent;
+                    selected(index, value) => { root.draft-accent = index; }
+                }
+            }
+        }
+        Modal {
+            opened: root.confirm || root.leaving;
+            heading: root.leaving ? "放弃修改并离开？" : "恢复默认外观？";
+            message: root.leaving ? "离开将丢弃本次演示修改。" : "恢复浅色和默认强调色，仅对本次预览生效。";
+            confirm-label: root.leaving ? "放弃并离开" : "恢复默认";
+            danger: true;
+            dismissed => { root.dismiss(); }
+            confirmed => {
+                if root.leaving { root.writing = false; root.navigate(); }
+                else { root.dismiss(); root.dark = false; root.scheme = "默认方案"; Theme.accent-index = 0; toast.show("已恢复默认外观"); }
+            }
+        }
+    }
+}
