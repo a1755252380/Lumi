@@ -1899,8 +1899,6 @@ mod tests {
         let mut previous = None;
         for (tab, smart) in [(0,true),(0,false),(1,true),(2,true),(3,true),(4,true)] {
             settings.set_taskbar_tab(tab);
-            state.file.config.taskbar.layout = "three".into();
-            state.file.config.taskbar.floating = true;
             state.file.config.taskbar.hide_mode = "auto".into();
             state.file.config.taskbar.smart_scenes = smart;
             state.file.config.taskbar.custom_tint = true;

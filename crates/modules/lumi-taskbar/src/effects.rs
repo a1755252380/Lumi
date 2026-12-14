@@ -414,7 +414,7 @@ fn scan(ui: &IUIAutomation, c: &Taskbar) -> Vec<Bar> {
                 && fg_app
                     .as_deref()
                     .is_some_and(|name| hide_apps.iter().any(|item| item == name));
-            let controls = if c.layout != "keep" || c.info_widget_enabled {
+            let controls = if c.info_widget_enabled {
                 content(ui, hwnd)
             } else {
                 None
@@ -438,138 +438,22 @@ fn scan(ui: &IUIAutomation, c: &Taskbar) -> Vec<Bar> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Shape {
-    pub spans: Vec<(i32, i32)>,
+    pub width: i32,
     pub top: i32,
     pub bottom: i32,
-    pub radius: [i32; 4],
 }
-fn shape(bar: &Bar, c: &Taskbar, offset: i32) -> Option<Shape> {
+fn shape(bar: &Bar, offset: i32) -> Option<Shape> {
+    if offset <= 0 {
+        return None;
+    }
     let r = bar.rect;
     let w = r.right - r.left;
     let h = r.bottom - r.top;
-    let full = c.layout == "keep"
-        || c.full_on_maximize
-            && matches!(
-                bar.scene,
-                TaskbarContext::Maximized | TaskbarContext::Fullscreen
-            );
-    let px = |n: u32| (n as f32 * bar.scale).round() as i32;
-    let mut out = Shape {
-        spans: vec![(0, w)],
-        top: 0,
+    Some(Shape {
+        width: w,
+        top: offset.min(h - 1),
         bottom: h,
-        radius: [0; 4],
-    };
-    if !full && let Some(data) = &bar.content {
-        let mut parts: Vec<_> = data
-            .occupied
-            .iter()
-            .filter(|b| b.right > r.left && b.left < r.right)
-            .map(|b| ((b.left - r.left).max(0), (b.right - r.left).min(w)))
-            .collect();
-        parts.sort_unstable();
-        let pad = px(5 + if c.experimental_metrics { c.icon_spacing / 2 } else { 0 });
-        let mut spans: Vec<(i32, i32)> = Vec::new();
-        for (l, end) in parts {
-            if let Some(tail) = spans.last_mut()
-                && l <= tail.1 + pad * 2
-            {
-                tail.1 = tail.1.max(end);
-            } else {
-                spans.push((l, end));
-            }
-        }
-        if !spans.is_empty() {
-            let limit = match c.layout.as_str() {
-                "whole" => 1,
-                "two" => 2,
-                "three" => 3,
-                _ => usize::MAX,
-            };
-            while spans.len() > limit {
-                let i = spans
-                    .windows(2)
-                    .enumerate()
-                    .min_by_key(|(_, p)| p[1].0 - p[0].1)?
-                    .0;
-                let right = spans.remove(i + 1);
-                spans[i].1 = right.1;
-            }
-            let inset = if c.floating { px(c.side_margin) } else { 0 };
-            let right = if c.floating && c.separate_sides {
-                px(c.right_margin)
-            } else {
-                inset
-            };
-            for pair in &mut spans {
-                pair.0 = (pair.0 - pad).max(0);
-                pair.1 = (pair.1 + pad).min(w);
-            }
-            // 左对齐时开始按钮和应用列表常常紧邻。仅在边界两侧都有空间时分开。
-            if c.layout == "three" && spans.len() == 2 && data.buttons.len() >= 2 {
-                let first = data.buttons.iter().min_by_key(|b| b.left)?;
-                let cut = first.right - r.left;
-                if cut - spans[0].0 >= px(36)
-                    && spans[0].1 - cut >= px(36)
-                    && !data
-                        .buttons
-                        .iter()
-                        .any(|button| button.left < first.right && button.right > first.right)
-                {
-                    let end = spans[0].1;
-                    spans[0].1 = cut - px(2);
-                    spans.insert(1, (cut + px(2), end));
-                }
-            }
-            // 左右留白受原生按钮边界约束，始终保留点击中心和托盘。
-            if c.layout != "dynamic" {
-                spans[0].0 = inset.min(spans[0].0);
-                if let Some(last) = spans.last_mut() {
-                    last.1 = (w - right).max(last.1);
-                }
-            }
-            if c.floating {
-                let left_limit = data
-                    .buttons
-                    .iter()
-                    .map(|b| b.left - r.left + (b.right - b.left) / 4)
-                    .min()
-                    .unwrap_or(0);
-                spans[0].0 = spans[0].0.max(inset.min(left_limit).min(spans[0].1 / 3));
-                if let Some(last) = spans.last_mut() {
-                    let right_limit = data
-                        .occupied
-                        .iter()
-                        .map(|b| r.right - b.right + ((b.right - b.left) / 5).min(px(4)))
-                        .min()
-                        .unwrap_or(0);
-                    last.1 = last.1.min(w - right.min(right_limit.max(0)));
-                }
-            }
-            out.spans = spans;
-            if c.floating {
-                out.top = px(c.top_margin).min(h / 4);
-                out.bottom = h - px(c.bottom_margin).min(h / 4);
-            }
-            let radii = if c.individual_corners {
-                [c.radius_tl, c.radius_tr, c.radius_bl, c.radius_br]
-            } else {
-                [c.radius; 4]
-            };
-            out.radius = radii.map(|v| px(v).min((out.bottom - out.top) / 2));
-        }
-    }
-    if offset == 0
-        && out.radius == [0; 4]
-        && out.spans == [(0, w)]
-        && out.top == 0
-        && out.bottom == h
-    {
-        return None;
-    }
-    out.top = (out.top + offset).min(h - 1);
-    out.bottom = (out.bottom + offset).min(h);
-    Some(out)
+    })
 }
 
 struct Region(HRGN);
@@ -584,62 +468,8 @@ impl Region {
     fn make(shape: &Shape) -> Option<Self> {
         // SAFETY: 临时区域由 RAII 释放，成功交给系统后才转移所有权。
         unsafe {
-            let region = Self(CreateRectRgn(0, 0, 0, 0));
-            if region.0.is_invalid() {
-                return None;
-            }
-            for &(l, r) in &shape.spans {
-                let split = shape.radius.iter().any(|&v| v != shape.radius[0]);
-                let d = shape.radius[0] * 2;
-                if split {
-                    let (x, y) = ((l + r) / 2, (shape.top + shape.bottom) / 2);
-                    for (i, &radius) in shape.radius.iter().enumerate() {
-                        let (a, b) = if i % 2 == 0 { (l, x) } else { (x, r) };
-                        let (t, u) = if i < 2 {
-                            (shape.top, y)
-                        } else {
-                            (y, shape.bottom)
-                        };
-                        if t == u || a == b {
-                            continue;
-                        }
-                        let piece = Self(CreateRectRgn(a, t, b, u));
-                        if piece.0.is_invalid() {
-                            return None;
-                        }
-                        if radius > 0 {
-                            let mask = Self(CreateRoundRectRgn(
-                                l,
-                                shape.top,
-                                r + 1,
-                                shape.bottom + 1,
-                                2 * radius,
-                                2 * radius,
-                            ));
-                            if mask.0.is_invalid()
-                                || CombineRgn(piece.0, piece.0, mask.0, RGN_AND) == RGN_ERROR
-                            {
-                                return None;
-                            }
-                        }
-                        if CombineRgn(region.0, region.0, piece.0, RGN_OR) == RGN_ERROR {
-                            return None;
-                        }
-                    }
-                    continue;
-                }
-                let piece = Self(if d == 0 {
-                    CreateRectRgn(l, shape.top, r, shape.bottom)
-                } else {
-                    CreateRoundRectRgn(l, shape.top, r + 1, shape.bottom + 1, d, d)
-                });
-                if piece.0.is_invalid()
-                    || CombineRgn(region.0, region.0, piece.0, RGN_OR) == RGN_ERROR
-                {
-                    return None;
-                }
-            }
-            Some(region)
+            let region = Self(CreateRectRgn(0, shape.top, shape.width, shape.bottom));
+            (!region.0.is_invalid()).then_some(region)
         }
     }
 }
@@ -651,37 +481,6 @@ fn ease(motion: &str, t: f32) -> f32 {
         "smooth" => t * t * (3. - 2. * t),
         "spring" => 1. - (1. - t).powi(2) * (t * 5.).cos().abs(),
         _ => t,
-    }
-}
-
-fn lerp_i32(a: i32, b: i32, t: f32) -> i32 {
-    (a as f32 + (b - a) as f32 * t).round() as i32
-}
-
-fn lerp_shape(from: &Shape, to: &Shape, t: f32) -> Shape {
-    if from.spans.len() != to.spans.len() || t >= 1. {
-        return to.clone();
-    }
-    if t <= 0. {
-        return from.clone();
-    }
-    let spans = from
-        .spans
-        .iter()
-        .zip(&to.spans)
-        .map(|(&(l1, r1), &(l2, r2))| (lerp_i32(l1, l2, t), lerp_i32(r1, r2, t)))
-        .collect();
-    let radius = [
-        lerp_i32(from.radius[0], to.radius[0], t).max(0),
-        lerp_i32(from.radius[1], to.radius[1], t).max(0),
-        lerp_i32(from.radius[2], to.radius[2], t).max(0),
-        lerp_i32(from.radius[3], to.radius[3], t).max(0),
-    ];
-    Shape {
-        spans,
-        top: lerp_i32(from.top, to.top, t),
-        bottom: lerp_i32(from.bottom, to.bottom, t),
-        radius,
     }
 }
 
@@ -705,9 +504,6 @@ struct Surface {
     applied: Option<Shape>,
     overlay: Option<super::chrome::ChromeOverlay>,
     info_widget: Option<super::info_widget::InfoWidgetOverlay>,
-    shape_from: Option<Shape>,
-    shape_target: Option<Shape>,
-    shape_progress: f32,
     want_hidden: bool,
     since: Option<Instant>,
     progress: f32,
@@ -786,58 +582,24 @@ impl Surface {
             self.progress = (self.progress + if hide { step } else { -step }).clamp(0., 1.);
         }
         let motion = ease(&c.motion, self.progress);
-        let target = shape(bar, c, ((h - 1) as f32 * motion).round() as i32);
-        let next = if allow_anim && self.progress == 0. {
-            if target != self.shape_target {
-                self.shape_from = self.applied.clone();
-                self.shape_target = target.clone();
-                self.shape_progress = if self.shape_from.is_some() && target.is_some() {
-                    0.
-                } else {
-                    1.
-                };
-            }
-            if self.shape_progress < 1. {
-                let dur = (c.show_duration_ms.max(120) as f32) / 1000.;
-                self.shape_progress = (self.shape_progress + elapsed / dur).clamp(0., 1.);
-                match (&self.shape_from, &self.shape_target) {
-                    (Some(from), Some(to)) if from.spans.len() == to.spans.len() => {
-                        Some(lerp_shape(from, to, ease(&c.motion, self.shape_progress)))
-                    }
-                    _ => {
-                        self.shape_progress = 1.;
-                        target
-                    }
-                }
-            } else {
-                target
-            }
-        } else {
-            self.shape_target = target.clone();
-            self.shape_progress = 1.;
-            target
-        };
+        let next = shape(bar, ((h - 1) as f32 * motion).round() as i32);
         if next != self.applied {
             self.set(HWND(bar.hwnd as *mut _), next);
         }
-        // 同步边框、阴影、渐变、分段材质以及 Win11 TAP 下的圆角分段底板（完全按需创建）。
+        // 按需同步渐变材质覆盖层。
         let policy = state_machine::Policy::new_for_theme(c, false, light);
         let active_mode = if c.hover_mode != "inherit" && inside(r, p) {
             c.hover_mode.as_str().into()
         } else {
             policy.resolve(bar.scene)
         };
-        let shaped_backdrop = c.use_win11_tap
-            && policy.is_shaped(bar.scene)
-            && active_mode != super::TaskbarMode::Normal;
         let chrome_needed =
-            (super::chrome::ChromeOverlay::needed(c) || shaped_backdrop) && self.progress < 1.;
+            super::chrome::ChromeOverlay::needed(c) && active_mode == super::TaskbarMode::Gradient && self.progress < 1.;
         if chrome_needed {
             let full_shape = Shape {
-                spans: vec![(0, r.right - r.left)],
+                width: r.right - r.left,
                 top: 0,
                 bottom: h,
-                radius: [0; 4],
             };
             let visual_shape = self.applied.as_ref().unwrap_or(&full_shape);
             if self.overlay.is_none() {
@@ -847,11 +609,8 @@ impl Surface {
                 overlay.sync(
                     HWND(bar.hwnd as *mut _),
                     r,
-                    Some(visual_shape),
+                    visual_shape,
                     c,
-                    bar.scale,
-                    active_mode,
-                    shaped_backdrop,
                     light,
                 );
             }
@@ -885,7 +644,7 @@ impl Surface {
         } else if self.released_workarea.is_some() {
             self.restore_workarea();
         }
-        (self.progress > 0. && self.progress < 1.) || self.shape_progress < 1.
+        self.progress > 0. && self.progress < 1.
     }
 
     fn set(&mut self, hwnd: HWND, next: Option<Shape>) {
@@ -1056,7 +815,7 @@ impl Effects {
 
     pub fn start(host: HWND, c: &Taskbar, light: bool) -> Option<Self> {
         let gestures = c.gestures_enabled();
-        let geometry = c.layout != "keep" || !matches!(c.hide_mode.as_str(), "system" | "always");
+        let geometry = !matches!(c.hide_mode.as_str(), "system" | "always");
         let hot_corners = c.hot_corners_enabled();
         let chrome_or_shell = c.chrome_or_shell_enabled();
         if !gestures && !geometry && !hot_corners && !chrome_or_shell {
@@ -1121,8 +880,7 @@ impl Effects {
         if need_timer {
             let fast_timer = !matches!(c.hide_mode.as_str(), "system" | "always")
                 || hot_corners
-                || c.hover_mode != "inherit"
-                || (c.layout != "keep" && c.motion != "off");
+                || c.hover_mode != "inherit";
             // SAFETY: 该定时器随增强实例清理，查询失败时禁用动效。
             unsafe {
                 let _ = SystemParametersInfoW(
@@ -1279,14 +1037,14 @@ mod tests {
                 surface.set(
                     hwnd,
                     Some(Shape {
-                        spans: vec![(20, 200), (450, 760)],
-                        top: 0,
-                        bottom: 40,
-                        radius: [12; 4],
+                        width: 800,
+                        top: 20,
+                        bottom: 48,
                     }),
                 );
                 assert!(surface.applied.is_some());
-                assert_eq!(GetWindowRgn(hwnd, read.0), COMPLEXREGION);
+                assert_eq!(GetWindowRgn(hwnd, read.0), SIMPLEREGION);
+                assert!(!EqualRgn(original.0, read.0).as_bool());
                 if interrupted {
                     drop(surface);
                     recover_window(hwnd);
@@ -1309,8 +1067,7 @@ mod tests {
             let ui: IUIAutomation =
                 CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
             let c = Taskbar {
-                layout: "three".into(),
-                full_on_maximize: false,
+                info_widget_enabled: true,
                 middle_open: true,
                 ..Default::default()
             };
@@ -1373,7 +1130,7 @@ mod tests {
                 eprintln!(
                     "blank={blanks} buttons={} original={original:?} shape={:?}",
                     data.buttons.len(),
-                    shape(&b, &c, 0)
+                    shape(&b, 0)
                 );
                 for r in &data.buttons {
                     assert!(!data.blank(
@@ -1401,80 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn floating_is_independent_and_never_cuts_a_button_center() {
-        let rect = |left, right| RECT {
-            left,
-            right,
-            top: 0,
-            bottom: 48,
-        };
-        let parts = vec![rect(0, 60), rect(400, 570), rect(900, 1000)];
-        let mut bar = Bar {
-            hwnd: 0,
-            pid: 0,
-            scene: TaskbarContext::Desktop,
-            rect: rect(0, 1000),
-            monitor_area: RECT {
-                left: 0,
-                top: 0,
-                right: 1000,
-                bottom: 48,
-            },
-            work_area: RECT {
-                left: 0,
-                top: 0,
-                right: 1000,
-                bottom: 0,
-            },
-            scale: 1.,
-            overlap: false,
-            app_hide: false,
-            content: Some(Content {
-                occupied: parts.clone(),
-                buttons: parts.clone(),
-                tray: None,
-                clock: None,
-            }),
-        };
-        for layout in ["whole", "two", "three", "dynamic"] {
-            let mut c = Taskbar {
-                layout: layout.into(),
-                ..Default::default()
-            };
-            let a = shape(&bar, &c, 0).unwrap();
-            c.floating = true;
-            let b = shape(&bar, &c, 0).unwrap();
-            assert!(a.bottom > b.bottom);
-            let region = Region::make(&b).unwrap();
-            for r in &parts {
-                assert!(unsafe { PtInRegion(region.0, (r.left + r.right) / 2, 24).as_bool() });
-            }
-            bar.scene = TaskbarContext::Maximized;
-            assert!(shape(&bar, &c, 0).is_none());
-            bar.scene = TaskbarContext::Desktop;
-        }
-    }
-
-    #[test]
-    fn shape_interpolation_and_clock_fallback_behave_safely() {
-        let a = Shape {
-            spans: vec![(0, 1000)],
-            top: 0,
-            bottom: 48,
-            radius: [0; 4],
-        };
-        let b = Shape {
-            spans: vec![(100, 900)],
-            top: 4,
-            bottom: 40,
-            radius: [16, 16, 16, 16],
-        };
-        let mid = lerp_shape(&a, &b, 0.5);
-        assert_eq!(mid.spans, vec![(50, 950)]);
-        assert_eq!(mid.top, 2);
-        assert_eq!(mid.bottom, 44);
-        assert_eq!(mid.radius, [8, 8, 8, 8]);
-
+    fn clock_fallback_behaves_safely() {
         let tree = Content {
             occupied: vec![],
             buttons: vec![],

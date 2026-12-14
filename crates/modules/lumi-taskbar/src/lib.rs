@@ -392,26 +392,9 @@ impl Runtime {
     ) {
         let mut failed = windows.is_empty();
         let modes = self.policy.modes(&windows);
-        // Win11 原生透明引擎 + 自定义布局（整体/分段/悬浮）同时开启时，
-        // TAP 保持 Clear 隐藏原生整条底板与顶边线，SWCA 保持透明不铺满间隙，
-        // 圆角分段底板交由 ChromeOverlay 按段精准绘制。
-        let tap_modes: Vec<(TaskbarWindow, TaskbarMode)> = windows
-            .iter()
-            .zip(&modes)
-            .map(|(&(window, context), &(_, mode))| {
-                if self.tap.enabled()
-                    && self.policy.is_shaped(context)
-                    && mode != TaskbarMode::Normal
-                {
-                    (window, TaskbarMode::Clear)
-                } else {
-                    (window, mode)
-                }
-            })
-            .collect();
         if self
             .tap
-            .update(self.host, &tap_modes, self.light, force, retry_tap)
+            .update(self.host, &modes, self.light, force, retry_tap)
         {
             self.schedule_recovery(false);
         }
@@ -432,14 +415,7 @@ impl Runtime {
             ));
         }
         for ((window, context), (_, mode)) in windows.into_iter().zip(modes) {
-            let style = if self.tap.enabled()
-                && self.policy.is_shaped(context)
-                && mode != TaskbarMode::Normal
-            {
-                Style::new(TaskbarMode::Clear, self.light)
-            } else {
-                Style::new(mode, self.light).tinted(self.policy.tint)
-            };
+            let style = Style::new(mode, self.light).tinted(self.policy.tint);
             let prev = self.styles.get(&window).copied();
             let update = needs_update(prev, style, force);
             let can_fade = update

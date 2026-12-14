@@ -267,22 +267,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn taskbar_native_restores_every_enhancement_and_keeps_material_preferences() {
+    fn taskbar_reset_hide_section_restores_hide_buttons_and_keeps_material_preferences() {
         let mut config = AppConfig::default();
-        let tab=3;
-        for (row,choice) in [(12,2),(19,1),(26,3)] {
-            Edit::new(&config,0,Change::Choice{tab,row,choice}).apply(&mut config);
+        let tab = 3;
+        Edit::new(&config, 0, Change::Choice { tab, row: 12, choice: 2 }).apply(&mut config);
+        for row in [39, 40, 41] {
+            Edit::new(&config, 0, Change::Toggle { tab, row, on: true }).apply(&mut config);
         }
-        for row in [13,23,24,25] {
-            Edit::new(&config,0,Change::Toggle{tab,row,on:true}).apply(&mut config);
-        }
-        assert_eq!(config.taskbar.layout,"three");
-        assert!(config.taskbar.floating && config.taskbar.middle_open);
-        Edit::new(&config,0,Change::Choice{tab,row:12,choice:5}).apply(&mut config);
-        let t=&config.taskbar;
-        assert!(!t.enabled && !t.floating && !t.middle_open && !t.double_desktop && !t.wheel_volume);
-        assert_eq!(t.layout,"keep");
-        assert_eq!(t.hide_mode,"system");
+        assert_eq!(config.taskbar.hide_mode, "auto");
+        assert!(config.taskbar.hide_widgets && config.taskbar.hide_search && config.taskbar.hide_task_view);
+        Edit::new(&config, 0, Change::ResetTaskbarSection(1)).apply(&mut config);
+        let t = &config.taskbar;
+        assert_eq!(t.hide_mode, "system");
+        assert!(!t.hide_widgets && !t.hide_search && !t.hide_task_view);
         assert_eq!(t.desktop_mode, "clear");
     }
 

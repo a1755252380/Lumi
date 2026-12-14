@@ -107,15 +107,6 @@ component RuleEditor inherits FieldCard {
 }
 
 component TaskbarLivePreview inherits FieldCard {
-    pure function corner(index:int, h:length) -> length {
-        return root.custom ? min(h / 2, Settings.fields[Settings.fields[29].on ? index : 14].value * 1px) : 0px;
-    }
-    private property <int> layout-mode: Settings.fields[12].value;
-    private property <bool> custom: layout-mode > 0 && layout-mode < 5;
-    private property <bool> floating: custom && Settings.fields[13].on;
-    private property <int> count: layout-mode == 3 ? 2 : layout-mode == 2 || layout-mode == 4 ? 3 : 1;
-    private property <int> border-px: Settings.fields[53].value;
-    private property <bool> has-shadow: Settings.fields[56].on;
     VerticalLayout {
         padding: Theme.row-inset;
         spacing: 8px;
@@ -131,8 +122,7 @@ component TaskbarLivePreview inherits FieldCard {
             Text {
                 text: (Settings.fields[0].on ? Settings.fields[2].options[Settings.fields[2].value].label : "原生外观")
                     + " · " + Settings.fields[12].options[Settings.fields[12].value].label
-                    + " · " + Settings.fields[19].options[Settings.fields[19].value].label
-                    + " · " + Settings.fields[26].options[Settings.fields[26].value].label;
+                    + " · " + Settings.fields[19].options[Settings.fields[19].value].label;
                 color: Theme.text-secondary;
                 font-size: 11.5px;
             }
@@ -142,37 +132,24 @@ component TaskbarLivePreview inherits FieldCard {
             border-radius: 10px;
             background: Theme.taskbar-previews[Settings.fields[2].value < 4 ? Settings.fields[2].value : 2];
             clip: true;
-            HorizontalLayout {
-                x: Theme.row-inset + (root.floating ? Settings.fields[15].value * 0.6px : 0px);
-                width: parent.width - self.x - Theme.row-inset - (root.floating ? Settings.fields[Settings.fields[34].on ? 35 : 15].value * 0.6px : 0px);
-                y: Theme.item-gap + (root.floating ? Settings.fields[16].value * 0.4px : 0px);
-                height: parent.height - self.y - Theme.item-gap - (root.floating ? Settings.fields[17].value * 0.4px : 0px);
-                spacing: Theme.item-gap;
-                for index in root.count: Rectangle {
-                    horizontal-stretch: index == root.count - 2 ? 3 : 1;
-                    background: Settings.fields[57].on && root.count > 1 && index == 0
-                        ? Theme.taskbar-previews[1]
-                        : Settings.fields[2].value == 6 ? Theme.accent-soft : Theme.accent-soft;
-                    border-width: root.border-px > 0 ? root.border-px * 1px : 1px;
-                    border-color: root.border-px > 0 ? Theme.accent-primary : Theme.border-strong;
-                    drop-shadow-blur: root.has-shadow ? 12px : 0px;
-                    drop-shadow-color: root.has-shadow ? #00000048 : transparent;
-                    drop-shadow-offset-y: root.has-shadow ? 3px : 0px;
-                    border-top-left-radius: root.corner(30,self.height);
-                    border-top-right-radius: root.corner(31,self.height);
-                    border-bottom-left-radius: root.corner(32,self.height);
-                    border-bottom-right-radius: root.corner(33,self.height);
-                    HorizontalLayout {
-                        y: (parent.height - self.height) / 2;
-                        height: Theme.body-size;
-                        alignment: center;
-                        spacing: Theme.item-gap / 2 + (Settings.fields[61].on ? Settings.fields[63].value * 0.25px : 0px);
-                        for item in (root.count == 1 || index == root.count - 2 ? 5 : 2): Rectangle {
-                            width: Theme.body-size;
-                            height: self.width;
-                            border-radius: self.width / 3;
-                            background: Theme.accent-primary;
-                        }
+            Rectangle {
+                x: Theme.row-inset;
+                width: parent.width - Theme.row-inset * 2;
+                y: Theme.item-gap;
+                height: parent.height - Theme.item-gap * 2;
+                background: Theme.accent-soft;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+                HorizontalLayout {
+                    y: (parent.height - self.height) / 2;
+                    height: Theme.body-size;
+                    alignment: center;
+                    spacing: Theme.item-gap / 2;
+                    for item in 5: Rectangle {
+                        width: Theme.body-size;
+                        height: self.width;
+                        border-radius: self.width / 3;
+                        background: Theme.accent-primary;
                     }
                 }
             }
@@ -187,7 +164,7 @@ export component TaskbarSystemPage inherits VerticalLayout {
         spacing: Theme.item-gap;
         SectionTabs {
             horizontal-stretch: 1;
-            tabs: ["外观", "布局", "智能隐藏", "鼠标手势", "动画", "信息组件"];
+            tabs: ["外观", "智能隐藏", "鼠标手势", "动画", "信息组件"];
             selected: root.tab;
             changed(value) => { Settings.taskbar-tab = value; }
         }
@@ -198,112 +175,76 @@ export component TaskbarSystemPage inherits VerticalLayout {
     }
     TaskbarLivePreview {}
     if root.tab == 0: VerticalLayout {
-    spacing: Theme.section-gap;
-    FieldList { end: 2; }
-    FieldList { start: 4; end: 5; }
-    if Settings.fields[4].on: HorizontalLayout {
-        spacing: 16px;
-        TaskbarMaterialCard { index: 2; heading: "在桌面时"; }
-        TaskbarMaterialCard { index: 3; heading: "窗口最大化时"; }
-    }
-    if !Settings.fields[4].on: TaskbarMaterialCard { index: 2; heading: "固定材质"; }
-    if Settings.fields[4].on: FieldCard {
-        FieldRow { index: 5; dropdown: true; divided: false; }
-        FieldRow { index: 6; dropdown: true; }
-        FieldRow { index: 7; dropdown: true; }
-        FieldRow { index: 50; dropdown: true; }
-    }
-    if Settings.fields[4].on: RuleEditor {}
-    FieldCard {
-        FieldRow { index: 45; divided: false; }
-        if !Settings.fields[45].on: FieldRow { index: 9; }
-        if !Settings.fields[45].on && Settings.fields[9].on: FieldRow { index: 10; }
-        if Settings.fields[45].on || Settings.fields[9].on || Settings.fields[2].value == 6: FieldRow { index: 11; }
-        if Settings.fields[2].value == 6 || Settings.fields[3].value == 6: FieldRow { index: 46; }
-    }
-    FieldCard {
-        FieldRow { index: 47; divided: false; }
-        if Settings.fields[47].on: FieldRow { index: 48; dropdown: true; }
-        if Settings.fields[47].on: FieldRow { index: 49; dropdown: true; }
-        FieldRow { index: 51; }
-        FieldRow { index: 52; }
-    }
+        spacing: Theme.section-gap;
+        FieldList { end: 2; }
+        FieldList { start: 4; end: 5; }
+        if Settings.fields[4].on: HorizontalLayout {
+            spacing: 16px;
+            TaskbarMaterialCard { index: 2; heading: "在桌面时"; }
+            TaskbarMaterialCard { index: 3; heading: "窗口最大化时"; }
+        }
+        if !Settings.fields[4].on: TaskbarMaterialCard { index: 2; heading: "固定材质"; }
+        if Settings.fields[4].on: FieldCard {
+            FieldRow { index: 5; dropdown: true; divided: false; }
+            FieldRow { index: 6; dropdown: true; }
+            FieldRow { index: 7; dropdown: true; }
+            FieldRow { index: 36; dropdown: true; }
+        }
+        if Settings.fields[4].on: RuleEditor {}
+        FieldCard {
+            FieldRow { index: 31; divided: false; }
+            if !Settings.fields[31].on: FieldRow { index: 9; }
+            if !Settings.fields[31].on && Settings.fields[9].on: FieldRow { index: 10; }
+            if Settings.fields[31].on || Settings.fields[9].on || Settings.fields[2].value == 6: FieldRow { index: 11; }
+            if Settings.fields[2].value == 6 || Settings.fields[3].value == 6: FieldRow { index: 32; }
+        }
+        FieldCard {
+            FieldRow { index: 33; divided: false; }
+            if Settings.fields[33].on: FieldRow { index: 34; dropdown: true; }
+            if Settings.fields[33].on: FieldRow { index: 35; dropdown: true; }
+            FieldRow { index: 37; }
+            FieldRow { index: 38; }
+        }
     }
     if root.tab == 1: VerticalLayout {
-    spacing: Theme.section-gap;
-    FieldCard {
-        FieldRow { index: 12; divided: false; dropdown: true; }
-        if Settings.fields[12].value > 0 && Settings.fields[12].value < 5: VerticalLayout {
-            FieldRow { index: 13; }
-            FieldRow { index: 29; }
-            if !Settings.fields[29].on: FieldRow { index: 14; }
-            if Settings.fields[29].on: VerticalLayout {
-                for i in 4: FieldRow { index: 30 + i; }
+        spacing: Theme.section-gap;
+        FieldCard {
+            FieldRow { index: 12; divided: false; dropdown: true; }
+            if Settings.fields[12].value == 6: FieldRow { index: 22; }
+            if Settings.fields[12].value > 1: VerticalLayout {
+                FieldRow { index: 23; }
+                for i in 3: FieldRow { index: 13 + i; }
             }
-            if Settings.fields[13].on: VerticalLayout {
-                FieldRow { index: 34; }
-                FieldRow { index: 15; label: Settings.fields[34].on ? "左边距" : "左右边距"; }
-                if Settings.fields[34].on: FieldRow { index: 35; }
-                FieldRow { index: 16; }
-                FieldRow { index: 17; }
-            }
-            FieldRow { index: 18; }
         }
-    }
-    FieldCard {
-        FieldRow { index: 53; divided: false; }
-        if Settings.fields[53].value > 0: FieldRow { index: 54; }
-        if Settings.fields[53].value > 0: FieldRow { index: 55; }
-        FieldRow { index: 56; }
-    }
-    if Settings.fields[12].value == 2 || Settings.fields[12].value == 3 || Settings.fields[12].value == 4: FieldCard {
-        FieldRow { index: 57; divided: false; }
-        if Settings.fields[57].on: VerticalLayout {
-            if Settings.fields[12].value != 3: FieldRow { index: 58; dropdown: true; }
-            FieldRow { index: 59; dropdown: true; }
-            FieldRow { index: 60; dropdown: true; }
+        FieldCard {
+            FieldRow { index: 39; divided: false; }
+            FieldRow { index: 40; }
+            FieldRow { index: 41; }
         }
-    }
-    FieldCard {
-        FieldRow { index: 61; divided: false; }
-        if Settings.fields[61].on: FieldRow { index: 62; dropdown: true; }
-        if Settings.fields[61].on: FieldRow { index: 63; }
-        FieldRow { index: 64; }
-        FieldRow { index: 65; }
-        FieldRow { index: 66; }
-    }
     }
     if root.tab == 2: FieldCard {
-        FieldRow { index: 19; divided: false; dropdown: true; }
-        if Settings.fields[19].value == 6: FieldRow { index: 36; }
-        if Settings.fields[19].value > 1: VerticalLayout {
-            FieldRow { index: 37; }
-            for i in 3: FieldRow { index: 20 + i; }
-        }
+        FieldRow { index: 16; divided: false; }
+        if Settings.fields[16].on: FieldRow { index: 26; dropdown: true; }
+        FieldRow { index: 17; }
+        if Settings.fields[17].on: FieldRow { index: 27; dropdown: true; }
+        FieldRow { index: 28; }
+        for i in [18, 20, 21]: FieldRow { index: i; }
+        FieldRow { index: 29; dropdown: true; }
+        FieldRow { index: 30; dropdown: true; }
     }
     if root.tab == 3: FieldCard {
-        FieldRow { index: 23; divided: false; }
-        if Settings.fields[23].on: FieldRow { index: 40; dropdown: true; }
-        FieldRow { index: 24; }
-        if Settings.fields[24].on: FieldRow { index: 41; dropdown: true; }
-        FieldRow { index: 42; }
-        for i in [25, 27, 28]: FieldRow { index: i; }
-        FieldRow { index: 43; dropdown: true; }
-        FieldRow { index: 44; dropdown: true; }
-    }
-    if root.tab == 4: FieldCard {
-        FieldRow { index: 26; divided: false; dropdown: true; }
-        if Settings.fields[26].value > 0: VerticalLayout {
-            FieldRow { index: 38; }
-            FieldRow { index: 39; }
+        FieldRow { index: 19; divided: false; dropdown: true; }
+        if Settings.fields[19].value > 0: VerticalLayout {
+            FieldRow { index: 24; }
+            FieldRow { index: 25; }
         }
     }
-    if root.tab == 5: FieldCard {
-        FieldRow { index: 67; divided: false; }
-        if Settings.fields[67].on: VerticalLayout {
-            FieldRow { index: 68; dropdown: true; }
-            FieldRow { index: 69; dropdown: true; }
-            FieldRow { index: 70; }
+    if root.tab == 4: FieldCard {
+        FieldRow { index: 42; divided: false; }
+        if Settings.fields[42].on: VerticalLayout {
+            FieldRow { index: 43; dropdown: true; }
+            FieldRow { index: 44; dropdown: true; }
+            FieldRow { index: 45; }
         }
     }
 }

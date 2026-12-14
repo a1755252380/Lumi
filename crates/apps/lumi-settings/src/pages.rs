@@ -443,7 +443,7 @@ pub(super) fn reset_tab(tab: usize, config: &mut AppConfig, dock: usize) {
     }
 }
 
-/// 按任务栏子分区独立恢复默认设置（0=外观 1=布局 2=智能隐藏 3=鼠标手势 4=动画）。
+/// 按任务栏子分区独立恢复默认设置（0=外观 1=智能隐藏 2=鼠标手势 3=动画 4=信息组件）。
 pub(super) fn reset_taskbar_section(section: usize, config: &mut AppConfig) {
     let d = lumi_core::config::Taskbar::default();
     let t = &mut config.taskbar;
@@ -471,44 +471,17 @@ pub(super) fn reset_taskbar_section(section: usize, config: &mut AppConfig) {
             t.rdp_downgrade = d.rdp_downgrade;
         }
         1 => {
-            t.layout = d.layout;
-            t.floating = d.floating;
-            t.radius = d.radius;
-            t.individual_corners = d.individual_corners;
-            t.radius_tl = d.radius_tl;
-            t.radius_tr = d.radius_tr;
-            t.radius_bl = d.radius_bl;
-            t.radius_br = d.radius_br;
-            t.separate_sides = d.separate_sides;
-            t.side_margin = d.side_margin;
-            t.right_margin = d.right_margin;
-            t.top_margin = d.top_margin;
-            t.bottom_margin = d.bottom_margin;
-            t.full_on_maximize = d.full_on_maximize;
-            t.border_width = d.border_width;
-            t.border_hex = d.border_hex;
-            t.border_opacity = d.border_opacity;
-            t.shadow_enabled = d.shadow_enabled;
-            t.segment_materials = d.segment_materials;
-            t.segment_left_mode = d.segment_left_mode;
-            t.segment_center_mode = d.segment_center_mode;
-            t.segment_right_mode = d.segment_right_mode;
-            t.experimental_metrics = d.experimental_metrics;
-            t.taskbar_size = d.taskbar_size;
-            t.icon_spacing = d.icon_spacing;
-            t.hide_widgets = d.hide_widgets;
-            t.hide_search = d.hide_search;
-            t.hide_task_view = d.hide_task_view;
-        }
-        2 => {
             t.hide_mode = d.hide_mode;
             t.hide_apps = d.hide_apps;
             t.release_workarea = d.release_workarea;
             t.show_delay = d.show_delay;
             t.hide_delay = d.hide_delay;
             t.wake_edge = d.wake_edge;
+            t.hide_widgets = d.hide_widgets;
+            t.hide_search = d.hide_search;
+            t.hide_task_view = d.hide_task_view;
         }
-        3 => {
+        2 => {
             t.middle_open = d.middle_open;
             t.middle_action = d.middle_action;
             t.double_desktop = d.double_desktop;
@@ -520,12 +493,12 @@ pub(super) fn reset_taskbar_section(section: usize, config: &mut AppConfig) {
             t.corner_bl_action = d.corner_bl_action;
             t.corner_br_action = d.corner_br_action;
         }
-        4 => {
+        3 => {
             t.motion = d.motion;
             t.show_duration_ms = d.show_duration_ms;
             t.hide_duration_ms = d.hide_duration_ms;
         }
-        5 => {
+        4 => {
             t.info_widget_enabled = d.info_widget_enabled;
             t.info_widget_mode = d.info_widget_mode;
             t.info_widget_side = d.info_widget_side;
@@ -915,55 +888,6 @@ pub(super) const TABS: [Tab; 13] = [
                 presets: false,
             },
             slider!("着色不透明度", "", taskbar.tint_opacity, 0, 100, 1, "%", false),
-            choice_row!("布局", "", |config, _| {
-                let t = &config.taskbar;
-                if !t.enabled
-                    && t.layout == "keep"
-                    && t.hide_mode == "system"
-                    && !t.gestures_enabled()
-                    && !t.hot_corners_enabled()
-                    && !t.chrome_or_shell_enabled()
-                {
-                    "native"
-                } else { t.layout.as_str() }
-            }, |config: &mut AppConfig, _, value: String| {
-                let t = &mut config.taskbar;
-                if value == "native" {
-                    t.enabled = false;
-                    t.layout = "keep".into();
-                    t.floating = false;
-                    t.hide_mode = "system".into();
-                    t.release_workarea = false;
-                    t.middle_open = false;
-                    t.double_desktop = false;
-                    t.clock_double_click = false;
-                    t.wheel_volume = false;
-                    t.wheel_brightness = false;
-                    t.wheel_desktop = false;
-                    t.corner_bl_action = "none".into();
-                    t.corner_br_action = "none".into();
-                    t.border_width = 0;
-                    t.shadow_enabled = false;
-                    t.segment_materials = false;
-                    t.experimental_metrics = false;
-                    t.taskbar_size = "system".into();
-                    t.icon_spacing = 0;
-                    t.hide_widgets = false;
-                    t.hide_search = false;
-                    t.hide_task_view = false;
-                    t.hover_mode = "inherit".into();
-                    t.info_widget_enabled = false;
-                } else { t.layout = value; }
-            }, |_, _, _| true, [
-                ("保持系统布局", "keep"), ("整体", "whole"), ("三段", "three"),
-                ("双段", "two"), ("动态", "dynamic"), ("原生（关闭全部增强）", "native")
-            ]),
-            toggle!("悬浮", "", taskbar.floating),
-            slider!("圆角", "", taskbar.radius, 0, 32, 1, " DIP", false),
-            slider!("左右边距", "", taskbar.side_margin, 0, 100, 1, " DIP", false),
-            slider!("顶部边距", "", taskbar.top_margin, 0, 24, 1, " DIP", false),
-            slider!("底部边距", "", taskbar.bottom_margin, 0, 48, 1, " DIP", false),
-            toggle!("最大化时恢复完整布局", "", taskbar.full_on_maximize),
             choices!("隐藏策略", "", taskbar.hide_mode, &[
                 ("跟随系统", "system"), ("始终显示", "always"), ("自动隐藏", "auto"),
                 ("窗口重叠时", "overlap"), ("窗口最大化时", "maximized"),
@@ -980,13 +904,6 @@ pub(super) const TABS: [Tab; 13] = [
             ]),
             toggle!("空白区 Ctrl + 滚轮切换虚拟桌面", "", taskbar.wheel_desktop),
             toggle!("空白区 Shift + 滚轮调节亮度（DDC/CI）", "", taskbar.wheel_brightness),
-            toggle!("分别设置四角", "", taskbar.individual_corners),
-            slider!("左上", "", taskbar.radius_tl, 0, 32, 1, " DIP", false),
-            slider!("右上", "", taskbar.radius_tr, 0, 32, 1, " DIP", false),
-            slider!("左下", "", taskbar.radius_bl, 0, 32, 1, " DIP", false),
-            slider!("右下", "", taskbar.radius_br, 0, 32, 1, " DIP", false),
-            toggle!("分别设置左右边距", "", taskbar.separate_sides),
-            slider!("右边距", "", taskbar.right_margin, 0, 100, 1, " DIP", false),
             Row {
                 title: "按应用隐藏列表",
                 description: "填写 .exe 文件名，分号分隔，如 code.exe；chrome.exe",
@@ -1038,30 +955,12 @@ pub(super) const TABS: [Tab; 13] = [
             choices!("鼠标悬停材质", "鼠标停留在任务栏上时临时切换材质以提升可读性。", taskbar.hover_mode, TASKBAR_MODES_OR_INHERIT),
             toggle!("节能模式自动降级", "Windows 节电模式开启时自动降级高开销模糊特效。", taskbar.battery_saver_downgrade),
             toggle!("远程桌面自动降级", "远程桌面会话下自动降级为轻量外观。", taskbar.rdp_downgrade),
-            slider!("边框宽度", "为任务栏轮廓添加细边框（0 为关闭）。", taskbar.border_width, 0, 3, 1, " px", false),
-            Row {
-                title: "边框颜色",
-                description: "#RRGGBB",
-                control: Control::TaskbarText(binding!(taskbar.border_hex)),
-                presets: false,
-            },
-            slider!("边框不透明度", "", taskbar.border_opacity, 0, 100, 1, "%", false),
-            toggle!("悬浮阴影", "在悬浮或圆角轮廓下方渲染柔和阴影。", taskbar.shadow_enabled),
-            toggle!("分段独立材质", "三段或双段布局下为各段分别指定外观表面。", taskbar.segment_materials),
-            choices!("左段材质", "", taskbar.segment_left_mode, TASKBAR_MODES_OR_INHERIT),
-            choices!("中段材质", "", taskbar.segment_center_mode, TASKBAR_MODES_OR_INHERIT),
-            choices!("右段材质", "", taskbar.segment_right_mode, TASKBAR_MODES_OR_INHERIT),
-            toggle!("实验性尺寸与间距调整", "独立实验性开关，关闭或退出微光时自动还原系统原值。", taskbar.experimental_metrics),
-            choices!("任务栏高度与图标尺寸", "修改 Windows TaskbarSi 偏好（部分系统版本需重启资源管理器生效）。", taskbar.taskbar_size, &[
-                ("跟随系统", "system"), ("紧凑（小）", "small"), ("标准（中）", "medium"), ("宽松（大）", "large")
-            ]),
-            slider!("分段内边距扩展", "调整各分段轮廓的额外留白间距。", taskbar.icon_spacing, 0, 24, 1, " DIP", false),
             toggle!("隐藏天气 / 小组件按钮", "关闭或退出时自动恢复系统原设置。", taskbar.hide_widgets),
             toggle!("隐藏搜索按钮", "关闭或退出时自动恢复系统原设置。", taskbar.hide_search),
             toggle!("隐藏任务视图按钮", "关闭或退出时自动恢复系统原设置。", taskbar.hide_task_view),
             toggle!(
                 "启用任务栏信息组件",
-                "在任务栏空白区域显示实时网速或系统状态；空间不足时自动避让隐藏，不强制改造布局。",
+                "在任务栏空白区域显示实时网速或系统状态；空间不足时自动避让隐藏。",
                 taskbar.info_widget_enabled
             ),
             choices!("显示内容", "", taskbar.info_widget_mode, &[

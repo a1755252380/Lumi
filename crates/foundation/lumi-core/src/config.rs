@@ -295,16 +295,12 @@ impl Taskbar {
         self.corner_bl_action != "none" || self.corner_br_action != "none"
     }
 
-    /// 是否启用了需要独立覆盖层或 Shell 原生属性管理的 P2 扩展。
+    /// 是否启用了需要独立覆盖层或 Shell 原生按钮隐藏的扩展。
     pub fn chrome_or_shell_enabled(&self) -> bool {
-        self.border_width > 0
-            || self.shadow_enabled
-            || self.segment_materials
-            || self.desktop_mode == "gradient"
+        self.desktop_mode == "gradient"
             || self.maximized_mode == "gradient"
             || self.window_mode == "gradient"
             || self.hover_mode != "inherit"
-            || (self.experimental_metrics && self.taskbar_size != "system")
             || self.hide_widgets
             || self.hide_search
             || self.hide_task_view
@@ -341,17 +337,9 @@ impl Taskbar {
 
     /// 设置中心和配置加载共用校验，只接受文件名或显示设备编号，不执行路径或命令。
     pub fn validated_rules(&self) -> Result<Vec<(String, String)>, &'static str> {
-        if !["keep", "whole", "three", "two", "dynamic"].contains(&self.layout.as_str())
-            || !["system", "always", "auto", "overlap", "maximized", "fullscreen", "app"]
-                .contains(&self.hide_mode.as_str())
+        if !["system", "always", "auto", "overlap", "maximized", "fullscreen", "app"]
+            .contains(&self.hide_mode.as_str())
             || !["off", "gentle", "smooth", "spring"].contains(&self.motion.as_str())
-            || [self.radius, self.radius_tl, self.radius_tr, self.radius_bl, self.radius_br]
-                .into_iter()
-                .any(|r| r > 32)
-            || self.side_margin > 100
-            || self.right_margin > 100
-            || self.top_margin > 24
-            || self.bottom_margin > 48
             || self.show_delay > 2000
             || self.hide_delay > 5000
             || self.show_duration_ms > 1000
@@ -363,15 +351,11 @@ impl Taskbar {
                 && !TASKBAR_GESTURE_ACTIONS.contains(&self.corner_bl_action.as_str()))
             || (self.corner_br_action != "none"
                 && !TASKBAR_GESTURE_ACTIONS.contains(&self.corner_br_action.as_str()))
-            || self.border_width > 3
-            || self.border_opacity > 100
-            || !["system", "small", "medium", "large"].contains(&self.taskbar_size.as_str())
-            || self.icon_spacing > 24
             || !["net", "system", "all"].contains(&self.info_widget_mode.as_str())
             || !["right", "left"].contains(&self.info_widget_side.as_str())
             || !(500..=5000).contains(&self.info_widget_refresh_ms)
         {
-            return Err("任务栏布局、隐藏或手势参数无效");
+            return Err("任务栏隐藏、动画或手势参数无效");
         }
         let _ = self.validated_hide_apps()?;
         let modes = TASKBAR_MATERIAL_MODES;
@@ -384,9 +368,6 @@ impl Taskbar {
             || !is_mode_or_inherit(&self.light_desktop_mode)
             || !is_mode_or_inherit(&self.light_maximized_mode)
             || !is_mode_or_inherit(&self.hover_mode)
-            || !is_mode_or_inherit(&self.segment_left_mode)
-            || !is_mode_or_inherit(&self.segment_center_mode)
-            || !is_mode_or_inherit(&self.segment_right_mode)
         {
             return Err("不支持的任务栏场景材质");
         }
@@ -395,7 +376,6 @@ impl Taskbar {
         };
         if !valid_hex(&self.tint_hex)
             || !valid_hex(&self.gradient_end_hex)
-            || !valid_hex(&self.border_hex)
             || self.tint_opacity > 100
         {
             return Err("颜色须为 #RRGGBB，不透明度须在 0 到 100 之间");

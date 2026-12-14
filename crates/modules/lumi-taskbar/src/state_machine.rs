@@ -148,8 +148,6 @@ pub(crate) struct Policy {
     pub rdp_downgrade: bool,
     pub motion: String,
     pub fade_duration_ms: u32,
-    pub layout_custom: bool,
-    pub full_on_maximize: bool,
 }
 
 impl Policy {
@@ -213,20 +211,7 @@ impl Policy {
             rdp_downgrade: config.rdp_downgrade,
             motion: config.motion.clone(),
             fade_duration_ms: config.show_duration_ms,
-            layout_custom: config.layout != "keep",
-            full_on_maximize: config.full_on_maximize,
         }
-    }
-
-    /// 当前场景是否处于分段/悬浮等自定义布局形态（由 ChromeOverlay 绘制圆角胶囊背景，避免 SWCA 整条铺满）。
-    pub fn is_shaped(&self, context: TaskbarContext) -> bool {
-        self.enabled
-            && self.layout_custom
-            && !(self.full_on_maximize
-                && matches!(
-                    context,
-                    TaskbarContext::Maximized | TaskbarContext::Fullscreen
-                ))
     }
 
     pub fn active(&self) -> bool {
