@@ -104,29 +104,26 @@ pub(super) fn config() -> io::Result<OAuthClient> {
 }
 
 fn client(use_proxy: bool) -> io::Result<Client> {
-    static CLIENTS: OnceLock<Mutex<HashMap<bool, Client>>> = OnceLock::new();
+    let route = crate::proxy::route(use_proxy).map(|ep| ep.url());
+    static CLIENTS: OnceLock<Mutex<HashMap<Option<String>, Client>>> = OnceLock::new();
     let pool = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = pool.lock()
-        && let Some(cached) = guard.get(&use_proxy)
+        && let Some(cached) = guard.get(&route)
     {
         return Ok(cached.clone());
     }
-    let mut builder = Client::builder()
+    let mut builder = Client::builder().no_proxy()
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none());
-    if use_proxy {
-        if let Some(ep) = crate::proxy::system_http_proxy() {
-            let proxy_url = format!("http://{}:{}", ep.host, ep.port);
-            if let Ok(proxy) = reqwest::Proxy::all(&proxy_url) {
-                builder = builder.proxy(proxy);
-            }
-        }
+    if let Some(url) = &route {
+        builder = builder.proxy(reqwest::Proxy::all(url).map_err(|_| io::Error::other("代理地址无效"))?);
     }
     let built = builder
         .build()
         .map_err(|_| io::Error::other("无法启动 Gmail 网络客户端"))?;
     if let Ok(mut guard) = pool.lock() {
-        guard.insert(use_proxy, built.clone());
+        guard.clear();
+        guard.insert(route, built.clone());
     }
     Ok(built)
 }

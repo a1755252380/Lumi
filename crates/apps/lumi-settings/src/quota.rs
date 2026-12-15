@@ -26,7 +26,7 @@ pub(super) struct ProviderSpec {
 
 pub(super) const PROVIDERS: &[ProviderSpec] = &[
     ProviderSpec { id: "deepseek", label: "DeepSeek", needs_secret: true, needs_endpoint: false, accent: [77, 107, 254] },
-    ProviderSpec { id: "antigravity_cli", label: "Antigravity 本机登录", needs_secret: false, needs_endpoint: false, accent: [95, 146, 230] },
+    ProviderSpec { id: "antigravity_cli", label: "Antigravity CLI", needs_secret: false, needs_endpoint: false, accent: [95, 146, 230] },
     ProviderSpec { id: "codex_subscription", label: "Codex 订阅", needs_secret: true, needs_endpoint: false, accent: [16, 163, 127] },
     ProviderSpec { id: "gemini_web", label: "Gemini 网页订阅", needs_secret: true, needs_endpoint: false, accent: [66, 133, 244] },
     ProviderSpec { id: "kimi", label: "Kimi / Moonshot", needs_secret: true, needs_endpoint: false, accent: [59, 130, 246] },
@@ -43,7 +43,7 @@ pub(super) const PROVIDERS: &[ProviderSpec] = &[
     ProviderSpec { id: "sub2api", label: "Sub2API 中转", needs_secret: true, needs_endpoint: true, accent: [99, 102, 241] },
     ProviderSpec { id: "relay_general", label: "通用中转站", needs_secret: true, needs_endpoint: true, accent: [99, 102, 241] },
     ProviderSpec { id: "relay_custom", label: "自定义兼容接口", needs_secret: true, needs_endpoint: true, accent: [99, 102, 241] },
-    ProviderSpec { id: "codex_cli", label: "Codex 本机登录", needs_secret: false, needs_endpoint: false, accent: [16, 163, 127] },
+    ProviderSpec { id: "codex_cli", label: "Codex CLI", needs_secret: false, needs_endpoint: false, accent: [16, 163, 127] },
     ProviderSpec { id: "openrouter", label: "OpenRouter", needs_secret: true, needs_endpoint: false, accent: [101, 116, 139] },
     ProviderSpec { id: "antigravity_oauth", label: "Antigravity Cloud 项目", needs_secret: true, needs_endpoint: true, accent: [95, 146, 230] },
     ProviderSpec { id: "gemini_code_assist", label: "Gemini Code Assist", needs_secret: true, needs_endpoint: true, accent: [66, 133, 244] },
@@ -54,7 +54,7 @@ pub(super) const PROVIDERS: &[ProviderSpec] = &[
 ];
 
 pub(super) enum ConnectOutcome {
-    Connected(QuotaSource),
+    Connected(QuotaSource, Vec<QuotaSnapshot>),
     Failed(String),
 }
 
@@ -77,18 +77,41 @@ fn provider_display_name(provider: &str) -> &str {
         .unwrap_or(provider)
 }
 
+fn provider_brand_color(provider: &str, custom_accent: Option<[u8; 3]>) -> slint::Color {
+    let [r, g, b] = custom_accent.unwrap_or_else(|| {
+        let key = provider.trim().to_ascii_lowercase();
+        PROVIDERS
+            .iter()
+            .find(|spec| spec.id == key)
+            .map_or([99, 102, 241], |spec| spec.accent)
+    });
+    slint::Color::from_rgb_u8(r, g, b)
+}
+
 #[derive(Default)]
 pub(super) struct QuotaPreview {
-    sources: Vec<QuotaSource>,
-    snapshots: Vec<QuotaSnapshot>,
-    pending: Option<(Vec<QuotaSource>, Receiver<Vec<QuotaSnapshot>>)>,
+    accounts: Vec<PreviewAccount>,
     connecting: Option<Receiver<ConnectOutcome>>,
     connect_status: String,
     connect_generation: i32,
-    message: &'static str,
 }
 
+mod preview;
+use preview::{PreviewAccount, schedule};
+
 impl QuotaPreview {
+    pub(super) fn verified(&mut self, source: QuotaSource, items: Vec<QuotaSnapshot>) {
+        let mut account = PreviewAccount::new(source);
+        account.complete(items);
+        self.accounts.push(account);
+    }
+
+    pub(super) fn refresh_account(&mut self, index: usize) {
+        if let Some(account) = self.accounts.get_mut(index) {
+            account.queue();
+        }
+    }
+
     pub(super) fn start_connect(
         &mut self,
         provider_idx: usize,
@@ -108,11 +131,13 @@ impl QuotaPreview {
         let secret = secret.trim();
         let label = label.trim();
         if spec.needs_endpoint && endpoint.is_empty() {
-            return Err(if matches!(spec.id, "antigravity_oauth" | "gemini_code_assist") {
-                "请输入关联的 Google Cloud 项目 ID".into()
-            } else {
-                "请输入中转站或接口的 HTTPS 地址".into()
-            });
+            return Err(
+                if matches!(spec.id, "antigravity_oauth" | "gemini_code_assist") {
+                    "请输入关联的 Google Cloud 项目 ID".into()
+                } else {
+                    "请输入中转站或接口的 HTTPS 地址".into()
+                },
+            );
         }
         if spec.needs_secret && secret.is_empty() {
             return Err("请输入 API Key、Token 或 Cookie".into());
@@ -122,14 +147,7 @@ impl QuotaPreview {
         } else {
             label.to_owned()
         };
-        let slot = if spec.needs_secret {
-            let slot = new_credential_slot(spec.id);
-            secrets::write(&slot, secret.as_bytes())
-                .map_err(|_| "无法写入 Windows 凭据管理器".to_owned())?;
-            Some(slot)
-        } else {
-            None
-        };
+        let slot = spec.needs_secret.then(|| new_credential_slot(spec.id));
         let candidate = QuotaSource {
             provider: spec.id.into(),
             account_label,
@@ -138,24 +156,44 @@ impl QuotaPreview {
             accent_rgb: Some(spec.accent),
         };
 
-        if !verify_online {
+        if !verify_online && candidate.credential.is_none() {
             self.connect_status = format!("已保存 {} 账号", candidate.account_label);
             self.connect_generation += 1;
             return Ok(Some(candidate));
         }
 
         let (tx, rx) = mpsc::channel();
-        let pending_status = format!("正在验证 {}…", candidate.account_label);
-        let pending_credential = candidate.credential.clone();
+        let action = if verify_online { "验证" } else { "保存" };
+        let pending_status = format!("正在{action} {}…", candidate.account_label);
+        let mut bytes = if spec.needs_secret {
+            secret.as_bytes().to_vec()
+        } else {
+            Vec::new()
+        };
         let worker = thread::Builder::new()
             .name("settings-quota-connect".into())
             .spawn(move || {
-                let items = lumi_quota::read_sources(std::slice::from_ref(&candidate), &|| false);
+                // 凭据管理器可能等待系统服务响应，写入和验证都在后台执行。
+                if let Some(slot) = &candidate.credential {
+                    let result = secrets::write(slot, &bytes);
+                    bytes.fill(0);
+                    if result.is_err() {
+                        let _ =
+                            tx.send(ConnectOutcome::Failed("无法写入 Windows 凭据管理器".into()));
+                        native::post(recipient, native::QUOTA_READY);
+                        return;
+                    }
+                }
+                let items = if verify_online {
+                    lumi_quota::read_sources(std::slice::from_ref(&candidate), &|| false)
+                } else {
+                    Vec::new()
+                };
                 let ok = items
                     .iter()
                     .any(|item| !matches!(item.status, QuotaStatus::Error(_)));
-                let outcome = if ok {
-                    ConnectOutcome::Connected(candidate)
+                let outcome = if !verify_online || ok {
+                    ConnectOutcome::Connected(candidate, items)
                 } else {
                     if let Some(slot) = &candidate.credential {
                         let _ = secrets::delete(slot);
@@ -171,16 +209,13 @@ impl QuotaPreview {
                 };
                 match tx.send(outcome) {
                     Ok(()) => native::post(recipient, native::QUOTA_READY),
-                    Err(mpsc::SendError(ConnectOutcome::Connected(source))) => {
+                    Err(mpsc::SendError(ConnectOutcome::Connected(source, _))) => {
                         Self::delete_credential(&source);
                     }
                     Err(_) => {}
                 }
             });
         if worker.is_err() {
-            if let Some(slot) = pending_credential {
-                let _ = secrets::delete(&slot);
-            }
             return Err("无法启动验证线程".into());
         }
         self.connect_status = pending_status;
@@ -194,8 +229,13 @@ impl QuotaPreview {
             Ok(outcome) => {
                 self.connecting = None;
                 match &outcome {
-                    ConnectOutcome::Connected(source) => {
-                        self.connect_status = format!("已验证并连接：{}", source.account_label);
+                    ConnectOutcome::Connected(source, items) => {
+                        let action = if items.is_empty() {
+                            "已保存"
+                        } else {
+                            "已验证并连接"
+                        };
+                        self.connect_status = format!("{action}：{}", source.account_label);
                         self.connect_generation += 1;
                     }
                     ConnectOutcome::Failed(reason) => {
@@ -232,61 +272,27 @@ impl QuotaPreview {
         } else {
             Vec::new()
         };
-        if self.sources != sources {
-            self.sources = sources;
-            self.snapshots.clear();
-            self.message = "";
-        }
-        if let Some((sources, receiver)) = &self.pending {
-            match receiver.try_recv() {
-                Ok(items) => {
-                    if *sources == self.sources {
-                        self.message = if items.is_empty() {
-                            "暂无额度数据"
-                        } else {
-                            ""
-                        };
-                        self.snapshots = items;
-                    }
-                    self.pending = None;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.message = "读取额度失败，请重试";
-                    self.pending = None;
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
+        preview::reconcile(&mut self.accounts, sources);
+        for account in &mut self.accounts {
+            account.poll();
         }
         if !visible {
+            settings.set_quota_can_refresh(false);
             return;
         }
-        if self.pending.is_none()
-            && !self.sources.is_empty()
-            && (refresh || (self.snapshots.is_empty() && self.message.is_empty()))
-        {
-            let (send, receive) = mpsc::channel();
-            let sources = self.sources.clone();
-            let worker_sources = sources.clone();
-            match thread::Builder::new()
-                .name("settings-quota".into())
-                .spawn(move || {
-                    let items = lumi_quota::read_sources(&worker_sources, &|| false);
-                    let _ = send.send(items);
-                    native::post(recipient, native::QUOTA_READY);
-                }) {
-                Ok(_) => self.pending = Some((sources, receive)),
-                Err(_) => self.message = "无法启动额度刷新，请重试",
+        if refresh {
+            for account in &mut self.accounts {
+                account.queue();
             }
         }
-        let busy = self.pending.is_some();
+        schedule(&mut self.accounts, recipient);
+        let busy = self.accounts.iter().any(PreviewAccount::busy);
         let message = if !config.enabled {
             "AI 额度监控未开启"
-        } else if self.sources.is_empty() {
+        } else if self.accounts.is_empty() {
             "暂未添加额度监控，请添加数据源"
-        } else if busy && self.snapshots.is_empty() {
-            "正在读取额度…"
         } else {
-            self.message
+            ""
         };
         if settings.get_quota_providers().row_count() == 0 {
             let mut items: Vec<_> = PROVIDERS
@@ -305,54 +311,128 @@ impl QuotaPreview {
                 "antigravity_oauth" => 3,
                 _ => 4,
             });
-            settings.set_quota_default_index(items.iter().position(|option| option.value == 0)
-                .map_or(-1, |index| index as i32));
+            settings.set_quota_default_index(
+                items
+                    .iter()
+                    .position(|option| option.value == 0)
+                    .map_or(-1, |index| index as i32),
+            );
             settings.set_quota_providers(ModelRc::new(VecModel::from(items)));
         }
         settings.set_quota_busy(busy);
         settings.set_quota_connecting(self.connecting.is_some());
         settings.set_quota_connect_generation(self.connect_generation);
         settings.set_quota_connect_status(self.connect_status.as_str().into());
-        settings.set_quota_can_refresh(!self.sources.is_empty() && !busy);
+        settings.set_quota_can_refresh(!self.accounts.is_empty() && !busy);
         settings.set_quota_interval(config.poll_interval_secs.clamp(1, i32::MAX as u32) as i32);
         settings.set_quota_message(message.into());
-        settings.set_quota_accounts(ModelRc::new(VecModel::from(
-            config
-                .providers
-                .iter()
-                .map(|source| {
-                    let mut parts = Vec::new();
-                    if let Some(ep) = &source.endpoint
-                        && !ep.is_empty()
-                    {
-                        parts.push(ep.as_str());
-                    }
-                    if source.credential.is_some() {
-                        parts.push("Windows 凭据已加密保存");
-                    } else if source.provider.ends_with("_local") && parts.is_empty() {
-                        parts.push("自动查找本机缓存");
-                    }
-                    QuotaAccountRow {
-                        provider: provider_display_name(&source.provider).into(),
-                        label: if source.account_label.is_empty() {
-                            source.provider.as_str().into()
-                        } else {
-                            source.account_label.as_str().into()
-                        },
-                        detail: parts.join(" · ").into(),
-                    }
-                })
-                .collect::<Vec<_>>(),
-        )));
-        let rows: Vec<_> = self
-            .snapshots
+        let labels = account_labels(&config.providers);
+        let accounts = config
+            .providers
             .iter()
-            .map(|item| row(item, config.show_remaining))
-            .collect();
-        let groups = group_rows(&rows);
+            .enumerate()
+            .map(|(index, source)| {
+                let account = self.accounts.get(index);
+                let mut parts = Vec::new();
+                if let Some(ep) = &source.endpoint
+                    && !ep.is_empty()
+                {
+                    parts.push(ep.as_str());
+                }
+                if source.credential.is_some() {
+                    parts.push("Windows 凭据已加密保存");
+                } else if source.provider.ends_with("_local") && parts.is_empty() {
+                    parts.push("自动查找本机缓存");
+                }
+                if let Some(time) = account.and_then(|a| a.updated.as_deref()) {
+                    parts.push(time);
+                }
+                QuotaAccountRow {
+                    busy: account.is_some_and(PreviewAccount::busy),
+                    provider_id: source.provider.as_str().into(),
+                    brand_color: provider_brand_color(&source.provider, source.accent_rgb),
+                    provider: provider_display_name(&source.provider).into(),
+                    label: labels[index].as_str().into(),
+                    detail: parts.join(" · ").into(),
+                }
+            })
+            .collect::<Vec<_>>();
+        // 查询陆续完成时保留列表和按钮实例，避免打断悬停、焦点和点击。
+        let current = settings.get_quota_accounts();
+        if current.row_count() == accounts.len() {
+            for (index, account) in accounts.into_iter().enumerate() {
+                if current.row_data(index).as_ref() != Some(&account) {
+                    current.set_row_data(index, account);
+                }
+            }
+        } else {
+            settings.set_quota_accounts(ModelRc::new(VecModel::from(accounts)));
+        }
+        let mut rows = Vec::new();
+        let mut groups = Vec::new();
+        for (index, account) in self.accounts.iter().enumerate() {
+            let start = rows.len();
+            rows.extend(
+                account
+                    .items
+                    .iter()
+                    .map(|item| row(item, config.show_remaining)),
+            );
+            if let Some(status) = account.status() {
+                rows.push(status);
+            }
+            // 按数据源隔离同名账号，异步返回顺序不影响卡片位置。
+            let source = &config.providers[index];
+            let brand_color = provider_brand_color(&source.provider, source.accent_rgb);
+            for mut group in group_rows(
+                &rows[start..],
+                &source.provider,
+                brand_color,
+                account.busy(),
+                index as i32,
+            ) {
+                if group.account.as_str() == source.account_label
+                    || (source.account_label.is_empty()
+                        && group.account.as_str() == source.provider)
+                {
+                    group.account = labels[index].as_str().into();
+                }
+                groups.push(group);
+            }
+        }
         settings.set_quota_rows(ModelRc::new(VecModel::from(rows)));
         settings.set_quota_groups(ModelRc::new(VecModel::from(groups)));
     }
+}
+
+// 将旧版默认别名（"*** 本机登录"）规范化为新的 CLI 展示名，不修改已保存的配置字段。
+fn display_account_label(source: &QuotaSource) -> &str {
+    match (source.provider.as_str(), source.account_label.as_str()) {
+        ("antigravity_cli", "Antigravity 本机登录") => "Antigravity CLI",
+        ("codex_cli", "Codex 本机登录") => "Codex CLI",
+        (_, "") => provider_display_name(&source.provider),
+        (_, label) => label,
+    }
+}
+
+// 编号仅用于区分当前页面内的重名账号，不写入配置或参与凭据匹配。
+fn account_labels(sources: &[QuotaSource]) -> Vec<String> {
+    let names: Vec<_> = sources.iter().map(display_account_label).collect();
+    names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            if names.iter().filter(|other| *other == name).take(2).count() > 1 {
+                let number = names[..=index]
+                    .iter()
+                    .filter(|other| *other == name)
+                    .count();
+                format!("{name} #{number}")
+            } else {
+                name.to_string()
+            }
+        })
+        .collect()
 }
 
 const RING_PALETTE: [[u8; 3]; 4] = [
@@ -362,7 +442,13 @@ const RING_PALETTE: [[u8; 3]; 4] = [
     [245, 158, 11], // Amber Gold
 ];
 
-fn group_rows(rows: &[QuotaRow]) -> Vec<QuotaGroupRow> {
+fn group_rows(
+    rows: &[QuotaRow],
+    provider_id: &str,
+    brand_color: slint::Color,
+    busy: bool,
+    account_index: i32,
+) -> Vec<QuotaGroupRow> {
     let mut order: Vec<String> = Vec::new();
     let mut grouped: std::collections::HashMap<String, (Vec<QuotaRingItem>, Vec<QuotaRingItem>, bool)> =
         std::collections::HashMap::new();
@@ -424,7 +510,11 @@ fn group_rows(rows: &[QuotaRow]) -> Vec<QuotaGroupRow> {
             let (rings, extras, warning) = grouped.remove(&account)?;
             Some(QuotaGroupRow {
                 account: account.into(),
+                provider_id: provider_id.into(),
+                brand_color,
                 warning,
+                busy,
+                account_index,
                 rings: ModelRc::new(VecModel::from(rings)),
                 extras: ModelRc::new(VecModel::from(extras)),
             })
@@ -558,5 +648,36 @@ mod tests {
             assert!(source.credential.is_none());
             assert!(source.endpoint.is_none());
         }
+    }
+
+    #[test]
+    fn legacy_local_login_labels_render_as_cli() {
+        let sources = vec![
+            QuotaSource {
+                provider: "antigravity_cli".into(),
+                account_label: "Antigravity 本机登录".into(),
+                endpoint: None,
+                credential: None,
+                accent_rgb: None,
+            },
+            QuotaSource {
+                provider: "codex_cli".into(),
+                account_label: "Codex 本机登录".into(),
+                endpoint: None,
+                credential: None,
+                accent_rgb: None,
+            },
+            QuotaSource {
+                provider: "codex_cli".into(),
+                account_label: "主力 Codex".into(),
+                endpoint: None,
+                credential: None,
+                accent_rgb: None,
+            },
+        ];
+        assert_eq!(
+            account_labels(&sources),
+            vec!["Antigravity CLI", "Codex CLI", "主力 Codex"]
+        );
     }
 }

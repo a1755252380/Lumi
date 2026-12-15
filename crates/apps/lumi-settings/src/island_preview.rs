@@ -6,10 +6,10 @@ use std::{
 
 use lumi_core::{config::AppConfig, event::WirelessDevice, theme};
 use lumi_island::{
-    DockEdge, IslandFrame, IslandHit, IslandMode, IslandPage, IslandState, IslandToast,
-    SqueezeLevel, draw_island,
+    BubbleRequest, BubbleState, BubbleStyle, BubbleTone, DockEdge, IslandFrame, IslandHit,
+    IslandMode, IslandPage, IslandState, IslandToast, SqueezeLevel, draw_bubble, draw_island,
 };
-use lumi_render::offscreen::OffscreenSurface;
+use lumi_render::{canvas::BubbleTail, offscreen::OffscreenSurface};
 use lumi_sdk::{SlotMode, slots::SlotPreviewSnapshot};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use windows::Win32::Foundation::RECT;
@@ -38,6 +38,11 @@ pub(crate) struct IslandPreview {
     next_snapshot: Instant,
     snapshot: Option<mpsc::Receiver<Option<SlotPreviewSnapshot>>>,
     strip: Option<IslandFrame>,
+    bubble: BubbleState,
+    bubble_style: BubbleStyle,
+    bubble_tail: BubbleTail,
+    bubble_tone: BubbleTone,
+    bubble_hover_demo: bool,
 }
 
 impl IslandPreview {
@@ -65,6 +70,11 @@ impl IslandPreview {
             next_snapshot: now,
             snapshot: None,
             strip: None,
+            bubble: BubbleState::default(),
+            bubble_style: BubbleStyle::Seamless,
+            bubble_tail: BubbleTail::TopLeft,
+            bubble_tone: BubbleTone::Info,
+            bubble_hover_demo: false,
         }
     }
 
@@ -171,8 +181,90 @@ impl IslandPreview {
                     expires_at: deadline,
                 });
             }
+            "bubble-s1" | "bubble-s2" | "bubble-s3" | "bubble-s4" | "bubble-info"
+            | "bubble-success" | "bubble-warning" | "bubble-accent" | "bubble-neutral"
+            | "bubble-auto" | "bubble-mirror" | "bubble-side" | "bubble-side-right" => {
+                if self.state.mode() == IslandMode::Expanded {
+                    self.state.collapse();
+                }
+                match event {
+                    "bubble-s1" => {
+                        self.bubble_style = BubbleStyle::SidePill;
+                        self.bubble_tail = BubbleTail::SideLeft;
+                    }
+                    "bubble-s2" => {
+                        self.bubble_style = BubbleStyle::Seamless;
+                        self.bubble_tail = BubbleTail::TopLeft;
+                    }
+                    "bubble-s3" => {
+                        self.bubble_style = BubbleStyle::LinearBar;
+                        self.bubble_tail = BubbleTail::None;
+                    }
+                    "bubble-s4" => {
+                        self.bubble_style = BubbleStyle::AirMist;
+                        self.bubble_tail = BubbleTail::None;
+                    }
+                    "bubble-info" => self.bubble_tone = BubbleTone::Info,
+                    "bubble-success" => self.bubble_tone = BubbleTone::Success,
+                    "bubble-warning" => self.bubble_tone = BubbleTone::Warning,
+                    "bubble-accent" => self.bubble_tone = BubbleTone::Accent,
+                    "bubble-neutral" => self.bubble_tone = BubbleTone::Neutral,
+                    "bubble-auto" => {
+                        self.bubble_style = BubbleStyle::Seamless;
+                        self.bubble_tail = BubbleTail::TopLeft;
+                    }
+                    "bubble-mirror" => {
+                        self.bubble_style = BubbleStyle::Seamless;
+                        self.bubble_tail = BubbleTail::TopRight;
+                    }
+                    "bubble-side" => self.bubble_tail = BubbleTail::SideLeft,
+                    "bubble-side-right" => self.bubble_tail = BubbleTail::SideRight,
+                    _ => {}
+                }
+                self.bubble_hover_demo = false;
+                let mut req = BubbleRequest::companion("你好")
+                    .with_tone(self.bubble_tone)
+                    .with_style(self.bubble_style)
+                    .with_duration_secs(3.0);
+                if self.bubble_style == BubbleStyle::LinearBar {
+                    req = req.with_tag("预览");
+                }
+                self.bubble.show(req);
+            }
+            "bubble-hover" => {
+                if !self.bubble.is_visible() {
+                    self.bubble.show(
+                        BubbleRequest::companion("你好")
+                            .with_tone(self.bubble_tone)
+                            .with_duration_secs(3.0),
+                    );
+                }
+                self.bubble_hover_demo = !self.bubble_hover_demo;
+                self.bubble.set_hovered(self.bubble_hover_demo);
+            }
+            "bubble-dismiss" => {
+                self.bubble_hover_demo = false;
+                self.bubble.dismiss(false);
+            }
             _ => {}
         }
+    }
+
+    /// 在实时预览画布上弹出指定气泡文案（用于快速预览 L2 补货池文案）。
+    pub fn show_bubble_text(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.state.mode() == IslandMode::Expanded {
+            self.state.collapse();
+        }
+        self.bubble_hover_demo = false;
+        self.bubble.show(
+            BubbleRequest::companion(trimmed)
+                .with_tone(self.bubble_tone)
+                .with_duration_secs(3.0),
+        );
     }
 
     pub fn draw(&mut self, settings: &Settings, config: &AppConfig) -> windows::core::Result<()> {
@@ -262,6 +354,10 @@ impl IslandPreview {
         }
         self.state.advance_presentation(dt);
         self.state.advance(dt);
+        self.bubble.advance(dt);
+        if !self.bubble.is_visible() {
+            self.bubble_hover_demo = false;
+        }
         settings.set_island_preview_open(self.state.mode() == IslandMode::Expanded);
         settings.set_island_preview_window(self.simulated_window);
         let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(WIDTH, HEIGHT);
@@ -275,7 +371,82 @@ impl IslandPreview {
                     .as_ref()
                     .unwrap()
                     .draw_rgba(dpi, pixels.make_mut_bytes(), |canvas| {
-                        draw_island(canvas, &frame, &self.state, &island)
+                        draw_island(canvas, &frame, &self.state, &island)?;
+                        if self.bubble.is_visible() {
+                            let (bw, bh) = match self.bubble_style {
+                                BubbleStyle::LinearBar => (240.0, 88.0),
+                                BubbleStyle::AirMist => (220.0, 82.0),
+                                BubbleStyle::SidePill => (180.0, 82.0),
+                                BubbleStyle::Seamless => (200.0, 96.0),
+                            };
+                            let docked_bottom = frame.y > HEIGHT as f32 * 0.5;
+                            let effective_tail = match (docked_bottom, self.bubble_tail) {
+                                (true, BubbleTail::TopLeft) => BubbleTail::BottomLeft,
+                                (true, BubbleTail::TopRight) => BubbleTail::BottomRight,
+                                (_, tail) => tail,
+                            };
+                            let (ox, oy) = match self.bubble_style {
+                                BubbleStyle::LinearBar | BubbleStyle::AirMist => (
+                                    frame.x + frame.width * 0.5 - bw * 0.5,
+                                    if docked_bottom {
+                                        frame.y - bh + 6.0
+                                    } else {
+                                        frame.y + frame.height - 6.0
+                                    },
+                                ),
+                                BubbleStyle::SidePill => match effective_tail {
+                                    BubbleTail::SideRight => (
+                                        frame.x - bw + 8.0,
+                                        frame.y + frame.height * 0.5 - bh * 0.5,
+                                    ),
+                                    _ => (
+                                        frame.x + frame.width - 8.0,
+                                        frame.y + frame.height * 0.5 - bh * 0.5,
+                                    ),
+                                },
+                                BubbleStyle::Seamless => match effective_tail {
+                                    BubbleTail::SideLeft => (
+                                        frame.x + frame.width - 8.0,
+                                        frame.y + frame.height * 0.5 - bh * 0.5,
+                                    ),
+                                    BubbleTail::SideRight => (
+                                        frame.x - bw + 8.0,
+                                        frame.y + frame.height * 0.5 - bh * 0.5,
+                                    ),
+                                    BubbleTail::TopRight => (
+                                        frame.x + frame.width - bw - 8.0,
+                                        frame.y + frame.height - 6.0,
+                                    ),
+                                    BubbleTail::BottomRight => (
+                                        frame.x + frame.width - bw - 8.0,
+                                        frame.y - bh + 6.0,
+                                    ),
+                                    BubbleTail::BottomLeft => (
+                                        frame.x + 6.0,
+                                        frame.y - bh + 6.0,
+                                    ),
+                                    _ => (frame.x + 6.0, frame.y + frame.height - 6.0),
+                                },
+                            };
+                            let font_family = (!island.font_family.eq_ignore_ascii_case("auto"))
+                                .then_some(island.font_family.as_str());
+                            let font_size = (island.compact_font_size_f32() + 0.5).clamp(11.5, 14.0);
+                            canvas.with_translation(ox, oy, || {
+                                let _ = draw_bubble(
+                                    canvas,
+                                    bw,
+                                    bh,
+                                    &self.bubble,
+                                    self.bubble_style,
+                                    effective_tail,
+                                    self.state.light_mode,
+                                    font_size,
+                                    font_family,
+                                )?;
+                                Ok(())
+                            })?;
+                        }
+                        Ok(())
                     })
             {
                 self.surface = None;

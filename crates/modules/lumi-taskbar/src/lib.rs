@@ -39,6 +39,10 @@ const REFRESH_DELAY_MS: u32 = 80;
 const RECOVERY_TIMER: usize = 43;
 const RECOVERY_DELAY_MS: u32 = 750;
 const FADE_TIMER: usize = 45;
+const STARTUP_TIMER: usize = 46;
+// 登录时 Explorer 先创建窗口，稍后才挂载 XAML，期间还可能重置材质。
+// 相邻检查的间隔逐渐增大，累计约 3、8、18、38、68 秒，此后回到事件驱动。
+const STARTUP_DELAYS_MS: &[u32] = &[3_000, 5_000, 10_000, 20_000, 30_000];
 const FADE_TICK_MS: u32 = 16;
 const RECOVERY_LIMIT: u8 = 8;
 const REAPPLY_INTERVAL: Duration = Duration::from_secs(3);
@@ -83,12 +87,18 @@ impl Style {
 }
 
 pub(crate) trait Backend {
+    /// None 表示系统不支持读回，不能将其视作确认成功。
+    fn matches_style(&self, _: TaskbarWindow, _: Style) -> Option<bool> {
+        None
+    }
+
     /// Returns whether this window accepted the appearance change.
     fn apply(&mut self, window: TaskbarWindow, style: Style) -> bool;
 }
 
 /// Owns taskbar hooks and previously modified windows on the host's UI thread.
 pub struct TaskbarController {
+    login_pending: bool,
     effects: Option<effects::Effects>,
     host: HWND,
     runtime: Option<Runtime>,
@@ -97,6 +107,7 @@ pub struct TaskbarController {
 impl TaskbarController {
     pub fn new(host: HWND) -> Self {
         Self {
+            login_pending: std::env::args_os().any(|arg| arg == "--lumi-login"),
             effects: None,
             host,
             runtime: None,
@@ -104,6 +115,7 @@ impl TaskbarController {
     }
 
     pub fn configure(&mut self, config: &Taskbar, game_mode_suspend: bool, light: bool) {
+        let login = std::mem::take(&mut self.login_pending);
         if self.effects.as_ref().is_none_or(|e| e.config != *config) {
             self.effects = None;
             self.effects = effects::Effects::start(self.host, config, light);
@@ -142,6 +154,9 @@ impl TaskbarController {
         runtime.refresh(false, false);
         // Explorer can restore its own appearance shortly after the first application.
         runtime.schedule_recovery(true);
+        if login {
+            runtime.arm_startup_check(0);
+        }
         self.runtime = Some(runtime);
     }
 
@@ -167,6 +182,7 @@ impl TaskbarController {
             runtime.failures = 0;
             runtime.schedule(true);
             runtime.schedule_recovery(true);
+            runtime.arm_startup_check(0);
         }
     }
 
@@ -201,8 +217,21 @@ impl TaskbarController {
                 }
             }
             WM_TIMER if message.wParam.0 == RECOVERY_TIMER => {
-                if let Some(force) = runtime.stop_recovery_timer() {
-                    runtime.refresh(force, true);
+                if let Some(force) = runtime.stop_recovery_timer()
+                    && runtime.refresh(force, true)
+                {
+                    let _ = runtime.stop_startup_check();
+                }
+            }
+            WM_TIMER if message.wParam.0 == STARTUP_TIMER => {
+                if let Some(step) = runtime.stop_startup_check() {
+                    runtime.tap.allow_late_probe();
+                    if let Some(trace) = &runtime.trace {
+                        let _ = trace.try_send(format!("startup_check={}", step + 1));
+                    }
+                    if !runtime.refresh(true, true) {
+                        runtime.arm_startup_check(step + 1);
+                    }
                 }
             }
             WM_TIMER if message.wParam.0 == FADE_TIMER => {
@@ -235,6 +264,7 @@ struct Runtime {
     fade_timer: bool,
     timer: bool,
     recovery_force: Option<bool>,
+    startup_step: Option<usize>,
     failures: u8,
     last_reapply: Instant,
     force: bool,
@@ -272,6 +302,7 @@ impl Runtime {
             fade_timer: false,
             timer: false,
             recovery_force: None,
+            startup_step: None,
             failures: 0,
             last_reapply: Instant::now(),
             force: false,
@@ -359,6 +390,26 @@ impl Runtime {
         }
     }
 
+    // 独立于 750ms 的失败重试。一次 SWCA 成功不能证明后续 XAML 初始化已经完成。
+    fn arm_startup_check(&mut self, step: usize) {
+        let _ = self.stop_startup_check();
+        if let Some(&delay) = STARTUP_DELAYS_MS.get(step) {
+            // SAFETY: 只使用宿主自己的定时器编号，回调由同线程消息循环处理。
+            if unsafe { SetTimer(self.host, STARTUP_TIMER, delay, None) } != 0 {
+                self.startup_step = Some(step);
+            } else {
+                eprintln!("任务栏启动复查定时器创建失败");
+            }
+        }
+    }
+
+    fn stop_startup_check(&mut self) -> Option<usize> {
+        let step = self.startup_step.take()?;
+        // SAFETY: 此编号仅在上面成功注册后才会被清理。
+        let _ = unsafe { KillTimer(self.host, STARTUP_TIMER) };
+        Some(step)
+    }
+
     fn schedule_recovery(&mut self, force: bool) {
         // 多个原因共用一次定时器。TAP 重试不能覆盖已排队的 Shell 强制恢复。
         if let Some(pending) = &mut self.recovery_force {
@@ -374,14 +425,14 @@ impl Runtime {
         Some(force)
     }
 
-    fn refresh(&mut self, force: bool, retry_tap: bool) {
+    fn refresh(&mut self, force: bool, retry_tap: bool) -> bool {
         // Explorer 会在窗口句柄和策略均未改变时覆盖效果。借用已有窗口事件
         // 限频重发，不在桌面空闲时轮询，也不反复触碰原生样式窗口。
         let force = force || (!retry_tap && self.last_reapply.elapsed() >= REAPPLY_INTERVAL);
         if force {
             self.last_reapply = Instant::now();
         }
-        self.apply_snapshot(state_machine::snapshot(self.policy.smart), force, retry_tap);
+        self.apply_snapshot(state_machine::snapshot(self.policy.smart), force, retry_tap)
     }
 
     fn apply_snapshot(
@@ -389,12 +440,15 @@ impl Runtime {
         windows: Vec<(TaskbarWindow, TaskbarContext)>,
         force: bool,
         retry_tap: bool,
-    ) {
+    ) -> bool {
         let mut failed = windows.is_empty();
+        let mut verified = force && retry_tap && !failed;
         let modes = self.policy.modes(&windows);
+        // 定时复查已确认的 XAML 会话时仍交给 publish 比对窗口和模式，避免重新提交相同请求。
+        let force_tap = force && !(retry_tap && self.tap.verified(&modes, self.light));
         if self
             .tap
-            .update(self.host, &modes, self.light, force, retry_tap)
+            .update(self.host, &modes, self.light, force_tap, retry_tap)
         {
             self.schedule_recovery(false);
         }
@@ -414,10 +468,23 @@ impl Runtime {
                 self.tap.diagnostics()
             ));
         }
-        for ((window, context), (_, mode)) in windows.into_iter().zip(modes) {
+        for ((window, context), (_, mode)) in windows.into_iter().zip(modes.iter().copied()) {
             let style = Style::new(mode, self.light).tinted(self.policy.tint);
             let prev = self.styles.get(&window).copied();
+            if force && prev == Some(style) && style != Style::NATIVE {
+                match self.backend.matches_style(window, style) {
+                    Some(true) => continue,
+                    None if retry_tap => {
+                        // 部分系统禁止跨进程读回。沿用此前成功写入的材质，
+                        // 此时只允许已启用且逐屏确认的 XAML 引擎提前结束复查。
+                        verified &= self.tap.enabled();
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             let update = needs_update(prev, style, force);
+            verified &= !update;
             let can_fade = update
                 && !force
                 && self.policy.motion != "off"
@@ -475,6 +542,7 @@ impl Runtime {
         if recovery_needed(&mut self.failures, failed, retry_tap) {
             self.schedule_recovery(true);
         }
+        verified && !failed && self.tap.verified(&modes, self.light)
     }
 }
 
@@ -491,6 +559,7 @@ fn recovery_needed(failures: &mut u8, failed: bool, timed_retry: bool) -> bool {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        let _ = self.stop_startup_check();
         self.stop_timer();
         self.stop_fade_timer();
         let _ = self.stop_recovery_timer();

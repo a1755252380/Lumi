@@ -1,3 +1,4 @@
+mod bubble_ai_tools;
 mod controller;
 mod diagnostics;
 mod dock_canvas;
@@ -51,6 +52,7 @@ fn run(open_salary: bool, open_update: bool) -> Result<(), Box<dyn Error>> {
         eprintln!("Unable to read Lumi configuration: {error}");
         AppConfig::default()
     });
+    lumi_core::proxy::set_follow_system(config.general.follow_system_proxy);
     let audio = config.audio.clone();
     let ui = SettingsCenter::new()?;
     let controller = controller::Controller::new(config, path.clone(), native::MessageHost::new()?);

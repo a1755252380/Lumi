@@ -57,6 +57,24 @@ impl TapBridge {
         )
     }
 
+    // 读取回执只保证 DLL 收到请求，还需 XAML 线程确认本轮实际属性。
+    pub(super) fn verified(&self, bars: &[(TaskbarWindow, TaskbarMode)], light: bool) -> bool {
+        !self.enabled
+            || self.session.as_ref().is_some_and(|session| {
+                session.pending() == 0
+                    && session.status() == protocol::VERIFIED
+                    && bars.iter().all(|&(window, mode)| {
+                        mode == TaskbarMode::Normal
+                            || (window.pid() == session.pid
+                                && session.mapping.page().slots.iter().any(|slot| {
+                                    slot.window.load(Ordering::Acquire) == window.hwnd.0 as usize
+                                        && Mode::decode(slot.reply.load(Ordering::Acquire))
+                                            == Some(as_mode(mode, light))
+                                }))
+                    })
+            })
+    }
+
     pub fn enabled(&self) -> bool {
         self.enabled
     }
@@ -76,6 +94,17 @@ impl TapBridge {
         }
         self.pid = None;
         self.attempts = 0;
+    }
+
+    /// 登录后期每次只补一次探测机会，不打断已连接的会话或正在进行的探测。
+    pub(super) fn allow_late_probe(&mut self) {
+        if self.enabled
+            && self.attempts >= MAX_ATTEMPTS
+            && self.probe.is_none()
+            && self.session.is_none()
+        {
+            self.attempts = MAX_ATTEMPTS - 1;
+        }
     }
 
     fn retry_pending(&self) -> bool {
@@ -535,6 +564,8 @@ mod tests {
             session: Some(Session::new(pid, &token).unwrap()),
             ..Default::default()
         };
+        tap.allow_late_probe();
+        assert_eq!(tap.attempts, MAX_ATTEMPTS);
         assert!(tap.update_session(&bars, false, false, false));
         assert_eq!(tap.diagnostics().3, 1);
         assert!(tap.update_session(&bars, false, false, true));
@@ -546,8 +577,29 @@ mod tests {
             .store(slot.request.load(Ordering::Acquire), Ordering::Release);
         assert!(!tap.update_session(&bars, false, false, true));
         assert_eq!(tap.diagnostics().3, 0);
+        assert!(!tap.verified(&bars, false));
+        tap.session
+            .as_ref()
+            .unwrap()
+            .mapping
+            .page()
+            .status
+            .store(protocol::VERIFIED, Ordering::Release);
+        assert!(tap.verified(&bars, false));
+        let mut multiple = crate::state_machine::snapshot(true)
+            .into_iter()
+            .map(|(window, _)| (window, TaskbarMode::Clear))
+            .collect::<Vec<_>>();
+        if multiple.len() > 1 {
+            assert!(!tap.verified(&multiple, false));
+            multiple[1..]
+                .iter_mut()
+                .for_each(|bar| bar.1 = TaskbarMode::Normal);
+            assert!(tap.verified(&multiple, false));
+        }
         bars[0].1 = TaskbarMode::Normal;
         assert!(tap.update_session(&bars, false, false, false));
+        assert!(!tap.verified(&bars, false));
         for attempt in 1..=MAX_ATTEMPTS {
             assert_eq!(
                 tap.update_session(&bars, false, false, true),
@@ -590,6 +642,17 @@ mod tests {
         assert!(tap.retry_pending());
         tap.attempts = MAX_ATTEMPTS;
         assert!(!tap.retry_pending());
+        tap.probe = Some(Probe {
+            canceled: Arc::new(AtomicBool::new(false)),
+            result: mpsc::channel().1,
+        });
+        tap.allow_late_probe();
+        assert_eq!(tap.attempts, MAX_ATTEMPTS);
+        tap.probe = None;
+        tap.allow_late_probe();
+        tap.allow_late_probe();
+        assert_eq!(tap.attempts, MAX_ATTEMPTS - 1);
+        assert!(tap.retry_pending());
         tap.reset();
         assert!(!tap.retry_pending());
     }

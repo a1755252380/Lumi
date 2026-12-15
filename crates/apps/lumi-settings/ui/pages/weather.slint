@@ -235,26 +235,18 @@ export component WeatherPage inherits VerticalLayout {
 
             // 行 2：当前城市（可搜索下拉选择框 Combobox）
             HorizontalLayout {
-                min-height: 58px;
+                min-height: 48px;
                 padding-left: Theme.row-inset;
                 padding-right: Theme.row-inset;
-                padding-top: 10px;
-                padding-bottom: 10px;
+                padding-top: 8px;
+                padding-bottom: 8px;
                 spacing: 12px;
-                VerticalLayout {
+                Text {
                     horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 2px;
-                    Text {
-                        text: "当前城市";
-                        color: Theme.text-primary;
-                        font-size: 13.5px;
-                    }
-                    Text {
-                        text: "点击选择热门城市或搜索全球地区";
-                        color: Theme.text-muted;
-                        font-size: 11.5px;
-                    }
+                    text: "当前城市";
+                    color: Theme.text-primary;
+                    font-size: 13.5px;
+                    vertical-alignment: center;
                 }
 
                 // Combobox 触发按钮
@@ -515,7 +507,7 @@ export component WeatherPage inherits VerticalLayout {
                     }
                 }
                 Text {
-                    text: "⚠ 开启代理时可能出现定位漂移，建议日常使用手动指定";
+                    text: "开启代理可能导致定位偏移，建议使用手动指定";
                     color: #F59E0B;
                     font-size: 11.5px;
                     wrap: word-wrap;
@@ -578,26 +570,16 @@ export component WeatherPage inherits VerticalLayout {
 
         // 行 2：空气质量开关
         HorizontalLayout {
-            min-height: 54px;
+            height: 48px;
             padding-left: Theme.row-inset;
             padding-right: Theme.row-inset;
-            padding-top: 8px;
-            padding-bottom: 8px;
             spacing: 12px;
-            VerticalLayout {
+            Text {
                 horizontal-stretch: 1;
-                alignment: center;
-                spacing: 2px;
-                Text {
-                    text: "空气质量 (AQI)";
-                    color: Theme.text-primary;
-                    font-size: 13.5px;
-                }
-                Text {
-                    text: "同步拉取 AQI 与 PM2.5";
-                    color: Theme.text-muted;
-                    font-size: 11.5px;
-                }
+                text: "空气质量 (AQI)";
+                color: Theme.text-primary;
+                font-size: 13.5px;
+                vertical-alignment: center;
             }
             VerticalLayout {
                 alignment: center;
@@ -686,13 +668,7 @@ export component WeatherPage inherits VerticalLayout {
     HorizontalLayout {
         padding-left: 4px;
         padding-right: 4px;
-        Text {
-            horizontal-stretch: 1;
-            text: "数据源免费免 Key · 修改后自动保存至本地配置";
-            color: Theme.text-muted;
-            font-size: 11.5px;
-            vertical-alignment: center;
-        }
+        Rectangle { horizontal-stretch: 1; }
         QuietButton {
             label: "查看配置 JSON";
             ghost: true;
@@ -709,7 +685,7 @@ export component WeatherJsonDrawer inherits SettingsDrawerForm {
     submitted => { Settings.weather-copy-json(); }
 
     Text {
-        text: "当前天气服务配置快照（与本地配置文件实时同步）：";
+        text: "与本地配置实时同步";
         color: Theme.text-secondary;
         font-size: 12px;
         wrap: word-wrap;

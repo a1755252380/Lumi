@@ -8,11 +8,14 @@ export component Modal inherits FocusScope {
     in property <string> message;
     in property <string> confirm-label: "确认";
     in property <string> cancel-label: "取消";
+    in property <string> secondary-label;
+    in property <bool> secondary-danger;
     in property <bool> danger;
     in property <bool> confirm-enabled: true;
     in property <length> dialog-width: Theme.dialog-width;
     callback presented;
     callback dismissed;
+    callback secondary-activated;
     callback confirmed;
     private property <float> progress: opened ? 1 : 0;
     animate progress { duration: Theme.anim-duration; easing: ease-out; }
@@ -37,6 +40,11 @@ export component Modal inherits FocusScope {
         opacity: root.progress;
         background: Theme.bg-card;
         border-radius: Theme.dialog-radius;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-color: Theme.panel-shadow;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-blur: 28px;
         body := VerticalLayout {
             padding: Theme.overlay-padding;
             spacing: Theme.item-gap;
@@ -47,7 +55,79 @@ export component Modal inherits FocusScope {
                 spacing: Theme.item-gap;
                 Rectangle { horizontal-stretch: 1; }
                 cancel := QuietButton { label: root.cancel-label; activated => { root.dismissed(); } }
+                if root.secondary-label != "": QuietButton {
+                    label: root.secondary-label;
+                    danger: root.secondary-danger;
+                    activated => { root.secondary-activated(); }
+                }
                 QuietButton { enabled: root.confirm-enabled; label: root.confirm-label; primary: !root.danger; danger: root.danger; activated => { root.confirmed(); } }
+            }
+        }
+    }
+}
+
+export component LoadingBar inherits Rectangle {
+    in property <bool> active: true;
+    in property <float> progress: -1;
+    height: Theme.item-gap / 3;
+    background: Theme.accent-soft;
+    border-radius: self.height / 2;
+    clip: true;
+    private property <bool> moving: root.active && root.progress < 0 && Theme.anim-duration > 0ms;
+    Rectangle {
+        background: Theme.accent-primary;
+        border-radius: parent.border-radius;
+        height: parent.height;
+        width: parent.width * (root.progress < 0 ? 0.28 : clamp(root.progress, 0, 1));
+        x: root.moving ? (parent.width - self.width) * (0.5 - 0.5 * Math.cos(360deg * (mod(animation-tick(), Theme.cycle-motion) / Theme.cycle-motion))) : 0px;
+    }
+}
+
+// 局部容器加载遮罩：覆盖单个卡片或区块，保留圆角与半透明遮盖层。
+export component ScopedLoadingOverlay inherits Rectangle {
+    in property <bool> busy;
+    in property <string> message: "刷新中…";
+    in property <length> radius: Theme.card-radius;
+    private property <float> progress: busy ? 1 : 0;
+    animate progress { duration: Theme.anim-duration; easing: ease-out; }
+    visible: busy || progress > 0;
+    opacity: progress;
+    border-radius: radius;
+    background: Theme.dark-mode ? #141519A8 : #F8F9FCC4;
+    clip: true;
+
+    TouchArea { enabled: root.busy; }
+
+    Rectangle {
+        width: min(parent.width - 28px, max(124px, pill-body.preferred-width + 28px));
+        height: pill-body.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.control-radius + 3px;
+        background: Theme.bg-card;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-color: Theme.card-shadow;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-blur: 14px;
+
+        pill-body := VerticalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 7px;
+            Text {
+                text: root.message;
+                color: Theme.text-primary;
+                font-size: 12px;
+                font-weight: 500;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+            LoadingBar {
+                width: 88px;
+                active: root.busy;
             }
         }
     }
@@ -59,14 +139,24 @@ export component LoadingOverlay inherits Rectangle {
     in property <bool> cancellable;
     in property <float> progress: -1;
     callback cancelled;
-    visible: busy;
+    private property <float> fade: busy ? 1 : 0;
+    animate fade { duration: Theme.anim-duration; easing: ease-out; }
+    visible: busy || fade > 0;
+    opacity: fade;
     background: Theme.drawer-scrim;
-    TouchArea {}
+    TouchArea { enabled: root.busy; }
     Rectangle {
         width: min(Theme.dialog-width, parent.width - 2 * Theme.overlay-padding);
         height: content.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 + Theme.motion-offset * 0.5 * (1 - root.fade);
         background: Theme.bg-card;
         border-radius: Theme.dialog-radius;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-color: Theme.panel-shadow;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-blur: 24px;
         content := VerticalLayout {
             padding: Theme.overlay-padding;
             spacing: Theme.item-gap;
@@ -74,17 +164,9 @@ export component LoadingOverlay inherits Rectangle {
                 text: root.message + (root.progress < 0 ? "" : "  " + round(min(1,root.progress)*100) + "%");
                 color: Theme.text-primary; font-size: Theme.body-size; wrap: word-wrap;
             }
-            track := Rectangle {
-                height: Theme.item-gap / 3;
-                background: Theme.accent-soft;
-                border-radius: self.height / 2;
-                private property <bool> moving: root.busy && root.progress < 0 && Theme.anim-duration > 0ms;
-                Rectangle {
-                    background: Theme.accent-primary;
-                    border-radius: parent.border-radius;
-                    width: parent.width * (root.progress < 0 ? 0.28 : min(1, root.progress));
-                    x: track.moving ? (parent.width - self.width) * (0.5 - 0.5 * Math.cos(360deg * (mod(animation-tick(), Theme.cycle-motion) / Theme.cycle-motion))) : 0px;
-                }
+            LoadingBar {
+                active: root.busy;
+                progress: root.progress;
             }
             HorizontalLayout {
                 spacing: Theme.item-gap;
@@ -98,9 +180,17 @@ export component LoadingOverlay inherits Rectangle {
 
 export component Toast inherits Rectangle {
     private property <string> message;
+    private property <string> display-message;
+    private property <float> fade: message != "" ? 1 : 0;
+    animate fade { duration: Theme.anim-duration == 0ms ? 0ms : 180ms; easing: ease-out; }
     public function show(value: string) {
+        if value != "" {
+            root.display-message = value;
+        }
         root.message = value;
-        expiry.restart();
+        if value != "" {
+            expiry.restart();
+        }
     }
     public function clear() { root.message = ""; }
     expiry := Timer {
@@ -108,16 +198,20 @@ export component Toast inherits Rectangle {
         running: root.message != "";
         triggered => { root.clear(); }
     }
-    visible: message != "";
+    visible: message != "" || fade > 0;
+    opacity: fade;
     width: min(Theme.dialog-width, caption.preferred-width + 2 * Theme.overlay-padding);
     height: caption.preferred-height + 2 * Theme.item-gap;
     border-radius: Theme.control-radius;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
     background: Theme.island-bg;
     drop-shadow-color: Theme.panel-shadow;
-    drop-shadow-blur: Theme.item-gap;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-blur: 16px;
     caption := Text {
         width: parent.width - 2 * Theme.overlay-padding;
-        text: root.message; color: Theme.island-fg; font-size: Theme.body-size; wrap: word-wrap;
+        text: root.display-message; color: Theme.island-fg; font-size: Theme.body-size; wrap: word-wrap;
     }
 }
 

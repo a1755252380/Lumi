@@ -55,6 +55,7 @@ pub enum Change {
     AddQuotaSource(QuotaSource),
     RemoveQuotaSource(usize),
     Weather(lumi_core::config::Weather),
+    BubbleAi(lumi_core::config::BubbleAi),
     Reset(usize),
     ResetTaskbarSection(usize),
     ResetAll,
@@ -184,6 +185,9 @@ impl Edit {
                 if weather.show_in_island {
                     config.island.show_overview_tab = true;
                 }
+            }
+            Change::BubbleAi(ref bubble_ai) => {
+                config.island.bubble_ai = bubble_ai.clone();
             }
             Change::Reset(tab) => reset_tab(tab, config, dock),
             Change::ResetTaskbarSection(section) => reset_taskbar_section(section, config),

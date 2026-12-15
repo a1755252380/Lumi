@@ -135,6 +135,21 @@ fn sync_dock_display_controls(settings: &Settings<'_>, config: &AppConfig, selec
     settings.set_dock_global_enabled(config.dock.enabled);
 }
 
+/// 为文本输入框生成简洁的 placeholder，避免长说明被截断（完整说明由标题旁问号 Tooltip 承载）。
+fn compact_input_placeholder(title: &str, description: &str) -> &'static str {
+    match title {
+        "API Key" => "输入 API Key",
+        "自定义 Base URL（可选）" => "留空使用预设端点",
+        "模型名称（可选）" => "留空使用推荐模型",
+        "定制 Skill 文档（.md，可选）" => "留空使用默认 Skill",
+        "应用与屏幕规则" => "如 code.exe=blur",
+        "背景色" | "渐变结束色" => "#RRGGBB",
+        "按应用隐藏列表" => "如 code.exe；chrome.exe",
+        _ if description.chars().count() <= 14 => "",
+        _ => "请输入内容",
+    }
+}
+
 /// 长度一致时原地更新 `VecModel`，让 Slint 保留节点身份以平滑过渡动画；长度变化时整体替换。
 fn sync_vec_model<T: Clone + PartialEq + 'static>(
     current: ModelRc<T>,
@@ -247,6 +262,7 @@ impl State {
             Control::TaskbarText(binding) => {
                 field.kind = 12;
                 field.key = binding.read(config, dock).as_str().into();
+                field.placeholder = compact_input_placeholder(row.title, row.description).into();
             }
             Control::Hotkey(binding) => {
                 field.kind = 3;
@@ -611,6 +627,17 @@ impl Controller {
 
         let ctl = Rc::downgrade(self);
         let weak = ui.as_weak();
+        settings.on_refresh_quota_account(move |index| {
+            if let (Some(ctl), Some(ui), Ok(index)) =
+                (ctl.upgrade(), weak.upgrade(), usize::try_from(index))
+            {
+                ctl.quota.borrow_mut().refresh_account(index);
+                ctl.sync_quota(&ui, false);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
         settings.on_connect_quota(move |provider_idx, label, endpoint, secret, verify| {
             if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
                 && let Ok(idx) = usize::try_from(provider_idx)
@@ -629,7 +656,7 @@ impl Controller {
                         if ctl.flush(&ui) {
                             ctl.status(&ui, "额度账号已保存");
                         }
-                        ctl.sync_quota(&ui, true);
+                        ctl.sync_quota(&ui, false);
                     }
                     Ok(None) => {
                         ctl.sync_quota(&ui, false);
@@ -658,12 +685,21 @@ impl Controller {
                     .get(index)
                     .cloned();
                 if let Some(source) = removed {
-                    crate::quota::QuotaPreview::delete_credential(&source);
                     ctl.apply(&ui, Change::RemoveQuotaSource(index));
                     if ctl.flush(&ui) {
-                        ctl.status(&ui, "已移除额度账号");
+                        // 配置保存成功后再清理凭据，避免写入失败时破坏原账号。
+                        let cleanup_failed = source.credential.is_some()
+                            && std::thread::Builder::new()
+                                .name("quota-remove".into())
+                                .spawn(move || QuotaPreview::delete_credential(&source))
+                                .is_err();
+                        ctl.status(&ui, if cleanup_failed {
+                            "已移除账号，未能启动凭据清理"
+                        } else {
+                            "已移除额度账号"
+                        });
                     }
-                    ctl.sync_quota(&ui, true);
+                    ctl.sync_quota(&ui, false);
                 }
             }
         });
@@ -677,11 +713,20 @@ impl Controller {
         });
 
         self.bind_weather(ui);
+        self.bind_bubble_ai(ui);
 
         let ctl = Rc::downgrade(self);
         let weak = ui.as_weak();
         ui.window().on_close_requested(move || {
             if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let ext = ui.global::<crate::Extensions>();
+                let settings = ui.global::<Settings>();
+                let mail_dirty = ctl.state.borrow().page == MAIL_TAB
+                    && settings.get_mail_rules_dirty();
+                if ext.get_dirty() || mail_dirty {
+                    ui.invoke_request_close_window();
+                    return slint::CloseRequestResponse::KeepWindowShown;
+                }
                 ctl.shutdown(&ui);
             }
             slint::CloseRequestResponse::HideWindow
@@ -742,13 +787,19 @@ impl Controller {
             native::QUOTA_READY if !self.closed.get() => {
                 let outcome = self.quota.borrow_mut().poll_connect();
                 match outcome {
-                    Some(crate::quota::ConnectOutcome::Connected(source)) => {
+                    Some(crate::quota::ConnectOutcome::Connected(source, items)) => {
+                        let action = if items.is_empty() {
+                            "已保存"
+                        } else {
+                            self.quota.borrow_mut().verified(source.clone(), items);
+                            "已验证并连接"
+                        };
                         let label = source.account_label.clone();
                         self.apply(ui, Change::AddQuotaSource(source));
                         if self.flush(ui) {
-                            self.status(ui, &format!("已验证并连接：{label}"));
+                            self.status(ui, &format!("{action}：{label}"));
                         }
-                        self.sync_quota(ui, true);
+                        self.sync_quota(ui, false);
                     }
                     Some(crate::quota::ConnectOutcome::Failed(reason)) => {
                         self.status(ui, &format!("验证失败：{reason}"));
@@ -1258,6 +1309,8 @@ impl Controller {
         let dock = state.dock_index();
         state.dock = state.file.config.dock.bars.get(dock).map(|bar| bar.id.clone());
         let config = &state.file.config;
+        lumi_core::proxy::set_follow_system(config.general.follow_system_proxy);
+        settings.set_follow_system_proxy(config.general.follow_system_proxy);
         let tab = &TABS[state.page];
         let fields = settings.get_fields();
         let same_page = settings.get_page() == state.page as i32
@@ -1315,6 +1368,314 @@ impl Controller {
         self.sync_device_models(ui);
         self.sync_quota(ui, false);
         self.sync_weather(ui);
+        self.sync_bubble_ai(ui);
+    }
+
+    fn sync_bubble_ai(&self, ui: &SettingsCenter) {
+        let state = self.state.borrow();
+        let bubble_ai = &state.file.config.island.bubble_ai;
+        let profile = bubble_ai.active_profile();
+        let preset = bubble_ai.preset();
+        let settings = ui.global::<Settings>();
+
+        sync_vec_model(
+            settings.get_bubble_ai_providers(),
+            crate::bubble_ai_tools::provider_rows(bubble_ai),
+            |next| settings.set_bubble_ai_providers(next),
+        );
+
+        if settings.get_bubble_ai_api_key().as_str() != profile.api_key {
+            settings.set_bubble_ai_api_key(profile.api_key.as_str().into());
+        }
+        if settings.get_bubble_ai_base_url().as_str() != profile.base_url {
+            settings.set_bubble_ai_base_url(profile.base_url.as_str().into());
+        }
+        settings.set_bubble_ai_default_base_url(preset.base_url.into());
+        if settings.get_bubble_ai_model_input().as_str() != profile.model {
+            settings.set_bubble_ai_model_input(profile.model.as_str().into());
+        }
+        if settings.get_bubble_ai_skill_path().as_str() != bubble_ai.skill_md_path {
+            settings.set_bubble_ai_skill_path(bubble_ai.skill_md_path.as_str().into());
+        }
+
+        let (items, selected, custom_open) = crate::bubble_ai_tools::model_dropdown_items(bubble_ai);
+        let slint_items: Vec<slint::SharedString> = items.into_iter().map(Into::into).collect();
+        sync_vec_model(settings.get_bubble_ai_models(), slint_items, |next| {
+            settings.set_bubble_ai_models(next);
+        });
+        settings.set_bubble_ai_model_index(selected);
+        if custom_open {
+            settings.set_bubble_ai_custom_model_open(true);
+        } else if !profile.model.trim().is_empty() {
+            settings.set_bubble_ai_custom_model_open(false);
+        }
+
+        let summary = crate::bubble_ai_tools::pool_summary(state.file.config.island.companion_style());
+        settings.set_bubble_ai_pool_summary(summary.into());
+        sync_vec_model(
+            settings.get_bubble_ai_pool_rows(),
+            crate::bubble_ai_tools::load_pool_rows(),
+            |next| settings.set_bubble_ai_pool_rows(next),
+        );
+    }
+
+    fn bind_bubble_ai(self: &Rc<Self>, ui: &SettingsCenter) {
+        let settings = ui.global::<Settings>();
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_bubble_ai_select_provider(move |provider_id| {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
+            let mut next = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            next.ensure_migrated();
+            let id = provider_id.as_str().trim().to_owned();
+            if next.provider == id {
+                return;
+            }
+            next.provider = id;
+            let settings = ui.global::<Settings>();
+            settings.set_bubble_ai_status("".into());
+            settings.set_bubble_ai_custom_model_open(false);
+            ctl.apply(&ui, Change::BubbleAi(next));
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_bubble_ai_update_api_key(move |value| {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
+            let mut next = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            let val = value.to_string();
+            if next.active_profile().api_key == val {
+                return;
+            }
+            next.active_profile_mut().api_key = val;
+            ctl.apply(&ui, Change::BubbleAi(next));
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_bubble_ai_update_base_url(move |value| {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
+            let mut next = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            let val = value.to_string();
+            if next.active_profile().base_url == val {
+                return;
+            }
+            next.active_profile_mut().base_url = val;
+            ctl.apply(&ui, Change::BubbleAi(next));
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_bubble_ai_update_model(move |value| {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
+            let mut next = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            let val = value.to_string();
+            if next.active_profile().model == val {
+                return;
+            }
+            next.active_profile_mut().model = val;
+            ctl.apply(&ui, Change::BubbleAi(next));
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_bubble_ai_update_skill_path(move |value| {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
+            let mut next = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            let val = value.to_string();
+            if next.skill_md_path == val {
+                return;
+            }
+            next.skill_md_path = val;
+            ctl.apply(&ui, Change::BubbleAi(next));
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_bubble_ai_browse_skill(move || {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
+            let Some(path) = native::pick_markdown_file() else { return };
+            let mut next = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            next.skill_md_path = path.display().to_string();
+            ctl.apply(&ui, Change::BubbleAi(next));
+            ctl.status(&ui, "已更新定制 Skill 文档路径");
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_bubble_ai_select_model(move |index| {
+            let (Some(ctl), Some(ui), Ok(index)) = (ctl.upgrade(), weak.upgrade(), usize::try_from(index)) else {
+                return;
+            };
+            let mut next = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            let settings = ui.global::<Settings>();
+            match crate::bubble_ai_tools::model_selection_for_index(&next, index) {
+                crate::bubble_ai_tools::ModelSelection::Value(value) => {
+                    settings.set_bubble_ai_custom_model_open(false);
+                    next.active_profile_mut().model = value;
+                    ctl.apply(&ui, Change::BubbleAi(next));
+                }
+                crate::bubble_ai_tools::ModelSelection::Custom => {
+                    settings.set_bubble_ai_custom_model_open(true);
+                    settings.set_bubble_ai_model_index(index as i32);
+                }
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_bubble_ai_cache_models(move |provider_id, joined| {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
+            let models: Vec<String> = joined
+                .lines()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let mut next = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            next.ensure_migrated();
+            next.profiles.entry(provider_id.to_string()).or_default().cached_models = models;
+            ctl.apply(&ui, Change::BubbleAi(next));
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_bubble_ai_fetch_models(move || {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
+            let settings = ui.global::<Settings>();
+            if settings.get_bubble_ai_fetching_models()
+                || settings.get_bubble_ai_testing()
+                || settings.get_bubble_ai_refilling()
+            {
+                return;
+            }
+            let bubble_ai = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            let provider_id = bubble_ai.preset().id.to_owned();
+            settings.set_bubble_ai_fetching_models(true);
+            settings.set_bubble_ai_status("正在拉取当前渠道可用模型列表…".into());
+            let weak_cb = weak.clone();
+            std::thread::spawn(move || {
+                let result = crate::bubble_ai_tools::fetch_models(&bubble_ai);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak_cb.upgrade() {
+                        let settings = ui.global::<Settings>();
+                        settings.set_bubble_ai_fetching_models(false);
+                        match result {
+                            Ok(models) => {
+                                let count = models.len();
+                                let joined = models.join("\n");
+                                settings.invoke_bubble_ai_cache_models(provider_id.as_str().into(), joined.as_str().into());
+                                let msg = format!("已拉取并缓存 {count} 个模型，可在下拉框中选择");
+                                settings.set_bubble_ai_status(msg.as_str().into());
+                                settings.invoke_notify_status(msg.as_str().into());
+                            }
+                            Err(err) => {
+                                let msg = format!("拉取模型失败：{err}");
+                                settings.set_bubble_ai_status(msg.as_str().into());
+                                settings.invoke_notify_status(msg.as_str().into());
+                            }
+                        }
+                    }
+                });
+            });
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_bubble_ai_open_models_doc(move || {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
+            let url = ctl.state.borrow().file.config.island.bubble_ai.preset().models_doc_url;
+            if !native::open_url(url) {
+                ctl.status(&ui, "未能打开浏览器，请检查系统默认浏览器设置");
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_bubble_ai_test(move || {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
+            let settings = ui.global::<Settings>();
+            if settings.get_bubble_ai_testing() || settings.get_bubble_ai_refilling() {
+                return;
+            }
+            let bubble_ai = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            settings.set_bubble_ai_testing(true);
+            settings.set_bubble_ai_status("正在测试模型渠道连通性…".into());
+            let weak_cb = weak.clone();
+            std::thread::spawn(move || {
+                let result = crate::bubble_ai_tools::test_connection(&bubble_ai);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak_cb.upgrade() {
+                        let settings = ui.global::<Settings>();
+                        settings.set_bubble_ai_testing(false);
+                        let msg = match result {
+                            Ok(ok) => ok,
+                            Err(err) => format!("测试失败：{err}"),
+                        };
+                        settings.set_bubble_ai_status(msg.as_str().into());
+                        settings.invoke_notify_status(msg.as_str().into());
+                    }
+                });
+            });
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_bubble_ai_manual_refill(move || {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
+            let settings = ui.global::<Settings>();
+            if settings.get_bubble_ai_testing() || settings.get_bubble_ai_refilling() {
+                return;
+            }
+            let (bubble_ai, style) = {
+                let state = ctl.state.borrow();
+                (
+                    state.file.config.island.bubble_ai.clone(),
+                    state.file.config.island.companion_style(),
+                )
+            };
+            settings.set_bubble_ai_refilling(true);
+            settings.set_bubble_ai_status("正在向模型渠道请求 L2 批量补货…".into());
+            let weak_cb = weak.clone();
+            std::thread::spawn(move || {
+                let result = crate::bubble_ai_tools::manual_refill(&bubble_ai, style);
+                let summary = crate::bubble_ai_tools::pool_summary(style);
+                let rows = crate::bubble_ai_tools::load_pool_rows();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak_cb.upgrade() {
+                        let settings = ui.global::<Settings>();
+                        settings.set_bubble_ai_refilling(false);
+                        settings.set_bubble_ai_pool_summary(summary.into());
+                        sync_vec_model(settings.get_bubble_ai_pool_rows(), rows, |next| {
+                            settings.set_bubble_ai_pool_rows(next);
+                        });
+                        let msg = match result {
+                            Ok(ok) => ok,
+                            Err(err) => format!("补货失败：{err}"),
+                        };
+                        settings.set_bubble_ai_status(msg.as_str().into());
+                        settings.invoke_notify_status(msg.as_str().into());
+                    }
+                });
+            });
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_bubble_ai_refresh_pool(move || {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.sync_bubble_ai(&ui);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        settings.on_bubble_ai_preview_text(move |text| {
+            if let Some(ctl) = ctl.upgrade()
+                && let Some(preview) = ctl.island_preview.borrow_mut().as_mut()
+            {
+                preview.show_bubble_text(text.as_str());
+            }
+        });
     }
 
     fn sync_weather(&self, ui: &SettingsCenter) {
@@ -1875,10 +2236,11 @@ mod tests {
     use super::*;
     use lumi_core::display::PhysicalDisplay;
 
-    #[test]
-    fn taskbar_page_renders_fixed_and_smart_settings() {
-        use slint::{PhysicalSize, Rgb8Pixel, platform::{Platform, WindowAdapter,
-            software_renderer::{MinimalSoftwareWindow, RepaintBufferType}}};
+    fn test_settings_window() -> Rc<slint::platform::software_renderer::MinimalSoftwareWindow> {
+        use slint::platform::{
+            Platform, WindowAdapter,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        };
         struct TestPlatform(Rc<MinimalSoftwareWindow>);
         impl Platform for TestPlatform {
             fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
@@ -1887,6 +2249,101 @@ mod tests {
         }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(TestPlatform(window.clone()))).unwrap();
+        window
+    }
+
+    #[test]
+    fn quota_page_keeps_verified_accounts_separate() {
+        use slint::{PhysicalSize, Rgb8Pixel, platform::WindowAdapter};
+        let window = test_settings_window();
+        let ui = SettingsCenter::new().unwrap();
+        ui.global::<Theme>().set_anim_duration(0);
+        let settings = ui.global::<Settings>();
+
+        use lumi_core::{
+            config::QuotaSource,
+            event::{QuotaSnapshot, QuotaStatus},
+        };
+        use slint::Model;
+        let mut state = State {
+            file: ConfigFile::new(AppConfig::default()),
+            page: QUOTA_TAB,
+            dock: None,
+            outputs: vec![],
+            inputs: vec![],
+            wireless_devices: vec![],
+            devices_filter: 0,
+        };
+        let mut preview = QuotaPreview::default();
+        let config = &mut state.file.config.quota;
+        config.enabled = true;
+        config.providers.clear();
+        for (provider, used) in [("codex_cli", 12.0), ("codex_subscription", 57.0)] {
+            let source = QuotaSource {
+                provider: provider.into(),
+                account_label: "Codex".into(),
+                endpoint: None,
+                credential: None,
+                accent_rgb: None,
+            };
+            config.providers.push(source.clone());
+            preview.verified(
+                source,
+                vec![QuotaSnapshot {
+                    provider: provider.into(),
+                    source_account: "Codex".into(),
+                    account_label: "Codex · 本周".into(),
+                    used,
+                    limit: 100.0,
+                    unit: "%".into(),
+                    reset_at: None,
+                    window_seconds: None,
+                    balance_details: None,
+                    status: QuotaStatus::Ok,
+                    accent_rgb: None,
+                }],
+            );
+        }
+        settings.set_page(QUOTA_TAB as i32);
+        settings.set_fields(model(
+            TABS[QUOTA_TAB]
+                .rows
+                .iter()
+                .map(|row| state.field(row))
+                .collect(),
+        ));
+        preview.sync(&settings, &state.file.config.quota, true, false, 0);
+        assert!(!settings.get_quota_busy());
+        assert_eq!(settings.get_quota_groups().row_count(), 2);
+        assert_eq!(settings.get_quota_accounts().row_count(), 2);
+        for i in 0..2 {
+            let group = settings.get_quota_groups().row_data(i).unwrap();
+            let account = settings.get_quota_accounts().row_data(i).unwrap();
+            assert_eq!(group.account, account.label);
+            assert_eq!(group.account.as_str(), format!("Codex #{}", i + 1));
+        }
+        ui.show().unwrap();
+        window.set_size(PhysicalSize::new(1050, 820));
+        let mut buffer = vec![Rgb8Pixel::default(); 1050 * 820];
+        ui.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, 1050);
+        });
+        assert!(buffer.windows(2).any(|pair| pair[0] != pair[1]));
+        if let Some(dir) = std::env::var_os("LUMI_TEST_SCREENSHOTS") {
+            let mut ppm = b"P6\n1050 820\n255\n".to_vec();
+            for pixel in &buffer {
+                ppm.extend([pixel.r, pixel.g, pixel.b]);
+            }
+            std::fs::write(PathBuf::from(dir).join("quota.ppm"), ppm).unwrap();
+        }
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn taskbar_page_renders_fixed_and_smart_settings() {
+        use slint::{PhysicalSize, Rgb8Pixel, platform::WindowAdapter};
+        let window = test_settings_window();
         let ui = SettingsCenter::new().unwrap();
         ui.global::<Theme>().set_anim_duration(0);
         let settings = ui.global::<Settings>();

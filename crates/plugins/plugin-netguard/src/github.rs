@@ -40,6 +40,7 @@ pub fn fetch_latest_release(repo: &str) -> Result<ReleaseInfo, String> {
     let url = format!("https://api.github.com/repos/{normalized}/releases/latest");
 
     let agent = ureq::AgentBuilder::new()
+        .try_proxy_from_env(true)
         .timeout_connect(Duration::from_secs(6))
         .timeout_read(Duration::from_secs(10))
         .build();

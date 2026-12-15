@@ -19,7 +19,6 @@ component EndpointList inherits FieldCard {
     }
     if devices.length == 0: SettingCard {
         heading: "暂无可用设备";
-        description: "连接设备后会自动更新列表。";
     }
     for device[index] in devices: VerticalLayout {
         Rectangle { height: 1px; background: Theme.border-subtle; }

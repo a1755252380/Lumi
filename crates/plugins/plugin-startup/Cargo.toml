@@ -1,9 +1,9 @@
 [package]
 name = "plugin-startup"
-version = "2.0.0"
-metadata.lumi.package-source = "73af06676cefab61311102d9c0f2033a066bd6053d242c8688eeaef77e6db088"
+version = "2.1.0"
+metadata.lumi.package-source = "8d95b155ed4c534dc3502747af7446ff902a755c8f720caafbec827c84740201"
 edition = "2021"
-description = "Lumi（微光）开机启动顺序调度、备份恢复与全屏 3D 机甲开屏动画 Sidecar 插件"
+description = "Lumi（微光）开机启动顺序调度、备份恢复与灵动岛进度 Sidecar 插件"
 
 [[bin]]
 name = "plugin-startup"
@@ -18,8 +18,6 @@ serde_json = "1"
 sha2 = "0.10"
 raw-window-handle = "0.6"
 slint = { version = "1.9", features = ["raw-window-handle-06"] }
-image = { version = "0.25", default-features = false, features=["png","jpeg"] }
-rodio = { version = "0.19", default-features = false, features=["wav","mp3"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(windows)'.dependencies]

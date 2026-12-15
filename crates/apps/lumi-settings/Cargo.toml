@@ -22,6 +22,7 @@ slint = { version = "1.8", features = ["raw-window-handle-06"] }
 lumi-visualizer = { path = "../../modules/lumi-visualizer" }
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Networking_WinHttp",
     "Win32_System_Com",
     "Win32_System_DataExchange",
     "Win32_System_Memory",

@@ -591,7 +591,11 @@ fn get_json<T: DeserializeOwned>(host: PCWSTR, path: &str) -> Result<T, String> 
     let session = HttpHandle::new(unsafe {
         WinHttpOpen(
             w!("Lumi-Weather/2.0"),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            if lumi_core::proxy::follow_system() {
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+            } else {
+                windows::Win32::Networking::WinHttp::WINHTTP_ACCESS_TYPE_NO_PROXY
+            },
             PCWSTR::null(),
             PCWSTR::null(),
             0,

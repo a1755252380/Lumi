@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     mem::ManuallyDrop,
     sync::{Arc, OnceLock, Weak},
 };
@@ -31,10 +32,29 @@ const IDENTITY: Matrix3x2 = Matrix3x2 {
     M32: 0.0,
 };
 
+/// 无缝话泡弧尾朝向（弧尾与主体圆角矩形合并为单一闭合路径，零接缝）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BubbleTail {
+    None,
+    /// 左上角向左上弯曲（岛在上方、气泡在下方且左对齐指表情）。
+    TopLeft,
+    /// 右上角向右上弯曲（岛在上方右避让镜像）。
+    TopRight,
+    /// 左下角向左下弯曲（岛在底部、气泡在上方）。
+    BottomLeft,
+    /// 右下角向右下弯曲（岛在底部右避让镜像）。
+    BottomRight,
+    /// 左下角向左弯曲（气泡在岛右侧翼，尾巴指向左侧岛体）。
+    SideLeft,
+    /// 右下角向右弯曲（气泡在岛左侧翼，尾巴指向右侧岛体）。
+    SideRight,
+}
+
 pub struct Canvas<'a> {
     device: &'a Device,
     context: &'a ID2D1DeviceContext,
     write: &'a IDWriteFactory,
+    font_family: RefCell<Option<Vec<u16>>>,
 }
 
 impl<'a> Canvas<'a> {
@@ -43,7 +63,21 @@ impl<'a> Canvas<'a> {
             device,
             context: &device.context,
             write: &device.write,
+            font_family: RefCell::new(None),
         }
+    }
+
+    /// 在当前绘制作用域内临时覆盖字体族；传入 `None`、`"auto"` 或未安装字体时回退到系统默认字体。
+    pub fn with_font_family<T>(
+        &self,
+        family: Option<&str>,
+        draw: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let next = family.and_then(|name| resolve_font_family(self.write, name));
+        let previous = self.font_family.replace(next);
+        let result = draw();
+        self.font_family.replace(previous);
+        result
     }
 
     pub fn with_translation<T>(
@@ -288,6 +322,226 @@ impl<'a> Canvas<'a> {
             );
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             sink.Close()?;
+
+            let fill_brush = self.context.CreateSolidColorBrush(&fill, None)?;
+            self.context
+                .FillGeometry(&path, &fill_brush, None::<&ID2D1Brush>);
+            Ok(())
+        }
+    }
+
+    /// 绘制无边框纯阴影的无缝话泡：主体圆角矩形与贝塞尔弧尾合并为单一闭合路径，
+    /// 先投多层柔和阴影再填充实色，保证主体与弧尾零接缝。
+    pub fn fill_seamless_bubble(
+        &self,
+        body: D2D_RECT_F,
+        radius: f32,
+        tail: BubbleTail,
+        fill: D2D1_COLOR_F,
+        shadow_color: D2D1_COLOR_F,
+    ) -> Result<()> {
+        let w = (body.right - body.left).max(12.0);
+        let h = (body.bottom - body.top).max(12.0);
+        let r = radius.min(w * 0.5).min(h * 0.5);
+        let tight = (r * 0.42).clamp(5.0, 7.5).min(r);
+        let k = 0.552_284_8_f32;
+        let pt = |x, y| D2D_POINT_2F { x, y };
+
+        let (r_tl, r_tr, r_br, r_bl) = match tail {
+            BubbleTail::TopLeft => (tight, r, r, r),
+            BubbleTail::TopRight => (r, tight, r, r),
+            BubbleTail::BottomLeft => (r, r, r, tight),
+            BubbleTail::BottomRight => (r, r, tight, r),
+            BubbleTail::SideLeft => (r, r, r, tight),
+            BubbleTail::SideRight => (r, r, tight, r),
+            BubbleTail::None => (r, r, r, r),
+        };
+
+        unsafe {
+            let factory = self.context.GetFactory()?;
+            let path = factory.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            let curve = |p1, p2, p3| {
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: p1,
+                    point2: p2,
+                    point3: p3,
+                });
+            };
+
+            let l = body.left;
+            let t = body.top;
+            let ri = body.right;
+            let b = body.bottom;
+
+            // 从左上角圆角末端出发，按顺时针闭合路径；在对应角无缝切入贝塞尔弧尾。
+            match tail {
+                BubbleTail::TopLeft => {
+                    // 弧尾从左上顶边向左上弯曲探出
+                    let tail_end = (l + r_tl + 11.0).min(ri - r_tr);
+                    sink.BeginFigure(pt(tail_end, t), D2D1_FIGURE_BEGIN_FILLED);
+                }
+                _ => {
+                    sink.BeginFigure(pt(l + r_tl, t), D2D1_FIGURE_BEGIN_FILLED);
+                }
+            }
+
+            // 顶边 -> 右上角
+            match tail {
+                BubbleTail::TopRight => {
+                    let tail_start = (ri - r_tr - 11.0).max(l + r_tl);
+                    sink.AddLine(pt(tail_start, t));
+                    curve(
+                        pt(ri - 4.5, t - 2.0),
+                        pt(ri + 1.2, t - 6.2),
+                        pt(ri + 4.8, t - 7.8),
+                    );
+                    curve(
+                        pt(ri + 1.8, t - 4.2),
+                        pt(ri + 0.2, t - 0.8),
+                        pt(ri, t + r_tr + 2.5),
+                    );
+                }
+                _ => {
+                    sink.AddLine(pt(ri - r_tr, t));
+                    curve(
+                        pt(ri - r_tr + r_tr * k, t),
+                        pt(ri, t + r_tr - r_tr * k),
+                        pt(ri, t + r_tr),
+                    );
+                }
+            }
+
+            // 右边 -> 右下角
+            match tail {
+                BubbleTail::SideRight => {
+                    let tail_top = (b - 15.0).max(t + r_tr);
+                    sink.AddLine(pt(ri, tail_top));
+                    curve(
+                        pt(ri + 0.6, b - 6.0),
+                        pt(ri + 3.4, b - 1.4),
+                        pt(ri + 7.8, b),
+                    );
+                    sink.AddLine(pt(ri - r_br, b));
+                }
+                BubbleTail::BottomRight => {
+                    sink.AddLine(pt(ri, b - r_br - 2.5));
+                    curve(
+                        pt(ri + 0.2, b + 0.8),
+                        pt(ri + 1.8, b + 4.2),
+                        pt(ri + 4.8, b + 7.8),
+                    );
+                    curve(
+                        pt(ri + 1.2, b + 6.2),
+                        pt(ri - 4.5, b + 2.0),
+                        pt((ri - r_br - 11.0).max(l + r_bl), b),
+                    );
+                }
+                _ => {
+                    sink.AddLine(pt(ri, b - r_br));
+                    curve(
+                        pt(ri, b - r_br + r_br * k),
+                        pt(ri - r_br + r_br * k, b),
+                        pt(ri - r_br, b),
+                    );
+                }
+            }
+
+            // 底边 -> 左下角
+            match tail {
+                BubbleTail::SideLeft => {
+                    sink.AddLine(pt(l - 7.8, b));
+                    curve(
+                        pt(l - 3.4, b - 1.4),
+                        pt(l - 0.6, b - 6.0),
+                        pt(l, (b - 15.0).max(t + r_tl)),
+                    );
+                }
+                BubbleTail::BottomLeft => {
+                    let tail_end = (l + r_bl + 11.0).min(ri - r_br);
+                    sink.AddLine(pt(tail_end, b));
+                    curve(
+                        pt(l + 4.5, b + 2.0),
+                        pt(l - 1.2, b + 6.2),
+                        pt(l - 4.8, b + 7.8),
+                    );
+                    curve(
+                        pt(l - 1.8, b + 4.2),
+                        pt(l - 0.2, b + 0.8),
+                        pt(l, b - r_bl - 2.5),
+                    );
+                }
+                _ => {
+                    sink.AddLine(pt(l + r_bl, b));
+                    curve(
+                        pt(l + r_bl - r_bl * k, b),
+                        pt(l, b - r_bl + r_bl * k),
+                        pt(l, b - r_bl),
+                    );
+                }
+            }
+
+            // 左边 -> 左上角
+            match tail {
+                BubbleTail::TopLeft => {
+                    sink.AddLine(pt(l, t + r_tl + 2.5));
+                    curve(
+                        pt(l - 0.2, t - 0.8),
+                        pt(l - 1.8, t - 4.2),
+                        pt(l - 4.8, t - 7.8),
+                    );
+                    curve(
+                        pt(l - 1.2, t - 6.2),
+                        pt(l + 4.5, t - 2.0),
+                        pt((l + r_tl + 11.0).min(ri - r_tr), t),
+                    );
+                }
+                _ => {
+                    sink.AddLine(pt(l, t + r_tl));
+                    curve(
+                        pt(l, t + r_tl - r_tl * k),
+                        pt(l + r_tl - r_tl * k, t),
+                        pt(l + r_tl, t),
+                    );
+                }
+            }
+
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+
+            // 多层柔和无边框阴影（基于同一合并路径，保证主体与弧尾阴影浑然一体）。
+            if shadow_color.a > 0.001 {
+                let style = factory.CreateStrokeStyle(
+                    &D2D1_STROKE_STYLE_PROPERTIES {
+                        lineJoin: D2D1_LINE_JOIN_ROUND,
+                        startCap: D2D1_CAP_STYLE_ROUND,
+                        endCap: D2D1_CAP_STYLE_ROUND,
+                        ..Default::default()
+                    },
+                    None,
+                )?;
+                let layers: &[(f32, f32, f32)] = &[
+                    (7.0, 14.0, 0.14),
+                    (5.0, 9.0, 0.18),
+                    (3.2, 5.2, 0.22),
+                    (1.8, 2.6, 0.24),
+                    (0.8, 1.0, 0.20),
+                ];
+                for &(dy, spread, weight) in layers {
+                    let layer_color = D2D1_COLOR_F {
+                        a: (shadow_color.a * weight).clamp(0.0, 1.0),
+                        ..shadow_color
+                    };
+                    let brush = self.context.CreateSolidColorBrush(&layer_color, None)?;
+                    self.with_translation(0.0, dy, || {
+                        self.context
+                            .FillGeometry(&path, &brush, None::<&ID2D1Brush>);
+                        self.context
+                            .DrawGeometry(&path, &brush, spread, &style);
+                        Ok(())
+                    })?;
+                }
+            }
 
             let fill_brush = self.context.CreateSolidColorBrush(&fill, None)?;
             self.context
@@ -921,6 +1175,31 @@ impl<'a> Canvas<'a> {
         self.measure_label(text, font_size, DWRITE_FONT_WEIGHT_SEMI_BOLD)
     }
 
+    /// 测量在给定最大宽度下自动换行后的段落包围盒（宽、高，单位 DIP）。
+    pub fn measure_paragraph(
+        &self,
+        text: &str,
+        max_width: f32,
+        font_size: f32,
+    ) -> Result<(f32, f32)> {
+        let format = self.text_format(font_size, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let utf16: Vec<_> = text.encode_utf16().collect();
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            let layout =
+                self.write
+                    .CreateTextLayout(&utf16, &format, max_width.max(16.0), 400.0)?;
+            layout.GetMetrics(&mut metrics)?;
+        }
+        Ok((
+            metrics.widthIncludingTrailingWhitespace.min(max_width),
+            metrics.height.max(font_size * 1.25),
+        ))
+    }
+
     fn measure_label(&self, text: &str, font_size: f32, weight: DWRITE_FONT_WEIGHT) -> Result<f32> {
         let format = self.text_format(font_size, weight)?;
         let utf16: Vec<_> = text.encode_utf16().collect();
@@ -933,9 +1212,13 @@ impl<'a> Canvas<'a> {
     }
 
     fn text_format(&self, font_size: f32, weight: DWRITE_FONT_WEIGHT) -> Result<IDWriteTextFormat> {
+        let custom = self.font_family.borrow();
+        let family = custom
+            .as_ref()
+            .map_or_else(|| default_font_family(self.write), |utf16| PCWSTR(utf16.as_ptr()));
         unsafe {
             let format = self.write.CreateTextFormat(
-                default_font_family(self.write),
+                family,
                 None,
                 weight,
                 DWRITE_FONT_STYLE_NORMAL,
@@ -997,11 +1280,38 @@ impl<'a> Canvas<'a> {
                 },
                 &layout,
                 &brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
         }
         Ok(())
     }
+}
+
+fn resolve_font_family(write: &IDWriteFactory, key: &str) -> Option<Vec<u16>> {
+    let candidates: &[&str] = match key {
+        "" | "auto" => return None,
+        "misans" => &["MiSans"],
+        "yahei" => &["Microsoft YaHei UI", "Microsoft YaHei"],
+        "segoe" => &["Segoe UI Variable Text", "Segoe UI"],
+        other => &[other],
+    };
+    let mut collection = None;
+    if unsafe { write.GetSystemFontCollection(&mut collection, false) }.is_err() {
+        return None;
+    }
+    let collection = collection?;
+    for name in candidates {
+        let utf16: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut index = 0;
+        let mut exists = Default::default();
+        if unsafe { collection.FindFamilyName(PCWSTR(utf16.as_ptr()), &mut index, &mut exists) }
+            .is_ok()
+            && exists.as_bool()
+        {
+            return Some(utf16);
+        }
+    }
+    None
 }
 
 fn default_font_family(write: &IDWriteFactory) -> PCWSTR {

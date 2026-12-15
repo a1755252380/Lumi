@@ -5,10 +5,15 @@ import { Extensions } from "pages/extensions.slint";
 // 窗口根层统一管理遮罩。后台轮询不抢焦点，也不应导致原生子窗口反复脱离。
 export component SettingsFeedback inherits Rectangle {
     callback confirmed;
+    callback unsaved-discarded;
+    callback unsaved-saved;
+    callback unsaved-cancelled;
     callback restored;
     private property <string> operation: Extensions.busy-operation;
-    private property <bool> pending: Extensions.busy && operation != "list" && operation != "open_panel"
+    private property <bool> extension-pending: Extensions.busy && operation != "list" && operation != "open_panel"
         && (Settings.page == 11 || Settings.page == 12);
+    private property <bool> quota-pending: Settings.quota-connecting;
+    private property <bool> pending: extension-pending || quota-pending;
     private property <bool> loading;
     changed pending => {
         if root.pending { delay.restart(); } else { root.loading = false; }
@@ -18,7 +23,7 @@ export component SettingsFeedback inherits Rectangle {
         running: root.pending && !root.loading;
         triggered => { root.loading = root.pending; }
     }
-    out property <bool> covered: Extensions.overlay-kind != "" || Settings.confirm-command != "" || Settings.appearance-open || loading;
+    out property <bool> covered: Extensions.overlay-kind != "" || Settings.confirm-command != "" || Settings.unsaved-open || Settings.appearance-open || loading;
     changed covered => { if !root.covered { root.restored(); } }
     private property <int> mode;
     private property <int> accent;
@@ -29,6 +34,27 @@ export component SettingsFeedback inherits Rectangle {
         danger: true;
         dismissed => { Settings.confirm-command = ""; }
         confirmed => { root.confirmed(); }
+    }
+    Modal {
+        opened: Settings.unsaved-open;
+        heading: "有未保存的配置修改";
+        message: Settings.unsaved-message != "" ? Settings.unsaved-message : "当前页面还有未保存的修改，是否先保存再继续？";
+        cancel-label: "继续编辑";
+        secondary-label: "放弃修改";
+        secondary-danger: true;
+        confirm-label: "保存并继续";
+        dismissed => {
+            Settings.unsaved-open = false;
+            root.unsaved-cancelled();
+        }
+        secondary-activated => {
+            Settings.unsaved-open = false;
+            root.unsaved-discarded();
+        }
+        confirmed => {
+            Settings.unsaved-open = false;
+            root.unsaved-saved();
+        }
     }
     Modal {
         opened: Settings.appearance-open;
@@ -60,8 +86,10 @@ export component SettingsFeedback inherits Rectangle {
     }
     LoadingOverlay {
         busy: root.loading && root.pending;
-        progress: root.operation == "store_install" ? Extensions.update-progress : -1;
-        message: root.operation == "store_install" ? Extensions.update-status
+        progress: root.extension-pending && root.operation == "store_install" ? Extensions.update-progress : -1;
+        message: root.quota-pending
+            ? (Settings.quota-connect-status != "" ? Settings.quota-connect-status : "正在验证额度数据源…")
+            : root.operation == "store_install" ? Extensions.update-status
             : root.operation == "store_list" ? "正在检测版本…"
             : root.operation == "read" ? "正在读取配置…"
             : root.operation == "save" ? "正在保存配置…"

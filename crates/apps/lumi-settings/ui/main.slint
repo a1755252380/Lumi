@@ -2,10 +2,11 @@ import { SidebarBrand, SidebarIndicator, SidebarItem } from "../../../foundation
 import { SettingsFeedback } from "feedback.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Settings, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption } from "settings.slint";
-import { JellySegment, JellyToggle, QuietButton, VisualCard, OptionItem } from "components.slint";
+import { Settings, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem } from "settings.slint";
+import { JellySegment, JellyToggle, QuietButton, VisualCard, OptionItem, TooltipHost, TooltipOverlay } from "components.slint";
 import { IslandMotionPage, IslandSlotsSection, IslandSimulation } from "pages/island_motion.slint";
 import { IslandLookPage } from "pages/island_look.slint";
+import { BubbleLanguagePage } from "pages/bubble_language.slint";
 import { SpectrumPage } from "pages/spectrum.slint";
 import { TaskbarSystemPage } from "pages/taskbar_system.slint";
 import { DockPage } from "pages/dock.slint";
@@ -19,7 +20,7 @@ import { FieldList, FieldCard, FieldRow } from "fields.slint";
 import { Extensions, SidebarPlugin, ExtensionEntry, ExtensionField, StorePluginEntry, ExtensionsPage, FeatureForm, BuiltinFeaturePage } from "pages/extensions.slint";
 export { Extensions, SidebarPlugin, ExtensionEntry, ExtensionField, StorePluginEntry }
 import { SettingsDrawer, SettingsDrawerForm, SettingsLogWindow, AppUpdateCard, AppUpdateDialog } from "overlays.slint";
-export { Settings, Theme, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, OptionItem }
+export { Settings, Theme, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, OptionItem }
 
 
 component WindowButton inherits Rectangle {
@@ -60,7 +61,7 @@ component WindowButton inherits Rectangle {
 }
 
 struct NavigationTab { label: string, page: int, section: int }
-struct NavigationGroup { label: string, icon: string, tabs: [NavigationTab] }
+struct NavigationGroup { label: string, icon: string, tabs: [NavigationTab], options: [OptionItem] }
 
 export component SettingsCenter inherits Window {
     title: "Lumi 设置中心";
@@ -77,30 +78,68 @@ export component SettingsCenter inherits Window {
     out property <length> extension-content-x: content.x;
     out property <length> extension-content-y: header.height;
     out property <length> plugin-panel-x: content.x;
-    out property <length> plugin-panel-y: header.height + subnav.height;
+    out property <length> plugin-panel-y: header.height;
     out property <length> plugin-panel-width: max(0px, content.width - 6px);
-    out property <length> plugin-panel-height: max(0px, content.height - header.height - subnav.height - 6px);
+    out property <length> plugin-panel-height: max(0px, content.height - header.height - 6px);
     out property <bool> panel-covered: root.covered;
     private property <string> extensions-icon: "M 4 4 H 10 V 10 H 4 Z M 14 4 H 20 V 10 H 14 Z M 4 14 H 10 V 20 H 4 Z M 14 14 H 20 V 20 H 14 Z";
     private property <[NavigationGroup]> nav: [
-        { label: "灵动岛", icon: "M 3 7 H 15 A 5 5 0 0 1 15 17 H 3 A 5 5 0 0 1 3 7 Z M 6 12 H 7 M 11 12 H 12", tabs: [
-            { label: "外观与布局", page: 1, section: 0 }, { label: "插槽与内容", page: 1, section: 1 },
-            { label: "交互与避让", page: 0, section: 0 }, { label: "桌面陪伴", page: 1, section: 2 },
-            { label: "表情查看", page: 1, section: 3 }
-        ] },
-        { label: "桌面组件", icon: "M 3 4 H 21 V 17 H 3 Z M 8 21 H 16 M 12 17 V 21", tabs: [
-            { label: "Dock 容器", page: 4 }, { label: "桌面频谱", page: 2 }, { label: "任务栏", page: 3 }
-        ] },
-        { label: "设备与音频", icon: "M 4 18 V 12 A 8 8 0 0 1 20 12 V 18 M 4 13 H 8 V 20 H 4 Z M 16 13 H 20 V 20 H 16 Z", tabs: [
-            { label: "无线外设", page: 6 }, { label: "音频与快捷键", page: 5 }
-        ] },
-        { label: "数据与服务", icon: "M 3 6 A 9 3 0 1 0 21 6 A 9 3 0 1 0 3 6 M 3 6 V 17 A 9 3 0 0 0 21 17 V 6 M 3 12 A 9 3 0 0 0 21 12", tabs: [
-            { label: "AI 额度", page: 9 }, { label: "邮箱监控", page: 8, section: 0 }, { label: "天气服务", page: 8, section: 2 }, { label: "日常工具", page: 8, section: 1 }
-        ] },
-        { label: "通用与外观", icon: "M 4 6 H 20 M 4 12 H 20 M 4 18 H 20 M 8 3 V 9 M 16 9 V 15 M 10 15 V 21", tabs: [
-            { label: "界面与主题", page: 10 }, { label: "常规", page: 10, section: 1 },
-            { label: "外部联动", page: 10, section: 2 }, { label: "数据与维护", page: 10, section: 3 }
-        ] }
+        {
+            label: "灵动岛",
+            icon: "M 3 7 H 15 A 5 5 0 0 1 15 17 H 3 A 5 5 0 0 1 3 7 Z M 6 12 H 7 M 11 12 H 12",
+            tabs: [
+                { label: "外观与布局", page: 1, section: 0 }, { label: "插槽与内容", page: 1, section: 1 },
+                { label: "交互与避让", page: 0, section: 0 }, { label: "桌面陪伴", page: 1, section: 2 },
+                { label: "表情查看", page: 1, section: 3 }, { label: "气泡与语言", page: 1, section: 4 }
+            ],
+            options: [
+                { label: "外观与布局", enabled: true }, { label: "插槽与内容", enabled: true },
+                { label: "交互与避让", enabled: true }, { label: "桌面陪伴", enabled: true },
+                { label: "表情查看", enabled: true }, { label: "气泡与语言", enabled: true }
+            ]
+        },
+        {
+            label: "桌面组件",
+            icon: "M 3 4 H 21 V 17 H 3 Z M 8 21 H 16 M 12 17 V 21",
+            tabs: [
+                { label: "Dock 容器", page: 4 }, { label: "桌面频谱", page: 2 }, { label: "任务栏", page: 3 }
+            ],
+            options: [
+                { label: "Dock 容器", enabled: true }, { label: "桌面频谱", enabled: true }, { label: "任务栏", enabled: true }
+            ]
+        },
+        {
+            label: "设备与音频",
+            icon: "M 4 18 V 12 A 8 8 0 0 1 20 12 V 18 M 4 13 H 8 V 20 H 4 Z M 16 13 H 20 V 20 H 16 Z",
+            tabs: [
+                { label: "无线外设", page: 6 }, { label: "音频与快捷键", page: 5 }
+            ],
+            options: [
+                { label: "无线外设", enabled: true }, { label: "音频与快捷键", enabled: true }
+            ]
+        },
+        {
+            label: "数据与服务",
+            icon: "M 3 6 A 9 3 0 1 0 21 6 A 9 3 0 1 0 3 6 M 3 6 V 17 A 9 3 0 0 0 21 17 V 6 M 3 12 A 9 3 0 0 0 21 12",
+            tabs: [
+                { label: "AI 额度", page: 9 }, { label: "邮箱监控", page: 8, section: 0 }, { label: "天气服务", page: 8, section: 2 }, { label: "日常工具", page: 8, section: 1 }
+            ],
+            options: [
+                { label: "AI 额度", enabled: true }, { label: "邮箱监控", enabled: true }, { label: "天气服务", enabled: true }, { label: "日常工具", enabled: true }
+            ]
+        },
+        {
+            label: "通用与外观",
+            icon: "M 4 6 H 20 M 4 12 H 20 M 4 18 H 20 M 8 3 V 9 M 16 9 V 15 M 10 15 V 21",
+            tabs: [
+                { label: "界面与主题", page: 10 }, { label: "常规", page: 10, section: 1 },
+                { label: "外部联动", page: 10, section: 2 }, { label: "数据与维护", page: 10, section: 3 }
+            ],
+            options: [
+                { label: "界面与主题", enabled: true }, { label: "常规", enabled: true },
+                { label: "外部联动", enabled: true }, { label: "数据与维护", enabled: true }
+            ]
+        }
     ];
     private property <int> page: Settings.page;
     private property <int> jump-sec: Settings.jump-section;
@@ -118,7 +157,7 @@ export component SettingsCenter inherits Window {
     private property <int> section;
     private property <int> slot-mode;
     private property <int> expr-category;
-    private property <int> active-tab: group == 0 ? (page == 0 ? 2 : section == 2 ? 3 : section == 3 ? 4 : section)
+    private property <int> active-tab: group == 0 ? (page == 0 ? 2 : section == 2 ? 3 : section == 3 ? 4 : section == 4 ? 5 : section)
         : group == 1 ? (page == 2 ? 1 : page == 3 ? 2 : 0)
         : group == 2 ? (page == 5 ? 1 : 0)
         : group == 3 ? (page == 9 ? 0 : section == 2 ? 2 : section == 1 ? 3 : 1)
@@ -126,10 +165,13 @@ export component SettingsCenter inherits Window {
     // 字段索引仍由 Rust 的原设置页定义，子页只改变显示范围。
     private property <int> expression-start: Settings.section-offsets[0];
     private property <int> tab-count: tabs.length;
-    pure function tab-option(index: int) -> OptionItem {
-        return { label: root.tabs[index].label, enabled: true, selected: root.active-tab == index };
-    }
     function select-tab(index: int) {
+        if index == root.active-tab { return; }
+        TooltipHost.dismiss();
+        if root.has-unsaved {
+            root.prompt-unsaved("tab", 0, index, "");
+            return;
+        }
         let tab = root.tabs[index];
         root.section = tab.section;
         scroll.content-y = 0px;
@@ -139,15 +181,132 @@ export component SettingsCenter inherits Window {
     private property <bool> drawer-open: Settings.drawer != "" || extension-drawer;
     private property <bool> covered: drawer-open || feedback.covered || Settings.diagnostics-open || Settings.app-update-modal-open;
     private property <bool> diagnostics-open: Settings.diagnostics-open;
+    private property <bool> has-unsaved: Extensions.dirty
+        || (root.page == 8 && root.section == 0 && Settings.mail-rules-dirty);
+    private property <string> pending-leave-kind;
+    private property <int> pending-leave-page;
+    private property <int> pending-leave-section;
+    private property <string> pending-leave-plugin;
+    private property <bool> awaiting-save;
+    private property <int> ext-save-rev: Extensions.save-revision;
+    private property <bool> ext-busy-watch: Extensions.busy;
+    private property <string> status-text: Settings.status;
+    private property <string> status-display;
+    private property <float> status-fade: Settings.status != "" ? 1 : 0;
+    animate status-fade { duration: Theme.anim-duration == 0ms ? 0ms : 180ms; easing: ease-out; }
+    changed status-text => {
+        if root.status-text != "" { root.status-display = root.status-text; }
+    }
     changed diagnostics-open => { if root.diagnostics-open { diagnostics.focus(); } else { page-focus.focus(); } }
+    changed ext-save-rev => {
+        if root.awaiting-save {
+            root.awaiting-save = false;
+            root.proceed-pending();
+        }
+    }
+    changed ext-busy-watch => {
+        if root.awaiting-save && !root.ext-busy-watch && Extensions.dirty {
+            root.awaiting-save = false;
+            root.clear-pending();
+        }
+    }
 
     changed page => {
+        TooltipHost.dismiss();
         scroll.content-y = 0px;
         Settings.drawer = "";
         Settings.confirm-command = "";
     }
-    changed drawer-open => { if root.drawer-open { drawer.focus(); } else { page-focus.focus(); } }
+    changed drawer-open => { TooltipHost.dismiss(); if root.drawer-open { drawer.focus(); } else { page-focus.focus(); } }
+
+    function clear-pending() {
+        root.pending-leave-kind = "";
+        root.pending-leave-plugin = "";
+        root.awaiting-save = false;
+    }
+
+    function prompt-unsaved(kind: string, target-page: int, target-section: int, target-plugin: string) {
+        root.pending-leave-kind = kind;
+        root.pending-leave-page = target-page;
+        root.pending-leave-section = target-section;
+        root.pending-leave-plugin = target-plugin;
+        Settings.unsaved-message = kind == "close"
+            ? "关闭前还有未保存的配置修改，是否先保存？"
+            : kind == "drawer"
+                ? "当前插件配置尚未保存，关闭抽屉将丢失修改。是否先保存？"
+                : "当前页面还有未保存的配置修改，切换后将丢失未保存的内容。是否先保存？";
+        Settings.unsaved-open = true;
+    }
+
+    function proceed-pending() {
+        let kind = root.pending-leave-kind;
+        let target-page = root.pending-leave-page;
+        let target-section = root.pending-leave-section;
+        let target-plugin = root.pending-leave-plugin;
+        root.clear-pending();
+        if kind == "page" {
+            root.section = target-section;
+            Settings.navigate(target-page);
+        } else if kind == "tab" {
+            let tab = root.tabs[target-section];
+            root.section = tab.section;
+            scroll.content-y = 0px;
+            if tab.page != Settings.page { Settings.navigate(tab.page); }
+        } else if kind == "plugin" {
+            scroll.content-y = 0px;
+            Extensions.open-sidebar(target-plugin);
+        } else if kind == "drawer" {
+            if root.extension-drawer { Extensions.request("close", Extensions.selected); }
+            Settings.drawer = "";
+        } else if kind == "close" {
+            Settings.action("close");
+        }
+    }
+
+    function discard-and-proceed() {
+        if Extensions.dirty {
+            Extensions.request("discard", Extensions.selected);
+        }
+        if root.page == 8 && root.section == 0 && Settings.mail-rules-dirty {
+            Settings.mail-ignored-senders = Settings.mail-saved-ignored-senders;
+            Settings.mail-custom-keywords = Settings.mail-saved-custom-keywords;
+        }
+        root.proceed-pending();
+    }
+
+    function save-and-proceed() {
+        if Extensions.dirty {
+            root.awaiting-save = true;
+            Extensions.request("save", Extensions.selected);
+            if !Extensions.busy && Extensions.dirty {
+                root.awaiting-save = false;
+                root.clear-pending();
+            }
+        } else if root.page == 8 && root.section == 0 && Settings.mail-rules-dirty {
+            Settings.save-mail-rules(Settings.mail-ignored-senders, Settings.mail-custom-keywords);
+            if !Settings.mail-rules-dirty {
+                root.proceed-pending();
+            } else {
+                root.clear-pending();
+            }
+        } else {
+            root.proceed-pending();
+        }
+    }
+
+    public function request-close-window() {
+        if root.has-unsaved {
+            root.prompt-unsaved("close", 0, 0, "");
+        } else {
+            Settings.action("close");
+        }
+    }
+
     function close-drawer() {
+        if root.extension-drawer && Extensions.dirty {
+            root.prompt-unsaved("drawer", 0, 0, "");
+            return;
+        }
         if root.extension-drawer { Extensions.request("close", Extensions.selected); }
         Settings.drawer = "";
     }
@@ -155,10 +314,14 @@ export component SettingsCenter inherits Window {
     function confirm-action() {
         let command = Settings.confirm-command;
         let index = Settings.confirm-index;
+        let target = Settings.confirm-target;
         Settings.confirm-command = "";
+        Settings.confirm-target = "";
         if command == "reset-all" { Settings.edit(index, 0); }
         else if command == "mail-remove" { Settings.disconnect-mail(index); }
         else if command == "quota-remove" { Settings.remove-quota-account(index); }
+        else if command == "ext-uninstall" { Extensions.request("store_uninstall", target); }
+        else if command == "ext-reset" { Extensions.request("reset_settings", target); }
         else if command != "" { Settings.action(command); }
     }
 
@@ -212,10 +375,15 @@ export component SettingsCenter inherits Window {
                             label: section.label;
                             icon: section.icon;
                             active: index == root.group && root.page < 11;
+                            enabled: !root.covered;
                             activated => {
                                 if !self.active {
-                                    root.section = 0;
-                                    Settings.navigate(section.tabs[0].page);
+                                    if root.has-unsaved {
+                                        root.prompt-unsaved("page", section.tabs[0].page, 0, "");
+                                    } else {
+                                        root.section = 0;
+                                        Settings.navigate(section.tabs[0].page);
+                                    }
                                 }
                             }
                         }
@@ -239,43 +407,22 @@ export component SettingsCenter inherits Window {
                             vertical-alignment: center;
                         }
                     }
-                    ext-center-item := Rectangle {
-                        height: 38px;
-                        border-radius: 11px;
-                        property <bool> active: root.page == 11;
-                        property <color> ink: self.active ? Theme.accent-text : (ext-center-touch.has-hover ? Theme.text-primary : Theme.text-secondary);
-                        background: self.active ? Theme.accent-soft : ext-center-touch.has-hover ? Theme.bg-card-hover : transparent;
-                        drop-shadow-color: self.active ? Theme.card-shadow : transparent;
-                        drop-shadow-blur: 10px;
-                        drop-shadow-offset-y: 1px;
-                        accessible-role: button;
-                        accessible-label: "扩展中心";
-                        Path {
-                            x: 12px; y: 11px; width: 16px; height: 16px;
-                            viewbox-width: 24; viewbox-height: 24;
-                            stroke-width: 1.8px; stroke: parent.ink; commands: root.extensions-icon;
-                        }
-                        Text {
-                            x: 36px; width: parent.width - 46px; height: parent.height;
-                            text: "扩展中心"; color: parent.ink; font-size: 13px;
-                            font-weight: parent.active ? 650 : 500;
-                            vertical-alignment: center; overflow: elide;
-                        }
-                        function open-extensions() {
-                            if (root.page != 11) {
-                                root.section = 0;
-                                Settings.navigate(11);
+                    SidebarItem {
+                        width: parent.width;
+                        label: "扩展中心";
+                        icon: root.extensions-icon;
+                        active: root.page == 11;
+                        show-active-bg: true;
+                        enabled: !root.covered;
+                        activated => {
+                            if root.page != 11 {
+                                if root.has-unsaved {
+                                    root.prompt-unsaved("page", 11, 0, "");
+                                } else {
+                                    root.section = 0;
+                                    Settings.navigate(11);
+                                }
                             }
-                        }
-                        FocusScope {
-                            key-pressed(event) => {
-                                if event.text == Key.Return || event.text == " " { ext-center-item.open-extensions(); return accept; }
-                                return reject;
-                            }
-                        }
-                        ext-center-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { ext-center-item.open-extensions(); }
                         }
                     }
                     // 插件导航单独滚动，不能挤走更新提示和底部操作。
@@ -289,45 +436,22 @@ export component SettingsCenter inherits Window {
                             width: parent.visible-width;
                             height: self.preferred-height;
                             spacing: 4px;
-                            for plugin in Extensions.sidebar-plugins: link := Rectangle {
-                                height: 38px;
-                                border-radius: 11px;
-                                property <bool> active: root.page == 12 && Extensions.feature-id == plugin.id;
-                                property <color> ink: self.active ? Theme.accent-text : (hit.has-hover ? Theme.text-primary : Theme.text-secondary);
-                                background: self.active ? Theme.accent-soft : hit.has-hover ? Theme.bg-card-hover : transparent;
-                                drop-shadow-color: self.active ? Theme.card-shadow : transparent;
-                                drop-shadow-blur: 10px;
-                                drop-shadow-offset-y: 1px;
-                                accessible-role: button;
-                                accessible-label: plugin.title;
-                                Path {
-                                    x: 12px; y: 11px; width: 16px; height: 16px;
-                                    viewbox-width: 24; viewbox-height: 24;
-                                    stroke-width: 1.8px; stroke: parent.ink;
-                                    commands: plugin.icon != "" ? plugin.icon : root.extensions-icon;
-                                }
-                                Text {
-                                    x: 36px; width: parent.width - 46px; height: parent.height;
-                                    text: plugin.title; color: parent.ink; font-size: 13px;
-                                    font-weight: parent.active ? 650 : 500;
-                                    vertical-alignment: center; overflow: elide;
-                                }
-                                function open-plugin() {
+                            for plugin in Extensions.sidebar-plugins: SidebarItem {
+                                width: parent.width;
+                                label: plugin.title;
+                                icon: plugin.icon != "" ? plugin.icon : root.extensions-icon;
+                                active: root.page == 12 && Extensions.feature-id == plugin.id;
+                                show-active-bg: true;
+                                enabled: !Extensions.busy && !root.covered;
+                                activated => {
                                     if !self.active && !Extensions.busy {
-                                        scroll.content-y = 0px;
-                                        Extensions.open-sidebar(plugin.id);
+                                        if root.has-unsaved {
+                                            root.prompt-unsaved("plugin", 0, 0, plugin.id);
+                                        } else {
+                                            scroll.content-y = 0px;
+                                            Extensions.open-sidebar(plugin.id);
+                                        }
                                     }
-                                }
-                                FocusScope {
-                                    key-pressed(event) => {
-                                        if event.text == Key.Return || event.text == " " { link.open-plugin(); return accept; }
-                                        return reject;
-                                    }
-                                }
-                                hit := TouchArea {
-                                    enabled: !Extensions.busy;
-                                    mouse-cursor: pointer;
-                                    clicked => { link.open-plugin(); }
                                 }
                             }
                         }
@@ -441,55 +565,43 @@ export component SettingsCenter inherits Window {
             header := Rectangle {
                 y: 0px;
                 width: parent.width;
-                height: Theme.titlebar-height;
+                height: Theme.titlebar-height + 6px;
+                // 底层拖拽区位于标题栏控件下方，点击空白处可拖动/双击最大化，不遮挡前排标签与按钮。
                 TouchArea {
-                    width: parent.width - 114px;
+                    width: parent.width;
                     height: parent.height;
                     pointer-event(event) => {
                         if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { Settings.action("drag"); }
                     }
                     double-clicked => { Settings.action("maximize"); }
                 }
-                Text {
+                HorizontalLayout {
                     x: Theme.body-inset;
+                    width: max(0px, parent.width - Theme.body-inset - Theme.shell-inset);
                     height: parent.height;
-                    text: root.page == 12 ? Extensions.active-plugin.title : root.page == 11 ? "扩展中心" : root.nav[root.group].label;
-                    width: max(0px, parent.width - 114px - Theme.body-inset); overflow: elide;
-                    font-size: 14px; font-weight: 650; color: Theme.text-primary;
-                    vertical-alignment: center;
-                }
-                HorizontalLayout {
-                    x: parent.width - self.width - Theme.shell-inset;
-                    y: (parent.height - self.height) / 2;
-                    width: self.preferred-width;
-                    height: self.preferred-height;
-                    spacing: 4px;
-                    WindowButton { label: "−"; command: "minimize"; description: "最小化"; activated => { Settings.action("minimize"); } }
-                    WindowButton { label: "□"; command: "maximize"; description: "最大化或还原"; activated => { Settings.action("maximize"); } }
-                    WindowButton { label: "×"; command: "close"; description: "关闭"; activated => { Settings.action("close"); } }
-                }
-            }
-
-            subnav := Rectangle {
-                y: header.height;
-                width: parent.width;
-                height: 54px;
-                HorizontalLayout {
-                    x: Theme.body-inset;
-                    width: max(0px, parent.width - 2 * Theme.body-inset);
-                    padding-top: 8px;
-                    padding-bottom: 8px;
-                    spacing: 8px;
+                    spacing: 10px;
+                    Text {
+                        text: root.page == 12 ? Extensions.active-plugin.title : root.page == 11 ? "扩展中心" : root.nav[root.group].label;
+                        max-width: 148px;
+                        overflow: elide;
+                        font-size: 14px;
+                        font-weight: 650;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
                     if root.page == 12 && Extensions.active-plugin.panel-slot != "": VerticalLayout {
                         alignment: center;
                         JellySegment {
-                            width: 176px;
+                            inline-control: true;
+                            width: 168px;
                             selected: Extensions.plugin-tab;
                             options: [
                                 { label: "管理面板", enabled: !Extensions.busy, selected: Extensions.plugin-tab == 0 },
                                 { label: "参数配置", enabled: !Extensions.busy, selected: Extensions.plugin-tab == 1 }
                             ];
                             changed(tab) => {
+                                TooltipHost.dismiss();
                                 Extensions.plugin-tab = tab;
                                 scroll.content-y = 0px;
                             }
@@ -498,13 +610,15 @@ export component SettingsCenter inherits Window {
                     if root.page == 11: VerticalLayout {
                         alignment: center;
                         JellySegment {
-                            width: 176px;
+                            inline-control: true;
+                            width: 168px;
                             selected: Extensions.active-tab;
                             options: [
                                 { label: "已安装", enabled: !Extensions.busy, selected: Extensions.active-tab == 0 },
                                 { label: "插件市场", enabled: !Extensions.busy, selected: Extensions.active-tab == 1 }
                             ];
                             changed(tab) => {
+                                TooltipHost.dismiss();
                                 Extensions.active-tab = tab;
                                 Extensions.request(tab == 0 ? "list" : "store_list", "");
                             }
@@ -513,29 +627,55 @@ export component SettingsCenter inherits Window {
                     if root.page < 11 && root.tabs.length > 0: VerticalLayout {
                         alignment: center;
                         JellySegment {
-                            width: root.tab-count == 5 ? 390px : root.tab-count * 84px;
+                            inline-control: true;
+                            width: min(
+                                root.tab-count == 6 ? 456px : root.tab-count == 5 ? 385px : root.tab-count * 82px,
+                                max(180px, header.width - 340px)
+                            );
                             selected: root.active-tab;
-                            options: root.tab-count == 5 ? [root.tab-option(0), root.tab-option(1), root.tab-option(2), root.tab-option(3), root.tab-option(4)]
-                                : root.tab-count == 4 ? [root.tab-option(0), root.tab-option(1), root.tab-option(2), root.tab-option(3)]
-                                : root.tab-count == 3 ? [root.tab-option(0), root.tab-option(1), root.tab-option(2)]
-                                : root.tab-count == 2 ? [root.tab-option(0), root.tab-option(1)] : [];
+                            options: root.nav[root.group].options;
                             changed(index) => { root.select-tab(index); }
                         }
                     }
-                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle { horizontal-stretch: 1; min-width: 12px; }
                     if root.page == 12 && (Extensions.active-plugin.panel-slot == "" || Extensions.plugin-tab == 1) && Extensions.selected == Extensions.feature-id && Extensions.fields.length > 0: HorizontalLayout {
                         spacing: 8px;
-                        QuietButton {
-                            label: "恢复默认";
-                            width: self.min-width; height: 28px;
-                            enabled: !Extensions.busy;
-                            activated => { Extensions.request("reset_settings", Extensions.feature-id); }
+                        if Extensions.dirty: VerticalLayout {
+                            alignment: center;
+                            HorizontalLayout {
+                                spacing: 5px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent-primary; }
+                                }
+                                Text {
+                                    text: "有未保存修改";
+                                    color: Theme.accent-text;
+                                    font-size: 11.5px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                }
+                            }
                         }
-                        QuietButton {
-                            label: "保存配置"; emphasized: true;
-                            width: self.min-width; height: 28px;
-                            enabled: !Extensions.busy;
-                            activated => { Extensions.request("save", Extensions.feature-id); }
+                        VerticalLayout {
+                            alignment: center;
+                            QuietButton {
+                                label: "恢复默认";
+                                width: self.min-width; height: 28px;
+                                enabled: !Extensions.busy;
+                                activated => {
+                                    Settings.confirm-for("ext-reset", "恢复插件默认设置", "确定将「" + Extensions.active-plugin.title + "」的参数恢复为默认值？", Extensions.feature-id);
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            QuietButton {
+                                label: "保存配置"; emphasized: Extensions.dirty;
+                                width: self.min-width; height: 28px;
+                                enabled: !Extensions.busy && Extensions.dirty;
+                                activated => { Extensions.request("save", Extensions.feature-id); }
+                            }
                         }
                     }
                     if root.page == 11: VerticalLayout {
@@ -631,11 +771,24 @@ export component SettingsCenter inherits Window {
                             activated => { Settings.confirm("reset-page", "恢复本页设置", "确定将当前页面的设置恢复为默认值？", -1); }
                         }
                     }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 1px; height: 16px; background: Theme.border-subtle; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            WindowButton { label: "−"; command: "minimize"; description: "最小化"; activated => { Settings.action("minimize"); } }
+                            WindowButton { label: "□"; command: "maximize"; description: "最大化或还原"; activated => { Settings.action("maximize"); } }
+                            WindowButton { label: "×"; command: "close"; description: "关闭"; activated => { root.request-close-window(); } }
+                        }
+                    }
                 }
             }
 
             scroll := ScrollView {
-                y: header.height + subnav.height;
+                y: header.height;
                 width: parent.width;
                 height: parent.height - self.y;
                 content-width: self.visible-width;
@@ -693,6 +846,7 @@ export component SettingsCenter inherits Window {
                             }
                         }
                     }
+                    if Settings.page == 1 && root.section == 4: BubbleLanguagePage {}
                     if Settings.page == 2: SpectrumPage {}
                     if Settings.page == 3: TaskbarSystemPage {}
                     if Settings.page == 4: DockPage {}
@@ -701,15 +855,7 @@ export component SettingsCenter inherits Window {
                     if Settings.page == 7: CompanionWallpaperPage {}
                     if Settings.page == 8 && root.section == 0: MailPage {}
                     if Settings.page == 8 && root.section == 2: WeatherPage {}
-                    if Settings.page == 8 && root.section == 1: VerticalLayout {
-                        spacing: 12px;
-                        FieldList { start: 1; end: Settings.section-offsets[1]; }
-                        Text {
-                            text: "天气相关配置已独立拆分至「天气服务」标签页。";
-                            color: Theme.text-muted;
-                            font-size: 11.5px;
-                        }
-                    }
+                    if Settings.page == 8 && root.section == 1: FieldList { start: 1; end: Settings.section-offsets[1]; }
                     if Settings.page == 9: QuotaPage {}
                     if Settings.page == 10 && root.section == 0: FieldCard {
                         VerticalLayout {
@@ -826,7 +972,7 @@ export component SettingsCenter inherits Window {
                                         Rectangle { horizontal-stretch: 1; }
                                     }
                                     Text {
-                                        text: Settings.app-update-status != "" ? Settings.app-update-status : "自动检测 GitHub 最新版本，校验后自动更新并重启。";
+                                        text: Settings.app-update-status != "" ? Settings.app-update-status : "从 GitHub 检查并自动更新";
                                         color: Settings.app-update-available ? Theme.accent-text : Theme.text-secondary;
                                         font-size: 12px;
                                         wrap: word-wrap;
@@ -951,26 +1097,117 @@ export component SettingsCenter inherits Window {
             : Settings.drawer == "mail" ? "关联邮箱账户"
             : Settings.drawer == "supported-devices" ? "已适配设备与型号"
             : Settings.drawer == "weather-json" ? "天气配置 JSON"
+            : Settings.drawer == "bubble-pool" ? "L2 补货文案缓存"
             : "添加 AI 额度数据源";
         dismissed => { root.close-drawer(); }
         if Settings.drawer == "quota": QuotaConnectionForm { dismissed => { root.close-drawer(); } }
         if Settings.drawer == "mail": MailConnectionForm { dismissed => { root.close-drawer(); } }
         if Settings.drawer == "supported-devices": SupportedDevicesDrawerContent { dismissed => { root.close-drawer(); } }
         if Settings.drawer == "weather-json": WeatherJsonDrawer { dismissed => { root.close-drawer(); } }
+        if Settings.drawer == "bubble-pool": SettingsDrawerForm {
+            submit-label: Settings.bubble-ai-refilling ? "补货中…" : "立即补货";
+            alternate-label: "刷新";
+            submit-enabled: !Settings.bubble-ai-testing && !Settings.bubble-ai-refilling;
+            alternate-enabled: !Settings.bubble-ai-refilling;
+            dismissed => { root.close-drawer(); }
+            alternate => { Settings.bubble-ai-refresh-pool(); }
+            submitted => { Settings.bubble-ai-manual-refill(); }
+            if Settings.bubble-ai-pool-summary != "": Text {
+                text: Settings.bubble-ai-pool-summary;
+                color: Theme.text-secondary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if Settings.bubble-ai-status != "": Text {
+                text: Settings.bubble-ai-status;
+                color: Theme.accent-text;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if Settings.bubble-ai-pool-rows.length == 0: Rectangle {
+                height: 88px;
+                border-radius: Theme.control-radius;
+                background: Theme.bg-control;
+                Text {
+                    width: parent.width - 24px;
+                    height: parent.height;
+                    x: 12px;
+                    text: "暂无缓存文案，点击「立即补货」生成";
+                    color: Theme.text-muted;
+                    font-size: 12.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+            for item in Settings.bubble-ai-pool-rows: Rectangle {
+                border-radius: Theme.control-radius;
+                background: Theme.bg-control;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    padding-top: 9px;
+                    padding-bottom: 9px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: item.domain + " · " + item.style;
+                                color: Theme.accent-text;
+                                font-size: 11px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: item.remaining;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Text {
+                            text: item.text;
+                            color: Theme.text-primary;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        QuietButton {
+                            label: "预览";
+                            height: 26px;
+                            activated => {
+                                Settings.bubble-ai-preview-text(item.text);
+                                root.close-drawer();
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if root.extension-drawer: SettingsDrawerForm {
             submit-label: Extensions.fields.length > 0 ? "保存配置" : "";
             alternate-label: Extensions.fields.length > 0 ? "恢复默认" : "";
-            submit-enabled: !Extensions.busy;
+            submit-enabled: !Extensions.busy && Extensions.dirty;
+            alternate-enabled: !Extensions.busy;
+            dirty: Extensions.dirty;
             dismissed => { root.close-drawer(); }
             submitted => { Extensions.request("save", Extensions.selected); }
-            alternate => { Extensions.request("reset_settings", Extensions.selected); }
+            alternate => {
+                Settings.confirm-for("ext-reset", "恢复插件默认设置", "确定将「" + Extensions.selected-title + "」的参数恢复为默认值？", Extensions.selected);
+            }
             FeatureForm {}
         }
     }
 
     diagnostics := SettingsLogWindow {
         width: root.width; height: root.height;
-        visible: Settings.diagnostics-open;
+        opened: Settings.diagnostics-open;
         log-text: Settings.diagnostics-text;
         dismissed => { Settings.diagnostics-open = false; }
         refreshed => { Settings.action("diagnostics"); }
@@ -978,7 +1215,7 @@ export component SettingsCenter inherits Window {
 
     update-modal := AppUpdateDialog {
         width: root.width; height: root.height;
-        visible: Settings.app-update-modal-open;
+        opened: Settings.app-update-modal-open;
         current-version: Settings.app-version;
         latest-version: Settings.app-update-version;
         release-notes: Settings.app-update-notes;
@@ -993,23 +1230,35 @@ export component SettingsCenter inherits Window {
     feedback := SettingsFeedback {
         width: root.width; height: root.height;
         confirmed => { root.confirm-action(); }
+        unsaved-discarded => { root.discard-and-proceed(); }
+        unsaved-saved => { root.save-and-proceed(); }
+        unsaved-cancelled => { root.clear-pending(); }
         restored => { if root.drawer-open { drawer.focus(); } else { page-focus.focus(); } }
     }
-    if Settings.status != "": Rectangle {
+    Rectangle {
+        visible: Settings.status != "" || root.status-fade > 0;
+        opacity: root.status-fade;
         x: (parent.width - self.width) / 2;
-        y: parent.height - self.height - 24px;
+        y: parent.height - self.height - 24px + 8px * (1 - root.status-fade);
         width: min(parent.width - 56px, status-label.preferred-width + 32px);
         height: 34px;
         background: Theme.island-bg;
         border-radius: self.height / 2;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
         drop-shadow-color: Theme.panel-shadow;
         drop-shadow-offset-y: 4px;
         drop-shadow-blur: 16px;
         status-label := Text {
             x: 16px; width: parent.width - 32px; height: parent.height;
-            text: Settings.status; color: Theme.island-fg; font-size: 12px;
+            text: root.status-display; color: Theme.island-fg; font-size: 12px;
             vertical-alignment: center; horizontal-alignment: center; overflow: elide;
         }
+    }
+
+    TooltipOverlay {
+        width: root.width;
+        height: root.height;
     }
 }
 

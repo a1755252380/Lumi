@@ -20,7 +20,7 @@ use windows::{
                 SetInformationJobObject,
             },
             Threading::{
-                CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList,
+                CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
                 EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, InitializeProcThreadAttributeList,
                 LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken, PROC_THREAD_ATTRIBUTE_JOB_LIST,
                 PROCESS_INFORMATION, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
@@ -130,6 +130,7 @@ impl Child {
             .chain(args.encode_utf16())
             .chain([0])
             .collect();
+        let environment = lumi_core::proxy::child_environment(std::env::vars_os());
         let mut process = PROCESS_INFORMATION::default();
         unsafe {
             CreateProcessW(
@@ -138,8 +139,8 @@ impl Child {
                 None,
                 None,
                 false,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
-                None,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                Some(environment.as_ptr().cast()),
                 PCWSTR(directory.as_ptr()),
                 &startup.StartupInfo,
                 &mut process,

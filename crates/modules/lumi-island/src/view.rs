@@ -433,7 +433,9 @@ pub fn hit_test(width: f32, height: f32, x: f32, y: f32, state: &IslandState) ->
         return match state.mode() {
             IslandMode::Peek if state.pending_otp(Instant::now()).is_some() && x >= width - 90.0 => Some(IslandHit::CopyOtp),
             IslandMode::Peek
-                if x <= (if state.has_top_notch() { NOTCH_EAR } else { 0.0 }) + 48.0 =>
+                if x <= (if state.has_top_notch() { NOTCH_EAR } else { 0.0 })
+                    + state.robot_padding_left.clamp(4, 36) as f32
+                    + 34.0 =>
             {
                 Some(IslandHit::PokeRobot)
             }
@@ -665,68 +667,70 @@ pub fn draw_island(
     state: &IslandState,
     config: &Island,
 ) -> Result<()> {
-    let draw = || {
-        let (sx, sy) = match state.mode() {
-            IslandMode::Expanded => (1.0, 1.0),
-            IslandMode::Peek => {
-                // Keep text/lyrics crisp in compact music mode: apply a gentle,
-                // uniform breathing scale from the smoothed audio pulse instead
-                // of transferring the robot's vertical stretch or expression impulse.
-                let music_peek = is_playing(state)
-                    && state.otp.is_none()
-                    && state.toast.is_none()
-                    && state.robot.motion_enabled();
-                let settle = ((PEEK_SIZE.1 + 14.0 - frame.height) / 14.0).clamp(0.0, 1.0);
-                let smooth_settle = settle * settle * (3.0 - 2.0 * settle);
-                let pulse = if music_peek {
-                    state.music_pulse() * 0.014 * smooth_settle
-                } else {
-                    0.0
-                };
-                let uniform = (state.robot.climb_progress * (1.0 + pulse)).clamp(0.30, 1.04);
-                (uniform, uniform)
-            }
-            _ => {
-                let stretch = state.robot.pose.body_stretch_y - 1.0;
-                let settle = ((PEEK_SIZE.1 + 14.0 - frame.height) / 14.0).clamp(0.0, 1.0);
-                let smooth_settle = settle * settle * (3.0 - 2.0 * settle);
-                let scale = (state.robot.climb_progress * (1.0 + stretch * smooth_settle)).clamp(0.30, 1.13);
-                match state.edge() {
-                    DockEdge::Top | DockEdge::Bottom => (1.0, scale),
-                    DockEdge::Left | DockEdge::Right => (scale, 1.0),
+    canvas.with_font_family(Some(config.font_family.as_str()), || {
+        let draw = || {
+            let (sx, sy) = match state.mode() {
+                IslandMode::Expanded => (1.0, 1.0),
+                IslandMode::Peek => {
+                    // Keep text/lyrics crisp in compact music mode: apply a gentle,
+                    // uniform breathing scale from the smoothed audio pulse instead
+                    // of transferring the robot's vertical stretch or expression impulse.
+                    let music_peek = is_playing(state)
+                        && state.otp.is_none()
+                        && state.toast.is_none()
+                        && state.robot.motion_enabled();
+                    let settle = ((PEEK_SIZE.1 + 14.0 - frame.height) / 14.0).clamp(0.0, 1.0);
+                    let smooth_settle = settle * settle * (3.0 - 2.0 * settle);
+                    let pulse = if music_peek {
+                        state.music_pulse() * 0.014 * smooth_settle
+                    } else {
+                        0.0
+                    };
+                    let uniform = (state.robot.climb_progress * (1.0 + pulse)).clamp(0.30, 1.04);
+                    (uniform, uniform)
                 }
+                _ => {
+                    let stretch = state.robot.pose.body_stretch_y - 1.0;
+                    let settle = ((PEEK_SIZE.1 + 14.0 - frame.height) / 14.0).clamp(0.0, 1.0);
+                    let smooth_settle = settle * settle * (3.0 - 2.0 * settle);
+                    let scale = (state.robot.climb_progress * (1.0 + stretch * smooth_settle)).clamp(0.30, 1.13);
+                    match state.edge() {
+                        DockEdge::Top | DockEdge::Bottom => (1.0, scale),
+                        DockEdge::Left | DockEdge::Right => (scale, 1.0),
+                    }
+                }
+            };
+            if (sx - 1.0).abs() < 0.001 && (sy - 1.0).abs() < 0.001 {
+                return draw_content(canvas, frame.width, frame.height, state, config);
             }
+            let (x, y) = match state.edge() {
+                DockEdge::Top => (frame.width / 2.0, 0.0),
+                DockEdge::Bottom => (frame.width / 2.0, frame.height),
+                DockEdge::Left => (0.0, frame.height / 2.0),
+                DockEdge::Right => (frame.width, frame.height / 2.0),
+            };
+            canvas.with_jelly_transform(x, y, sx, sy, 0.0, 0.0, || {
+                draw_content(canvas, frame.width, frame.height, state, config)
+            })
         };
-        if (sx - 1.0).abs() < 0.001 && (sy - 1.0).abs() < 0.001 {
-            return draw_content(canvas, frame.width, frame.height, state, config);
-        }
-        let (x, y) = match state.edge() {
-            DockEdge::Top => (frame.width / 2.0, 0.0),
-            DockEdge::Bottom => (frame.width / 2.0, frame.height),
-            DockEdge::Left => (0.0, frame.height / 2.0),
-            DockEdge::Right => (frame.width, frame.height / 2.0),
-        };
-        canvas.with_jelly_transform(x, y, sx, sy, 0.0, 0.0, || {
-            draw_content(canvas, frame.width, frame.height, state, config)
-        })
-    };
-    canvas.with_translation(frame.x, frame.y, || {
-        if let Some(squeeze) = state.presentation.squeeze {
-            return motion::squeeze(canvas, frame.width, frame.height, state, squeeze,
-                config.robot_expressions, config.robot_gestures);
-        }
-        if let Some(entrance) = state.presentation.entrance.filter(|_| config.robot_face_motion) {
-            return motion::entrance(canvas, frame.width, frame.height, state, entrance, config, draw);
-        }
-        if let Some((px, py, sx, sy, kx, ky)) =
-            state.jelly_transform_params(frame.width, frame.height)
-        {
-            canvas.with_jelly_transform(px, py, sx, sy, kx, ky, draw)
-        } else {
-            draw()
-        }
-    })?;
-    slot_surfaces::draw_side_badges(canvas, frame, state)
+        canvas.with_translation(frame.x, frame.y, || {
+            if let Some(squeeze) = state.presentation.squeeze {
+                return motion::squeeze(canvas, frame.width, frame.height, state, squeeze,
+                    config.robot_expressions, config.robot_gestures);
+            }
+            if let Some(entrance) = state.presentation.entrance.filter(|_| config.robot_face_motion) {
+                return motion::entrance(canvas, frame.width, frame.height, state, entrance, config, draw);
+            }
+            if let Some((px, py, sx, sy, kx, ky)) =
+                state.jelly_transform_params(frame.width, frame.height)
+            {
+                canvas.with_jelly_transform(px, py, sx, sy, kx, ky, draw)
+            } else {
+                draw()
+            }
+        })?;
+        slot_surfaces::draw_side_badges(canvas, frame, state)
+    })
 }
 
 fn draw_content(
@@ -886,6 +890,7 @@ fn draw_content(
                     canvas,
                     rect(ear, 0.0, width - ear, height.min(IDLE_SIZE.1)),
                     state,
+                    config,
                     &palette,
                 ),
                 IslandMode::Peek if width - 2.0 * ear >= 100.0 => draw_peek(
@@ -1121,20 +1126,24 @@ fn draw_compact_salary(
     canvas: &Canvas,
     body: D2D_RECT_F,
     state: &IslandState,
+    config: &Island,
     palette: &Palette,
 ) -> Result<()> {
     let Some(earned) = &state.salary else { return Ok(()) };
     let y = (body.top + body.bottom) / 2.0;
     let gold = gold_color(state.light_mode);
+    let pad_left = config.robot_padding_left.clamp(4, 36) as f32;
+    let pad_right = config.robot_padding_right.clamp(4, 36) as f32;
+    let compact_font = config.compact_font_size_f32();
 
     // Left: mini robot
-    let robot_x = body.left + 30.0;
+    let robot_x = body.left + pad_left + 16.0;
     canvas.with_jelly_transform(robot_x, y, 0.80, 0.80, 0.0, 0.0, || {
         draw_robot(canvas, robot_x, y, state, palette)
     })?;
 
     // Center: pulsing coin badge + rolling odometer
-    let coin_x = body.left + 68.0;
+    let coin_x = robot_x + 24.0 + pad_right;
     let pulse = 1.0 + 0.055 * (state.salary_fx.pulse_phase * 2.6).sin();
     let coin_r = 8.0 * pulse;
     canvas.radial_ellipse(
@@ -1160,7 +1169,7 @@ fn draw_compact_salary(
     canvas.label("¥", coin_rect, 9.5, rgb(0x45, 0x1a, 0x03))?;
 
     let odo_bounds = rect(coin_x + 12.0, body.top + 3.0, body.right - 36.0, body.bottom - 3.0);
-    draw_odometer(canvas, state, earned.amount, odo_bounds, 14.0, gold, false)?;
+    draw_odometer(canvas, state, earned.amount, odo_bounds, compact_font, gold, false)?;
 
     // Right: compact work progress ring + center gold dot
     let ring_x = body.right - 20.0;
@@ -1176,14 +1185,23 @@ fn draw_compact_salary(
     Ok(())
 }
 
-fn draw_standby(canvas: &Canvas, body: D2D_RECT_F, state: &IslandState, palette: &Palette) -> Result<()> {
+fn draw_standby(
+    canvas: &Canvas,
+    body: D2D_RECT_F,
+    state: &IslandState,
+    config: &Island,
+    palette: &Palette,
+) -> Result<()> {
     if state.compact_salary_active() {
-        return draw_compact_salary(canvas, body, state, palette);
+        return draw_compact_salary(canvas, body, state, config, palette);
     }
     let center = (body.left + body.right) / 2.0;
     let y = body.bottom / 2.0;
     use crate::state::StandbyStatus;
     let [left, right] = state.standby_statuses();
+    let pad_shift = (config.robot_padding_left.clamp(4, 36) as f32
+        - config.robot_padding_right.clamp(4, 36) as f32)
+        / 2.0;
     let offset = match (left.len(), right.len()) {
         (1, 0) => 18.0,
         (0, 1) => -18.0,
@@ -1191,7 +1209,7 @@ fn draw_standby(canvas: &Canvas, body: D2D_RECT_F, state: &IslandState, palette:
             let side = |n: usize| if n == 0 { 0.0 } else { 36.0 + (n - 1) as f32 * 28.0 };
             (side(l) - side(r)) / 2.0
         }
-    };
+    } + pad_shift;
     draw_robot(canvas, center + offset, y, state, palette)?;
     let draw_icon = |x: f32, icon: StandbyStatus<'_>| -> Result<()> {
         match icon {
@@ -1465,32 +1483,6 @@ fn draw_robot(canvas: &Canvas, x: f32, y: f32, state: &IslandState, palette: &Pa
     } else {
         draw_visual_body()?;
     }
-
-    // 轻量气泡文字绝不镜像翻转（仅随朝向微调水平锚点，保持文字正向可读）。
-    if let Some(bubble) = state.robot.bubble_text() {
-        let char_count = bubble.chars().count().min(12) as f32;
-        let bw = (char_count * 9.5 + 14.0).clamp(38.0, 128.0);
-        let bh = 16.0;
-        let bx = if state.robot.mirror_x() {
-            x - 24.0 - bw * 0.45
-        } else {
-            x + 24.0 - bw * 0.55
-        };
-        let by = y - 16.0;
-        let bubble_rect = rect(bx, by, bx + bw, by + bh);
-        let bg = if state.light_mode {
-            with_alpha(rgb(0x18, 0x1a, 0x20), 0.86)
-        } else {
-            with_alpha(rgb(0xf4, 0xf6, 0xfb), 0.90)
-        };
-        let fg = if state.light_mode {
-            rgb(0xff, 0xff, 0xff)
-        } else {
-            rgb(0x14, 0x17, 0x1f)
-        };
-        canvas.solid_round_rect(rounded(bubble_rect, 8.0), bg)?;
-        canvas.label(bubble, bubble_rect, 9.5, fg)?;
-    }
     Ok(())
 }
 
@@ -1667,27 +1659,37 @@ fn draw_peek(
     config: &Island,
     palette: &Palette,
 ) -> Result<()> {
-    let left = body.left + 14.0;
+    let pad_left = config.robot_padding_left.clamp(4, 36) as f32;
+    let pad_right = config.robot_padding_right.clamp(4, 36) as f32;
+    let compact_font = config.compact_font_size_f32();
+    let left = body.left + pad_left;
     let right = body.right - 14.0;
     let y = body.bottom / 2.0;
     let robot_x = left + 16.0;
+    let content_after_robot = robot_x + 10.0 + pad_right;
     if state.pending_otp(Instant::now()).is_some() && right - left >= 210.0 {
         canvas.with_jelly_transform(robot_x, y, 0.82, 0.82, 0.0, 0.0, || draw_robot(canvas, robot_x, y, state, palette))?;
-        return draw_otp_banner(canvas, state, rect(left + 38.0, 2.0, right, body.bottom - 2.0), palette);
+        return draw_otp_banner(
+            canvas,
+            state,
+            rect(content_after_robot, 2.0, right, body.bottom - 2.0),
+            compact_font,
+            palette,
+        );
     }
     if let Some(toast) = &state.toast {
         canvas.with_jelly_transform(robot_x, y, 0.82, 0.82, 0.0, 0.0, || draw_robot(canvas, robot_x, y, state, palette))?;
         stars(canvas, robot_x, y, state)?;
         let text_color = if toast.title == "外设电量低" { palette.rose } else { palette.ink };
         let text = toast_text(state).unwrap_or_default();
-        return canvas.label_left(&text, rect(left + 40.0, 0.0, right, body.bottom), 12.0, text_color);
+        return canvas.label_left(&text, rect(content_after_robot, 0.0, right, body.bottom), compact_font, text_color);
     }
     if let Some(item) = state.compact_slot() {
         canvas.with_jelly_transform(robot_x, y, 0.82, 0.82, 0.0, 0.0, || draw_robot(canvas, robot_x, y, state, palette))?;
-        return slots::draw_compact(canvas, body, item, palette);
+        return slots::draw_compact(canvas, body, content_after_robot, compact_font, item, palette);
     }
     // Leave room for the companion's hand gestures before the album cover.
-    let content_left = left + 50.0;
+    let content_left = robot_x + 20.0 + pad_right;
     let quick = state.quick_music_visible() && body.right - body.left >= 232.0;
     let text_right = right - if quick { 110.0 } else { 22.0 };
     canvas.with_jelly_transform(robot_x, y, 0.78, 0.78, 0.0, 0.0, || draw_robot(canvas, robot_x, y, state, palette))?;
@@ -1720,7 +1722,7 @@ fn draw_peek(
                     canvas.label_left(
                         old_line,
                         rect(text_box.left, text_box.top + dy, text_box.right, text_box.bottom + dy),
-                        12.0,
+                        compact_font,
                         with_alpha(palette.ink, out_alpha),
                     )?;
                 }
@@ -1731,14 +1733,14 @@ fn draw_peek(
                 canvas.label_left(
                     text,
                     rect(text_box.left, text_box.top + dy, text_box.right, text_box.bottom + dy),
-                    12.0,
+                    compact_font,
                     with_alpha(palette.ink, in_alpha),
                 )?;
             }
             Ok(())
         })?;
     } else {
-        canvas.label_left(text, text_box, 12.0, palette.ink)?;
+        canvas.label_left(text, text_box, compact_font, palette.ink)?;
     }
     if quick {
         return draw_transport(canvas, quick_transport(right, y), state, palette);
@@ -2421,7 +2423,13 @@ fn draw_notice_detail(
     Ok(())
 }
 
-fn draw_otp_banner(canvas: &Canvas, state: &IslandState, area: D2D_RECT_F, palette: &Palette) -> Result<()> {
+fn draw_otp_banner(
+    canvas: &Canvas,
+    state: &IslandState,
+    area: D2D_RECT_F,
+    compact_font: f32,
+    palette: &Palette,
+) -> Result<()> {
     let now = Instant::now();
     let Some((alert, deadline)) = state.otp.as_ref().filter(|(_, deadline)| now < *deadline) else {
         return Ok(());
@@ -2437,21 +2445,23 @@ fn draw_otp_banner(canvas: &Canvas, state: &IslandState, area: D2D_RECT_F, palet
     } else {
         "验证码"
     };
+    let badge_font = (compact_font - 1.5).clamp(9.0, 12.5);
+    let button_font = (compact_font - 1.0).clamp(9.5, 13.0);
     let badge_w = ((area.right - area.left) * 0.28).clamp(54.0, 74.0);
     let badge = rect(area.left, y - 9.0, area.left + badge_w, y + 9.0);
     canvas.solid_round_rect(rounded(badge, 5.0), with_alpha(palette.emerald, 0.18))?;
-    canvas.label(sender_label, badge, 10.0, palette.emerald)?;
+    canvas.label(sender_label, badge, badge_font, palette.emerald)?;
     let copy = rect(area.right - 48.0, y - 11.0, area.right, y + 11.0);
     let hovered = state.hovered_hit == Some(IslandHit::CopyOtp);
     canvas.solid_round_rect(
         rounded(copy, 11.0),
         if hovered { rgb(0x05, 0x96, 0x69) } else { rgb(0x10, 0xb9, 0x81) },
     )?;
-    canvas.label("复制", copy, 11.0, rgb(255, 255, 255))?;
+    canvas.label("复制", copy, button_font, rgb(255, 255, 255))?;
     canvas.label(
         &alert.code,
         rect(badge.right + 6.0, area.top, copy.left - 6.0, area.bottom - 2.0),
-        14.0,
+        compact_font,
         palette.ink,
     )?;
 
@@ -3763,5 +3773,28 @@ mod tests {
         assert_eq!(layout.player.top, layout.content.top + 32.0);
         assert_eq!(layout.progress.top, layout.content.top + 72.0);
         assert_eq!(layout.columns[0].top, layout.content.top + AUDIO_OFFSET);
+    }
+
+    #[test]
+    fn robot_padding_updates_standby_width_and_poke_hit_bounds() {
+        let mut config = Island::default();
+        config.style = "pill".into();
+        config.standby_icons = [Vec::new(), Vec::new()];
+        let default_state = IslandState::new(&config);
+        let (default_w, _) = default_state.current_size_dips();
+
+        config.robot_padding_left = 24;
+        config.robot_padding_right = 20;
+        let mut padded_state = IslandState::new(&config);
+        let (padded_w, _) = padded_state.current_size_dips();
+        assert!((padded_w - (default_w + 16.0)).abs() < 0.01);
+
+        padded_state.show_toast(IslandToast {
+            title: "音量 50%".into(),
+            detail: String::new(),
+            expires_at: Instant::now() + std::time::Duration::from_secs(5),
+        });
+        assert_eq!(hit_test(360.0, 40.0, 54.0, 20.0, &padded_state), Some(IslandHit::PokeRobot));
+        assert_eq!(hit_test(360.0, 40.0, 62.0, 20.0, &padded_state), Some(IslandHit::ToggleExpand));
     }
 }

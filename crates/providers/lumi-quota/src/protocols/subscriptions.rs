@@ -233,6 +233,7 @@ pub(crate) fn codex_query(
     credential: &str,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<QuotaSnapshot>, String> {
+    let credential = credential.trim();
     let session;
     let (token, account_id) = if credential.trim_start().starts_with('{') {
         session = serde_json::from_str::<Value>(credential).map_err(|_| "Codex 凭据格式无效")?;
@@ -245,6 +246,9 @@ pub(crate) fn codex_query(
     } else {
         (credential, None)
     };
+    if token.starts_with("sk-") {
+        return Err("Codex 订阅不支持 API Key，请选择「Codex CLI」".into());
+    }
     if !valid_token(token) {
         return Err("Codex 凭据格式无效".into());
     }

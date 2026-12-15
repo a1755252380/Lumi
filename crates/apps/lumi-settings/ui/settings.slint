@@ -7,6 +7,7 @@ export struct TaskbarRule { target: string, mode: int }
 export struct Field {
     heading: string,
     description: string,
+    placeholder: string,
     kind: int,
     on: bool,
     value: int,
@@ -78,11 +79,22 @@ export struct QuotaRingItem {
 }
 export struct QuotaGroupRow {
     account: string,
+    provider-id: string,
+    brand-color: color,
     warning: bool,
+    busy: bool,
+    account-index: int,
     rings: [QuotaRingItem],
     extras: [QuotaRingItem],
 }
-export struct QuotaAccountRow { provider: string, label: string, detail: string }
+export struct QuotaAccountRow {
+    busy: bool,
+    provider-id: string,
+    brand-color: color,
+    provider: string,
+    label: string,
+    detail: string,
+}
 export struct MailRow {
     address: string,
     provider: string,
@@ -92,6 +104,18 @@ export struct MailRow {
     removable: bool,
 }
 export struct IslandSlotPosition { label: string, empty: bool }
+export struct BubblePoolRow {
+    domain: string,
+    style: string,
+    text: string,
+    remaining: string,
+}
+export struct BubbleProviderItem {
+    id: string,
+    label: string,
+    selected: bool,
+    configured: bool,
+}
 export struct WeatherCityOption {
     name: string,
     region: string,
@@ -114,11 +138,23 @@ export global Settings {
     in-out property <string> confirm-title;
     in-out property <string> confirm-message;
     in-out property <int> confirm-index;
+    in-out property <string> confirm-target;
+    in-out property <bool> unsaved-open;
+    in-out property <string> unsaved-message;
 
     public function confirm(command: string, title: string, message: string, index: int) {
         root.confirm-title = title;
         root.confirm-message = message;
         root.confirm-index = index;
+        root.confirm-target = "";
+        root.confirm-command = command;
+    }
+
+    public function confirm-for(command: string, title: string, message: string, target: string) {
+        root.confirm-title = title;
+        root.confirm-message = message;
+        root.confirm-index = -1;
+        root.confirm-target = target;
         root.confirm-command = command;
     }
     in property <[string]> navigation;
@@ -192,11 +228,16 @@ export global Settings {
     in property <int> spectrum-color-section;
     in property <int> spectrum-position-revision;
     in property <[MailRow]> mail-accounts;
+    in property <bool> follow-system-proxy: true;
     in property <bool> mail-busy;
     in property <bool> gmail-configured;
     in property <string> mail-status;
     in-out property <string> mail-ignored-senders;
     in-out property <string> mail-custom-keywords;
+    in property <string> mail-saved-ignored-senders;
+    in property <string> mail-saved-custom-keywords;
+    out property <bool> mail-rules-dirty: mail-ignored-senders != mail-saved-ignored-senders
+        || mail-custom-keywords != mail-saved-custom-keywords;
     in property <[QuotaRow]> quota-rows;
     in property <[QuotaGroupRow]> quota-groups;
     in property <[SettingSelectOption]> quota-providers;
@@ -239,6 +280,7 @@ export global Settings {
     callback weather-set-wind-unit(int);
     callback weather-copy-json();
     callback refresh-quota();
+    callback refresh-quota-account(int);
     callback connect-quota(int, string, string, string, bool);
     callback remove-quota-account(int);
 
@@ -276,5 +318,34 @@ export global Settings {
     callback check-app-update();
     callback install-app-update();
     callback open-app-release();
+    in property <[BubbleProviderItem]> bubble-ai-providers;
+    in-out property <string> bubble-ai-api-key;
+    in-out property <string> bubble-ai-base-url;
+    in property <string> bubble-ai-default-base-url;
+    in-out property <string> bubble-ai-model-input;
+    in-out property <bool> bubble-ai-custom-model-open: false;
+    in-out property <string> bubble-ai-skill-path;
+    in property <[string]> bubble-ai-models;
+    in property <int> bubble-ai-model-index: 0;
+    in property <bool> bubble-ai-fetching-models: false;
+    in property <bool> bubble-ai-testing: false;
+    in property <bool> bubble-ai-refilling: false;
+    in property <string> bubble-ai-status;
+    in property <string> bubble-ai-pool-summary;
+    in property <[BubblePoolRow]> bubble-ai-pool-rows;
+    callback bubble-ai-select-provider(string);
+    callback bubble-ai-update-api-key(string);
+    callback bubble-ai-update-base-url(string);
+    callback bubble-ai-update-model(string);
+    callback bubble-ai-update-skill-path(string);
+    callback bubble-ai-browse-skill();
+    callback bubble-ai-select-model(int);
+    callback bubble-ai-fetch-models();
+    callback bubble-ai-cache-models(string, string);
+    callback bubble-ai-open-models-doc();
+    callback bubble-ai-test();
+    callback bubble-ai-manual-refill();
+    callback bubble-ai-refresh-pool();
+    callback bubble-ai-preview-text(string);
     callback notify-status(string);
 }

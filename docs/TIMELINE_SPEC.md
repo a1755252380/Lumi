@@ -50,6 +50,18 @@
 |                                            | `clipboard_text_burst_4s`  | `u8`                    | 过去 4 秒内连续文本复制次数                                     |
 |                                            | `volume_edge`              | `Option<VolumeEdge>`    | 音量跨越阈值脉冲：`Muted` / `TooLoud`（≥90%）                   |
 |                                            | `last_fullscreen_secs`     | `Option<u32>`           | 刚刚退出全屏时，本次全屏持续的总秒数（单 tick 脉冲）            |
+| **会话与电源**<br>*(单 tick 脉冲)*         | `last_lock_away_secs`      | `Option<u32>`           | 刚刚从锁屏解锁归来时，本次锁屏离开的总秒数（单 tick 脉冲）      |
+|                                            | `session_resumed_from_sleep` | `bool`                | 刚刚从系统休眠/睡眠唤醒（单 tick 脉冲）                         |
+| **键盘微习惯**<br>*(滑动窗口 / 持续状态)*  | `backspace_burst_2s`       | `u8`                    | 过去 2 秒内连续按下 Backspace 次数                              |
+|                                            | `backspace_hold_ms`        | `u32`                   | 当前连续按住 Backspace 的持续时长（ms）                         |
+|                                            | `caps_lock_on`             | `bool`                  | 当前系统 CapsLock 是否处于开启状态                              |
+|                                            | `caps_alpha_burst_5s`      | `u8`                    | CapsLock 开启状态下，过去 5 秒内连续敲击字母键次数              |
+| **窗口与拖岛物理**                         | `foreground_switch_burst_3s` | `u8`                  | 过去 3 秒内前台窗口快速切换次数                                 |
+|                                            | `window_shake_active`      | `bool`                  | 前台窗口正处于快速左右晃动（Aero Shake）状态                    |
+|                                            | `island_dragging`          | `bool`                  | 用户是否正在拖动灵动岛                                          |
+|                                            | `island_drag_vx`           | `f32`                   | 拖动灵动岛时的水平速度（px/s，左负右正）                        |
+|                                            | `island_drag_reversals_1500ms` | `u8`                | 过去 1.5 秒内拖岛水平方向折返次数                               |
+|                                            | `island_drag_wall_hit`     | `bool`                  | 拖岛撞击屏幕左右边界（单 tick 脉冲）                            |
 
 ### 1.3 信号生命周期与采集约束
 
@@ -602,9 +614,38 @@ JSON 中的 `priority`、`expression`、`gesture`、`fx`、`facing`、`allowed_s
 - **优先使用纯 `.timeline.json`**：凡能由第 1 节信号 + 第 4 节五种标准形态完整表达的互动，一律写为 `.timeline.json`，零 Rust 业务代码。
 - **按需使用自定义 Rust `IslandTimeline`**：仅当互动依赖复杂几何计算、跨帧积分（如多窗口碰撞判定、音频能量包络积分）或外部子系统专用回调时，编写独立 `src/modules/island/<id>.rs` 并实现 `IslandTimeline`。
 
-### 6.2 `FacingPolicy`、`TimelineDirective` 与 `IslandTimeline` Trait 契约
+### 6.2 JSON 与 Rust 源码配套强约束（自定义 Rust 模块必守）
 
-定义于 `src/modules/island/timeline_registry.rs`：
+凡采用自定义 Rust 实现的事件线，**必须严格遵守 `.json` + `.rs` 配套契约**（导入脚本在预演与导入阶段自动强制校验，违者阻断导入）：
+
+1. **成对提供、同名对齐**：
+   - 必须同时提供 `<id>.json`（或 `<id>.timeline.json`）与 `<id>.rs`，文件名主干（`<id>`）一致；禁止导入缺少配套 `.json` 元数据的孤立 `.rs` 文件。
+   - `.json` 必须通过 `schema_version: 1` 规范校验（`id`、`name`、`trigger_domain`、`form`、`priority` 等顶层元数据齐全）。
+   - 导入脚本会将 `.json` 内容以 `pub const DEFAULT_JSON: &str = ...;` 内联到 `.rs` 顶部，作为可追溯元数据快照。
+2. **元数据单一真相（JSON 与 RS 严格一致）**：
+   - `.rs` 中的 `fn id(&self)` 返回值必须与 `.json` 的 `"id"` 字段完全一致；
+   - `.rs` 中的 `fn trigger_domain(&self)` 返回值必须与 `.json` 的 `"trigger_domain"` 字段完全一致；
+   - `.rs` 中的 `fn auto_random(&self)` 必须与 `.json` 的 `"auto_random"` 一致；
+   - `.rs` 中的 `fn suppress_domains(&self)` 必须与 `.json` 的 `"suppress_domains"` 列表保持一致。
+3. **强制实现 `Default`**：
+   - `TimelineRegistry::build_default()` 自动注册代码固定调用 `super::<id>::<StructName>::default()`，因此实现 `IslandTimeline` 的结构体**必须**标注 `#[derive(Default)]` 或显式编写 `impl Default for <StructName>`（仅写 `fn new()` 会导致编译失败）。
+4. **统一从 `super::timeline_registry` 导入公共类型**：
+   - `timeline_registry.rs` 已统一 `pub(crate) use` 重导出 `Expression`、`Gesture`、`GestureOverride`、`RobotFx`、`ReactionPriority`、`RobotCompanionStyle` 等全部常用类型。
+   - 自定义 `.rs` 模块应统一写：
+     ```rust
+     use super::timeline_registry::{
+         Expression, FacingPolicy, Gesture, GestureOverride, IslandTimeline,
+         ReactionPriority, RobotFx, TimelineContext, TimelineDirective,
+     };
+     ```
+   - 禁止手写容易漂移的底层 crate 路径（如 `lumi_core::expressions::Gesture` 或私有子模块路径 `lumi_island::robot::*`）。
+5. **信号边界与扩展先于导入**：
+   - `.rs` 中读取的任意 `ctx.<field>` 及 `.json` 中声明的 `signal` 必须已在第 1 节与 `TimelineContext` 结构体中定义。
+   - 若新互动需要新的底层系统信号，必须**先**在 `TimelineContext`（`timeline_registry.rs`）、宿主采集器（`scene.rs` / `host`）与本规范第 1 节完成补齐，再导入事件线；严禁导入引用未定义 `ctx.*` 字段的 `.rs`。
+
+### 6.3 `FacingPolicy`、`TimelineDirective` 与 `IslandTimeline` Trait 契约
+
+以下类型由 `src/modules/island/timeline_registry.rs` 定义或统一 `pub(crate) use` 重导出（其中 `Gesture`、`GestureOverride`、`RobotFx`、`ReactionPriority` 定义于 `lumi-island`，`Expression` 定义于 `lumi-core`）：
 
 ```rust
 /// 表情与动作的左右镜像朝向策略。
@@ -701,6 +742,7 @@ pub(crate) trait IslandTimeline {
    - JSON 语法与 `schema_version == 1` 检查；
    - `form`、`priority`、`expression`（72 枚举）、`gesture`、`fx`、`facing`、`condition.signal` 合法性检查；
    - 脉冲类形态（`event_pulse`）禁止 `duration_ms: null` 检查；
+   - **JSON 与 RS 配套强校验**：拦截孤立无配套 `.json` 的 `.rs`；检查 `.rs` 实现的 `id()` / `trigger_domain()` 与 `.json` 是否一致；检查结构体是否实现 `Default`；检查 `.rs` 中访问的 `ctx.<field>` 是否全部属于 `TimelineContext` 合法字段；检查是否存在失效的旧 crate 导入路径；
    - **冲突与重复体检**：拦截同名冲突、异名同 `trigger_domain` 冲突（多剧本池除外）、以及表情集合 Jaccard 相似度 `>= 80%` 的疑似重复事件线。
 3. **验证与构建分工**：
    - 导入或修改 Rust 代码后，执行 `cargo check`（及相关单元测试）确认编译与仲裁逻辑通过；

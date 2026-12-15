@@ -19,10 +19,10 @@ pub enum SchedulerEvent {
         fraction: f32,
     },
     Launched {
+        dry: bool,
         index: usize,
         total: usize,
         name: String,
-        pid: Option<u32>,
         fraction: f32,
     },
     Skipped {
@@ -326,10 +326,10 @@ pub fn run_queue(
                     Outcome::Sent => {
                         launched += 1;
                         SchedulerEvent::Launched {
+                            dry,
                             index,
                             total,
                             name,
-                            pid: None,
                             fraction,
                         }
                     }

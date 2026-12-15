@@ -163,6 +163,9 @@ pub struct IslandState {
     pub show_device_tab: bool,
     pub show_standby_devices: bool,
     standby_icons: [Vec<StandbyIcon>; 2],
+    pub(crate) compact_font_size: u32,
+    pub(crate) robot_padding_left: u32,
+    pub(crate) robot_padding_right: u32,
     pub quota_enabled: bool,
     pub devices_enabled: bool,
     pub device_show_offline: bool,
@@ -238,8 +241,9 @@ impl IslandState {
         } else {
             0.0
         };
+        let idle_width = 76.0 + config.robot_padding_left as f32 + config.robot_padding_right as f32;
         let (width, height) = if config.show_idle {
-            (IDLE_SIZE.0 + ear, IDLE_SIZE.1)
+            (idle_width + ear, IDLE_SIZE.1)
         } else {
             (60.0, 3.5)
         };
@@ -309,6 +313,9 @@ impl IslandState {
             show_device_tab: config.show_device_tab,
             show_standby_devices: config.show_standby_devices,
             standby_icons: config.standby_icons.clone(),
+            compact_font_size: config.compact_font_size,
+            robot_padding_left: config.robot_padding_left,
+            robot_padding_right: config.robot_padding_right,
             quota_enabled: quota.enabled,
             devices_enabled: devices.enabled,
             device_show_offline: devices.show_offline_devices,
@@ -706,6 +713,9 @@ impl IslandState {
         self.show_device_tab = island.show_device_tab;
         self.show_standby_devices = island.show_standby_devices;
         self.standby_icons.clone_from(&island.standby_icons);
+        self.compact_font_size = island.compact_font_size;
+        self.robot_padding_left = island.robot_padding_left;
+        self.robot_padding_right = island.robot_padding_right;
         self.quota_enabled = quota.enabled;
         self.quota_show_remaining = quota.show_remaining;
         self.devices_enabled = devices.enabled;
@@ -754,7 +764,7 @@ impl IslandState {
         {
             return None;
         }
-        self.slots.compact_notice()
+        self.slots.compact_item()
     }
 
     pub fn replace_slot_icons(&mut self, icons: BTreeMap<SlotKey, Arc<lumi_core::event::ArtworkBitmap>>) -> bool {
@@ -2334,6 +2344,10 @@ impl IslandState {
         } else {
             0.0
         };
+        let pad_left = self.robot_padding_left.clamp(4, 36) as f32;
+        let pad_right = self.robot_padding_right.clamp(4, 36) as f32;
+        // 相对于默认左右留白（各 14 DIP）的增量，用于动态补偿待机与缩略态总宽度，避免正文被挤压。
+        let extra_pad = (pad_left - 14.0) + (pad_right - 14.0);
         let (width, height) = match mode {
             IslandMode::Hidden => return (0.0, 0.0),
             IslandMode::Idle if self.idle_uses_standby_bar() => {
@@ -2343,27 +2357,31 @@ impl IslandState {
                 };
             }
             IslandMode::Idle if self.salary.as_ref().is_some_and(|salary| salary.show_compact) => {
-                (216.0, 36.0)
+                ((216.0 + extra_pad).max(196.0), 36.0)
             }
             IslandMode::Idle => {
                 let [left, right] = self.standby_statuses();
+                let base = 76.0 + pad_left + pad_right;
                 let width = match (left.len(), right.len()) {
-                    (0, 0) => 104.0,
-                    (1, 0) | (0, 1) => 132.0,
+                    (0, 0) => base,
+                    (1, 0) | (0, 1) => base + 28.0,
                     (l, r) => {
                         let side = |n: usize| if n == 0 { 0.0 } else { 36.0 + (n - 1) as f32 * 28.0 };
-                        104.0 + side(l) + side(r)
+                        base + side(l) + side(r)
                     }
                 };
                 (width, 36.0)
             }
-            IslandMode::Peek if self.otp.is_some() => (318.0, 40.0),
-            IslandMode::Peek => match self.toast.as_ref().map(|toast| toast.title.as_str()) {
-                Some("外设电量低") => (304.0, 40.0),
-                Some("壁纸已切换") => (264.0, 40.0),
-                Some(_) => (354.0, 40.0),
-                None => PEEK_SIZE,
-            },
+            IslandMode::Peek if self.otp.is_some() => (318.0 + extra_pad, 40.0),
+            IslandMode::Peek => {
+                let (base_w, base_h) = match self.toast.as_ref().map(|toast| toast.title.as_str()) {
+                    Some("外设电量低") => (304.0, 40.0),
+                    Some("壁纸已切换") => (264.0, 40.0),
+                    Some(_) => (354.0, 40.0),
+                    None => PEEK_SIZE,
+                };
+                (base_w + extra_pad, base_h)
+            }
             IslandMode::Expanded => return self.expanded_size_dips(),
         };
         (width + ear, height)

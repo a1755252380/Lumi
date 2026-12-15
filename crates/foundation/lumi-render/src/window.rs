@@ -47,6 +47,7 @@ pub const OVERLAY_MOUSE_MOVE: u32 = WM_APP + 25;
 pub const OVERLAY_MOUSE_LEAVE: u32 = WM_APP + 26;
 pub const OVERLAY_MOUSE_WHEEL: u32 = WM_APP + 27;
 pub const OVERLAY_CAPTURE_LOST: u32 = WM_APP + 28;
+pub const OVERLAY_MOUSE_RCLICK: u32 = WM_APP + 29;
 
 /// Decodes signed client pixel coordinates forwarded by the overlay window.
 pub fn overlay_point(value: LPARAM) -> POINT {
@@ -575,8 +576,8 @@ unsafe extern "system" fn window_proc(
                 }
                 return LRESULT(0);
             }
-            WM_NCHITTEST | WM_MOUSEACTIVATE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE
-            | WM_MOUSELEAVE | WM_MOUSEWHEEL => {
+            WM_NCHITTEST | WM_MOUSEACTIVATE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP
+            | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_MOUSEWHEEL => {
                 let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
                 let interactive = style & WS_EX_TRANSPARENT.0 == 0;
                 if msg == WM_NCHITTEST {
@@ -607,6 +608,7 @@ unsafe extern "system" fn window_proc(
                         let (message, value, point) = match msg {
                             WM_LBUTTONDOWN => (OVERLAY_MOUSE_PRESS, source, lparam),
                             WM_LBUTTONUP => (OVERLAY_MOUSE_CLICK, source, lparam),
+                            WM_RBUTTONUP => (OVERLAY_MOUSE_RCLICK, source, lparam),
                             WM_MOUSELEAVE => (OVERLAY_MOUSE_LEAVE, source, LPARAM(0)),
                             WM_MOUSEMOVE => {
                                 let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {

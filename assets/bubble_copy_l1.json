@@ -1,0 +1,589 @@
+{
+  "version": "1.1",
+  "shared_slots": {
+    "soft_tail": ["~", "呀", "哦", ""],
+    "care_action": ["喝口温水💧", "眨眨眼", "伸个懒腰", "活动下脖子", "远眺十秒🌿"]
+  },
+  "events": {
+    "time_greeting": {
+      "tone": "info",
+      "speak_prob": 0.9,
+      "cooldown_sec": 14400,
+      "local_slots": {
+        "morning_hi": ["早呀☀️", "醒啦", "新的一天✨", "上午好", "开机大吉"],
+        "morning_wish": ["今天也慢慢来", "屏幕刚热好", "先喝口水吧", "状态拉满了吗", "准备开工？"],
+        "afternoon_hi": ["下午好", "午后啦☕", "歇过劲没", "下午场开启", "精神点呀"],
+        "afternoon_wish": ["顶住别犯困", "稳稳推进吧", "记得眨眨眼", "节奏不错哦", "慢慢来不急"],
+        "evening_hi": ["晚上好🌙", "天黑啦", "夜幕降临", "傍晚好✨", "忙完没"],
+        "evening_wish": ["准备切换下班模式", "今天辛苦啦", "晚风挺舒服的", "别绷太紧哦", "留点时间给自己"]
+      },
+      "rules": [
+        {
+          "id": "greeting_morning",
+          "styles": [],
+          "weight": 10,
+          "when": { "hours": [6, 7, 8, 9, 10, 11] },
+          "pattern": "[morning_hi]，[morning_wish]"
+        },
+        {
+          "id": "greeting_afternoon",
+          "styles": [],
+          "weight": 10,
+          "when": { "hours": [13, 14, 15, 16, 17] },
+          "pattern": "[afternoon_hi]，[afternoon_wish]"
+        },
+        {
+          "id": "greeting_evening",
+          "styles": [],
+          "weight": 10,
+          "when": { "hours": [18, 19, 20, 21, 22] },
+          "pattern": "[evening_hi]，[evening_wish]"
+        }
+      ]
+    },
+    "time_meal": {
+      "tone": "info",
+      "speak_prob": 0.8,
+      "cooldown_sec": 10800,
+      "local_slots": {
+        "call": ["到饭点了", "该觅食啦✨", "肚子抗议没", "干饭时间", "闻到饭香没"],
+        "tip": ["别拿空气垫肚子", "活儿跑不掉的", "先去吃顿好的", "记得按时吃饭", "歇会儿再战"]
+      },
+      "rules": [
+        {
+          "id": "meal_general",
+          "styles": [],
+          "weight": 10,
+          "when": { "hours": [12, 13, 18, 19] },
+          "pattern": "[call]，[tip]"
+        }
+      ]
+    },
+    "time_late_night": {
+      "tone": "warning",
+      "speak_prob": 0.75,
+      "cooldown_sec": 3600,
+      "local_slots": {
+        "obs": ["都{period}了🌙", "还在修仙呢", "夜深啦", "熬夜冠军", "屏幕太亮啦"],
+        "care": ["眼睛酸了吧", "早点躺着吧", "明天再写也行", "该关机歇息了", "别太拼啦"]
+      },
+      "rules": [
+        {
+          "id": "late_night_general",
+          "styles": [],
+          "weight": 10,
+          "when": { "hours": [23, 0, 1, 2, 3, 4] },
+          "pattern": "[obs]，[care]"
+        }
+      ]
+    },
+    "time_monday": {
+      "tone": "info",
+      "speak_prob": 0.85,
+      "cooldown_sec": 28800,
+      "local_slots": {
+        "lead": ["周一啦", "新的一周✨", "周一开机", "电量重置⚡", "又是周一"],
+        "cheer": ["先热热身吧", "慢慢进入状态", "喝杯咖啡顶住☕", "今天不求太快", "稳住就能赢"]
+      },
+      "rules": [
+        {
+          "id": "monday_general",
+          "styles": [],
+          "weight": 10,
+          "when": { "hours": [8, 9, 10, 11] },
+          "pattern": "[lead]，[cheer]"
+        }
+      ]
+    },
+    "time_off_work": {
+      "tone": "success",
+      "speak_prob": 0.85,
+      "cooldown_sec": 28800,
+      "local_slots": {
+        "lead": ["快下班啦🎉", "收尾时间", "准备撤退", "今天差不多了", "下班倒计时✨"],
+        "tail": ["记得保存文件", "别忘了歇口气", "辛苦一整天啦", "收拾下心情吧", "解放就在眼前"]
+      },
+      "rules": [
+        {
+          "id": "off_work_general",
+          "styles": [],
+          "weight": 10,
+          "when": { "hours": [17, 18, 19, 20] },
+          "pattern": "[lead]，[tail]"
+        }
+      ]
+    },
+    "work_fatigue": {
+      "tone": "info",
+      "speak_prob": 0.75,
+      "cooldown_sec": 1800,
+      "local_slots": {
+        "lead": ["已经专注", "连着坐了", "盯屏幕", "连轴转", "没动弹"],
+        "playful_tip": ["起来晃两步", "喝口水歇会儿💧", "给脖子松松绑", "闭眼十秒钟", "歇会儿不亏☕"]
+      },
+      "rules": [
+        {
+          "id": "fatigue_calm",
+          "styles": ["quiet", "balanced"],
+          "weight": 10,
+          "when": { "min_streak_min": 30 },
+          "pattern": "[lead]{streak_min}分钟了，[care_action]"
+        },
+        {
+          "id": "fatigue_playful",
+          "styles": ["playful"],
+          "weight": 10,
+          "when": { "min_streak_min": 30 },
+          "pattern": "[lead]{streak_min}分钟啦，[playful_tip][soft_tail]"
+        }
+      ]
+    },
+    "fullscreen_return": {
+      "tone": "success",
+      "speak_prob": 0.8,
+      "cooldown_sec": 600,
+      "local_slots": {
+        "greet": ["消失了", "全屏了", "等你", "一眨眼", "刚忙了"],
+        "comment": ["终于舍得出来了", "战况如何？", "过瘾吗✨", "总算露面啦👋", "出来透口气？"]
+      },
+      "rules": [
+        {
+          "id": "fullscreen_general",
+          "styles": [],
+          "weight": 10,
+          "when": { "min_fullscreen_min": 10 },
+          "pattern": "[greet]{fullscreen_min}分钟，[comment]"
+        }
+      ]
+    },
+    "pet_head": {
+      "tone": "accent",
+      "speak_prob": 1.0,
+      "cooldown_sec": 10,
+      "local_slots": {
+        "sound": ["嗯…", "唔，", "嘿嘿，", ""],
+        "feel": ["好舒服✨", "心情变好了", "头发要乱啦", "乖乖待着呢"],
+        "tail": ["，再摸两下", "，别停呀", "，有点上头", ""]
+      },
+      "rules": [
+        {
+          "id": "pet_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[sound][feel][tail]"
+        }
+      ]
+    },
+    "poke_react": {
+      "tone": "accent",
+      "speak_prob": 1.0,
+      "cooldown_sec": 8,
+      "local_slots": {
+        "head": ["干嘛呀", "别戳啦", "嗯？👀", "嘶…", "喂喂喂⚡"],
+        "body": ["戳我上瘾了？", "要被戳漏气了", "找我有事吗", "手劲挺大啊", "痒死啦"]
+      },
+      "rules": [
+        {
+          "id": "poke_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[head]，[body]"
+        }
+      ]
+    },
+    "long_press_hold": {
+      "tone": "accent",
+      "speak_prob": 1.0,
+      "cooldown_sec": 10,
+      "local_slots": {
+        "panic": ["诶诶诶", "救命呀", "投降投降", "慢着⚡", "哇啊"],
+        "plea": ["快放我下来！", "别按了要扁啦", "拎我干嘛呀", "松手啦松手啦", "脚离地了！"]
+      },
+      "rules": [
+        {
+          "id": "hold_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[panic]，[plea]"
+        }
+      ]
+    },
+    "clipboard_copy": {
+      "tone": "success",
+      "speak_prob": 0.35,
+      "cooldown_sec": 60,
+      "local_slots": {
+        "act": ["收进兜里了", "记住了✨", "拷贝完成", "已暂存📋", "妥妥拿捏"],
+        "tail": ["随时贴", "稳的", "丢不了", "等你粘贴", "尽管用"]
+      },
+      "rules": [
+        {
+          "id": "copy_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[act]，[tail]"
+        }
+      ]
+    },
+    "clipboard_burst": {
+      "tone": "accent",
+      "speak_prob": 0.8,
+      "cooldown_sec": 180,
+      "local_slots": {
+        "obs": ["复制这么快⚡", "剪贴板冒烟了🔥", "一顿狂抄", "Ctrl+C还好吗", "手速惊人"],
+        "tease": ["在疯狂搬砖？", "效率拉满啊", "别把键帽按飞", "灵感大爆发？", "这是大工程呀"]
+      },
+      "rules": [
+        {
+          "id": "copy_burst_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[obs]，[tease]"
+        }
+      ]
+    },
+    "network_offline": {
+      "tone": "warning",
+      "speak_prob": 1.0,
+      "cooldown_sec": 60,
+      "local_slots": {
+        "status": ["信号跑丢了", "断网啦🔌", "暂时失联", "网线罢工了", "网络溜走了"],
+        "reaction": ["先离线发会儿呆", "世界突然清静", "正好摸会儿鱼", "我先原地待机", "等你连回来"]
+      },
+      "rules": [
+        {
+          "id": "net_off_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[status]，[reaction]"
+        }
+      ]
+    },
+    "network_online": {
+      "tone": "success",
+      "speak_prob": 1.0,
+      "cooldown_sec": 60,
+      "local_slots": {
+        "status": ["回来啦✨", "信号满血复活⚡", "重新连上啦", "网络通了", "重返地球"],
+        "reaction": ["没错过啥吧", "继续冲吧", "世界恢复热闹", "可以接着忙了", "稳稳在线"]
+      },
+      "rules": [
+        {
+          "id": "net_on_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[status]，[reaction]"
+        }
+      ]
+    },
+    "cpu_warm": {
+      "tone": "info",
+      "speak_prob": 0.65,
+      "cooldown_sec": 300,
+      "local_slots": {
+        "state": ["CPU升到", "负载到了", "处理器来到", "核心忙到", "算力飙至"],
+        "react": ["有点小热身", "风扇开始转了", "在认真干活呢", "稍微有点忙⚡", "机箱微微发热"]
+      },
+      "rules": [
+        {
+          "id": "cpu_warm_general",
+          "styles": [],
+          "weight": 10,
+          "when": { "min_cpu_pct": 65 },
+          "pattern": "[state]{cpu_pct}%，[react]"
+        }
+      ]
+    },
+    "cpu_high": {
+      "tone": "warning",
+      "speak_prob": 0.85,
+      "cooldown_sec": 300,
+      "local_slots": {
+        "state": ["CPU飙到", "负载冲上", "处理器干到", "核心拉满", "算力狂飙"],
+        "react": ["风扇要起飞啦", "机箱在冒汗🔥", "这是在炼丹？", "听见呼呼声没", "稍微有点烫手"]
+      },
+      "rules": [
+        {
+          "id": "cpu_high_general",
+          "styles": [],
+          "weight": 10,
+          "when": { "min_cpu_pct": 85 },
+          "pattern": "[state]{cpu_pct}%，[react]"
+        }
+      ]
+    },
+    "cpu_cool": {
+      "tone": "success",
+      "speak_prob": 0.75,
+      "cooldown_sec": 300,
+      "local_slots": {
+        "relief": ["退烧啦❄️", "风扇消停了", "冷静下来了", "风平浪静✨", "终于凉快了"],
+        "tail": ["刚才差点热化", "舒服多了", "又恢复丝滑", "机箱松了口气", "状态回归正常"]
+      },
+      "rules": [
+        {
+          "id": "cpu_cool_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[relief]，[tail]"
+        }
+      ]
+    },
+    "volume_mute": {
+      "tone": "neutral",
+      "speak_prob": 0.7,
+      "cooldown_sec": 60,
+      "local_slots": {
+        "act": ["嘘，静音了🔇", "世界安静了", "闭麦成功", "已消音🌙", "进入静音区"],
+        "tip": ["偷偷摸鱼？", "别忘开回来", "独享清静时刻", "耳朵放假中", "专心做事啦"]
+      },
+      "rules": [
+        {
+          "id": "vol_mute_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[act]，[tip]"
+        }
+      ]
+    },
+    "volume_loud": {
+      "tone": "warning",
+      "speak_prob": 0.8,
+      "cooldown_sec": 180,
+      "local_slots": {
+        "warn": ["声音好大🔊", "音量爆表啦⚡", "哇有点震耳", "动静不小呀", "声浪来袭"],
+        "care": ["耳朵顶得住吗", "稍微拧小点？", "邻居都要嗨了", "差点把我震飞", "保护听力哦"]
+      },
+      "rules": [
+        {
+          "id": "vol_loud_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[warn]，[care]"
+        }
+      ]
+    },
+    "notify_arrive": {
+      "tone": "info",
+      "speak_prob": 0.45,
+      "cooldown_sec": 30,
+      "local_slots": {
+        "ping": ["叮，新消息🔔", "来活儿了", "有新动静", "收到通知✨", "咚咚咚"],
+        "hint": ["瞥一眼？", "快去看看", "有人找你哦", "别漏掉啦", "刚热乎的"]
+      },
+      "rules": [
+        {
+          "id": "notify_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[ping]，[hint]"
+        }
+      ]
+    },
+    "notify_flood": {
+      "tone": "warning",
+      "speak_prob": 0.9,
+      "cooldown_sec": 180,
+      "local_slots": {
+        "alert": ["消息炸啦🔥", "通知栏溢出了", "叮叮咚咚的🔔", "刷屏预警", "弹窗大爆发"],
+        "joke": ["今天这么抢手？", "群里发红包了？", "先别慌慢慢看", "大忙人上线", "先喘口气再看"]
+      },
+      "rules": [
+        {
+          "id": "notify_flood_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[alert]，[joke]"
+        }
+      ]
+    },
+    "backspace_rage": {
+      "tone": "accent",
+      "speak_prob": 0.7,
+      "cooldown_sec": 240,
+      "local_slots": {
+        "interj": ["嘶，", "哇，", "慢点，", ""],
+        "observe": ["退格键要冒烟了🔥", "删得这么狠", "键盘挺无辜的", "一顿狂删"],
+        "comfort": ["，重写也好", "，没事慢慢来", "，我也常写废", ""]
+      },
+      "rules": [
+        {
+          "id": "backspace_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[interj][observe][comfort]"
+        }
+      ]
+    },
+    "caps_lock_shout": {
+      "tone": "warning",
+      "speak_prob": 0.75,
+      "cooldown_sec": 180,
+      "local_slots": {
+        "obs": ["全是大写", "CapsLock亮着呢", "气势好足⚡", "声音太大啦🔊", "大写锁定中"],
+        "tease": ["别喊啦听得见", "在跟谁吵架吗", "冷静冷静呀", "字面意义大声", "屏幕都在抖啦"]
+      },
+      "rules": [
+        {
+          "id": "caps_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[obs]，[tease]"
+        }
+      ]
+    },
+    "island_drag_hit": {
+      "tone": "accent",
+      "speak_prob": 0.9,
+      "cooldown_sec": 20,
+      "local_slots": {
+        "hit": ["哎哟撞墙了", "砰！撞到边了", "到头啦⚡", "脑门撞个包", "咚的一声"],
+        "react": ["轻点拖呀", "疼疼疼…", "再往外就掉啦", "屏幕就这么宽", "稳住稳住"]
+      },
+      "rules": [
+        {
+          "id": "drag_hit_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[hit]，[react]"
+        }
+      ]
+    },
+    "island_drag_dizzy": {
+      "tone": "accent",
+      "speak_prob": 0.9,
+      "cooldown_sec": 30,
+      "local_slots": {
+        "spin": ["轻点甩呀", "别当悠悠球", "天旋地转✨", "转晕啦", "停一下停一下"],
+        "react": ["星星都在转了", "我要吐啦…", "让我喘口气", "方向感没了", "晕乎乎的"]
+      },
+      "rules": [
+        {
+          "id": "drag_dizzy_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[spin]，[react]"
+        }
+      ]
+    },
+    "lock_screen_reunion": {
+      "tone": "success",
+      "speak_prob": 0.95,
+      "cooldown_sec": 300,
+      "local_slots": {
+        "greet": ["可算回来了✨", "欢迎归位👋", "终于解锁啦", "久等啦", "回来就好"],
+        "chat": ["我都快睡着了", "刚去哪溜达了？", "桌面给你看好了", "还以为你下班了", "准备继续？"]
+      },
+      "rules": [
+        {
+          "id": "lock_reunion_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[greet]，[chat]"
+        }
+      ]
+    },
+    "rapid_window_switch": {
+      "tone": "accent",
+      "speak_prob": 0.7,
+      "cooldown_sec": 180,
+      "local_slots": {
+        "obs": ["切这么快⚡", "Alt+Tab出残影了", "窗口在跳舞", "一心多用啊", "切换手速拉满"],
+        "tease": ["老板路过了？", "眼睛跟不上啦", "慢点切别晃眼", "今天挺忙啊", "在找哪个宝贝？"]
+      },
+      "rules": [
+        {
+          "id": "rapid_switch_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[obs]，[tease]"
+        }
+      ]
+    },
+    "window_shake_dizzy": {
+      "tone": "accent",
+      "speak_prob": 0.85,
+      "cooldown_sec": 60,
+      "local_slots": {
+        "cry": ["别晃啦", "地震了吗⚡", "停一下", "晃得眼花", "要晕车啦"],
+        "follow": ["天旋地转的", "哦是你在摇窗口", "再摇真晕倒了", "屏幕都晃花了", "放过窗口吧"]
+      },
+      "rules": [
+        {
+          "id": "shake_dizzy_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[cry]，[follow]"
+        }
+      ]
+    },
+    "sys_screenshot": {
+      "tone": "success",
+      "speak_prob": 0.6,
+      "cooldown_sec": 30,
+      "local_slots": {
+        "snap": ["咔嚓✨", "定格成功", "截好啦", "完美抓拍", "已存证📋"],
+        "praise": ["构图不错哦", "这帧很稳", "手速挺快", "清晰留档", "帅的帅的"]
+      },
+      "rules": [
+        {
+          "id": "screenshot_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[snap]，[praise]"
+        }
+      ]
+    },
+    "sys_audio_switch": {
+      "tone": "info",
+      "speak_prob": 0.7,
+      "cooldown_sec": 30,
+      "local_slots": {
+        "act": ["声音换地儿了🎧", "音频已切换", "新通道接管✨", "换装备听歌", "输出切好啦"],
+        "tail": ["效果怎么样", "沉浸感拉满", "准备开听", "耳朵享福中", "丝滑切换"]
+      },
+      "rules": [
+        {
+          "id": "audio_sw_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[act]，[tail]"
+        }
+      ]
+    },
+    "sys_recycle_empty": {
+      "tone": "success",
+      "speak_prob": 0.85,
+      "cooldown_sec": 60,
+      "local_slots": {
+        "act": ["垃圾清干净了", "回收站空啦✨", "空间释放成功", "大扫除完成🌿", "清理完毕"],
+        "feel": ["神清气爽", "桌面轻了一斤", "强迫症舒适了", "瞬间清爽", "硬盘松了口气"]
+      },
+      "rules": [
+        {
+          "id": "recycle_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[act]，[feel]"
+        }
+      ]
+    },
+    "sys_usb_plug": {
+      "tone": "info",
+      "speak_prob": 0.65,
+      "cooldown_sec": 20,
+      "local_slots": {
+        "act": ["外设有动静🔌", "检测到装备变动", "接口有反应⚡", "新旧交替", "设备状态更新"],
+        "tail": ["已识别就绪", "随时可以开工", "连接稳稳的", "收到信号啦", "欢迎入列"]
+      },
+      "rules": [
+        {
+          "id": "usb_general",
+          "styles": [],
+          "weight": 10,
+          "pattern": "[act]，[tail]"
+        }
+      ]
+    }
+  }
+}

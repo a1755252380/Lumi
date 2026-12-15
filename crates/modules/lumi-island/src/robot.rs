@@ -250,6 +250,7 @@ impl RobotAnimator {
         self.bubble = None;
     }
 
+    #[allow(dead_code)]
     pub(crate) fn bubble_text(&self) -> Option<&str> {
         self.bubble.as_ref().map(|(text, _)| text.as_str())
     }

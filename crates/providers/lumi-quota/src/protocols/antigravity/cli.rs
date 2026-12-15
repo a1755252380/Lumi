@@ -388,16 +388,7 @@ fn child_environment() -> Vec<u16> {
         .collect();
     // 每次查询沿用当前环境，只关闭本次官方 CLI 进程的自动更新。
     entries.push((UPDATE_KEY.into(), "true".into()));
-    entries.sort_unstable_by_key(|(key, _)| key.to_string_lossy().to_uppercase());
-    entries
-        .into_iter()
-        .flat_map(|(mut key, value)| {
-            key.push("=");
-            key.push(value);
-            key.encode_wide().chain([0]).collect::<Vec<_>>()
-        })
-        .chain([0])
-        .collect()
+    lumi_core::proxy::child_environment(entries.into_iter())
 }
 
 fn read_bounded(read: impl Read, maximum: u64) -> io::Result<Vec<u8>> {

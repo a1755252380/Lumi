@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "rapid_window_switch",
+  "name": "疯狂切屏眼花",
+  "trigger_domain": "window_switch",
+  "form": "event_pulse",
+  "priority": "ambient",
+  "allowed_styles": [
+    "playful"
+  ],
+  "auto_random": false,
+  "cooldown_ms": 45000,
+  "cooldown_exempt": false,
+  "suppress_domains": [],
+  "default_facing": "none",
+  "enabled_by_default": true
+}

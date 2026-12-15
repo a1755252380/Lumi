@@ -24,7 +24,9 @@ pub(crate) fn query(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<QuotaSnapshot>, String> {
     let executable = executable(source.endpoint.as_deref()).ok_or(CLI_MISSING)?;
-    let mut child = Command::new(executable)
+    let mut command = Command::new(executable);
+    lumi_core::proxy::configure_command(&mut command);
+    let mut child = command
         .args([
             "-s",
             "read-only",

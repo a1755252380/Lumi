@@ -229,7 +229,7 @@ component SupportedModelCard inherits Rectangle {
 
 export component SupportedDevicesDrawerContent inherits SettingsDrawerForm {
     Text {
-        text: "共适配 " + Settings.supported-devices.length + " 类蓝牙与 2.4G 无线外设协议。";
+        text: "共 " + Settings.supported-devices.length + " 类已适配协议";
         color: Theme.text-secondary;
         font-size: 12px;
         wrap: word-wrap;
@@ -287,11 +287,10 @@ export component DevicesPage inherits VerticalLayout {
         spacing: 8px;
         if !Settings.devices-enabled: SettingCard {
             heading: "无线外设监控已关闭";
-            description: "开启监控后会自动扫描蓝牙与 2.4G 外设。";
         }
         if Settings.devices-enabled && Settings.wireless-devices.length == 0: SettingCard {
             heading: "暂未检测到无线外设";
-            description: "确认蓝牙设备已连接或 2.4G 接收器已插入后，可点击上方“扫描”立即刷新。";
+            description: "连接蓝牙或 2.4G 设备后点击「扫描」";
         }
         if Settings.wireless-devices.length > 0: Rectangle {
             height: root.device-rows * root.card-height + max(0, root.device-rows - 1) * root.device-gap;

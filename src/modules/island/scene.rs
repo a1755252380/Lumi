@@ -20,10 +20,13 @@ use lumi_core::{
 };
 use lumi_dock::DockManager;
 use lumi_island::{
-    DockEdge, IslandFrame, IslandHit, IslandMode, IslandPage, IslandState, IslandToast, draw_island,
+    BubbleAnchorMode, BubbleCopyEngine, BubbleIntent, BubbleRequest, BubbleSlots, BubbleState,
+    BubbleStyle, BubbleStyleMode, BubbleTone, DockEdge, IslandFrame, IslandHit, IslandMode,
+    IslandPage, IslandState, IslandToast, draw_bubble, draw_island, plan_bubble_window,
 };
 use lumi_render::{
     anim::{FrameTimer, frame_interval},
+    canvas::BubbleTail,
     device::Device,
     window::{OverlayWindow, monitor_refresh_hz},
 };
@@ -37,8 +40,8 @@ use windows::{
         System::SystemInformation::{GetLocalTime, GetTickCount},
         UI::{
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, GetCapture, GetLastInputInfo, LASTINPUTINFO, ReleaseCapture,
-                VK_LBUTTON,
+                GetAsyncKeyState, GetCapture, GetKeyState, GetLastInputInfo, LASTINPUTINFO,
+                ReleaseCapture, VK_BACK, VK_CAPITAL, VK_LBUTTON,
             },
             WindowsAndMessaging::*,
         },
@@ -48,12 +51,13 @@ use windows::{
 
 use crate::{
     host::{
-        COMPANION_TIMER, EventSink, HOVER_TIMER, HoverRegion, LYRIC_TIMER, MouseHook, OLED_TIMER,
-        PANEL_TIMER, PLUGIN_TIMER, MANAGED_SLOT_TIMER, ROBOT_ACTIVITY_TIMER, ROBOT_BLINK_TIMER, TOAST_TIMER, configured_monitor, hover_region,
-        set_hover_region, set_pointer_inside, set_timer,
+        BUBBLE_TIMER, COMPANION_TIMER, EventSink, HOVER_TIMER, HoverRegion, LYRIC_TIMER, MouseHook,
+        OLED_TIMER, PANEL_TIMER, PLUGIN_TIMER, MANAGED_SLOT_TIMER, ROBOT_ACTIVITY_TIMER,
+        ROBOT_BLINK_TIMER, TOAST_TIMER, configured_monitor, hover_region, set_hover_region,
+        set_pointer_inside, set_timer,
     },
     modules::visualizer::DesktopSpectrum,
-    providers::{MediaSource, Services, refresh_endpoints},
+    providers::{MediaSource, Services, bubble_ai::BubbleAiService, refresh_endpoints},
 };
 use super::{file_drop::FileDropRegistration, robot_activity::RobotActivity, side_dodge::SideDodge};
 pub(crate) struct Drag {
@@ -99,6 +103,25 @@ struct TimelineSignals {
     clipboard_text_timestamps: VecDeque<Instant>,
     volume_edge: Option<VolumeEdge>,
     last_fullscreen_secs: Option<u32>,
+    // 会话与电源（单 tick 脉冲）
+    lock_desktop_since: Option<Instant>,
+    last_lock_away_secs: Option<u32>,
+    session_resumed_from_sleep: bool,
+    // 键盘微习惯（无钩子轻量轮询）
+    backspace_timestamps: VecDeque<Instant>,
+    backspace_hold_start: Option<Instant>,
+    caps_lock_on: bool,
+    caps_alpha_timestamps: VecDeque<Instant>,
+    // 窗口切换、窗口晃动与拖岛物理
+    last_fg_hwnd: isize,
+    fg_switch_timestamps: VecDeque<Instant>,
+    fg_rect_last: Option<(isize, i32)>,
+    fg_shake_last_dir: i8,
+    fg_shake_reversals: VecDeque<Instant>,
+    window_shake_active: bool,
+    drag_last_vx_sign: i8,
+    drag_reversal_timestamps: VecDeque<Instant>,
+    island_drag_wall_hit: bool,
 }
 
 impl Default for TimelineSignals {
@@ -118,6 +141,22 @@ impl Default for TimelineSignals {
             clipboard_text_timestamps: VecDeque::new(),
             volume_edge: None,
             last_fullscreen_secs: None,
+            lock_desktop_since: None,
+            last_lock_away_secs: None,
+            session_resumed_from_sleep: false,
+            backspace_timestamps: VecDeque::new(),
+            backspace_hold_start: None,
+            caps_lock_on: false,
+            caps_alpha_timestamps: VecDeque::new(),
+            last_fg_hwnd: 0,
+            fg_switch_timestamps: VecDeque::new(),
+            fg_rect_last: None,
+            fg_shake_last_dir: 0,
+            fg_shake_reversals: VecDeque::new(),
+            window_shake_active: false,
+            drag_last_vx_sign: 0,
+            drag_reversal_timestamps: VecDeque::new(),
+            island_drag_wall_hit: false,
         }
     }
 }
@@ -129,6 +168,9 @@ impl TimelineSignals {
         self.clipboard_event = None;
         self.volume_edge = None;
         self.last_fullscreen_secs = None;
+        self.last_lock_away_secs = None;
+        self.session_resumed_from_sleep = false;
+        self.island_drag_wall_hit = false;
     }
 
     fn prune_windows(&mut self, now: Instant) {
@@ -146,12 +188,130 @@ impl TimelineSignals {
         {
             self.clipboard_text_timestamps.pop_front();
         }
+        while self
+            .backspace_timestamps
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) > Duration::from_secs(2))
+        {
+            self.backspace_timestamps.pop_front();
+        }
+        while self
+            .caps_alpha_timestamps
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) > Duration::from_secs(5))
+        {
+            self.caps_alpha_timestamps.pop_front();
+        }
+        while self
+            .fg_switch_timestamps
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) > Duration::from_secs(3))
+        {
+            self.fg_switch_timestamps.pop_front();
+        }
+        while self
+            .fg_shake_reversals
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) > Duration::from_millis(1200))
+        {
+            self.fg_shake_reversals.pop_front();
+        }
+        while self
+            .drag_reversal_timestamps
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) > Duration::from_millis(1500))
+        {
+            self.drag_reversal_timestamps.pop_front();
+        }
+    }
+
+    /// 轻量无钩子采样：锁屏归来、退格/大写锁定微习惯、切屏与前台窗口晃动。
+    fn sample_system_habits(&mut self, now: Instant) {
+        // 1. 锁屏桌面检测（安全桌面期间 GetForegroundWindow 返回空句柄）
+        let fg = unsafe { GetForegroundWindow() };
+        let fg_raw = fg.0 as isize;
+        if fg_raw == 0 {
+            self.lock_desktop_since.get_or_insert(now);
+            self.window_shake_active = false;
+            self.fg_rect_last = None;
+        } else {
+            if let Some(since) = self.lock_desktop_since.take() {
+                let away = now.saturating_duration_since(since).as_secs() as u32;
+                if away >= 5 {
+                    self.last_lock_away_secs = Some(away);
+                }
+            }
+            if self.last_fg_hwnd != 0 && self.last_fg_hwnd != fg_raw {
+                self.fg_switch_timestamps.push_back(now);
+            }
+            self.last_fg_hwnd = fg_raw;
+
+            // 前台窗口左右晃动检测（仅在左键按住拖动窗口时采样）
+            let lbutton_down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+            let mut rect = RECT::default();
+            if lbutton_down && unsafe { GetWindowRect(fg, &mut rect) }.is_ok() {
+                let center_x = (rect.left + rect.right) / 2;
+                if let Some((prev_hwnd, prev_x)) = self.fg_rect_last {
+                    if prev_hwnd == fg_raw {
+                        let dx = center_x - prev_x;
+                        if dx.abs() >= 48 {
+                            let dir = if dx > 0 { 1 } else { -1 };
+                            if self.fg_shake_last_dir != 0 && self.fg_shake_last_dir != dir {
+                                self.fg_shake_reversals.push_back(now);
+                            }
+                            self.fg_shake_last_dir = dir;
+                        }
+                    } else {
+                        self.fg_shake_last_dir = 0;
+                        self.fg_shake_reversals.clear();
+                    }
+                }
+                self.fg_rect_last = Some((fg_raw, center_x));
+                self.window_shake_active = self.fg_shake_reversals.len() >= 3;
+            } else {
+                self.fg_rect_last = None;
+                self.fg_shake_last_dir = 0;
+                self.fg_shake_reversals.clear();
+                self.window_shake_active = false;
+            }
+        }
+
+        // 2. Backspace 连按与长按检测
+        let back_state = unsafe { GetAsyncKeyState(i32::from(VK_BACK.0)) };
+        let back_down = back_state < 0;
+        let back_pressed = (back_state & 1) != 0;
+        if back_pressed {
+            self.backspace_timestamps.push_back(now);
+        }
+        if back_down {
+            self.backspace_hold_start.get_or_insert(now);
+        } else {
+            self.backspace_hold_start = None;
+        }
+
+        // 3. CapsLock 开关与连敲字母检测
+        self.caps_lock_on = (unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) } & 1) != 0;
+        if self.caps_lock_on {
+            for vk in 0x41i32..=0x5Ai32 {
+                if (unsafe { GetAsyncKeyState(vk) } & 1) != 0 {
+                    self.caps_alpha_timestamps.push_back(now);
+                }
+            }
+        } else {
+            self.caps_alpha_timestamps.clear();
+        }
     }
 }
 
 pub struct Scene {
     file_drop: Option<FileDropRegistration>,
     pub(crate) window: Option<OverlayWindow>,
+    bubble_window: Option<OverlayWindow>,
+    pub(crate) bubble_state: BubbleState,
+    bubble_copy: BubbleCopyEngine,
+    bubble_ai: BubbleAiService,
+    bubble_tail: BubbleTail,
+    bubble_island_hit: Option<RECT>,
     events: EventSink,
     pub(crate) island_bounds: Option<RECT>,
     pub(crate) sidecar_anchor: Option<lumi_sdk::rpc::SidecarAnchor>,
@@ -209,6 +369,12 @@ impl Scene {
         Self {
             file_drop: None,
             window: None,
+            bubble_window: None,
+            bubble_state: BubbleState::default(),
+            bubble_copy: BubbleCopyEngine::default(),
+            bubble_ai: BubbleAiService::default(),
+            bubble_tail: BubbleTail::TopLeft,
+            bubble_island_hit: None,
             events,
             island_bounds: None,
             sidecar_anchor: None,
@@ -547,6 +713,12 @@ impl Scene {
             if let Some(window) = &self.window {
                 window.capture_excluded(self.exclude_from_capture)?;
             }
+            if let Some(bubble_window) = &self.bubble_window {
+                bubble_window.capture_excluded(self.exclude_from_capture)?;
+            }
+        }
+        if !config.island.robot_bubbles || !config.island.enabled {
+            self.hide_bubble(Some(host), true);
         }
 
         if config.visualizer.enabled {
@@ -564,6 +736,7 @@ impl Scene {
 
         self.redraw(host, &config.island)?;
         if !config.island.enabled {
+            self.hide_bubble(Some(host), true);
             self.file_drop = None;
             self.window = None;
             if self.spectrum.as_ref().is_none_or(|s| s.window.is_none()) {
@@ -717,6 +890,7 @@ impl Scene {
     }
 
     pub(crate) fn hide_island(&mut self) {
+        self.hide_bubble(None, false);
         self.dock.set_island_regions(None, None);
         self.stop_frames();
         if self.visible {
@@ -918,6 +1092,12 @@ impl Scene {
             .is_some_and(|window| window.hwnd().0 as usize == source.0)
     }
 
+    pub(crate) fn matches_bubble_window(&self, source: WPARAM) -> bool {
+        self.bubble_window
+            .as_ref()
+            .is_some_and(|window| window.hwnd().0 as usize == source.0)
+    }
+
     #[allow(dead_code)]
     pub(crate) fn push_notify_pulse(&mut self, channel: NotifyChannel) {
         let now = Instant::now();
@@ -983,8 +1163,13 @@ impl Scene {
         Ok(())
     }
 
+    pub(crate) fn on_session_resumed_from_sleep(&mut self) {
+        self.timeline_signals.session_resumed_from_sleep = true;
+    }
+
     fn build_timeline_context(&mut self, config: &Island) -> TimelineContext {
         let now = Instant::now();
+        self.timeline_signals.sample_system_habits(now);
         self.timeline_signals.prune_windows(now);
 
         let local = unsafe { GetLocalTime() };
@@ -1065,6 +1250,41 @@ impl Scene {
                 .min(u8::MAX as usize) as u8,
             volume_edge: self.timeline_signals.volume_edge,
             last_fullscreen_secs: self.timeline_signals.last_fullscreen_secs,
+            last_lock_away_secs: self.timeline_signals.last_lock_away_secs,
+            session_resumed_from_sleep: self.timeline_signals.session_resumed_from_sleep,
+            backspace_burst_2s: self
+                .timeline_signals
+                .backspace_timestamps
+                .len()
+                .min(u8::MAX as usize) as u8,
+            backspace_hold_ms: self
+                .timeline_signals
+                .backspace_hold_start
+                .map_or(0, |t| now.saturating_duration_since(t).as_millis() as u32),
+            caps_lock_on: self.timeline_signals.caps_lock_on,
+            caps_alpha_burst_5s: self
+                .timeline_signals
+                .caps_alpha_timestamps
+                .len()
+                .min(u8::MAX as usize) as u8,
+            foreground_switch_burst_3s: self
+                .timeline_signals
+                .fg_switch_timestamps
+                .len()
+                .min(u8::MAX as usize) as u8,
+            window_shake_active: self.timeline_signals.window_shake_active,
+            island_dragging: self.drag.as_ref().is_some_and(|d| d.active),
+            island_drag_vx: self
+                .drag
+                .as_ref()
+                .filter(|d| d.active)
+                .map_or(0.0, |d| d.velocity_dips.0),
+            island_drag_reversals_1500ms: self
+                .timeline_signals
+                .drag_reversal_timestamps
+                .len()
+                .min(u8::MAX as usize) as u8,
+            island_drag_wall_hit: self.timeline_signals.island_drag_wall_hit,
         }
     }
 
@@ -1108,7 +1328,43 @@ impl Scene {
                     .set_mood_details(lumi_island::GestureOverride::Auto, None, false);
             }
 
+            if let Some(ready_l3) = self.bubble_ai.poll_l3() {
+                let _ = self.emit_bubble(host, config, ready_l3);
+            }
             if let Some(r) = reg_reaction {
+                let bubble_plan = config
+                    .robot_bubbles
+                    .then(|| r.to_bubble_request())
+                    .flatten()
+                    .map(|mut req| {
+                        let slots = BubbleSlots {
+                            style: timeline_ctx.companion_style,
+                            local_minute: timeline_ctx.local_minute,
+                            streak_min: Some(timeline_ctx.active_streak_secs / 60),
+                            cpu_pct: Some(timeline_ctx.cpu_load_pct),
+                            fullscreen_min: timeline_ctx.last_fullscreen_secs.map(|s| s / 60),
+                            detail: None,
+                        };
+                        let intent = BubbleIntent::from_timeline_source(r.source_id, &req.text);
+                        if let Some(pack_tone) = self.bubble_copy.pack_tone_for(&intent) {
+                            req.tone = pack_tone;
+                        }
+                        let mut l2_pool = self.bubble_ai.pool_source(&config.bubble_ai);
+                        let pool_ref = l2_pool
+                            .as_mut()
+                            .map(|p| p as &mut dyn lumi_island::BubblePoolSource);
+                        if let Some(dynamic_text) = self.bubble_copy.resolve(&intent, &slots, pool_ref) {
+                            req.text = dynamic_text;
+                        }
+                        if config.bubble_ai.l2_enabled {
+                            self.bubble_ai.maybe_schedule_refill(
+                                &config.bubble_ai,
+                                slots.style,
+                                slots.local_minute,
+                            );
+                        }
+                        (intent, slots, req)
+                    });
                 self.state.robot.react_with_details(
                     r.expression,
                     r.duration_secs,
@@ -1116,8 +1372,16 @@ impl Scene {
                     r.gesture,
                     r.fx,
                     r.mirror_x,
-                    r.bubble.as_deref(),
+                    None,
                 );
+                if let Some((intent, slots, req)) = bubble_plan {
+                    let deferred_to_l3 = config.bubble_ai.l3_enabled
+                        && BubbleAiService::is_l3_whitelisted(&intent, &slots)
+                        && self.bubble_ai.request_l3(&config.bubble_ai, &intent, &slots, req.clone());
+                    if !deferred_to_l3 {
+                        let _ = self.emit_bubble(host, config, req);
+                    }
+                }
             } else if let Some((expression, seconds)) = dodge.reaction {
                 self.state.robot.event_react(expression, seconds);
             } else if let Some((expression, seconds)) = sample.reaction {
@@ -1227,7 +1491,12 @@ impl Scene {
         let was_dragging = self.drag.is_some();
         let moved = self.advance_drag(dt, &config.island);
         let lyric_changed = self.state.sync_lyric_transition(&config.island);
+        if let Some(ready_l3) = self.bubble_ai.poll_l3() {
+            let _ = self.emit_bubble(host, &config.island, ready_l3);
+        }
         let presentation_changed = self.state.advance_presentation(dt);
+        let bubble_was_visible = self.bubble_state.is_visible();
+        let bubble_changed = self.bubble_state.advance(dt);
         let changed = self.state.advance(dt) || lyric_changed || presentation_changed;
         let settled = was_animating && !self.state.is_animating();
         let (content_changed, released) = self.poll_content_drag(host, services)?;
@@ -1245,6 +1514,8 @@ impl Scene {
             self.redraw(host, &config.island)?;
         } else if changed || moved || settled || content_changed {
             self.draw(host, &config.island)?;
+        } else if bubble_changed || (bubble_was_visible && !self.bubble_state.is_visible()) {
+            self.draw_bubble_overlay(host, &config.island)?;
         }
         self.sync_robot_blink(host, &config.island)?;
         if self.running_frames.is_none() && self.visible {
@@ -1263,6 +1534,8 @@ impl Scene {
         self.visible
             && (self.state.presentation_is_animating()
                 || self.state.is_animating()
+                || self.bubble_state.is_animating()
+                || self.bubble_ai.has_pending_l3()
                 || self.drag.is_some()
                 || self.content_drag.is_some()
                 || self.seek_reply.is_some())
@@ -1386,7 +1659,13 @@ impl Scene {
             window.set_topmost(false)?;
         }
         self.visible = true;
+        self.bubble_island_hit = Some(hit_bounds);
         self.update_hover_region(host, Some(hit_bounds));
+        if config.robot_bubbles && self.bubble_state.is_visible() {
+            self.draw_bubble_overlay(host, config)?;
+        } else if self.bubble_window.is_some() {
+            self.hide_bubble(Some(host), !config.robot_bubbles);
+        }
         Ok(())
     }
 
@@ -1880,6 +2159,8 @@ impl Scene {
                 self.finish_drag_with(drag, cursor, config);
                 self.suppress_click = true;
             }
+            self.timeline_signals.drag_last_vx_sign = 0;
+            self.timeline_signals.drag_reversal_timestamps.clear();
             return moved;
         }
         if !moved {
@@ -1914,6 +2195,17 @@ impl Scene {
         drag.velocity_dips.0 += (inst_vx - drag.velocity_dips.0) * alpha;
         drag.velocity_dips.1 += (inst_vy - drag.velocity_dips.1) * alpha;
         drag.last_center = (desired_x, desired_y);
+        if drag.velocity_dips.0.abs() >= 120.0 {
+            let sign = if drag.velocity_dips.0 > 0.0 { 1 } else { -1 };
+            if self.timeline_signals.drag_last_vx_sign != 0
+                && self.timeline_signals.drag_last_vx_sign != sign
+            {
+                self.timeline_signals
+                    .drag_reversal_timestamps
+                    .push_back(Instant::now());
+            }
+            self.timeline_signals.drag_last_vx_sign = sign;
+        }
 
         let distances = [
             (
@@ -1970,6 +2262,7 @@ impl Scene {
             };
             if wall != 0 && drag.hit_wall != wall && v_tan.abs() > 140.0 {
                 self.state.bounce_edge_wall(wall as f32, v_tan.abs());
+                self.timeline_signals.island_drag_wall_hit = true;
             }
             drag.hit_wall = wall;
             let clamped = raw_anchor.clamp(min_anchor, max_anchor);
@@ -2201,6 +2494,235 @@ impl Scene {
         if let Some(toast) = &self.state.toast {
             let remaining = toast.expires_at.saturating_duration_since(Instant::now());
             set_timer(host, TOAST_TIMER, remaining.as_millis().max(1) as u32)?;
+        }
+        Ok(())
+    }
+
+    /// 统一气泡发射入口（供表情时间线、轻量系统反馈及后续新导入事件线直接调用）。
+    /// 当 `config.robot_bubbles == false` 时静默返回 `Ok(false)`，零窗口与渲染开销。
+    pub(crate) fn emit_bubble(
+        &mut self,
+        host: HWND,
+        config: &Island,
+        request: BubbleRequest,
+    ) -> WinResult<bool> {
+        if !config.robot_bubbles
+            || !config.enabled
+            || !self.island_allowed
+            || !self.visible
+            || self.avoidance.is_squeezed()
+            || self.state.mode() == IslandMode::Hidden
+        {
+            return Ok(false);
+        }
+        if !self.bubble_state.show(request) {
+            return Ok(false);
+        }
+        self.arm_bubble_timer(host)?;
+        self.draw_bubble_overlay(host, config)?;
+        self.sync_frames()?;
+        Ok(true)
+    }
+
+    /// 轻量系统反馈双轨路由：开启气泡时走无缝话泡（不打断岛内歌词与媒体），关闭时回退至原有岛内 Toast。
+    pub(crate) fn show_system_feedback(
+        &mut self,
+        host: HWND,
+        config: &Island,
+        title: &str,
+        detail: String,
+        tone: BubbleTone,
+    ) -> WinResult<()> {
+        if config.robot_bubbles && self.island_allowed && self.visible {
+            let text = if detail.is_empty() {
+                title.to_owned()
+            } else {
+                format!("{title} · {detail}")
+            };
+            let req = BubbleRequest::system(text)
+                .with_tone(tone)
+                .with_priority(lumi_island::ReactionPriority::Event);
+            if self.emit_bubble(host, config, req)? {
+                return Ok(());
+            }
+        }
+        self.show_toast(host, config, title, detail)
+    }
+
+    pub(crate) fn on_bubble_hover(
+        &mut self,
+        host: HWND,
+        config: &Island,
+        hovered: bool,
+    ) -> WinResult<()> {
+        if self.bubble_state.set_hovered(hovered) {
+            if hovered {
+                let _ = unsafe { KillTimer(host, BUBBLE_TIMER) };
+            } else {
+                self.arm_bubble_timer(host)?;
+            }
+            self.draw_bubble_overlay(host, config)?;
+            self.sync_frames()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn on_bubble_click(
+        &mut self,
+        host: HWND,
+        config: &Island,
+    ) -> WinResult<Option<String>> {
+        let copied = self.bubble_state.active_copy_text().map(str::to_owned);
+        if self.bubble_state.dismiss(false) {
+            let _ = unsafe { KillTimer(host, BUBBLE_TIMER) };
+            self.draw_bubble_overlay(host, config)?;
+            self.sync_frames()?;
+        }
+        Ok(copied)
+    }
+
+    pub(crate) fn on_bubble_rclick(&mut self, host: HWND, config: &Island) -> WinResult<()> {
+        if self.bubble_state.dismiss(false) {
+            let _ = unsafe { KillTimer(host, BUBBLE_TIMER) };
+            self.draw_bubble_overlay(host, config)?;
+            self.sync_frames()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn on_bubble_timer(&mut self, host: HWND, config: &Island) -> WinResult<()> {
+        let _ = unsafe { KillTimer(host, BUBBLE_TIMER) };
+        if self.bubble_state.expire_if_due() {
+            self.draw_bubble_overlay(host, config)?;
+            self.sync_frames()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn hide_bubble(&mut self, host: Option<HWND>, drop_window: bool) {
+        self.bubble_state.dismiss(true);
+        if let Some(host) = host {
+            let _ = unsafe { KillTimer(host, BUBBLE_TIMER) };
+        }
+        if drop_window {
+            self.bubble_window = None;
+        } else if let Some(window) = &mut self.bubble_window {
+            window.set_visible(false);
+        }
+    }
+
+    fn arm_bubble_timer(&self, host: HWND) -> WinResult<()> {
+        if let Some(ms) = self.bubble_state.pending_timeout_ms() {
+            set_timer(host, BUBBLE_TIMER, ms)?;
+        } else {
+            let _ = unsafe { KillTimer(host, BUBBLE_TIMER) };
+        }
+        Ok(())
+    }
+
+    fn draw_bubble_overlay(&mut self, host: HWND, config: &Island) -> WinResult<()> {
+        if !config.robot_bubbles || !self.bubble_state.is_visible() || !self.visible {
+            self.hide_bubble(Some(host), !config.robot_bubbles);
+            return Ok(());
+        }
+        let Some(island_hit) = self.bubble_island_hit.or(self.island_bounds) else {
+            return Ok(());
+        };
+        let Some(text) = self.bubble_state.active_text().map(str::to_owned) else {
+            self.hide_bubble(Some(host), false);
+            return Ok(());
+        };
+        let dpi = self.dpi();
+        let font_size = (config.compact_font_size_f32() + 0.5).clamp(11.5, 14.0);
+        let anchor_mode = BubbleAnchorMode::parse(&config.robot_bubble_position);
+        let style_mode = BubbleStyleMode::parse(&config.robot_bubble_style);
+        let quiet_or_focus = self.timeline_signals.dnd_enabled
+            || config.companion_style() == lumi_core::config::RobotCompanionStyle::Quiet;
+        let active_style = self.bubble_state.resolve_style(style_mode, quiet_or_focus);
+        let plan = plan_bubble_window(
+            island_hit,
+            self.monitor_bounds(),
+            self.state.edge(),
+            config.style == "notch" && self.state.edge() == DockEdge::Top,
+            active_style,
+            anchor_mode,
+            dpi,
+            &text,
+            font_size,
+        );
+        self.bubble_tail = plan.tail;
+
+        // 眼神轻微看向话泡方向，不覆盖用户当前光标追踪。
+        if self.state.hovered_hit.is_none()
+            && let Some(gaze) = self.bubble_state.active_gaze(plan.tail)
+        {
+            self.state.gaze = gaze;
+        }
+
+        if self.device.is_none() {
+            self.device = Some(Device::new()?);
+        }
+        if self.bubble_window.is_none() {
+            let window = OverlayWindow::new_interactive(host, plan.bounds)?;
+            window.capture_excluded(self.exclude_from_capture)?;
+            self.bubble_window = Some(window);
+        }
+
+        let font_family = (!config.font_family.eq_ignore_ascii_case("auto"))
+            .then_some(config.font_family.as_str());
+        let light_mode = self.state.light_mode;
+        let bubble_state = &self.bubble_state;
+        let device = self.device.as_mut().unwrap();
+        let window = self.bubble_window.as_mut().unwrap();
+        let mut body_dips = None;
+
+        let draw_once = |window: &mut OverlayWindow,
+                         device: &Device,
+                         body_out: &mut Option<windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F>| {
+            window.draw_in_bounds(plan.bounds, dpi, device, |canvas, w, h| {
+                *body_out = draw_bubble(
+                    canvas,
+                    w,
+                    h,
+                    bubble_state,
+                    plan.style,
+                    plan.tail,
+                    light_mode,
+                    font_size,
+                    font_family,
+                )?;
+                Ok(())
+            })
+        };
+
+        if let Err(error) = draw_once(window, device, &mut body_dips) {
+            if !Device::is_loss(error.code()) {
+                return Err(error);
+            }
+            window.release_surface();
+            device.recreate_if_lost(error.code())?;
+            draw_once(window, device, &mut body_dips)?;
+        }
+
+        // 方案 4（空气感隐形弹幕）保持 100% OS 级鼠标点击穿透；其余方案仅在气泡实心区域拦截交互。
+        if plan.style == BubbleStyle::AirMist {
+            let _ = window.set_mouse_passthrough(true);
+            window.set_screen_hit_regions(Vec::new());
+        } else {
+            let _ = window.set_mouse_passthrough(false);
+            if let Some(body) = body_dips {
+                let hit = RECT {
+                    left: plan.bounds.left + to_pixels(body.left, dpi),
+                    top: plan.bounds.top + to_pixels(body.top, dpi),
+                    right: plan.bounds.left + to_pixels(body.right, dpi),
+                    bottom: plan.bounds.top + to_pixels(body.bottom, dpi),
+                };
+                window.set_screen_hit_bounds(hit);
+            }
+        }
+        window.set_visible(true);
+        if !self.island_topmost {
+            window.set_topmost(false)?;
         }
         Ok(())
     }

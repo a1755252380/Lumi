@@ -18,7 +18,7 @@ for %%P in (lumi.exe aetherbar.exe) do (
     tasklist /FI "IMAGENAME eq %%P" 2>nul | find /I "%%P" >nul
     if !errorlevel! equ 0 (
         set "WAS_RUNNING=1"
-        echo [1/2] 检测到 %%P 正在运行，正在停止...
+        echo [1/3] 检测到 %%P 正在运行，正在停止...
         taskkill /IM %%P /F >nul 2>&1
         if !errorlevel! neq 0 (
             echo [警告] 无法停止 %%P，请手动退出后重试，或右键“以管理员身份运行”。
@@ -30,11 +30,25 @@ for %%P in (lumi.exe aetherbar.exe) do (
     )
 )
 if "!WAS_RUNNING!"=="0" (
-    echo [1/2] 未检测到运行中的 lumi.exe。
+    echo [1/3] 未检测到运行中的 lumi.exe。
+)
+
+:: 2. 清理 target\debug 缓存（保留 target\release，避免磁盘持续膨胀且不影响 Release 增量编译）
+echo.
+if exist "%CD%\target\debug" (
+    echo [2/3] 正在清理 target\debug 缓存...
+    rd /s /q "%CD%\target\debug" 2>nul
+    if exist "%CD%\target\debug" (
+        echo [警告] target\debug 部分文件可能正被占用，未能完全删除，将继续编译。
+    ) else (
+        echo [完成] 已清理 target\debug。
+    )
+) else (
+    echo [2/3] 未检测到 target\debug，跳过清理。
 )
 
 echo.
-echo [2/2] 正在执行 cargo build --release %* ...
+echo [3/3] 正在执行 cargo build --release %* ...
 echo.
 cargo build --release -p lumi -p lumi-taskbar-tap %*
 if !errorlevel! neq 0 (

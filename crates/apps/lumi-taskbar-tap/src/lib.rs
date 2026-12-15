@@ -254,7 +254,7 @@ struct IUIElementVtbl {
     _get_desired_size: *const c_void,
     _get_allow_drop: *const c_void,
     _put_allow_drop: *const c_void,
-    _get_opacity: *const c_void,
+    get_opacity: unsafe extern "system" fn(*mut c_void, *mut f64) -> Hresult,
     put_opacity: unsafe extern "system" fn(*mut c_void, f64) -> Hresult,
     _get_clip: *const c_void,
     _put_clip: *const c_void,
@@ -266,7 +266,7 @@ struct IUIElementVtbl {
     _put_render_transform_origin: *const c_void,
     _get_is_hit_test_visible: *const c_void,
     _put_is_hit_test_visible: *const c_void,
-    _get_visibility: *const c_void,
+    get_visibility: unsafe extern "system" fn(*mut c_void, *mut i32) -> Hresult,
     put_visibility: unsafe extern "system" fn(*mut c_void, i32) -> Hresult,
 }
 
@@ -489,6 +489,7 @@ struct TrackedTree {
     root_hwnds: BTreeMap<u64, usize>,
     nodes: BTreeMap<u64, TaskbarNode>,
     decorations: [Decoration; 24],
+    generation: u64,
     decoration_len: usize,
     last_mode: Option<Mode>,
     window_modes: BTreeMap<usize, Mode>,
@@ -506,6 +507,7 @@ impl Default for TrackedTree {
                 kind: DecorationKind::Fill,
                 owner_hwnd: 0,
             }; 24],
+            generation: 0,
             decoration_len: 0,
             last_mode: None,
             window_modes: BTreeMap::new(),
@@ -535,6 +537,16 @@ impl TrackedTree {
             cur = p;
         }
         chain
+    }
+
+    fn invalidate_confirmation(&mut self, page: &Page) {
+        self.generation = self.generation.wrapping_add(1);
+        let _ = page.status.compare_exchange(
+            protocol::VERIFIED,
+            READY,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
     }
 
     fn mode_for(&self, owner_hwnd: usize) -> Mode {
@@ -711,40 +723,80 @@ unsafe fn resolve_owner_hwnd(
 }
 
 /// Applies `IUIElement::put_Opacity` and `put_Visibility` on the XAML UI thread.
-unsafe fn apply_one(diagnostics: &ComPtr, dec: Decoration, mode: Mode) {
+unsafe fn apply_one(diagnostics: &ComPtr, dec: Decoration, mode: Mode) -> bool {
     let mut insp_raw: *mut c_void = core::ptr::null_mut();
     let hr = unsafe {
         let vtbl = &*(*(diagnostics.0 as *const *const IXamlDiagnosticsVtbl));
         (vtbl.get_inspectable_from_handle)(diagnostics.0, dec.handle, &mut insp_raw)
     };
     if hr < 0 || insp_raw.is_null() {
-        return;
+        return false;
     }
     let insp = ComPtr(insp_raw);
 
     let Ok(ui_element) = insp.query(&IID_IUIELEMENT) else {
-        return;
+        return false;
     };
     let (opacity, visibility) = target_appearance(mode, dec.kind);
     unsafe {
         let vtbl = &*(*(ui_element.0 as *const *const IUIElementVtbl));
-        (vtbl.put_opacity)(ui_element.0, opacity);
-        (vtbl.put_visibility)(ui_element.0, visibility);
+        let mut current = 0.0;
+        let mut visible = 0;
+        // 已匹配时不触发 XAML 属性变更，写入后再读回，避免将调度成功当作生效。
+        if (vtbl.get_opacity)(ui_element.0, &mut current) < 0 || (current - opacity).abs() > 1e-5 {
+            (vtbl.put_opacity)(ui_element.0, opacity);
+        }
+        if (vtbl.get_visibility)(ui_element.0, &mut visible) < 0 || visible != visibility {
+            (vtbl.put_visibility)(ui_element.0, visibility);
+        }
+        (vtbl.get_opacity)(ui_element.0, &mut current) >= 0
+            && (current - opacity).abs() <= 1e-5
+            && (vtbl.get_visibility)(ui_element.0, &mut visible) >= 0
+            && visible == visibility
     }
 }
 
-unsafe fn apply_all(
-    diagnostics: &ComPtr,
-    tree: &Arc<SrwLock<TrackedTree>>,
-    override_mode: Option<Mode>,
-) {
-    let (items, len) = tree.with(|g| g.snapshot_decorations());
+unsafe fn apply_all(diagnostics: &ComPtr, tree: &Arc<SrwLock<TrackedTree>>, page: Option<&Page>) {
+    let ((items, len), generation, mut missing) = tree.with(|g| {
+        (
+            g.snapshot_decorations(),
+            g.generation,
+            g.window_modes
+                .iter()
+                .filter_map(|(&hwnd, &mode)| (mode != Mode::Normal).then_some(hwnd))
+                .collect::<Vec<_>>(),
+        )
+    });
+    let mut verified = !missing.is_empty();
     for mut dec in items.iter().take(len).copied() {
-        if override_mode.is_none() && dec.owner_hwnd == 0 {
+        if page.is_some() && dec.owner_hwnd == 0 {
             dec.owner_hwnd = unsafe { resolve_owner_hwnd(diagnostics, tree, dec.handle) };
         }
-        let mode = override_mode.unwrap_or_else(|| tree.with(|g| g.mode_for(dec.owner_hwnd)));
-        unsafe { apply_one(diagnostics, dec, mode) };
+        let mode = if page.is_some() {
+            tree.with(|g| g.mode_for(dec.owner_hwnd))
+        } else {
+            Mode::Normal
+        };
+        verified &= unsafe { apply_one(diagnostics, dec, mode) };
+        if dec.kind == DecorationKind::Fill && mode != Mode::Normal {
+            missing.retain(|&hwnd| hwnd != dec.owner_hwnd);
+        }
+    }
+    if let Some(page) = page
+        && verified
+        && missing.is_empty()
+    {
+        // COM 调用期间可收到下一批请求，旧结果不能确认新一轮。
+        tree.with(|g| {
+            if !g.closing && g.generation == generation {
+                let _ = page.status.compare_exchange(
+                    READY,
+                    protocol::VERIFIED,
+                    Ordering::Release,
+                    Ordering::Relaxed,
+                );
+            }
+        });
     }
 }
 
@@ -852,7 +904,7 @@ impl RawDispatchedHandler {
         if obj.shutdown {
             // Taking the subscription guards teardown against duplicate invocations.
             if let Some(subscription) = obj.subscription.with(Option::take) {
-                unsafe { apply_all(&subscription.diagnostics, &obj.tree, Some(Mode::Normal)) };
+                unsafe { apply_all(&subscription.diagnostics, &obj.tree, None) };
                 let status = if subscription.unadvise() >= 0 {
                     CLOSED
                 } else {
@@ -866,7 +918,7 @@ impl RawDispatchedHandler {
                 .subscription
                 .with(|sub| sub.as_ref().map(|sub| sub.diagnostics.clone()))
         {
-            unsafe { apply_all(&diagnostics, &obj.tree, None) };
+            unsafe { apply_all(&diagnostics, &obj.tree, Some(obj.mapping.page())) };
         }
         S_OK
     }
@@ -1029,8 +1081,10 @@ unsafe extern "system" fn watch_thread_proc(param: *mut c_void) -> u32 {
     let handles = [ctx.stop.0, ctx.change.0, ctx.owner.0];
 
     loop {
-        if ctx.mapping.page().status.load(Ordering::Acquire) == READY
-            && sync_slots(&ctx.mapping, &ctx.tree)
+        if matches!(
+            ctx.mapping.page().status.load(Ordering::Acquire),
+            READY | protocol::VERIFIED
+        ) && sync_slots(&ctx.mapping, &ctx.tree)
             && !RawDispatchedHandler::schedule(&ctx, false)
         {
             // 调度器可能随 Explorer 的 XAML 岛销毁。不能让失效会话继续报告 READY。
@@ -1060,8 +1114,9 @@ unsafe extern "system" fn watch_thread_proc(param: *mut c_void) -> u32 {
 
 fn sync_slots(mapping: &TapMapping, tree: &Arc<SrwLock<TrackedTree>>) -> bool {
     let mut per_window = BTreeMap::new();
-    let desired = collect_slot_modes(&mapping.page().slots, &mut per_window);
     tree.with(|guard| {
+        guard.invalidate_confirmation(mapping.page());
+        let desired = collect_slot_modes(&mapping.page().slots, &mut per_window);
         let changed = guard.last_mode != desired || guard.window_modes != per_window;
         guard.last_mode = desired;
         guard.window_modes = per_window;
@@ -1212,10 +1267,17 @@ impl RawTreeCallback {
                         Ordering::Relaxed,
                     );
                 }
+                if kind.is_some() {
+                    guard.invalidate_confirmation(obj.mapping.page());
+                }
                 kind.map(|k| (k, element.handle))
             }
             1 => {
+                let previous = guard.decoration_len;
                 guard.on_remove(element.handle);
+                if previous != guard.decoration_len {
+                    guard.invalidate_confirmation(obj.mapping.page());
+                }
                 None
             }
             _ => None,

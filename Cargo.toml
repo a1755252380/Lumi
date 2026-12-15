@@ -2,7 +2,14 @@
 name = "lumi"
 version = "1.7.1"
 edition = "2024"
+[profile.dev]
+# 调试信息级别：
+# 0 或 false = 完全不生成 .pdb（最省硬盘、I/O 最低）
+# "line-tables-only" = 仅保留报错行号和堆栈（推荐，体积比默认小很多且方便排查 panic）
+debug = "line-tables-only"
 
+# 开启增量编译加快二次构建；如果硬盘空间极其紧张，可改为 false 以省去大量零碎缓存文件
+incremental = true
 [workspace]
 members = [
     # Foundation
@@ -70,11 +77,17 @@ windows = { workspace = true, features = [
     "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_Packaging_Appx", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
 ] }
 
+# 对所有第三方依赖包单独配置（只在首次编译时生效，后续复用）
+[profile.dev.package."*"]
+# 第三方库不生成调试信息，能大幅砍掉 target 目录体积和磁盘写入
+debug = false
 [profile.release.package.lumi-taskbar-tap]
 opt-level = "z"
 
 [profile.release]
-lto = "fat"
+# 轻量级链接时优化，兼顾编译速度与运行性能（比 lto = true 快很多）
+lto = "thin" #fat
 codegen-units = 1
-strip = true
 panic = "abort"
+# 发布版自动剥离调试符号，减小最终 .exe 体积
+strip = true

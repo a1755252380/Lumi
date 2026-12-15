@@ -1,4 +1,6 @@
 pub mod bridge;
+pub mod bubble;
+pub mod copy_engine;
 pub mod slots;
 mod indicators;
 #[allow(
@@ -57,4 +59,12 @@ pub use motion::{Gesture, SqueezeLevel};
 pub use music::{music_compat, music_volume};
 pub use smtc::{SmtcMonitor, extract_dominant_rgb, parse_domestic_lyric};
 pub use state::{DockEdge, IslandMode, IslandPage, IslandState, IslandToast, angular_frequency_for_duration_ms};
+pub use bubble::{
+    BubbleAnchorMode, BubbleChannel, BubbleRequest, BubbleState, BubbleStyle, BubbleStyleMode,
+    BubbleTone, BubbleWindowPlan, draw_bubble, plan_bubble_window,
+};
+pub use copy_engine::{
+    BubbleCopyEngine, BubbleIntent, BubblePoolSource, BubbleSlots, MAX_BUBBLE_CHARS,
+    sanitize_bubble_copy,
+};
 pub use view::{IslandFrame, IslandHit, draw_island, hit_test};

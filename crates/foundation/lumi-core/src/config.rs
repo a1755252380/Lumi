@@ -95,6 +95,7 @@ pub struct General {
     pub exclude_from_capture: bool,
     pub oled_pixel_shift: bool,
     pub game_mode_suspend: bool,
+    pub follow_system_proxy: bool,
 }
 impl Default for General {
     fn default() -> Self {
@@ -107,6 +108,7 @@ impl Default for General {
             exclude_from_capture: false,
             oled_pixel_shift: false,
             game_mode_suspend: true,
+            follow_system_proxy: true,
         }
     }
 }
@@ -450,6 +452,316 @@ pub struct Island {
     pub robot_companionship: bool,
     pub robot_companion_style: String,
     pub robot_face_motion: bool,
+    /// 灵动岛无缝话泡开关（默认关闭，关闭时保持原生无气泡体验且零额外渲染开销）。
+    pub robot_bubbles: bool,
+    /// 灵动岛气泡停靠方向：`auto`（自动随停靠边下方指表情并避让镜像）或 `side`（侧翼齐平）。
+    pub robot_bubble_position: String,
+    /// 灵动岛气泡风格：`auto`（智能双轨，按场景自动匹配 4 种气泡）/ `side_pill` / `seamless` / `linear_bar` / `air_mist`。
+    pub robot_bubble_style: String,
+    /// L2 后台异步文案进货池与 L3 稀有节点实时生成配置（默认全关闭）。
+    pub bubble_ai: BubbleAi,
+    /// 灵动岛缩略态统一文字字号（DIP）。
+    pub compact_font_size: u32,
+    /// 灵动岛界面字体族（auto / misans / yahei / segoe）。
+    pub font_family: String,
+    /// 灵动岛表情区域左侧留白间距（DIP）。
+    pub robot_padding_left: u32,
+    /// 灵动岛表情区域右侧留白间距（DIP）。
+    pub robot_padding_right: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BubbleAiPreset {
+    pub id: &'static str,
+    /// 展示名（明确标注免费额度或按量收费）。
+    pub label: &'static str,
+    pub base_url: &'static str,
+    pub default_model: &'static str,
+    /// 该渠道常用/推荐模型列表（供设置中心下拉选择）。
+    pub models: &'static [&'static str],
+    /// 该渠道官方模型列表网页，方便用户查阅最新模型名。
+    pub models_doc_url: &'static str,
+    pub free_tier: bool,
+}
+
+/// 主流云端模型渠道预设（本地 Ollama 暂不接入，已在计划书留作备用）。
+pub const BUBBLE_AI_PRESETS: &[BubbleAiPreset] = &[
+    BubbleAiPreset {
+        id: "gemini",
+        label: "Google Gemini（免费额度）",
+        base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+        default_model: "gemini-2.5-flash-lite",
+        models: &["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite"],
+        models_doc_url: "https://ai.google.dev/gemini-api/docs/models",
+        free_tier: true,
+    },
+    BubbleAiPreset {
+        id: "zhipu",
+        label: "智谱 BigModel（Flash 免费）",
+        base_url: "https://open.bigmodel.cn/api/paas/v4",
+        default_model: "glm-4-flash",
+        models: &["glm-4-flash", "glm-4-flashx", "glm-4.5-flash", "glm-4-air"],
+        models_doc_url: "https://open.bigmodel.cn/modelcenter/square",
+        free_tier: true,
+    },
+    BubbleAiPreset {
+        id: "siliconflow",
+        label: "硅基流动（部分模型免费）",
+        base_url: "https://api.siliconflow.cn/v1",
+        default_model: "Qwen/Qwen2.5-7B-Instruct",
+        models: &["Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen3-8B", "THUDM/glm-4-9b-chat", "deepseek-ai/DeepSeek-V3"],
+        models_doc_url: "https://cloud.siliconflow.cn/models",
+        free_tier: true,
+    },
+    BubbleAiPreset {
+        id: "groq",
+        label: "Groq（免费额度）",
+        base_url: "https://api.groq.com/openai/v1",
+        default_model: "llama-3.1-8b-instant",
+        models: &["llama-3.1-8b-instant", "llama-3.3-70b-versatile", "qwen-qwq-32b", "gemma2-9b-it"],
+        models_doc_url: "https://console.groq.com/docs/models",
+        free_tier: true,
+    },
+    BubbleAiPreset {
+        id: "openrouter",
+        label: "OpenRouter（含免费/收费模型）",
+        base_url: "https://openrouter.ai/api/v1",
+        default_model: "google/gemini-2.0-flash-exp:free",
+        models: &[
+            "google/gemini-2.0-flash-exp:free",
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "deepseek/deepseek-chat-v3-0324:free",
+            "openai/gpt-4o-mini",
+        ],
+        models_doc_url: "https://openrouter.ai/models",
+        free_tier: true,
+    },
+    BubbleAiPreset {
+        id: "deepseek",
+        label: "DeepSeek（按量收费）",
+        base_url: "https://api.deepseek.com/v1",
+        default_model: "deepseek-chat",
+        models: &["deepseek-chat", "deepseek-reasoner"],
+        models_doc_url: "https://api-docs.deepseek.com/quick_start/pricing",
+        free_tier: false,
+    },
+    BubbleAiPreset {
+        id: "qwen",
+        label: "通义千问 DashScope（按量收费）",
+        base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        default_model: "qwen-turbo",
+        models: &["qwen-turbo", "qwen-plus", "qwen-flash", "qwen2.5-7b-instruct"],
+        models_doc_url: "https://help.aliyun.com/zh/model-studio/models",
+        free_tier: false,
+    },
+    BubbleAiPreset {
+        id: "doubao",
+        label: "火山方舟 / 豆包（按量收费）",
+        base_url: "https://ark.cn-beijing.volces.com/api/v3",
+        default_model: "doubao-lite-32k",
+        models: &["doubao-lite-32k", "doubao-1-5-lite-32k-250115", "doubao-1-5-pro-32k-250115"],
+        models_doc_url: "https://console.volcengine.com/ark/region:ark+cn-beijing/model",
+        free_tier: false,
+    },
+    BubbleAiPreset {
+        id: "moonshot",
+        label: "月之暗面 Kimi（按量收费）",
+        base_url: "https://api.moonshot.cn/v1",
+        default_model: "moonshot-v1-8k",
+        models: &["moonshot-v1-8k", "moonshot-v1-32k", "kimi-k2-0711-preview"],
+        models_doc_url: "https://platform.moonshot.cn/docs/pricing/chat",
+        free_tier: false,
+    },
+    BubbleAiPreset {
+        id: "openai",
+        label: "OpenAI（按量收费）",
+        base_url: "https://api.openai.com/v1",
+        default_model: "gpt-4o-mini",
+        models: &["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-5-nano"],
+        models_doc_url: "https://platform.openai.com/docs/models",
+        free_tier: false,
+    },
+    BubbleAiPreset {
+        id: "claude_relay",
+        label: "Claude / OpenAI 兼容中转（按量收费）",
+        base_url: "",
+        default_model: "claude-3-5-haiku-latest",
+        models: &["claude-3-5-haiku-latest", "claude-3-7-sonnet-latest", "claude-sonnet-4-0"],
+        models_doc_url: "https://docs.anthropic.com/en/docs/about-claude/models",
+        free_tier: false,
+    },
+    BubbleAiPreset {
+        id: "custom",
+        label: "自定义 OpenAI 兼容（视渠道而定）",
+        base_url: "",
+        default_model: "",
+        models: &[],
+        models_doc_url: "https://openrouter.ai/models",
+        free_tier: false,
+    },
+];
+
+/// 单个 AI 模型渠道的独立账户与模型配置（按渠道 ID 隔离，切换渠道不串数据）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BubbleAiProviderProfile {
+    /// 该渠道独立的 API Key。
+    pub api_key: String,
+    /// 该渠道独立的自定义 Base URL；留空时使用渠道预设地址。
+    pub base_url: String,
+    /// 该渠道独立选择的模型名；留空时使用渠道推荐模型。
+    pub model: String,
+    /// 通过 `/models` 接口拉取并缓存在该渠道下的模型列表。
+    pub cached_models: Vec<String>,
+}
+
+/// 灵动岛气泡 AI 语言配置（L2 后台异步进货池 + L3 稀有节点实时生成，默认关闭）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BubbleAi {
+    /// L2：开启后台定时批量生成气泡文案并缓存至本地池（默认关闭）。
+    pub l2_enabled: bool,
+    /// L3：仅在稀有高价值节点实时请求模型，超时 1200ms 自动降级 L1（默认关闭）。
+    pub l3_enabled: bool,
+    /// 渠道预设 ID（见 `BUBBLE_AI_PRESETS`）。
+    pub provider: String,
+    /// 旧版兼容字段：自定义 Base URL（首次写入 `profiles` 时自动迁移）。
+    pub base_url: String,
+    /// 旧版兼容字段：自定义模型名（首次写入 `profiles` 时自动迁移）。
+    pub model: String,
+    /// 旧版兼容字段：API Key（首次写入 `profiles` 时自动迁移）。
+    pub api_key: String,
+    /// 按渠道 ID 独立隔离的账户、端点、模型名与在线模型缓存。
+    pub profiles: std::collections::BTreeMap<String, BubbleAiProviderProfile>,
+    /// L2 后台补货冷却时间（小时，默认 6 小时，范围 1~48）。
+    pub refill_cooldown_hours: u32,
+    /// L2 单桶触发后台补货的最低余量水位（默认 3 条，范围 1~10）。
+    pub low_watermark: u32,
+    /// 可选自定义 Skill Markdown 文件路径；留空时自动检测 `config/bubble_ai_skill.md`。
+    pub skill_md_path: String,
+}
+
+impl Default for BubbleAi {
+    fn default() -> Self {
+        Self {
+            l2_enabled: false,
+            l3_enabled: false,
+            provider: "gemini".into(),
+            base_url: String::new(),
+            model: String::new(),
+            api_key: String::new(),
+            profiles: std::collections::BTreeMap::new(),
+            refill_cooldown_hours: 6,
+            low_watermark: 3,
+            skill_md_path: String::new(),
+        }
+    }
+}
+
+impl BubbleAi {
+    pub fn preset(&self) -> &'static BubbleAiPreset {
+        BUBBLE_AI_PRESETS
+            .iter()
+            .find(|p| p.id.eq_ignore_ascii_case(self.provider.trim()))
+            .unwrap_or(&BUBBLE_AI_PRESETS[0])
+    }
+
+    /// 若配置仍使用旧版顶层扁平字段，则自动迁移至当前渠道的独立 profile 中。
+    pub fn ensure_migrated(&mut self) {
+        if self.profiles.is_empty()
+            && (!self.api_key.trim().is_empty()
+                || !self.base_url.trim().is_empty()
+                || !self.model.trim().is_empty())
+        {
+            let id = self.preset().id.to_owned();
+            self.profiles.insert(
+                id,
+                BubbleAiProviderProfile {
+                    api_key: std::mem::take(&mut self.api_key),
+                    base_url: std::mem::take(&mut self.base_url),
+                    model: std::mem::take(&mut self.model),
+                    cached_models: Vec::new(),
+                },
+            );
+        }
+    }
+
+    /// 读取指定渠道的独立档案；若尚未迁移且恰好为当前渠道则回退旧字段，绝不泄漏其他渠道数据。
+    pub fn profile_for(&self, provider_id: &str) -> BubbleAiProviderProfile {
+        if let Some(profile) = self.profiles.get(provider_id) {
+            return profile.clone();
+        }
+        if self.profiles.is_empty() && provider_id.eq_ignore_ascii_case(self.preset().id) {
+            return BubbleAiProviderProfile {
+                api_key: self.api_key.clone(),
+                base_url: self.base_url.clone(),
+                model: self.model.clone(),
+                cached_models: Vec::new(),
+            };
+        }
+        BubbleAiProviderProfile::default()
+    }
+
+    pub fn active_profile(&self) -> BubbleAiProviderProfile {
+        self.profile_for(self.preset().id)
+    }
+
+    pub fn active_profile_mut(&mut self) -> &mut BubbleAiProviderProfile {
+        self.ensure_migrated();
+        let id = self.preset().id.to_owned();
+        self.profiles.entry(id).or_default()
+    }
+
+    pub fn has_configured_key(&self, provider_id: &str) -> bool {
+        !self.profile_for(provider_id).api_key.trim().is_empty()
+    }
+
+    pub fn resolved_base_url(&self) -> &str {
+        let id = self.preset().id;
+        if let Some(profile) = self.profiles.get(id) {
+            let custom = profile.base_url.trim();
+            if !custom.is_empty() {
+                return custom;
+            }
+        } else if self.profiles.is_empty() {
+            let custom = self.base_url.trim();
+            if !custom.is_empty() {
+                return custom;
+            }
+        }
+        self.preset().base_url
+    }
+
+    pub fn resolved_model(&self) -> &str {
+        let id = self.preset().id;
+        if let Some(profile) = self.profiles.get(id) {
+            let custom = profile.model.trim();
+            if !custom.is_empty() {
+                return custom;
+            }
+        } else if self.profiles.is_empty() {
+            let custom = self.model.trim();
+            if !custom.is_empty() {
+                return custom;
+            }
+        }
+        self.preset().default_model
+    }
+
+    /// 优先使用当前渠道独立配置的 API Key，留空时回退读取 Windows 凭据管理器中的 `bubble_ai_api_key`。
+    pub fn resolved_api_key(&self) -> Option<String> {
+        let active_key = self.active_profile().api_key;
+        let trimmed = active_key.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+        crate::secrets::read("bubble_ai_api_key")
+            .ok()
+            .flatten()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -551,6 +863,10 @@ impl Island {
             _ => RobotCompanionStyle::Playful,
         }
     }
+
+    pub fn compact_font_size_f32(&self) -> f32 {
+        self.compact_font_size.clamp(10, 15) as f32
+    }
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -607,6 +923,14 @@ impl Default for Island {
             robot_companionship: true,
             robot_companion_style: "playful".into(),
             robot_face_motion: true,
+            robot_bubbles: false,
+            robot_bubble_position: "auto".into(),
+            robot_bubble_style: "auto".into(),
+            bubble_ai: BubbleAi::default(),
+            compact_font_size: 12,
+            font_family: "auto".into(),
+            robot_padding_left: 14,
+            robot_padding_right: 14,
             enabled: true,
             show_idle: true,
             theme_mode: "auto".into(),
@@ -1989,6 +2313,9 @@ impl AppConfig {
             ),
             ("leave_grace_ms", config.island.leave_grace_ms, 0..=2000),
             ("squeeze_thickness", config.island.squeeze_thickness, 6..=14),
+            ("compact_font_size", config.island.compact_font_size, 10..=15),
+            ("robot_padding_left", config.island.robot_padding_left, 4..=36),
+            ("robot_padding_right", config.island.robot_padding_right, 4..=36),
             (
                 "toast_duration_ms",
                 config.island.toast_duration_ms,
@@ -2022,6 +2349,7 @@ impl AppConfig {
             ("island.entrance_animation", &config.island.entrance_animation,
                 &["robot_pull", "peek_slide", "liquid_drop", "spring_pop", "cyber_scan", "portal_warp", "random", "off"]),
             ("island.theme_mode", &config.island.theme_mode, &["auto", "dark", "light"]),
+            ("island.font_family", &config.island.font_family, &["auto", "misans", "yahei", "segoe"]),
             (
                 "island.app_open_policy",
                 &config.island.app_open_policy,
@@ -2763,6 +3091,34 @@ kind = "mini_spectrum"
         assert!(AppConfig::parse("[visualizer]\nbar_count = 257").is_err());
         assert!(AppConfig::parse("[island]\nedge = 'center'").is_err());
         assert!(AppConfig::parse("[mail]\npassword = 'example'").is_err());
+    }
+
+    #[test]
+    fn island_compact_typography_and_robot_padding_defaults_and_bounds() {
+        let default_cfg = AppConfig::default();
+        assert_eq!(default_cfg.island.compact_font_size, 12);
+        assert_eq!(default_cfg.island.font_family, "auto");
+        assert_eq!(default_cfg.island.robot_padding_left, 14);
+        assert_eq!(default_cfg.island.robot_padding_right, 14);
+
+        let parsed = AppConfig::parse(
+            "[island]\ncompact_font_size = 14\nfont_family = 'yahei'\nrobot_padding_left = 20\nrobot_padding_right = 8",
+        )
+        .unwrap();
+        assert_eq!(parsed.island.compact_font_size, 14);
+        assert_eq!(parsed.island.font_family, "yahei");
+        assert_eq!(parsed.island.robot_padding_left, 20);
+        assert_eq!(parsed.island.robot_padding_right, 8);
+
+        for invalid in [
+            "[island]\ncompact_font_size = 9",
+            "[island]\ncompact_font_size = 16",
+            "[island]\nfont_family = 'comic_sans'",
+            "[island]\nrobot_padding_left = 3",
+            "[island]\nrobot_padding_right = 37",
+        ] {
+            assert!(AppConfig::parse(invalid).is_err(), "expected invalid: {invalid}");
+        }
     }
 
     #[test]

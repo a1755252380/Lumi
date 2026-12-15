@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { JellyToggle, JellySegment, TactileSlider, SettingCard, QuietButton, VisualCard, HotkeyRecorder, OptionItem } from "components.slint";
+import { JellyToggle, JellySegment, TactileSlider, SettingCard, QuietButton, VisualCard, HotkeyRecorder, OptionItem, HelpTooltip } from "components.slint";
 import { OptionSelect } from "setting-select.slint";
 import { SettingInput } from "components.slint";
 import { FacePreview, Field, Settings } from "settings.slint";
@@ -140,22 +140,30 @@ export component FieldRow inherits VerticalLayout {
         padding-top: 10px;
         padding-bottom: 10px;
         spacing: 16px;
-        Text {
-            text: root.title;
-            color: Theme.text-primary;
-            font-size: 13px;
-            font-weight: 500;
+        HorizontalLayout {
             horizontal-stretch: 1;
-            vertical-alignment: center;
-            wrap: word-wrap;
+            spacing: 6px;
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 500;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            if root.field.description != "": VerticalLayout {
+                alignment: center;
+                HelpTooltip { text: root.field.description; }
+            }
+            Rectangle { horizontal-stretch: 1; min-width: 0px; }
         }
         if field.kind == 12: HorizontalLayout {
             spacing: Theme.item-gap;
             alignment: end;
             entry := SettingInput {
-                min-width: Theme.row-height * 3;
+                min-width: 210px;
                 input-label: root.title;
-                placeholder-text: root.field.description;
+                placeholder-text: root.field.placeholder != "" ? root.field.placeholder : (root.field.description != "" ? root.field.description : "请输入");
                 text: root.field.key;
                 accepted => { Settings.taskbar-text(root.index, self.text); }
             }
@@ -257,7 +265,15 @@ export component FieldRow inherits VerticalLayout {
         VerticalLayout {
             padding: Theme.row-inset;
             spacing: 12px;
-            Text { text: root.title; color: Theme.text-secondary; font-size: 12.5px; font-weight: 600; }
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: root.title; color: Theme.text-secondary; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+                if root.field.description != "": VerticalLayout {
+                    alignment: center;
+                    HelpTooltip { text: root.field.description; }
+                }
+                Rectangle { horizontal-stretch: 1; min-width: 0px; }
+            }
             if field.kind == 10: ExpressionGrid { faces: field.faces; }
             if field.kind != 10: ChoiceGrid {
                 options: field.options; selected: field.value; preferred-columns: root.grid-columns; spectrum: field.kind == 7; multi: field.kind == 11;

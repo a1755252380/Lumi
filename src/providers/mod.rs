@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod bubble_ai;
 pub mod mail;
 pub mod media;
 pub mod clipboard;

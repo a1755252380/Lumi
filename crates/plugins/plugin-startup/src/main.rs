@@ -1,11 +1,8 @@
 #![windows_subsystem = "windows"]
 
-mod audio;
 mod backup;
 mod config;
 mod login;
-mod media;
-mod monitor;
 mod platform;
 mod registry;
 mod report;
@@ -16,7 +13,7 @@ use worker::{Edit, Request};
 use std::io;
 use std::rc::Rc;
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use lumi_sdk::{
     data_plugin::preview,
@@ -33,10 +30,9 @@ fn slot_addr(slot_id: &str, item_id: &str) -> SlotAddress {
 }
 use serde_json::{json, Value};
 use slint::{
-    CloseRequestResponse, Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel,
+    CloseRequestResponse, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
-use crate::audio::MechaAudioEngine;
 use crate::config::{LoginMode, RiskTier, StartupQueueFile, StartupSettings};
 use crate::scheduler::{SchedulerControl, SchedulerEvent};
 
@@ -44,7 +40,6 @@ slint::include_modules!();
 
 enum UiCommand {
     ShowManager,
-    Asset(media::Asset, bool),
     Feedback(String),
     History(String, Vec<report::Run>),
     PreviewTest(String),
@@ -60,7 +55,6 @@ enum UiCommand {
     DesktopVisible,
     // None 专用于手动演练，绕过登录时机限制。
     StartQueue(Option<LoginMode>),
-    DismissSplash,
     Init,
     Updated(StartupQueueFile, String, String),
     BackupNow,
@@ -97,8 +91,6 @@ fn main() -> io::Result<()> {
 
     // 2. 初始化 Slint 管理面板窗口（默认隐藏）
     let manager = ManagerWindow::new().map_err(io::Error::other)?;
-    let splash_windows: Rc<Mutex<Vec<MechaSplashWindow>>> = Rc::new(Mutex::new(Vec::new()));
-    let audio_engine: Rc<Mutex<MechaAudioEngine>> = Rc::new(Mutex::new(MechaAudioEngine::new(0.7)));
     let toast_timer = Rc::new(Timer::default());
 
     {
@@ -269,7 +261,9 @@ fn main() -> io::Result<()> {
         let counter = std::cell::Cell::new((std::process::id() as u64) << 32);
         manager.on_request_removal(move |id, name| {
             let Some(win) = weak.upgrade() else { return };
-            if win.get_running() || pending.borrow().is_some() { return; }
+            if win.get_running() || pending.borrow().is_some() {
+                return;
+            }
             let token = counter.get() + 1;
             counter.set(token);
             let name: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
@@ -291,7 +285,9 @@ fn main() -> io::Result<()> {
         let tx = host_tx.clone();
         let jobs = jobs.clone();
         manager.on_resolve_removal(move |confirmed| {
-            let Some((token, id, remote)) = pending.borrow_mut().take() else { return };
+            let Some((token, id, remote)) = pending.borrow_mut().take() else {
+                return;
+            };
             if remote {
                 let _ = tx.send(HostCommand::Overlay(rpc::PanelOverlay {
                     token,
@@ -306,10 +302,6 @@ fn main() -> io::Result<()> {
                 }
             }
         });
-    }
-    {
-        let send = send.clone();
-        manager.on_media(move |mode| send(-1, Edit::Media(mode)));
     }
     {
         let tx = ui_tx.clone();
@@ -366,7 +358,7 @@ fn main() -> io::Result<()> {
     }
     {
         let tx = ui_tx.clone();
-        manager.on_preview_splash_clicked(move || {
+        manager.on_simulate_clicked(move || {
             let _ = tx.send(UiCommand::StartQueue(None));
         });
     }
@@ -386,29 +378,19 @@ fn main() -> io::Result<()> {
         let ctrl = control.clone();
         manager.on_abort(move || ctrl.request_abort());
     }
-    let timeout = Timer::default();
     let mut running = false;
-    let mut backdrop = None;
     let mut pending_test = None;
     let mut login_wait = None;
     let mut deferred_login = false;
     let mut silent = false;
     let mut visible = true;
     let mut pending_progress = None;
-    let anim_timer = Timer::default();
-    let started = Instant::now();
+    let ui_timer = Timer::default();
     let manager_weak = manager.as_weak();
     let ui_tx_clone = ui_tx.clone();
     let mut embedded_parent: Option<isize> = None;
     let mut saved_window_style: Option<isize> = None;
-    anim_timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
-        let phase = (started.elapsed().as_secs_f32() * 0.45).fract();
-        if let Ok(wins) = splash_windows.lock() {
-            for w in wins.iter() {
-                w.set_pulse_phase(phase);
-            }
-        }
-
+    ui_timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
         while let Ok(cmd) = ui_rx.try_recv() {
             match cmd {
                 UiCommand::ShowManager => {
@@ -458,8 +440,6 @@ fn main() -> io::Result<()> {
                     }
                 }
                 UiCommand::ApplySettings(new_cfg) => {
-                    let vol = new_cfg.effective_volume();
-                    audio_engine.lock().unwrap().update_volume(vol);
                     *settings.lock().unwrap() = new_cfg;
                 }
                 UiCommand::ThemeChanged(is_light) => {
@@ -468,14 +448,6 @@ fn main() -> io::Result<()> {
                     }
                 }
                 UiCommand::Feedback(s)=>show_toast(&s),
-                UiCommand::Asset(asset,notify)=>{
-                    match asset{
-                        media::Asset::Sound(bytes)=>audio_engine.lock().unwrap().custom=bytes,
-                        media::Asset::Background(img)=>backdrop=img.map(|(w,h,data)|slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&data,w,h)))
-                    }
-                    if let Some(w)=manager_weak.upgrade(){w.set_has_sound(audio_engine.lock().unwrap().custom.is_some());w.set_has_image(backdrop.is_some());}
-                    if notify{show_toast("开屏设置已更新")}
-                }
                 UiCommand::Rules(id)=>{
                     if let Some(w)=manager_weak.upgrade(){show_rules(&w,&queue.lock().unwrap(),&id);}
                 }
@@ -564,7 +536,7 @@ fn main() -> io::Result<()> {
                 UiCommand::DesktopVisible => {
                     visible = true;
                     if let Some(ev) = pending_progress.take() {
-                        handle_scheduler_event(ev, &splash_windows, &audio_engine, &host_tx, true);
+                        handle_scheduler_event(ev, &host_tx, true);
                     }
                 }
                 start @ (UiCommand::StartQueue(_)|UiCommand::ExecuteTest) => {
@@ -607,23 +579,6 @@ fn main() -> io::Result<()> {
                         w.set_paused(false);
                     }
 
-                    if !silent && cfg.splash_enabled {
-                        spawn_mecha_splashes(&splash_windows, &cfg, ui_tx_clone.clone(),backdrop.as_ref());
-                        let mut engine = audio_engine.lock().unwrap();
-                        engine.reset_abort();
-                        engine.play_armor_impact();
-                        engine.play_turbine_charge();
-
-                        let timeout_tx = ui_tx_clone.clone();
-                        let timeout_secs = cfg.splash_timeout_secs.clamp(3, 30);
-                        timeout.start(
-                            TimerMode::SingleShot,
-                            Duration::from_secs(timeout_secs),
-                            move || {
-                                let _ = timeout_tx.send(UiCommand::DismissSplash);
-                            },
-                        );
-                    }
                     let event_tx = ui_tx_clone.clone();
                     let ctrl = control.clone();
                     let jobs = jobs.clone();
@@ -656,43 +611,30 @@ fn main() -> io::Result<()> {
                         }
                     });
                 }
-                UiCommand::DismissSplash => {
-                    audio_engine.lock().unwrap().fade_out_abort();
-                    dismiss_mecha_splashes(&splash_windows);
-                }
                 UiCommand::SchedulerUpdate(ev) => {
                     if matches!(ev, SchedulerEvent::Finished { .. }) {
                         running = false;
-                        if audio_engine.lock().unwrap().custom.is_some(){audio_engine.lock().unwrap().fade_out_abort();}
                         login_wait = None;
                         pending_progress = None;
                         if std::mem::take(&mut deferred_login) {
                             let _ = ui_tx_clone.send(UiCommand::Login);
                         }
-                        timeout.stop();
                         if let Some(w) = manager_weak.upgrade() {
                             w.set_running(false);
                         }
                     } else if !visible {
                         // 锁屏期间只缓存最新进度。完成后清空，解锁不会重放过期事件。
-                        if matches!(
-                            ev,
-                            SchedulerEvent::Waiting { .. } | SchedulerEvent::Launched { .. }
-                        ) {
-                            pending_progress = Some(ev);
-                        }
+                        pending_progress = Some(ev);
                         continue;
                     }
-                    handle_scheduler_event(ev, &splash_windows, &audio_engine, &host_tx, silent);
+                    handle_scheduler_event(ev, &host_tx, silent);
                 }
                 UiCommand::Shutdown => {
                     control.request_abort();
-                    timeout.stop();
                     toast_timer.stop();
                     if let Some(win) = manager_weak.upgrade() {
                         detach_manager_window(&win, &mut embedded_parent, saved_window_style);
                     }
-                    dismiss_mecha_splashes(&splash_windows);
                     let _ = slint::quit_event_loop();
                 }
             }
@@ -780,82 +722,22 @@ fn show_rules(w: &ManagerWindow, q: &StartupQueueFile, id: &str) {
             .collect::<Vec<_>>(),
     )));
 }
-fn accent_for_preset(preset: &str) -> Color {
-    match preset {
-        "amber" => Color::from_rgb_u8(255, 179, 0),
-        "violet" => Color::from_rgb_u8(168, 85, 247),
-        _ => Color::from_rgb_u8(0, 229, 255),
-    }
-}
-
-fn spawn_mecha_splashes(
-    holder: &Rc<Mutex<Vec<MechaSplashWindow>>>,
-    cfg: &StartupSettings,
-    ui_tx: mpsc::Sender<UiCommand>,
-    backdrop: Option<&slint::Image>,
-) {
-    dismiss_mecha_splashes(holder);
-    let mut monitors = monitor::enumerate_monitors();
-    if !cfg.multi_monitor_sync && !monitors.is_empty() {
-        monitors.truncate(1);
-    }
-
-    let accent = accent_for_preset(&cfg.theme_preset);
-    let mut wins = holder.lock().unwrap();
-    for mon in monitors {
-        if let Ok(w) = MechaSplashWindow::new() {
-            let tag = if mon.is_primary {
-                format!("DISPLAY {:02} // PRIMARY SYNC", mon.index)
-            } else {
-                format!("DISPLAY {:02} // MIRROR SYNC", mon.index)
-            };
-            if let Some(image) = backdrop {
-                w.set_backdrop(image.clone());
-                w.set_custom_background(true);
-            }
-            w.set_monitor_tag(SharedString::from(tag));
-            w.set_accent_color(accent);
-            w.window()
-                .set_position(slint::PhysicalPosition::new(mon.x, mon.y));
-            w.window().set_size(slint::PhysicalSize::new(
-                mon.width.max(640) as u32,
-                mon.height.max(480) as u32,
-            ));
-
-            let tx = ui_tx.clone();
-            w.on_request_dismiss(move || {
-                let _ = tx.send(UiCommand::DismissSplash);
-            });
-
-            let _ = w.show();
-            wins.push(w);
-        }
-    }
-}
-
-fn dismiss_mecha_splashes(holder: &Rc<Mutex<Vec<MechaSplashWindow>>>) {
-    let mut wins = holder.lock().unwrap();
-    for w in wins.iter() {
-        w.set_collapsing(true);
-        let _ = w.hide();
-    }
-    wins.clear();
-}
-
-fn handle_scheduler_event(
-    ev: SchedulerEvent,
-    splash_windows: &Rc<Mutex<Vec<MechaSplashWindow>>>,
-    audio_engine: &Rc<Mutex<MechaAudioEngine>>,
-    host_tx: &mpsc::Sender<HostCommand>,
-    silent: bool,
-) {
+fn handle_scheduler_event(ev: SchedulerEvent, host_tx: &mpsc::Sender<HostCommand>, silent: bool) {
+    // 登录、演练和实测共用一个灵动岛进度槽，等待条件时不提前推进百分比。
+    let progress = |title: String, detail: String, fraction: f32| {
+        let _ = host_tx.send(HostCommand::UpsertSlot(SlotUpdate {
+            address: slot_addr("boot_progress", "startup"),
+            content: SlotContent::Progress {
+                title: preview(&title, 64),
+                detail: preview(&detail, 192),
+                fraction,
+            },
+            reaction: None,
+        }));
+    };
     match ev {
         SchedulerEvent::Started { total } => {
-            for w in splash_windows.lock().unwrap().iter() {
-                w.set_total_count(total as i32);
-                w.set_completed_count(0);
-                w.set_progress(0.05);
-            }
+            progress(format!("序曲 · 0/{total}"), "准备启动".into(), 0.0)
         }
         SchedulerEvent::Waiting {
             index,
@@ -863,79 +745,38 @@ fn handle_scheduler_event(
             name,
             reason,
             fraction,
-        } => {
-            let detail = format!("({index}/{total}) {name} · {reason}");
-            for w in splash_windows.lock().unwrap().iter() {
-                w.set_current_task(SharedString::from(&detail));
-                w.set_progress(fraction);
-                w.set_log_line_3(SharedString::from(format!("[WAIT] {name} ({reason})")));
-            }
-            let _ = host_tx.send(HostCommand::UpsertSlot(SlotUpdate {
-                address: slot_addr("boot_progress", "startup"),
-                content: SlotContent::Progress {
-                    title: preview("开机启动队列", 64),
-                    detail: preview(&detail, 192),
-                    fraction,
-                },
-                reaction: None,
-            }));
-        }
+        } => progress(
+            format!("等待 · {index}/{total}"),
+            format!("{name} · {reason}"),
+            fraction,
+        ),
         SchedulerEvent::Launched {
+            dry,
             index,
             total,
             name,
-            pid,
             fraction,
         } => {
-            if !silent {
-                audio_engine.lock().unwrap().play_step_lock(index, total);
-            }
-            let pid_str = pid
-                .map(|p| format!("PID {p}"))
-                .unwrap_or_else(|| "OK".into());
-            for w in splash_windows.lock().unwrap().iter() {
-                w.set_completed_count(index as i32);
-                w.set_progress(fraction);
-                w.set_log_line_2(w.get_log_line_3());
-                w.set_log_line_3(SharedString::from(format!("[OK] {name} -> {pid_str}")));
-            }
-            let _ = host_tx.send(HostCommand::UpsertSlot(SlotUpdate {
-                address: slot_addr("boot_progress", "startup"),
-                content: SlotContent::Progress {
-                    title: preview("开机启动队列", 64),
-                    detail: preview(&format!("已拉起 ({index}/{total}) {name}"), 192),
-                    fraction,
-                },
-                reaction: None,
-            }));
+            let label = if dry { "演练" } else { "已派发" };
+            progress(format!("{label} · {index}/{total}"), name, fraction)
         }
         SchedulerEvent::Skipped {
             index,
             total,
             name,
             fraction,
-        } => {
-            for w in splash_windows.lock().unwrap().iter() {
-                w.set_completed_count(index as i32);
-                w.set_progress(fraction);
-                w.set_log_line_3(SharedString::from(format!("[SKIP {index}/{total}] {name}")));
-            }
-        }
+        } => progress(format!("已跳过 · {index}/{total}"), name, fraction),
         SchedulerEvent::Failed {
             index,
             total,
             name,
             error,
             fraction,
-        } => {
-            for w in splash_windows.lock().unwrap().iter() {
-                w.set_completed_count(index as i32);
-                w.set_progress(fraction);
-                w.set_log_line_3(SharedString::from(format!(
-                    "[ERR {index}/{total}] {name}: {error}"
-                )));
-            }
-        }
+        } => progress(
+            format!("失败 · {index}/{total}"),
+            format!("{name} · {error}"),
+            fraction,
+        ),
         SchedulerEvent::Finished {
             launched,
             total,
@@ -944,15 +785,6 @@ fn handle_scheduler_event(
             dry,
             aborted,
         } => {
-            if !silent {
-                let engine = audio_engine.lock().unwrap();
-                engine.play_dock_whoosh();
-                if !aborted {
-                    engine.play_systems_online();
-                }
-            }
-            dismiss_mecha_splashes(splash_windows);
-
             let _ = host_tx.send(HostCommand::RemoveSlot(slot_addr(
                 "boot_progress",
                 "startup",
@@ -1008,7 +840,7 @@ fn run_ipc_loop(
             address: slot_addr("manager_entry", "startup"),
             content: SlotContent::Status {
                 title: preview("序曲", 64),
-                detail: preview("点击管理启动顺序、备份快照与机甲开屏动画", 192),
+                detail: preview("管理启动顺序、备份与测试", 192),
             },
             reaction: None,
         }),
@@ -1090,7 +922,6 @@ fn run_ipc_loop(
                         }
                         "abort_queue" => {
                             control.request_abort();
-                            let _ = ui_tx.send(UiCommand::DismissSplash);
                             client.reply(id, Value::Null)?;
                         }
                         "preview_splash" => {
@@ -1361,8 +1192,6 @@ mod tests {
     #[test]
     fn silent_completion_only_removes_progress() {
         let (tx, rx) = mpsc::channel();
-        let wins = Rc::new(Mutex::new(Vec::new()));
-        let audio = Rc::new(Mutex::new(MechaAudioEngine::new(0.0)));
         for failed in [0, 1] {
             handle_scheduler_event(
                 SchedulerEvent::Finished {
@@ -1373,8 +1202,6 @@ mod tests {
                     elapsed_secs: 1.0,
                     aborted: false,
                 },
-                &wins,
-                &audio,
                 &tx,
                 true,
             );
@@ -1422,7 +1249,5 @@ mod tests {
         assert_eq!(restored.login_mode, LoginMode::Silent);
         assert!(parsed.enabled);
         assert!(parsed.auto_backup);
-        assert!(parsed.splash_enabled);
-        assert!(parsed.multi_monitor_sync);
     }
 }

@@ -27,6 +27,7 @@ const POOL_IDLE_TTL: Duration = Duration::from_secs(240);
 const MAX_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
 
 struct PooledClient {
+    route: Option<crate::proxy::ProxyEndpoint>,
     client: Client,
     last_used: Instant,
 }
@@ -74,13 +75,14 @@ fn with_pooled_client<T>(
     account: &MailAccount,
     mut op: impl FnMut(&mut Client) -> io::Result<T>,
 ) -> io::Result<T> {
+    let route = crate::proxy::route(account.use_proxy);
     let cached = imap_pool()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&account.credential);
 
     if let Some(mut entry) = cached {
-        let fresh = entry.last_used.elapsed() < POOL_IDLE_TTL && entry.client.noop().is_ok();
+        let fresh = entry.route == route && entry.last_used.elapsed() < POOL_IDLE_TTL && entry.client.noop().is_ok();
         if fresh {
             match op(&mut entry.client) {
                 Ok(value) => {
@@ -109,6 +111,7 @@ fn with_pooled_client<T>(
         .insert(
             account.credential.clone(),
             PooledClient {
+                route,
                 client,
                 last_used: Instant::now(),
             },
@@ -131,24 +134,23 @@ pub fn fetch_image_bytes(image: &MailImage, use_proxy: bool) -> Option<Vec<u8>> 
     if let Some(bytes) = &image.inline_bytes {
         return Some(bytes.clone());
     }
-    static IMG_CLIENTS: OnceLock<Mutex<HashMap<bool, reqwest::blocking::Client>>> = OnceLock::new();
+    let route = crate::proxy::route(use_proxy).map(|ep| ep.url());
+    static IMG_CLIENTS: OnceLock<Mutex<HashMap<Option<String>, reqwest::blocking::Client>>> = OnceLock::new();
     let pool = IMG_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
     let client = {
         let mut guard = pool.lock().ok()?;
-        if let Some(existing) = guard.get(&use_proxy) {
+        if let Some(existing) = guard.get(&route) {
             existing.clone()
         } else {
-            let mut builder = reqwest::blocking::Client::builder()
+            let mut builder = reqwest::blocking::Client::builder().no_proxy()
                 .timeout(Duration::from_secs(8))
                 .user_agent("LumiMail/1.5");
-            if use_proxy
-                && let Some(ep) = crate::proxy::system_http_proxy()
-                && let Ok(proxy) = reqwest::Proxy::all(format!("http://{}:{}", ep.host, ep.port))
-            {
-                builder = builder.proxy(proxy);
+            if let Some(url) = &route {
+                builder = builder.proxy(reqwest::Proxy::all(url).ok()?);
             }
             let built = builder.build().ok()?;
-            guard.insert(use_proxy, built.clone());
+            guard.clear();
+            guard.insert(route, built.clone());
             built
         }
     };
@@ -266,7 +268,7 @@ impl Provider {
             },
             Self::GmailImap => ProviderGuide {
                 label: "Gmail (IMAP)",
-                steps: "开启 Google 两步验证 → 访问应用专用密码页面生成 16 位密码；若国内网络直连受限，请勾选「使用系统代理」。",
+                steps: "开启 Google 两步验证 → 访问应用专用密码页面生成 16 位密码。如需代理，请在 Windows 中开启系统代理。",
                 help_url: "https://myaccount.google.com/apppasswords",
             },
             Self::GmailApi => ProviderGuide {

@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "caps_lock_shout",
+  "name": "大写锁定捂耳提醒",
+  "trigger_domain": "input_caps_lock",
+  "form": "state_takeover",
+  "priority": "ambient",
+  "allowed_styles": [
+    "playful",
+    "balanced"
+  ],
+  "auto_random": false,
+  "cooldown_ms": 120000,
+  "cooldown_exempt": false,
+  "suppress_domains": [],
+  "default_facing": "none",
+  "enabled_by_default": true
+}

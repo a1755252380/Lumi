@@ -8,6 +8,8 @@ export component SettingsDrawerForm inherits VerticalLayout {
     in property <string> submit-label;
     in property <string> alternate-label;
     in property <bool> submit-enabled: true;
+    in property <bool> alternate-enabled: submit-enabled;
+    in property <bool> dirty: false;
     callback dismissed;
     callback submitted;
     callback alternate;
@@ -32,10 +34,24 @@ export component SettingsDrawerForm inherits VerticalLayout {
         padding-top: 14px;
         padding-bottom: 14px;
         spacing: 8px;
+        if root.dirty: HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent-primary; }
+            }
+            Text {
+                text: "有未保存修改";
+                color: Theme.accent-text;
+                font-size: 12px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+        }
         Rectangle { horizontal-stretch: 1; }
         QuietButton { label: "取消"; width: self.min-width; activated => { root.dismissed(); } }
         if root.alternate-label != "": QuietButton {
-            label: root.alternate-label; width: self.min-width; enabled: root.submit-enabled;
+            label: root.alternate-label; width: self.min-width; enabled: root.alternate-enabled;
             activated => { root.alternate(); }
         }
         if root.submit-label != "": QuietButton {
@@ -46,12 +62,16 @@ export component SettingsDrawerForm inherits VerticalLayout {
 }
 
 export component SettingsLogWindow inherits FocusScope {
+    in property <bool> opened;
     in property <string> log-text;
     callback dismissed;
     callback refreshed;
     private property <bool> expanded;
-    changed visible => { if !self.visible { root.expanded = false; } }
-    enabled: self.visible;
+    private property <float> progress: opened ? 1 : 0;
+    animate progress { duration: Theme.anim-duration; easing: ease-out; }
+    changed opened => { if !self.opened { root.expanded = false; } }
+    enabled: self.opened;
+    visible: self.opened || progress > 0;
     forward-focus: close-button;
     key-pressed(event) => {
         if event.text == Key.Escape { root.dismissed(); return accept; }
@@ -59,15 +79,19 @@ export component SettingsLogWindow inherits FocusScope {
     }
     Rectangle {
         background: Theme.dialog-scrim;
-        TouchArea { clicked => { root.dismissed(); } }
+        opacity: root.progress;
+        TouchArea { enabled: root.opened; clicked => { root.dismissed(); } }
     }
     Rectangle {
         width: min(root.width - 2 * Theme.body-inset, root.expanded ? root.width * 0.96 : 820px);
         height: min(root.height - 2 * Theme.body-inset, root.expanded ? root.height * 0.92 : 560px);
         x: (root.width - self.width) / 2;
-        y: (root.height - self.height) / 2;
+        y: (root.height - self.height) / 2 + Theme.motion-offset * (1 - root.progress);
+        opacity: root.progress;
         background: Theme.bg-canvas;
         border-radius: Theme.panel-radius;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
         drop-shadow-color: Theme.panel-shadow;
         drop-shadow-blur: 26px;
         clip: true;
@@ -211,7 +235,7 @@ export component AppUpdateCard inherits VerticalLayout {
                     padding: 12px;
                     spacing: 6px;
                     Text {
-                        text: root.release-notes != "" ? root.release-notes : "点击下方「立即更新」即可自动下载更新并重启应用。";
+                        text: root.release-notes != "" ? root.release-notes : "点击「立即更新」自动下载并重启";
                         color: Theme.text-secondary;
                         font-size: 12.5px;
                         wrap: word-wrap;
@@ -282,6 +306,7 @@ export component AppUpdateCard inherits VerticalLayout {
 }
 
 export component AppUpdateDialog inherits FocusScope {
+    in property <bool> opened;
     in property <string> current-version;
     in property <string> latest-version;
     in property <string> release-notes;
@@ -291,7 +316,10 @@ export component AppUpdateDialog inherits FocusScope {
     callback dismissed;
     callback update-now;
     callback open-release;
-    enabled: self.visible;
+    private property <float> fade: opened ? 1 : 0;
+    animate fade { duration: Theme.anim-duration; easing: ease-out; }
+    enabled: self.opened;
+    visible: self.opened || fade > 0;
     key-pressed(event) => {
         if event.text == Key.Escape { root.dismissed(); return accept; }
         return reject;
@@ -299,14 +327,18 @@ export component AppUpdateDialog inherits FocusScope {
     Rectangle {
         width: parent.width; height: parent.height;
         background: Theme.dialog-scrim;
-        TouchArea { clicked => { root.dismissed(); } }
+        opacity: root.fade;
+        TouchArea { enabled: root.opened; clicked => { root.dismissed(); } }
     }
     Rectangle {
         width: min(490px, parent.width - 2 * Theme.body-inset);
         height: min(430px, parent.height - 2 * Theme.body-inset);
         x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
+        y: (parent.height - self.height) / 2 + Theme.motion-offset * (1 - root.fade);
+        opacity: root.fade;
         border-radius: Theme.panel-radius;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
         background: Theme.bg-card;
         drop-shadow-color: Theme.panel-shadow;
         drop-shadow-blur: 28px;

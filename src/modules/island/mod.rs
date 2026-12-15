@@ -40,4 +40,22 @@ mod fullscreen_return;
 #[allow(dead_code)]
 mod clipboard_reaction;
 
+#[allow(dead_code)]
+mod backspace_rage;
+
+#[allow(dead_code)]
+mod caps_lock_shout;
+
+#[allow(dead_code)]
+mod island_drag_physics;
+
+#[allow(dead_code)]
+mod lock_screen_reunion;
+
+#[allow(dead_code)]
+mod rapid_window_switch;
+
+#[allow(dead_code)]
+mod window_shake_dizzy;
+
 pub use scene::Scene;

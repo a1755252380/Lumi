@@ -1,8 +1,7 @@
-import { JellyToggle, QuietButton, SettingCard, SettingInput } from "../components.slint";
+import { JellyToggle, QuietButton, SettingCard, SettingInput, TactileSlider } from "../components.slint";
 import { FieldCard } from "../fields.slint";
 import { StringSelect } from "../setting-select.slint";
 import { Settings } from "../settings.slint";
-import { Slider } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 
 export struct SidebarPlugin {
@@ -79,6 +78,8 @@ export global Extensions {
     in property <string> schema;
     in property <bool> busy;
     in property <string> busy-operation;
+    in property <bool> dirty;
+    in property <int> save-revision;
     in property <string> updating-plugin;
     in property <float> update-progress;
     in property <string> update-status;
@@ -220,7 +221,7 @@ export component FeatureForm inherits VerticalLayout {
     spacing: 14px;
     if Extensions.fields.length == 0: SettingCard {
         heading: Extensions.selected-title;
-        description: "此插件未声明设置项。";
+        description: "无配置项";
     }
     if Extensions.fields.length > 0: FieldCard {
         for field[index] in Extensions.fields: VerticalLayout {
@@ -292,27 +293,15 @@ export component FeatureForm inherits VerticalLayout {
                     enabled: !Extensions.busy;
                     selected(_, value) => { Extensions.edit(field.key, value); }
                 }
-                if field.kind == 6: HorizontalLayout {
-                    spacing: 10px;
-                    slider := Slider {
-                        minimum: 0;
-                        maximum: field.slide-max;
-                        step: 1;
-                        value: field.slide-index;
-                        enabled: !Extensions.busy;
-                        accessible-label: field.label;
-                        changed(position) => { Extensions.slide(field.key, position); }
-                    }
-                    Text {
-                        width: 56px;
-                        text: "\{field.slide-min + field.slide-step * slider.value}";
-                        color: Theme.accent-text;
-                        font-family: "Cascadia Mono";
-                        font-size: 12px;
-                        font-weight: 600;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                    }
+                if field.kind == 6: TactileSlider {
+                    minimum: 0;
+                    maximum: max(1, round(field.slide-max));
+                    step: 1;
+                    value: round(field.slide-index);
+                    display-value: field.value != "" ? field.value : "\{field.slide-min + field.slide-step * field.slide-index}";
+                    enabled: !Extensions.busy;
+                    compact: true;
+                    changed(position) => { Extensions.slide(field.key, position); }
                 }
                 if field.kind >= 2 && field.kind <= 5: SettingInput {
                     input-label: field.label;
@@ -407,7 +396,9 @@ export component ExtensionsPage inherits VerticalLayout {
                 width: self.min-width;
                 height: 28px;
                 enabled: !Extensions.busy;
-                activated => { Extensions.request("store_uninstall", entry.id); }
+                activated => {
+                    Settings.confirm-for("ext-uninstall", "卸载插件", "确定卸载「" + entry.title + "」？卸载后将停止运行并移除插件文件。", entry.id);
+                }
             }
         }
         JellyToggle {
@@ -495,7 +486,9 @@ export component ExtensionsPage inherits VerticalLayout {
                 width: self.min-width;
                 height: 28px;
                 enabled: !Extensions.busy;
-                activated => { Extensions.request("store_uninstall", item.id); }
+                activated => {
+                    Settings.confirm-for("ext-uninstall", "卸载插件", "确定卸载「" + item.title + "」？卸载后将停止运行并移除插件文件。", item.id);
+                }
             }
         }
         if item.installed && !item.in-sidebar: VerticalLayout {
@@ -526,7 +519,7 @@ export component BuiltinFeaturePage inherits VerticalLayout {
     property <bool> show-embedded-panel: Extensions.active-plugin.panel-slot != "" && Extensions.plugin-tab == 0;
     if root.show-embedded-panel && !Extensions.active-plugin.running: SettingCard {
         heading: Extensions.active-plugin.title + "未运行";
-        description: "请先启动该插件，管理面板将自动嵌入此处。";
+        description: "启动后即可在此查看管理面板";
         QuietButton {
             label: "启动插件";
             emphasized: true;

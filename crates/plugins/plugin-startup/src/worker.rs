@@ -8,7 +8,6 @@ pub enum Edit {
     Add,
     Remove,
     Rule(String),
-    Media(i32),
     Scan,
     Clean(String),
     Toggle(bool),
@@ -578,19 +577,6 @@ pub fn run(
     let mut preview: Option<Preview> = None;
     for mut req in rx {
         let init = matches!(req.0, Edit::Init);
-        if init {
-            for action in [4, 5] {
-                if let Err(e) = media::update(action, &tx) {
-                    let _ = tx.send(UiCommand::Feedback(e.to_string()));
-                }
-            }
-        }
-        if let Edit::Media(action) = req.0 {
-            if let Err(e) = media::update(action, &tx) {
-                let _ = tx.send(UiCommand::Feedback(e.to_string()));
-            }
-            continue;
-        }
         if matches!(req.0, Edit::History) {
             match report::history() {
                 Ok((text, list)) => {

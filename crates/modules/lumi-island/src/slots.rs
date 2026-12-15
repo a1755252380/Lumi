@@ -150,6 +150,17 @@ impl SlotScheduler {
         })
     }
 
+    // 短时通知优先，结束后恢复最新进度。其他常驻槽位不触发紧凑岛。
+    pub fn compact_item(&self) -> Option<&PublishedSlot> {
+        self.compact_notice().or_else(|| {
+            self.on_surface(SlotSurface::NotchCompact).find(|item| {
+                item.key.plugin_id == "startup"
+                    && item.key.address.slot_id == "boot_progress"
+                    && matches!(item.content, lumi_sdk::slots::SlotContent::Progress { .. })
+            })
+        })
+    }
+
     pub fn compact_notice(&self) -> Option<&PublishedSlot> {
         self.on_surface(SlotSurface::NotchPopup)
             .find(|item| item.expires.is_some())
@@ -341,6 +352,26 @@ mod tests {
         assert_eq!(scheduler.summary().unwrap().spec.id, "high");
         scheduler.tick(now + Duration::from_secs(1));
         assert_eq!(scheduler.summary().unwrap().spec.id, "a");
+    }
+
+    #[test]
+    fn startup_progress_returns_after_notice_and_leaves_on_removal() {
+        let now = Instant::now();
+        let mut scheduler = SlotScheduler::default();
+        let mut boot = item("boot_progress", SlotMode::Exclusive, 80, None);
+        boot.key.plugin_id = "startup".into();
+        boot.content = SlotContent::Progress {
+            title: "序曲".into(),
+            detail: String::new(),
+            fraction: 0.5,
+        };
+        let notice = item("note", SlotMode::Preemptive, 2, Some(now + Duration::from_secs(1)));
+        scheduler.replace(vec![boot, notice], now);
+        assert_eq!(scheduler.compact_item().unwrap().spec.id, "note");
+        scheduler.tick(now + Duration::from_secs(1));
+        assert_eq!(scheduler.compact_item().unwrap().spec.id, "boot_progress");
+        scheduler.replace(vec![], now + Duration::from_secs(2));
+        assert!(scheduler.compact_item().is_none());
     }
 
     #[test]

@@ -1,16 +1,85 @@
 use super::*;
+use std::rc::Rc;
+
+struct Counter(Rc<Cell<usize>>);
+impl Backend for Counter {
+    fn apply(&mut self, _: TaskbarWindow, _: Style) -> bool {
+        self.0.set(self.0.get() + 1);
+        true
+    }
+}
+
+#[test]
+#[ignore = "需要已登录的 Explorer 桌面，模拟材质写入和定时消息"]
+fn live_startup_stops_on_confirmation_and_bounds_failed_checks() {
+    let host = message_window();
+    let mut controller = TaskbarController::new(host);
+    let writes = Rc::new(Cell::new(0));
+    let policy = Policy::new(
+        &Taskbar {
+            enabled: true,
+            smart_scenes: false,
+            desktop_mode: "clear".into(),
+            use_win11_tap: false,
+            ..Default::default()
+        },
+        true,
+    );
+    let mut runtime = Runtime::new(host, Box::new(Counter(writes.clone())), policy, false);
+    runtime.refresh(false, false);
+    assert!(writes.get() > 0);
+    runtime.arm_startup_check(0);
+    controller.runtime = Some(runtime);
+    let tick = MSG {
+        hwnd: host,
+        message: WM_TIMER,
+        wParam: WPARAM(STARTUP_TIMER),
+        ..Default::default()
+    };
+    let before = writes.get();
+    assert!(controller.handle_message(&tick));
+    assert_eq!(writes.get(), before);
+    assert_eq!(controller.runtime.as_ref().unwrap().startup_step, Some(1));
+
+    struct Readback(bool);
+    impl Backend for Readback {
+        fn matches_style(&self, _: TaskbarWindow, _: Style) -> Option<bool> {
+            Some(self.0)
+        }
+        fn apply(&mut self, _: TaskbarWindow, style: Style) -> bool {
+            assert!(!self.0 || style == Style::NATIVE, "已生效时不应重复写入");
+            true
+        }
+    }
+    controller.runtime.as_mut().unwrap().backend = Box::new(Readback(true));
+    assert!(controller.handle_message(&tick));
+    assert_eq!(controller.runtime.as_ref().unwrap().startup_step, None);
+    controller.explorer_restarted();
+    controller.runtime.as_mut().unwrap().backend = Box::new(Readback(false));
+    for step in 0..STARTUP_DELAYS_MS.len() {
+        assert_eq!(
+            controller.runtime.as_ref().unwrap().startup_step,
+            Some(step)
+        );
+        assert!(controller.handle_message(&tick));
+    }
+    assert_eq!(controller.runtime.as_ref().unwrap().startup_step, None);
+    let before = writes.get();
+    controller.handle_message(&tick);
+    assert_eq!(writes.get(), before);
+    controller.explorer_restarted();
+    assert_eq!(controller.runtime.as_ref().unwrap().startup_step, Some(0));
+    drop(controller);
+    // SAFETY: 仅检查测试窗口的定时器并销毁该窗口。
+    unsafe {
+        assert!(KillTimer(host, STARTUP_TIMER).is_err());
+        DestroyWindow(host).unwrap();
+    }
+}
 
 #[test]
 #[ignore = "短时运行真实消息循环，供外部采样。材质写入由计数器替代"]
 fn live_message_loop_sample() {
-    use std::rc::Rc;
-    struct Counter(Rc<Cell<usize>>);
-    impl Backend for Counter {
-        fn apply(&mut self, _: TaskbarWindow, _: Style) -> bool {
-            self.0.set(self.0.get() + 1);
-            true
-        }
-    }
     let host = message_window();
     let mut controller = TaskbarController::new(host);
     let writes = Rc::new(Cell::new(0));

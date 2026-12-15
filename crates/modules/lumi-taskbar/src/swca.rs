@@ -70,6 +70,7 @@ type SetComposition = unsafe extern "system" fn(HWND, *mut CompositionData) -> B
 
 pub(crate) struct Swca {
     set_composition: SetComposition,
+    get_composition: Option<SetComposition>,
     mica_windows: std::collections::HashSet<isize>,
 }
 
@@ -81,14 +82,61 @@ impl Swca {
         // The host keeps user32 loaded. The export takes WINDOWCOMPOSITIONATTRIBDATA.
         Ok(Self {
             set_composition: unsafe {
-                std::mem::transmute::<unsafe extern "system" fn() -> isize, SetComposition>(function)
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, SetComposition>(
+                    function,
+                )
             },
+            // 两个入口使用相同的 WINDOWCOMPOSITIONATTRIBDATA 布局，旧系统可能没有读取入口。
+            get_composition: unsafe { GetProcAddress(user32, s!("GetWindowCompositionAttribute")) }
+                .map(|f| unsafe {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, SetComposition>(f)
+                }),
             mica_windows: std::collections::HashSet::new(),
         })
     }
 }
 
 impl Backend for Swca {
+    fn matches_style(&self, window: TaskbarWindow, style: Style) -> Option<bool> {
+        let read = self.get_composition?;
+        if !window.is_current() {
+            return Some(false);
+        }
+        let mut policy = AccentPolicy::from(Style::NATIVE);
+        let mut data = CompositionData {
+            attribute: WCA_ACCENT_POLICY,
+            data: &raw mut policy,
+            size: size_of::<AccentPolicy>(),
+        };
+        // SAFETY: 缓冲区与写入使用相同的布局，仅在同步调用期间借出。
+        if !unsafe { read(window.hwnd, &mut data) }.as_bool() {
+            return None;
+        }
+        let expected = AccentPolicy::from(style);
+        if policy.state != expected.state
+            || policy.flags != expected.flags
+            || policy.gradient_color != expected.gradient_color
+        {
+            return Some(false);
+        }
+        if style.mode == TaskbarMode::Mica {
+            use windows::Win32::Graphics::Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DwmGetWindowAttribute};
+            let mut backdrop = 0i32;
+            // SAFETY: 此 DWM 属性的输出为 32 位枚举。
+            unsafe {
+                DwmGetWindowAttribute(
+                    window.hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&raw mut backdrop).cast(),
+                    size_of::<i32>() as u32,
+                )
+            }
+            .ok()?;
+            return Some(backdrop == 2);
+        }
+        Some(true)
+    }
+
     fn apply(&mut self, window: TaskbarWindow, style: Style) -> bool {
         if !window.is_current() {
             return false;

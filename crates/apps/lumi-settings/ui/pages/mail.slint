@@ -42,7 +42,7 @@ export component MailPage inherits VerticalLayout {
             HorizontalLayout {
                 padding: Theme.row-inset;
                 Text {
-                    text: "还没有关联邮箱账户，点击右上角「+ 关联邮箱」后即可用于收件箱预览与后台验证码监控。";
+                    text: "暂无关联邮箱，点击右上角「+ 关联邮箱」添加";
                     color: Theme.text-secondary;
                     font-size: 12.5px;
                     wrap: word-wrap;
@@ -73,13 +73,13 @@ export component MailPage inherits VerticalLayout {
                         overflow: elide;
                     }
                     Text {
-                        text: account.provider + (account.enabled ? " · 监控中" : " · 已暂停") + (account.use-proxy ? " · 系统代理" : " · 直连");
+                        text: account.provider + (account.enabled ? " · 监控中" : " · 已暂停") + (Settings.follow-system-proxy ? " · 跟随系统" : account.use-proxy ? " · 系统代理" : " · 直连");
                         color: Theme.text-muted;
                         font-size: 11px;
                         overflow: elide;
                     }
                 }
-                if account.supports-proxy && account.removable: VerticalLayout {
+                if !Settings.follow-system-proxy && account.supports-proxy && account.removable: VerticalLayout {
                     alignment: center;
                     QuietButton {
                         label: account.use-proxy ? "系统代理" : "直连";
@@ -133,14 +133,31 @@ export component MailPage inherits VerticalLayout {
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
+            if Settings.mail-rules-dirty: VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 5px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent-primary; }
+                    }
+                    Text {
+                        text: "有未保存修改";
+                        color: Theme.accent-text;
+                        font-size: 11.5px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+            }
             VerticalLayout {
                 alignment: center;
                 QuietButton {
                     label: "保存规则";
-                    emphasized: true;
+                    emphasized: Settings.mail-rules-dirty;
                     width: self.min-width;
                     height: 28px;
-                    enabled: !Settings.mail-busy;
+                    enabled: !Settings.mail-busy && Settings.mail-rules-dirty;
                     activated => {
                         Settings.save-mail-rules(Settings.mail-ignored-senders, Settings.mail-custom-keywords);
                     }
@@ -157,7 +174,7 @@ export component MailPage inherits VerticalLayout {
             VerticalLayout {
                 spacing: 4px;
                 Text {
-                    text: "屏蔽发件人（逗号分隔，命中则不弹出验证码）";
+                    text: "屏蔽发件人（逗号分隔）";
                     color: Theme.text-secondary;
                     font-size: 12px;
                 }
@@ -170,7 +187,7 @@ export component MailPage inherits VerticalLayout {
             VerticalLayout {
                 spacing: 4px;
                 Text {
-                    text: "自定义验证码关键词（逗号分隔，补充内置中英文词库）";
+                    text: "自定义验证码关键词（逗号分隔）";
                     color: Theme.text-secondary;
                     font-size: 12px;
                 }
@@ -225,7 +242,7 @@ export component MailConnectionForm inherits SettingsDrawerForm {
             return "iCloud 邮箱：登录 account.apple.com「登录与安全性 → App 专用密码」生成专用密码。";
         }
         if (p == 5) {
-            return "Gmail IMAP（推荐，长期有效不掉线）：开启 Google 两步验证并生成 16 位应用专用密码；国内网络请开启「使用系统代理」。";
+            return "Gmail IMAP（推荐，长期有效不掉线）：开启 Google 两步验证并生成 16 位应用专用密码。如需代理，请在 Windows 中开启系统代理。";
         }
         if (p == 6) {
             return "Gmail (OAuth)：先导入 Google Cloud 桌面客户端 JSON 再在浏览器授权（测试模式 7 天过期，个人自用推荐 Gmail IMAP）。";
@@ -332,9 +349,9 @@ export component MailConnectionForm inherits SettingsDrawerForm {
         HorizontalLayout {
             spacing: 8px;
             if root.provider == 4 || root.provider == 5 || root.provider == 7: QuietButton {
-                label: root.use-proxy ? "✓ 使用 Windows 系统代理" : "直连（点击切换系统代理）";
-                emphasized: root.use-proxy;
-                enabled: !Settings.mail-busy;
+                label: Settings.follow-system-proxy ? "跟随系统（全局）" : root.use-proxy ? "✓ 使用 Windows 系统代理" : "直连（点击切换系统代理）";
+                emphasized: Settings.follow-system-proxy || root.use-proxy;
+                enabled: !Settings.follow-system-proxy && !Settings.mail-busy;
                 activated => { root.use-proxy = !root.use-proxy; }
             }
             Rectangle { horizontal-stretch: 1; }
@@ -365,9 +382,9 @@ export component MailConnectionForm inherits SettingsDrawerForm {
         HorizontalLayout {
             spacing: 8px;
             QuietButton {
-                label: root.use-proxy ? "✓ 使用 Windows 系统代理" : "直连（点击切换系统代理）";
-                emphasized: root.use-proxy;
-                enabled: !Settings.mail-busy;
+                label: Settings.follow-system-proxy ? "跟随系统（全局）" : root.use-proxy ? "✓ 使用 Windows 系统代理" : "直连（点击切换系统代理）";
+                emphasized: Settings.follow-system-proxy || root.use-proxy;
+                enabled: !Settings.follow-system-proxy && !Settings.mail-busy;
                 activated => { root.use-proxy = !root.use-proxy; }
             }
             Rectangle { horizontal-stretch: 1; }

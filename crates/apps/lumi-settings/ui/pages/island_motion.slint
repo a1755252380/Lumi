@@ -57,7 +57,7 @@ export component IslandSimulation inherits IslandStage {
         width: hint.preferred-width + 16px;
         height: 24px; border-radius: 12px; background: #090A13A0;
         hint := Text {
-            text: "实时模拟画布 · 点击灵动岛切换形态";
+            text: "点击灵动岛切换形态";
             width: parent.width; height: parent.height;
             color: #F3F4F6; font-size: 11px;
             horizontal-alignment: center; vertical-alignment: center;
@@ -375,7 +375,7 @@ export component IslandSlotsSection inherits VerticalLayout {
         }
     }
     if root.mode == 0: SlotOrder {
-        heading: "展开态插槽（拖动或上下调整显示顺序）";
+        heading: "展开态插槽";
         slots: Settings.expanded-slots;
         can-add: Settings.can-add-expanded-slot;
     }

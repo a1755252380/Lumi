@@ -273,7 +273,7 @@ export component NetGuardWindow inherits Window {
                         spacing: 8px;
                         SettingInput {
                             input-label: "程序路径"; clearable: true; enabled: !root.busy;
-                            placeholder-text: "选择或输入目标程序 .exe 路径（添加后立即断网）";
+                            placeholder-text: "选择或输入 .exe 路径";
                             text <=> root.input-exe-path;
                             horizontal-stretch: 1;
                         }
@@ -305,13 +305,13 @@ export component NetGuardWindow inherits Window {
                         spacing: 8px;
                         SettingInput {
                             input-label: "GitHub 仓库"; clearable: true; enabled: !root.busy;
-                            placeholder-text: "可选：GitHub 仓库（如 owner/repo，用于代查更新）";
+                            placeholder-text: "GitHub 仓库（可选，如 owner/repo）";
                             text <=> root.input-github-repo;
                             horizontal-stretch: 2;
                         }
                         SettingInput {
                             input-label: "当前版本"; clearable: true; enabled: !root.busy;
-                            placeholder-text: "可选：当前版本（如 1.2.0）";
+                            placeholder-text: "当前版本（可选，如 1.2.0）";
                             text <=> root.input-current-version;
                             horizontal-stretch: 1;
                         }
@@ -335,7 +335,7 @@ export component NetGuardWindow inherits Window {
                         border-color: border-col;
 
                         Text {
-                            text: "暂无托管程序，点击上方「选择 EXE」添加需要断网的开源软件";
+                            text: "暂无受控程序";
                             font-family: "MiSans";
                             color: text-secondary;
                             font-size: 13px;
@@ -496,8 +496,8 @@ export component NetGuardWindow inherits Window {
 
                 Text {
                     text: log-filter-name != ""
-                        ? ("当前筛选：" + log-filter-name + "（按 5 分钟窗口聚合相同目标，最多保留 500 条）")
-                        : "仅记录静界已禁网程序的后台联网尝试（含域名关联，按 5 分钟窗口聚合）";
+                        ? ("筛选：" + log-filter-name + " · 5 分钟聚合，最多 500 条")
+                        : "仅记录受控程序的拦截请求 · 5 分钟聚合";
                     font-family: "MiSans";
                     font-size: 12px;
                     color: text-secondary;
@@ -519,8 +519,8 @@ export component NetGuardWindow inherits Window {
 
                             Text {
                                 text: monitoring-active
-                                    ? "监控运行中，暂未捕获到静界禁网程序的后台联网请求"
-                                    : "尚未开启请求监控，点击上方「开启请求监控」即可实时记录禁网程序的联网尝试";
+                                    ? "监控中，暂无拦截记录"
+                                    : "请求监控未开启";
                                 font-family: "MiSans";
                                 color: text-secondary;
                                 font-size: 13px;

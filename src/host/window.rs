@@ -44,6 +44,7 @@ pub const PLUGIN_TIMER: usize = 12;
 pub const PACK_RELOAD_TIMER: usize = 13;
 pub const ROBOT_ACTIVITY_TIMER: usize = 15;
 pub const MANAGED_SLOT_TIMER: usize = 16;
+pub const BUBBLE_TIMER: usize = 17;
 
 pub struct Host(pub HWND);
 

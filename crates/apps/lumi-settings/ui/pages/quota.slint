@@ -1,7 +1,7 @@
 import { SettingsDrawerForm } from "../overlays.slint";
 import { SettingSelect } from "../setting-select.slint";
 import { FieldCard, FieldList } from "../fields.slint";
-import { QuietButton, SettingCard, SettingInput, JellyToggle, JellySegment } from "../components.slint";
+import { QuietButton, SettingCard, SettingInput, JellyToggle, JellySegment, ScopedLoadingOverlay } from "../components.slint";
 import { QuotaGroupRow, QuotaRingItem, Settings } from "../settings.slint";
 import { Theme } from "../theme.slint";
 
@@ -42,8 +42,91 @@ component ConcentricRing inherits Rectangle {
     }
 }
 
+component ProviderLogo inherits Rectangle {
+    in property <string> provider-id;
+    in property <color> brand-color: Theme.accent-primary;
+    in property <length> box-size: 24px;
+    in property <length> icon-size: 14px;
+    in property <length> box-radius: 7px;
+
+    width: box-size;
+    height: box-size;
+    border-radius: box-radius;
+    background: brand-color.transparentize(0.84);
+    border-width: 1px;
+    border-color: brand-color.transparentize(0.72);
+
+    private property <bool> is-deepseek: provider-id == "deepseek";
+    private property <bool> is-kimi: provider-id == "kimi" || provider-id == "kimi_coding";
+    private property <bool> is-antigravity: provider-id == "antigravity_cli" || provider-id == "antigravity_oauth" || provider-id == "antigravity_local";
+    private property <bool> is-codex: provider-id == "codex_cli" || provider-id == "codex_subscription" || provider-id == "codex_local";
+    private property <bool> is-gemini: provider-id == "gemini_web" || provider-id == "gemini_code_assist" || provider-id == "gemini_local";
+    private property <bool> is-claude: provider-id == "claude_local";
+    private property <bool> is-openrouter: provider-id == "openrouter";
+    private property <bool> is-opencode: provider-id == "opencode_go";
+    private property <bool> is-grok: provider-id == "grok_bot";
+    private property <bool> is-glm: provider-id == "glm";
+    private property <bool> is-minimax: provider-id == "minimax";
+    private property <bool> is-doubao: provider-id == "doubao";
+    private property <bool> is-workbuddy: provider-id == "workbuddy";
+    private property <bool> is-kiro: provider-id == "kiro";
+
+    if is-deepseek: Image {
+        width: root.icon-size;
+        height: root.icon-size;
+        source: @image-url("../../../../../assets/icons/quota/deepseek.svg");
+        image-fit: contain;
+    }
+
+    if is-kimi: Image {
+        width: root.icon-size;
+        height: root.icon-size;
+        source: @image-url("../../../../../assets/icons/quota/kimi.svg");
+        image-fit: contain;
+    }
+
+    if !is-deepseek && !is-kimi: Path {
+        width: root.icon-size;
+        height: root.icon-size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.is-gemini || root.is-claude ? root.brand-color : transparent;
+        stroke: root.is-gemini || root.is-claude ? transparent : root.brand-color;
+        stroke-width: 2.1px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: root.is-antigravity
+            ? "M 5 19 L 11.2 4.5 C 11.6 3.6 12.4 3.6 12.8 4.5 L 19 19 M 8 14.2 C 10.6 12.6 13.4 12.6 16 14.2"
+            : root.is-codex
+            ? "M 12 3.5 L 19.4 7.75 L 19.4 16.25 L 12 20.5 L 4.6 16.25 L 4.6 7.75 Z M 9.5 10 L 12 12 L 9.5 14 M 13 14.2 H 15.5"
+            : root.is-gemini
+            ? "M 12 2 C 12 8.2 15.8 12 22 12 C 15.8 12 12 15.8 12 22 C 12 15.8 8.2 12 2 12 C 8.2 12 12 8.2 12 2 Z"
+            : root.is-claude
+            ? "M 12 2 L 13.6 8.4 L 19.2 4.8 L 15.6 10.4 L 22 12 L 15.6 13.6 L 19.2 19.2 L 13.6 15.6 L 12 22 L 10.4 15.6 L 4.8 19.2 L 8.4 13.6 L 2 12 L 8.4 10.4 L 4.8 4.8 L 10.4 8.4 Z"
+            : root.is-openrouter
+            ? "M 5 12 H 10 L 15 7 H 19 M 10 12 L 15 17 H 19 M 17 5 L 19 7 L 17 9 M 17 15 L 19 17 L 17 19"
+            : root.is-opencode
+            ? "M 8.5 7.5 L 4 12 L 8.5 16.5 M 15.5 7.5 L 20 12 L 15.5 16.5 M 13.5 6 L 10.5 18"
+            : root.is-grok
+            ? "M 18.5 5.5 A 8.5 8.5 0 1 0 19.5 16 M 19 5 L 7 19"
+            : root.is-glm
+            ? "M 6 6 H 18 L 6 18 H 18"
+            : root.is-minimax
+            ? "M 4 17 V 7 L 9.5 13.5 L 14.5 7 L 20 17"
+            : root.is-doubao
+            ? "M 12 4 C 7 4 4 7.3 4 11.5 C 4 14 5.3 16.2 7.4 17.5 L 6.5 20.5 L 10.1 18.8 C 10.7 18.9 11.3 19 12 19 C 17 19 20 15.7 20 11.5 C 20 7.3 17 4 12 4 Z M 9.5 11.5 H 9.6 M 14.5 11.5 H 14.6"
+            : root.is-workbuddy
+            ? "M 4.5 9 H 19.5 V 18.5 H 4.5 Z M 9 9 V 6.5 C 9 5.7 9.7 5 10.5 5 H 13.5 C 14.3 5 15 5.7 15 6.5 V 9"
+            : root.is-kiro
+            ? "M 7 5 V 19 M 17 5 L 8.5 12 L 17 19"
+            : "M 4 8 L 12 4 L 20 8 L 12 12 Z M 4 12.5 L 12 16.5 L 20 12.5 M 4 16.5 L 12 20.5 L 20 16.5";
+    }
+}
+
 component QuotaGroupCard inherits Rectangle {
     in property <QuotaGroupRow> group;
+    in property <bool> can-refresh;
+    callback refresh-requested(int);
     private property <int> count: group.rings.length;
     private property <length> ring-stroke: count <= 2 ? 10px : count == 3 ? 8px : 7px;
     private property <float> r0: count <= 2 ? 48 : count == 3 ? 49 : 50;
@@ -51,9 +134,9 @@ component QuotaGroupCard inherits Rectangle {
     private property <float> r2: count == 3 ? 27 : 31;
     private property <float> r3: 21.5;
 
+    min-height: 164px;
+    max-height: 240px;
     border-radius: Theme.card-radius;
-    border-width: group.warning ? 1px : 0px;
-    border-color: Theme.danger.transparentize(0.60);
     background: Theme.bg-card;
     drop-shadow-color: Theme.card-shadow;
     drop-shadow-offset-y: 4px;
@@ -61,7 +144,7 @@ component QuotaGroupCard inherits Rectangle {
 
     HorizontalLayout {
         padding: 18px;
-        spacing: 20px;
+        spacing: 18px;
 
         if root.count > 0: VerticalLayout {
             alignment: center;
@@ -95,17 +178,54 @@ component QuotaGroupCard inherits Rectangle {
             }
         }
 
+        if root.count == 0: VerticalLayout {
+            alignment: center;
+            ProviderLogo {
+                provider-id: root.group.provider-id;
+                brand-color: root.group.brand-color;
+                box-size: 64px;
+                icon-size: 34px;
+                box-radius: 18px;
+            }
+        }
+
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 8px;
 
-            Text {
-                text: root.group.account;
-                color: Theme.text-primary;
-                font-size: 15px;
-                font-weight: 700;
-                overflow: elide;
+            HorizontalLayout {
+                spacing: 8px;
+                if root.count > 0: VerticalLayout {
+                    alignment: center;
+                    ProviderLogo {
+                        provider-id: root.group.provider-id;
+                        brand-color: root.group.brand-color;
+                        box-size: 24px;
+                        icon-size: 14px;
+                        box-radius: 7px;
+                    }
+                }
+                Text {
+                    text: root.group.account;
+                    color: Theme.text-primary;
+                    font-size: 15px;
+                    font-weight: 700;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                if root.group.account-index >= 0: VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "刷新";
+                        ghost: true;
+                        width: self.min-width;
+                        height: 24px;
+                        enabled: root.can-refresh && !root.group.busy;
+                        activated => { root.refresh-requested(root.group.account-index); }
+                    }
+                }
             }
 
             for ring in root.group.rings: VerticalLayout {
@@ -118,6 +238,7 @@ component QuotaGroupCard inherits Rectangle {
                         font-size: 13px;
                         font-weight: 600;
                         vertical-alignment: center;
+                        overflow: elide;
                     }
                     Text {
                         text: ring.detail;
@@ -126,6 +247,7 @@ component QuotaGroupCard inherits Rectangle {
                         font-size: 12px;
                         font-weight: 600;
                         vertical-alignment: center;
+                        overflow: elide;
                     }
                     Rectangle { horizontal-stretch: 1; }
                 }
@@ -149,8 +271,9 @@ component QuotaGroupCard inherits Rectangle {
                 Text {
                     text: extra.detail;
                     color: extra.warning ? Theme.danger : Theme.text-secondary;
-                    font-size: 12px;
-                    font-weight: extra.warning ? 600 : 400;
+                    font-size: root.count == 0 && !extra.warning ? 15px : 12px;
+                    font-family: root.count == 0 && !extra.warning ? "Cascadia Mono" : "";
+                    font-weight: extra.warning || root.count == 0 ? 600 : 400;
                     wrap: word-wrap;
                     horizontal-stretch: 1;
                     vertical-alignment: center;
@@ -158,11 +281,20 @@ component QuotaGroupCard inherits Rectangle {
             }
         }
     }
+
+    ScopedLoadingOverlay {
+        width: parent.width;
+        height: parent.height;
+        busy: root.group.busy;
+        message: "正在刷新额度…";
+        radius: Theme.card-radius;
+    }
 }
 
 export component QuotaPage inherits VerticalLayout {
     private property <length> card-gap: 14px;
     private property <int> card-columns: self.width >= 600px ? 2 : 1;
+    private property <length> card-width: max(240px, (self.width - root.card-gap * (root.card-columns - 1)) / root.card-columns);
     spacing: 14px;
 
 
@@ -213,10 +345,12 @@ export component QuotaPage inherits VerticalLayout {
         for row-idx in ceil(Settings.quota-groups.length / root.card-columns): HorizontalLayout {
             spacing: root.card-gap;
             for col-idx in root.card-columns: VerticalLayout {
-                horizontal-stretch: 1;
+                width: root.card-width;
                 if row-idx * root.card-columns + col-idx < Settings.quota-groups.length: QuotaGroupCard {
                     vertical-stretch: 1;
                     group: Settings.quota-groups[row-idx * root.card-columns + col-idx];
+                    can-refresh: Settings.fields[0].on;
+                    refresh-requested(idx) => { Settings.refresh-quota-account(idx); }
                 }
             }
         }
@@ -224,14 +358,25 @@ export component QuotaPage inherits VerticalLayout {
 
     if Settings.quota-accounts.length > 0: SettingCard {
         heading: "已连接账号";
-        description: "已配置的自定义与远程额度账号（密钥仅保存在 Windows 凭据管理器）。";
+        description: "密钥仅存于 Windows 凭据管理器";
         for account[index] in Settings.quota-accounts: VerticalLayout {
             spacing: 6px;
             if index > 0: Rectangle { height: 1px; background: Theme.border-subtle; }
             HorizontalLayout {
                 spacing: 10px;
                 VerticalLayout {
+                    alignment: center;
+                    ProviderLogo {
+                        provider-id: account.provider-id;
+                        brand-color: account.brand-color;
+                        box-size: 28px;
+                        icon-size: 16px;
+                        box-radius: 8px;
+                    }
+                }
+                VerticalLayout {
                     horizontal-stretch: 1;
+                    alignment: center;
                     spacing: 2px;
                     Text {
                         text: account.label + "  (" + account.provider + ")";
@@ -247,9 +392,26 @@ export component QuotaPage inherits VerticalLayout {
                         wrap: word-wrap;
                     }
                 }
-                QuietButton {
-                    label: "移除";
-                    activated => { Settings.confirm("quota-remove", "移除数据源", "确定移除「" + account.label + "」？", index); }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: account.busy ? "刷新中…" : "刷新";
+                        width: self.min-width;
+                        height: 28px;
+                        enabled: Settings.fields[0].on && !account.busy;
+                        activated => { Settings.refresh-quota-account(index); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "移除";
+                        danger: true;
+                        width: self.min-width;
+                        height: 28px;
+                        enabled: !account.busy;
+                        activated => { Settings.confirm("quota-remove", "移除数据源", "确定移除「" + account.label + "」？", index); }
+                    }
                 }
             }
         }
@@ -334,10 +496,10 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
             return "1. 点击右侧按钮打开 DeepSeek 开放平台并登录；\n2. 点击「创建 API key」，复制生成的 sk-... 密钥；\n3. 接口地址留空，将密钥粘贴到下方并点击「验证并连接」。";
         }
         if idx == 1 {
-            return "1. 从官方安装页安装 Windows 版 Antigravity CLI。已登录桌面端的账号通常可复用本机登录。\n2. 如需登录，在终端运行 agy，选择个人 Google 账号登录。\n3. 回到 Lumi，CLI 路径留空自动查找，然后点击「验证并连接」。";
+            return "1. 从官方安装页安装 Windows 版 Antigravity CLI。已登录桌面端的账号通常可复用 CLI 登录。\n2. 如需登录，在终端运行 agy，选择个人 Google 账号登录。\n3. 回到 Lumi，CLI 路径留空自动查找，然后点击「验证并连接」。";
         }
         if idx == 2 {
-            return "1. 登录 Codex CLI 后，打开本机 ~/.codex/auth.json；\n2. 复制其中的 access_token（或整段包含 access_token 与 account_id 的 JSON）；\n3. 粘贴到密钥框并点击「验证并连接」。如仅需读取本地缓存，请在平台列表中选择「Codex 本地缓存」。";
+            return "已登录 Codex CLI 时，可选择「Codex CLI」，无需复制凭据。\n手动连接请填写 ChatGPT 的 access_token，或仅含 access_token 和 account_id 的 JSON。请勿粘贴整个 auth.json 或 API Key。\n令牌失效后需重新连接。";
         }
         if idx == 3 {
             return "1. 用浏览器打开 Gemini 用量页并登录；\n2. 按 F12 打开开发者工具 → Network（网络）→ 刷新页面；\n3. 点击任意发往 gemini.google.com 的请求 → Headers → Request Headers，复制 Cookie 的完整值（不含 Cookie: 前缀）粘贴到下方。";
@@ -376,7 +538,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
             return "在 OpenRouter 创建 API Key，粘贴后点击「验证并连接」。可查询密钥额度及账号余额，具体取决于密钥权限。";
         }
         if idx == 20 || idx == 21 {
-            return (idx == 20 ? "此入口使用已有 Google Cloud 项目及其授权凭据。个人账号请选择「Antigravity 本机登录」。" : "适用于有 Gemini Code Assist 访问权限的组织账号。个人账号请选 Gemini 网页订阅或 Antigravity。")
+            return (idx == 20 ? "此入口使用已有 Google Cloud 项目及其授权凭据。个人账号请选择「Antigravity CLI」。" : "适用于有 Gemini Code Assist 访问权限的组织账号。个人账号请选 Gemini 网页订阅或 Antigravity。")
                 + "\n填写关联的 Google Cloud 项目 ID。可粘贴 Access Token，或提供含 refresh_token、client_id、client_secret 的 OAuth JSON 以便自动刷新。";
         }
         if idx >= 22 && idx <= 25 {
@@ -408,7 +570,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
         if root.selected-provider == 1: HorizontalLayout {
             spacing: 10px;
             Text {
-                text: "使用 Antigravity 的本机登录读取额度。需要安装官方 CLI，无需开通 Google Cloud。";
+                text: "通过官方 Antigravity CLI 读取，无需 Google Cloud";
                 color: Theme.text-secondary;
                 font-size: 12px;
                 vertical-alignment: center;
@@ -430,7 +592,9 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
                 alias-input := SettingInput {
                     placeholder-text: "例如：主力账号";
                     input-label: "账号别名";
+                    clearable: true;
                     enabled: !Settings.quota-connecting && root.selected-provider >= 0;
+                    accepted => { if root.can-connect { root.connect(true); } }
                 }
             }
             if root.selected-provider >= 0 && root.selected-provider != 19
@@ -442,7 +606,9 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
                     text <=> root.endpoint-text;
                     placeholder-text: root.endpoint-placeholder(root.selected-provider);
                     input-label: "接口地址或路径";
+                    clearable: true;
                     enabled: !Settings.quota-connecting && root.selected-provider >= 0;
+                    accepted => { if root.can-connect { root.connect(true); } }
                 }
             }
         }
@@ -456,6 +622,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
                 input-label: "凭据密钥";
                 input-type: InputType.password;
                 enabled: !Settings.quota-connecting && root.selected-provider >= 0;
+                accepted => { if root.can-connect { root.connect(true); } }
             }
         }
 
@@ -480,7 +647,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
                 HorizontalLayout {
                     spacing: 8px;
                     Text {
-                        text: "获取步骤（随所选平台自动切换）";
+                        text: "获取步骤";
                         color: Theme.text-primary;
                         font-size: 12px;
                         font-weight: 600;
@@ -501,7 +668,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
                     wrap: word-wrap;
                 }
                 Text {
-                    text: "安全说明：所有密钥与 Cookie 均通过 Windows 凭据管理器加密存储，不会写入明文 config.toml。";
+                    text: "密钥与 Cookie 仅加密存于 Windows 凭据管理器";
                     color: Theme.text-muted;
                     font-size: 11px;
                     wrap: word-wrap;
@@ -509,7 +676,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
             }
         }
 
-        if root.show-connect-status && Settings.quota-connect-status != "": Text {
+        if root.show-connect-status && !Settings.quota-connecting && Settings.quota-connect-status != "": Text {
             text: Settings.quota-connect-status;
             color: Theme.text-secondary;
             font-size: 12px;

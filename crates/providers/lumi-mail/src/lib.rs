@@ -285,6 +285,7 @@ fn run_imap_account(
     let mut backoff_secs: u64 = 2;
 
     while !shared.stopped.load(Ordering::Acquire) {
+        let route = proxy::route(account.use_proxy);
         let mut client = match Client::login(&account, &shared.stopped, &shared.socket) {
             Ok(client) => {
                 backoff_secs = 2;
@@ -316,6 +317,9 @@ fn run_imap_account(
         };
         let session_result: io::Result<()> = (|| {
             loop {
+                if proxy::route(account.use_proxy) != route {
+                    return Ok(());
+                }
                 if shared.stopped.load(Ordering::Acquire) {
                     return Ok(());
                 }

@@ -8,6 +8,8 @@ pub const ATTACHED: u32 = 4;
 /// The callback identified a taskbar element on this connection.
 #[allow(dead_code)]
 pub const READY: u32 = 1;
+/// 本轮所有受管背景均已在 XAML 线程读回确认。保留原有槽位和读取回执。
+pub const VERIFIED: u32 = 5;
 pub const FAILED: u32 = 2;
 pub const CLOSED: u32 = 3;
 pub const CAPACITY: usize = 16;

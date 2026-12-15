@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "startup",
   "name": "序曲",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "kind": "sidecar",
   "entry": "plugin-startup.exe",
   "protocol": {
@@ -17,6 +17,7 @@
   "slots": [
     {
       "id": "boot_progress",
+      "surface": "notch_compact",
       "mode": "exclusive",
       "group": "startup",
       "priority": 80,
@@ -80,58 +81,6 @@
       "label": "接管变更前自动备份注册表快照",
       "type": "boolean",
       "default": true
-    },
-    {
-      "key": "splash_enabled",
-      "label": "启用全屏机甲开屏动画",
-      "type": "boolean",
-      "default": true
-    },
-    {
-      "key": "multi_monitor_sync",
-      "label": "多屏同步播放开屏动画",
-      "type": "boolean",
-      "default": true
-    },
-    {
-      "key": "theme_preset",
-      "label": "机甲视觉配色",
-      "type": "enum",
-      "options": [
-        "cyan",
-        "amber",
-        "violet"
-      ],
-      "default": "cyan"
-    },
-    {
-      "key": "sound_enabled",
-      "label": "启用开屏音效（默认或自定义）",
-      "type": "boolean",
-      "default": true
-    },
-    {
-      "key": "sound_volume",
-      "label": "启动音效音量",
-      "type": "slider",
-      "min": 0.0,
-      "max": 1.0,
-      "step": 0.05,
-      "default": 0.7
-    },
-    {
-      "key": "night_quiet_mode",
-      "label": "夜间自动降音（00:00–07:00）",
-      "type": "boolean",
-      "default": true
-    },
-    {
-      "key": "splash_timeout_secs",
-      "label": "开屏动画最长超时（秒）",
-      "type": "integer",
-      "min": 3,
-      "max": 30,
-      "default": 10
     },
     {
       "key": "auto_repress",

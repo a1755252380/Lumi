@@ -5,6 +5,7 @@ pub mod event;
 pub mod expressions;
 pub mod hot_reload;
 pub mod hotkey;
+pub mod proxy;
 pub mod secrets;
 pub mod settings_ipc;
 pub mod spring;

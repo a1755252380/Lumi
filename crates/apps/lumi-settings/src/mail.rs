@@ -48,8 +48,12 @@ fn reload(ui: &SettingsCenter, accounts: &RefCell<Vec<MailAccount>>) {
     if let Ok(path) = AppConfig::path()
         && let Ok(cfg) = AppConfig::load(&path)
     {
-        settings.set_mail_ignored_senders(cfg.mail.ignored_senders.join(", ").into());
-        settings.set_mail_custom_keywords(cfg.mail.custom_otp_keywords.join(", ").into());
+        let ignored: slint::SharedString = cfg.mail.ignored_senders.join(", ").into();
+        let keywords: slint::SharedString = cfg.mail.custom_otp_keywords.join(", ").into();
+        settings.set_mail_ignored_senders(ignored.clone());
+        settings.set_mail_saved_ignored_senders(ignored);
+        settings.set_mail_custom_keywords(keywords.clone());
+        settings.set_mail_saved_custom_keywords(keywords);
     }
     match inbox::accounts() {
         Ok(list) => {
@@ -130,15 +134,26 @@ pub fn bind(ui: &SettingsCenter) {
                     .map(str::to_owned)
                     .collect()
             };
+            let parsed_ignored = split_items(&ignored);
+            let parsed_keywords = split_items(&keywords);
             let result = (|| -> Result<(), Box<dyn std::error::Error>> {
                 let path = AppConfig::path()?;
                 let mut cfg = AppConfig::load(&path)?;
-                cfg.mail.ignored_senders = split_items(&ignored);
-                cfg.mail.custom_otp_keywords = split_items(&keywords);
+                cfg.mail.ignored_senders = parsed_ignored.clone();
+                cfg.mail.custom_otp_keywords = parsed_keywords.clone();
                 cfg.save(&path)
             })();
             match result {
-                Ok(()) => set_transient_status(&ui, "验证码识别规则已保存"),
+                Ok(()) => {
+                    let settings = ui.global::<Settings>();
+                    let normalized_ignored: slint::SharedString = parsed_ignored.join(", ").into();
+                    let normalized_keywords: slint::SharedString = parsed_keywords.join(", ").into();
+                    settings.set_mail_ignored_senders(normalized_ignored.clone());
+                    settings.set_mail_saved_ignored_senders(normalized_ignored);
+                    settings.set_mail_custom_keywords(normalized_keywords.clone());
+                    settings.set_mail_saved_custom_keywords(normalized_keywords);
+                    set_transient_status(&ui, "验证码识别规则已保存");
+                }
                 Err(err) => set_transient_status(&ui, format!("保存规则失败：{err}")),
             }
         });

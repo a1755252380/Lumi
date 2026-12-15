@@ -101,7 +101,11 @@ pub fn request(
     let session = Handle::new(unsafe {
         WinHttpOpen(
             w!("Lumi/0.1.0 (Windows)"),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            if lumi_core::proxy::follow_system() {
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+            } else {
+                windows::Win32::Networking::WinHttp::WINHTTP_ACCESS_TYPE_NO_PROXY
+            },
             None,
             None,
             0,

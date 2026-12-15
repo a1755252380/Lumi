@@ -173,8 +173,11 @@ impl Client {
         stopped: &AtomicBool,
         active_socket: &Mutex<Option<TcpStream>>,
     ) -> io::Result<Self> {
-        let socket = if use_proxy {
-            proxy::connect_via_system_proxy(host, port, stopped)?
+        let socket = if let Some(endpoint) = proxy::route(use_proxy) {
+            proxy::connect_via_http_proxy(&endpoint, host, port, stopped)?
+        } else if use_proxy && !lumi_core::proxy::follow_system() {
+            // 单账户明确要求代理时，不因代理缺失而回退直连。
+            return Err(io::Error::other("未检测到已启用的 Windows 手动 HTTP 代理"));
         } else {
             let mut connected = None;
             let addrs: Vec<_> = (host, port)

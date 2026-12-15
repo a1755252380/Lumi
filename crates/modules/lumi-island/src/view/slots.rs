@@ -12,12 +12,63 @@ pub(super) fn hit_item(item: &PublishedSlot) -> IslandHit {
 pub(super) fn draw_compact(
     canvas: &Canvas,
     area: D2D_RECT_F,
+    content_left: f32,
+    compact_font: f32,
     item: &PublishedSlot,
     palette: &Palette,
 ) -> Result<()> {
     let right = area.right - 8.0;
     let y = area.top + 4.0;
-    let left = area.left + 44.0;
+    let left = content_left;
+    let detail_font = (compact_font - 1.5).clamp(9.0, 13.0);
+    if let SlotContent::Progress { fraction, .. } = item.content
+        && item.key.plugin_id == "startup"
+        && item.key.address.slot_id == "boot_progress"
+    {
+        let fraction = fraction.clamp(0.0, 1.0);
+        let top = area.top + 1.0;
+        let track = area.bottom - 5.0;
+        let split = (right - 40.0).max(left);
+        canvas.label_left(
+            item.content.title(),
+            rect(left, top, split, top + 17.0),
+            compact_font,
+            palette.ink,
+        )?;
+        canvas.label_right(
+            &format!("{:.0}%", fraction * 100.0),
+            rect(split, top, right, top + 17.0),
+            compact_font,
+            palette.accent,
+        )?;
+        canvas.label_left_regular(
+            item.content.detail(),
+            rect(left, top + 16.0, right, track),
+            detail_font,
+            palette.ink80,
+        )?;
+        canvas.solid_round_rect(
+            rounded(rect(left, track, right, track + 3.0), 1.5),
+            palette.chip,
+        )?;
+        // 柔光端点只随实际进度移动，等待期间不增加刷新开销。
+        if fraction > 0.0 {
+            let end = left + (right - left) * fraction;
+            canvas.solid_round_rect(
+                rounded(rect(left, track, end, track + 3.0), 1.5),
+                palette.accent,
+            )?;
+            canvas.solid_round_rect(
+                rounded(rect(end - 4.0, track - 2.0, end + 4.0, track + 5.0), 3.5),
+                with_alpha(palette.accent, 0.25),
+            )?;
+            canvas.solid_round_rect(
+                rounded(rect(end - 2.0, track - 0.5, end + 2.0, track + 3.5), 2.0),
+                palette.accent,
+            )?;
+        }
+        return Ok(());
+    }
     let detail_bottom = if matches!(item.content, SlotContent::Progress { .. }) {
         area.bottom - 5.0
     } else {
@@ -31,13 +82,13 @@ pub(super) fn draw_compact(
     canvas.label_left(
         item.content.title(),
         rect(left, y, right, y + 15.0),
-        12.0,
+        compact_font,
         title_ink,
     )?;
     canvas.label_left_regular(
         item.content.detail(),
         rect(left, y + 14.0, right, detail_bottom),
-        10.0,
+        detail_font,
         palette.muted,
     )?;
     if let SlotContent::Progress { fraction, .. } = item.content {

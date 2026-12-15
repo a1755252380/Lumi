@@ -248,14 +248,14 @@ pub(super) fn run_standalone_dialog() -> Result<(), Box<dyn std::error::Error>> 
         }
     };
 
-    let UpdateCheckResult::Available(info) = app_update::check_latest(APP_VERSION)? else {
-        return Ok(());
-    };
-
     let config = AppConfig::path()
         .ok()
         .and_then(|path| AppConfig::load(&path).ok())
         .unwrap_or_default();
+    lumi_core::proxy::set_follow_system(config.general.follow_system_proxy);
+    let UpdateCheckResult::Available(info) = app_update::check_latest(APP_VERSION)? else {
+        return Ok(());
+    };
 
     let ui = AppUpdatePromptWindow::new()?;
     let mode = THEMES

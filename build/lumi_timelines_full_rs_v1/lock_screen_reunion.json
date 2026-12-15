@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "lock_screen_reunion",
+  "name": "锁屏与休眠解锁重逢",
+  "trigger_domain": "session_lock",
+  "form": "event_pulse",
+  "priority": "event",
+  "allowed_styles": [
+    "playful",
+    "balanced"
+  ],
+  "auto_random": false,
+  "cooldown_ms": 0,
+  "cooldown_exempt": true,
+  "suppress_domains": [
+    "quiet_sleep",
+    "daydream_pool"
+  ],
+  "default_facing": "none",
+  "enabled_by_default": true
+}

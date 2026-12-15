@@ -28,13 +28,6 @@ pub struct StartupSettings {
     pub enabled: bool,
     pub login_mode: LoginMode,
     pub auto_backup: bool,
-    pub splash_enabled: bool,
-    pub multi_monitor_sync: bool,
-    pub theme_preset: String,
-    pub sound_enabled: bool,
-    pub sound_volume: f64,
-    pub night_quiet_mode: bool,
-    pub splash_timeout_secs: u64,
     pub auto_repress: bool,
 }
 
@@ -49,13 +42,6 @@ impl Default for StartupSettings {
             enabled: true,
             login_mode: LoginMode::default(),
             auto_backup: true,
-            splash_enabled: true,
-            multi_monitor_sync: true,
-            theme_preset: "cyan".to_string(),
-            sound_enabled: true,
-            sound_volume: 0.7,
-            night_quiet_mode: true,
-            splash_timeout_secs: 10,
             auto_repress: true,
         }
     }
@@ -75,36 +61,9 @@ impl StartupSettings {
                 map.insert(k.into(), Value::from((n.round() as u64).clamp(min, max)));
             }
         }
-        // 规范提示：滑块或数字控件保存后可能为浮点数（如 10.0），反序列化为 u64 前做取整归一化
-        if let Some(Value::Number(n)) = map.get("splash_timeout_secs") {
-            if let Some(f) = n.as_f64() {
-                map.insert(
-                    "splash_timeout_secs".to_string(),
-                    Value::from(f.round().clamp(3.0, 30.0) as u64),
-                );
-            }
-        }
         serde_json::from_value(Value::Object(map))
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
-
-    pub fn effective_volume(&self) -> f32 {
-        if !self.sound_enabled {
-            return 0.0;
-        }
-        let base = self.sound_volume.clamp(0.0, 1.0) as f32;
-        if self.night_quiet_mode && is_night_hours() {
-            base * 0.2
-        } else {
-            base
-        }
-    }
-}
-
-fn is_night_hours() -> bool {
-    use chrono::Timelike;
-    let hour = chrono::Local::now().hour();
-    hour < 7
 }
 
 /// 启动项来源
@@ -316,28 +275,26 @@ mod tests {
     #[test]
     fn config_slider_float_normalization() {
         let mut values = Map::new();
-        values.insert("splash_timeout_secs".to_string(), Value::from(14.6));
-        values.insert("sound_volume".to_string(), Value::from(0.85));
+        values.insert("wait_timeout".to_string(), Value::from(14.6));
         let cfg = PluginConfig {
             schema_version: 1,
             revision: 2,
             values,
         };
         let parsed = StartupSettings::from_plugin_config(&cfg).unwrap();
-        assert_eq!(parsed.splash_timeout_secs, 15);
-        assert!((parsed.sound_volume - 0.85).abs() < 1e-6);
+        assert_eq!(parsed.wait_timeout, 15);
     }
 
     #[test]
     fn config_timeout_is_clamped() {
         let mut values = Map::new();
-        values.insert("splash_timeout_secs".to_string(), Value::from(999.0));
+        values.insert("wait_timeout".to_string(), Value::from(999.0));
         let cfg = PluginConfig {
             schema_version: 1,
             revision: 3,
             values,
         };
         let parsed = StartupSettings::from_plugin_config(&cfg).unwrap();
-        assert_eq!(parsed.splash_timeout_secs, 30);
+        assert_eq!(parsed.wait_timeout, 180);
     }
 }

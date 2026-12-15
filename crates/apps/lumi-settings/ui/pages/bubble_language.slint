@@ -1,0 +1,453 @@
+import { Theme } from "../theme.slint";
+import { QuietButton, SettingInput } from "../components.slint";
+import { StringSelect } from "../setting-select.slint";
+import { FieldCard, FieldRow } from "../fields.slint";
+import { Settings, BubbleProviderItem } from "../settings.slint";
+
+struct SimAction {
+    label: string,
+    event: string,
+}
+
+component SimActionGrid inherits Rectangle {
+    in property <[SimAction]> items;
+    in property <length> min-cell: 96px;
+    callback triggered(string);
+    property <length> gutter: 8px;
+    property <length> line-height: 32px;
+    property <int> max-cols: max(1, floor((max(self.width, root.min-cell) + gutter) / (min-cell + gutter)));
+    property <int> columns: max(1, min(items.length, max-cols));
+    property <length> cell: (self.width - (columns - 1) * gutter) / columns;
+    min-height: max(1, ceil(items.length / columns)) * (line-height + gutter) - gutter;
+    preferred-height: self.min-height;
+
+    for item[i] in items: QuietButton {
+        property <int> grid-row: floor(i / root.columns);
+        x: (i - grid-row * root.columns) * (root.cell + root.gutter);
+        y: grid-row * (root.line-height + root.gutter);
+        width: root.cell;
+        height: root.line-height;
+        label: item.label;
+        activated => { root.triggered(item.event); }
+    }
+}
+
+component ProviderGrid inherits Rectangle {
+    in property <[BubbleProviderItem]> items;
+    callback selected(string);
+    property <int> columns: self.width < 590px ? 3 : 4;
+    property <length> gutter: 8px;
+    property <length> line-height: 36px;
+    property <length> cell: (self.width - (columns - 1) * gutter) / columns;
+    min-height: max(0, ceil(items.length / columns)) * (line-height + gutter) - gutter;
+    preferred-height: self.min-height;
+
+    for item[i] in items: QuietButton {
+        property <int> grid-row: floor(i / root.columns);
+        x: (i - grid-row * root.columns) * (root.cell + root.gutter);
+        y: grid-row * (root.line-height + root.gutter);
+        width: root.cell;
+        height: root.line-height;
+        label: item.label;
+        label-visible: false;
+        emphasized: item.selected;
+        primary: item.selected;
+        activated => { root.selected(item.id); }
+
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            spacing: 6px;
+            alignment: center;
+            if item.configured: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: item.selected ? #FFFFFF : Theme.mint;
+                }
+            }
+            Text {
+                text: item.label;
+                color: item.selected ? #FFFFFF : Theme.text-primary;
+                font-size: 12px;
+                font-weight: item.selected ? 600 : 450;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+export component BubbleLanguagePage inherits VerticalLayout {
+    private property <int> base: Settings.section-offsets.length > 1 ? Settings.section-offsets[1] + 1 : -1;
+    private property <bool> l2-on: base >= 0 && base + 3 < Settings.fields.length && Settings.fields[base + 3].on;
+    private property <bool> show-api-key: false;
+
+    spacing: Theme.section-gap;
+
+    // 卡片 1：紧贴实时画布下方的气泡效果模拟栏（按行自适应平铺）
+    FieldCard {
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: 12px;
+
+            Text {
+                text: "气泡效果模拟";
+                color: Theme.text-primary;
+                font-size: 13.5px;
+                font-weight: 600;
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: start;
+                    Text {
+                        width: 36px;
+                        height: 32px;
+                        text: "形态";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+                SimActionGrid {
+                    horizontal-stretch: 1;
+                    min-cell: 108px;
+                    items: [
+                        { label: "侧翼胶囊", event: "bubble-s1" },
+                        { label: "无缝对话泡", event: "bubble-s2" },
+                        { label: "Linear 流光条", event: "bubble-s3" },
+                        { label: "空气感弹幕", event: "bubble-s4" },
+                    ];
+                    triggered(ev) => { Settings.island-preview-input(ev, 0, 0); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: start;
+                    Text {
+                        width: 36px;
+                        height: 32px;
+                        text: "色调";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+                SimActionGrid {
+                    horizontal-stretch: 1;
+                    min-cell: 92px;
+                    items: [
+                        { label: "默认提示", event: "bubble-info" },
+                        { label: "正向反馈", event: "bubble-success" },
+                        { label: "轻度提醒", event: "bubble-warning" },
+                        { label: "陪伴互动", event: "bubble-accent" },
+                        { label: "纯简无点", event: "bubble-neutral" },
+                    ];
+                    triggered(ev) => { Settings.island-preview-input(ev, 0, 0); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: start;
+                    Text {
+                        width: 36px;
+                        height: 32px;
+                        text: "交互";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+                SimActionGrid {
+                    horizontal-stretch: 1;
+                    min-cell: 84px;
+                    items: [
+                        { label: "下方左指", event: "bubble-auto" },
+                        { label: "下方右指", event: "bubble-mirror" },
+                        { label: "右侧齐平", event: "bubble-side" },
+                        { label: "左侧齐平", event: "bubble-side-right" },
+                        { label: "悬停冻结", event: "bubble-hover" },
+                        { label: "挥走退场", event: "bubble-dismiss" },
+                    ];
+                    triggered(ev) => { Settings.island-preview-input(ev, 0, 0); }
+                }
+            }
+        }
+    }
+
+    // 卡片 2：基础气泡开关与 AI 引擎策略
+    if root.base >= 0 && root.base + 6 < Settings.fields.length: FieldCard {
+        FieldRow { index: root.base; divided: false; }
+        FieldRow { index: root.base + 1; divided: true; grid-columns: root.width < 580px ? 3 : 5; }
+        FieldRow { index: root.base + 2; divided: true; }
+        FieldRow { index: root.base + 3; divided: true; }
+        FieldRow { index: root.base + 4; divided: true; }
+        if root.l2-on: FieldRow { index: root.base + 5; divided: true; }
+        if root.l2-on: FieldRow { index: root.base + 6; divided: true; }
+    }
+
+    // 卡片 3：按渠道独立隔离的 AI 模型配置与实时诊断
+    FieldCard {
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "AI 模型渠道";
+                    color: Theme.text-primary;
+                    font-size: 13.5px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if Settings.bubble-ai-pool-summary != "": Text {
+                    text: Settings.bubble-ai-pool-summary;
+                    color: Theme.text-muted;
+                    font-size: 11.5px;
+                    vertical-alignment: center;
+                }
+            }
+
+            ProviderGrid {
+                items: Settings.bubble-ai-providers;
+                selected(id) => {
+                    root.show-api-key = false;
+                    Settings.bubble-ai-select-provider(id);
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: "API Key";
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                SettingInput {
+                    width: 280px;
+                    input-label: "API Key";
+                    input-type: root.show-api-key ? InputType.text : InputType.password;
+                    placeholder-text: "输入 API Key";
+                    text <=> Settings.bubble-ai-api-key;
+                    edited(value) => { Settings.bubble-ai-update-api-key(value); }
+                    accepted => { Settings.bubble-ai-update-api-key(self.text); }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: root.show-api-key ? "隐藏" : "显示";
+                        ghost: true;
+                        height: 32px;
+                        activated => { root.show-api-key = !root.show-api-key; }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "模型选择";
+                        color: Theme.text-primary;
+                        font-size: 13px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        StringSelect {
+                            width: 236px;
+                            label: "模型选择";
+                            placeholder: "选择模型";
+                            model: Settings.bubble-ai-models;
+                            current-index: Settings.bubble-ai-model-index;
+                            selected(index, _) => { Settings.bubble-ai-select-model(index); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        QuietButton {
+                            label: Settings.bubble-ai-fetching-models ? "拉取中…" : "拉取模型";
+                            height: 32px;
+                            enabled: !Settings.bubble-ai-fetching-models && !Settings.bubble-ai-testing && !Settings.bubble-ai-refilling;
+                            activated => { Settings.bubble-ai-fetch-models(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        QuietButton {
+                            label: "官方列表 ↗";
+                            ghost: true;
+                            height: 32px;
+                            activated => { Settings.bubble-ai-open-models-doc(); }
+                        }
+                    }
+                }
+
+                if Settings.bubble-ai-custom-model-open: HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: "自定义模型名";
+                        color: Theme.text-secondary;
+                        font-size: 12.5px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    SettingInput {
+                        width: 344px;
+                        input-label: "自定义模型名";
+                        placeholder-text: "输入模型 ID，如 deepseek-chat";
+                        text <=> Settings.bubble-ai-model-input;
+                        edited(value) => { Settings.bubble-ai-update-model(value); }
+                        accepted => { Settings.bubble-ai-update-model(self.text); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: "自定义 Base URL";
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                SettingInput {
+                    width: 344px;
+                    input-label: "自定义 Base URL";
+                    placeholder-text: Settings.bubble-ai-default-base-url != ""
+                        ? Settings.bubble-ai-default-base-url
+                        : "https://api.example.com/v1";
+                    text <=> Settings.bubble-ai-base-url;
+                    edited(value) => { Settings.bubble-ai-update-base-url(value); }
+                    accepted => { Settings.bubble-ai-update-base-url(self.text); }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "渠道诊断与补货";
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "查看补货文案";
+                        height: 32px;
+                        activated => {
+                            Settings.bubble-ai-refresh-pool();
+                            Settings.drawer = "bubble-pool";
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: Settings.bubble-ai-testing ? "测试中…" : "测试连接";
+                        height: 32px;
+                        enabled: !Settings.bubble-ai-testing && !Settings.bubble-ai-refilling && !Settings.bubble-ai-fetching-models;
+                        activated => { Settings.bubble-ai-test(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: Settings.bubble-ai-refilling ? "补货中…" : "手动补货";
+                        height: 32px;
+                        emphasized: true;
+                        enabled: !Settings.bubble-ai-testing && !Settings.bubble-ai-refilling && !Settings.bubble-ai-fetching-models;
+                        activated => { Settings.bubble-ai-manual-refill(); }
+                    }
+                }
+            }
+
+            if Settings.bubble-ai-status != "": Text {
+                text: Settings.bubble-ai-status;
+                color: Theme.text-secondary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // 卡片 4：人设 Skill 文档与隐私说明
+    FieldCard {
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: "人设 Skill 文档";
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                SettingInput {
+                    width: 268px;
+                    input-label: "人设 Skill 文档";
+                    placeholder-text: "留空使用默认 config/bubble_ai_skill.md";
+                    text <=> Settings.bubble-ai-skill-path;
+                    edited(value) => { Settings.bubble-ai-update-skill-path(value); }
+                    accepted => { Settings.bubble-ai-update-skill-path(self.text); }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "浏览…";
+                        height: 32px;
+                        activated => { Settings.bubble-ai-browse-skill(); }
+                    }
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+            }
+            Text {
+                text: "仅发送脱敏时段与性格标签，不上传窗口标题、剪贴板或消息原文";
+                color: Theme.text-muted;
+                font-size: 11.5px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

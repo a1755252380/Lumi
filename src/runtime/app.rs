@@ -16,14 +16,15 @@ use lumi_core::{
     theme,
 };
 use lumi_island::{
-    IslandHit, IslandMode, IslandPage, IslandToast,
+    BubbleTone, IslandHit, IslandMode, IslandPage, IslandToast,
     bridge::{BridgeEvent, decode_media},
 };
 use lumi_mail::copy_code;
 use lumi_plugin_host::{DevHost, HostPluginEvent, registry::PackKind};
 use lumi_render::window::{
     OVERLAY_CAPTURE_LOST, OVERLAY_DPI_CHANGED, OVERLAY_MOUSE_CLICK, OVERLAY_MOUSE_LEAVE,
-    OVERLAY_MOUSE_MOVE, OVERLAY_MOUSE_PRESS, OVERLAY_MOUSE_WHEEL, overlay_point,
+    OVERLAY_MOUSE_MOVE, OVERLAY_MOUSE_PRESS, OVERLAY_MOUSE_RCLICK, OVERLAY_MOUSE_WHEEL,
+    overlay_point,
 };
 use lumi_taskbar::TaskbarController;
 use windows::Win32::{
@@ -34,7 +35,8 @@ use windows::Win32::{
 
 use crate::{
     host::{
-        ACTIVATE_EXISTING, BRIDGE_EVENTS, CHECK_FOREGROUND, COMPANION_EVENTS, COMPANION_TIMER,
+        ACTIVATE_EXISTING, BRIDGE_EVENTS, BUBBLE_TIMER, CHECK_FOREGROUND, COMPANION_EVENTS,
+        COMPANION_TIMER,
         ConfigFile, DISPLAY_CHANGED, EventSink, HOVER_CHANGED, HOVER_TIMER, Host, Hotkeys,
         INDICATOR_TIMER, LYRIC_TIMER, LYRICS_READY, OLED_TIMER, OPEN_SETTINGS, OUTSIDE_CLICK,
         PACK_RELOAD_TIMER, PACKS_CHANGED, PANEL_TIMER, PLUGIN_TIMER, MANAGED_SLOT_TIMER, RECREATE_TRAY,
@@ -139,6 +141,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         eprintln!("Unable to read Lumi configuration: {error}");
         AppConfig::default()
     });
+    lumi_core::proxy::set_follow_system(config.general.follow_system_proxy);
     let mut config_file = ConfigFile {
         persisted: config.clone(),
         pending: None,
@@ -459,7 +462,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                                 if scene.island_allowed
                                     && !foreground.fullscreen_on(scene.monitor)
                                 {
-                                    scene.show_toast(host.0, &config.island, "设备已连接", detail)?;
+                                    scene.show_system_feedback(
+                                        host.0,
+                                        &config.island,
+                                        "设备已连接",
+                                        detail,
+                                        BubbleTone::Success,
+                                    )?;
                                     redraw = true;
                                 }
                             }
@@ -487,7 +496,25 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                                 }
                             };
                             if scene.island_allowed && !foreground.fullscreen_on(scene.monitor) {
-                                scene.show_toast(host.0, &config.island, title, detail)?;
+                                if matches!(kind, DeviceAlertKind::LowBattery { .. }) {
+                                    scene.show_toast(host.0, &config.island, title, detail)?;
+                                } else {
+                                    let tone = match kind {
+                                        DeviceAlertKind::Connected
+                                        | DeviceAlertKind::ChargingStarted { .. }
+                                        | DeviceAlertKind::FullyCharged => BubbleTone::Success,
+                                        DeviceAlertKind::Disconnected
+                                        | DeviceAlertKind::Offline => BubbleTone::Warning,
+                                        _ => BubbleTone::Info,
+                                    };
+                                    scene.show_system_feedback(
+                                        host.0,
+                                        &config.island,
+                                        title,
+                                        detail,
+                                        tone,
+                                    )?;
+                                }
                                 scene.state.on_device_alert(kind);
                                 redraw = true;
                             }
@@ -587,7 +614,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                                 config_file.pending = Some(Instant::now());
                             }
                             if scene.island_allowed {
-                                scene.show_toast(host.0, &config.island, "壁纸已切换", title)?;
+                                scene.show_system_feedback(
+                                    host.0,
+                                    &config.island,
+                                    "壁纸已切换",
+                                    title,
+                                    BubbleTone::Success,
+                                )?;
                                 scene.state.on_wallpaper_applied();
                                 redraw = true;
                             }
@@ -794,6 +827,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     }
                     None
                 }
+                BUBBLE_TIMER => {
+                    scene.on_bubble_timer(host.0, &config.island)?;
+                    None
+                }
                 HOVER_TIMER => {
                     scene.check_hover(host.0, &config)?;
                     None
@@ -893,6 +930,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL | PBT_APMRESUMESUSPEND
                 ) {
                     taskbar.shell_changed();
+                    scene.on_session_resumed_from_sleep();
                 }
                 scene.set_visibility(host.0, &config, show_windows, foreground)?;
                 None
@@ -982,6 +1020,23 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             OVERLAY_DPI_CHANGED if scene.matches_window(message.wParam) => {
                 scene.island_bounds = None;
                 scene.redraw(host.0, &config.island)?;
+                None
+            }
+            OVERLAY_MOUSE_MOVE | OVERLAY_MOUSE_LEAVE
+                if scene.matches_bubble_window(message.wParam) =>
+            {
+                let hovered = message.message == OVERLAY_MOUSE_MOVE;
+                scene.on_bubble_hover(host.0, &config.island, hovered)?;
+                None
+            }
+            OVERLAY_MOUSE_CLICK if scene.matches_bubble_window(message.wParam) => {
+                if let Some(text) = scene.on_bubble_click(host.0, &config.island)? {
+                    let _ = copy_code(host.0, &text);
+                }
+                None
+            }
+            OVERLAY_MOUSE_RCLICK if scene.matches_bubble_window(message.wParam) => {
+                scene.on_bubble_rclick(host.0, &config.island)?;
                 None
             }
             OVERLAY_MOUSE_PRESS if scene.matches_window(message.wParam) => {
@@ -1079,12 +1134,24 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     }
                     Some(IslandHit::RefreshDevices) => {
                         services.refresh_devices();
-                        scene.show_toast(host.0, &config.island, "正在扫描无线外设", String::new())?;
+                        scene.show_system_feedback(
+                            host.0,
+                            &config.island,
+                            "正在扫描无线外设",
+                            String::new(),
+                            BubbleTone::Info,
+                        )?;
                     }
                     Some(IslandHit::RefreshWeather) => {
                         let mut ctx = RuntimeContext { host: host.0, config: &config, config_path: &path, events: &events };
                         registry.dispatch_action(&ModuleAction::Command { target: "weather", name: "refresh".into() }, &mut ctx);
-                        scene.show_toast(host.0, &config.island, "正在刷新 Open-Meteo 天气", String::new())?;
+                        scene.show_system_feedback(
+                            host.0,
+                            &config.island,
+                            "正在刷新 Open-Meteo 天气",
+                            String::new(),
+                            BubbleTone::Info,
+                        )?;
                     }
                     Some(IslandHit::WeatherTab(daily)) => {
                         scene.state.weather_daily_tab = daily;
@@ -1123,7 +1190,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                                     }
                                     scene.state.clear_otp();
                                     scene.state.robot.celebrate();
-                                    scene.show_toast(host.0, &config.island, "验证码已复制", String::new())?;
+                                    scene.show_system_feedback(
+                                        host.0,
+                                        &config.island,
+                                        "验证码已复制",
+                                        String::new(),
+                                        BubbleTone::Success,
+                                    )?;
                                 }
                                 Err(error) => eprintln!("Unable to copy the verification code: {error}"),
                             }
@@ -1365,6 +1438,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             if let Some(LumiEvent::ConfigReloaded(updated)) = event.take()
                 && *updated != config
             {
+                lumi_core::proxy::set_follow_system(updated.general.follow_system_proxy);
                 let audio_changed = config.audio != updated.audio;
                 let enable_island = !config.island.enabled && updated.island.enabled;
                 if !updated.island.enabled {

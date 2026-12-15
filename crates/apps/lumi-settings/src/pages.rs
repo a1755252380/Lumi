@@ -258,32 +258,32 @@ pub(super) struct Row {
 }
 
 macro_rules! binding {
-    ($section:ident.$field:ident) => {
+    ($($field:ident).+) => {
         Binding {
-            read: |config, _| &config.$section.$field,
-            write: |config, _| &mut config.$section.$field,
+            read: |config, _| &config.$($field).+,
+            write: |config, _| &mut config.$($field).+,
         }
     };
 }
 
 macro_rules! toggle {
-    ($title:literal, $desc:literal, $section:ident.$field:ident) => {
+    ($title:literal, $desc:literal, $($field:ident).+) => {
         Row {
             title: $title,
             description: $desc,
-            control: Control::Toggle(binding!($section.$field)),
+            control: Control::Toggle(binding!($($field).+)),
             presets: false,
         }
     };
 }
 
 macro_rules! slider {
-    ($title:literal, $desc:literal, $section:ident.$field:ident, $min:literal, $max:expr, $step:literal, $unit:literal, $presets:literal) => {
+    ($title:literal, $desc:literal, $($field:ident).+, $min:literal, $max:expr, $step:literal, $unit:literal, $presets:literal) => {
         Row {
             title: $title,
             description: $desc,
             control: Control::Slider(Slider {
-                binding: SliderBinding::Integer(binding!($section.$field)),
+                binding: SliderBinding::Integer(binding!($($field).+)),
                 min: $min,
                 max: $max,
                 step: $step,
@@ -316,15 +316,6 @@ macro_rules! choice_row {
 }
 
 macro_rules! choices {
-    ($title:literal, $desc:literal, $section:ident.$field:ident, &[$(($label:literal, $value:expr)),+ $(,)?]) => {
-        choice_row!(
-            $title, $desc,
-            |config, _| config.$section.$field.as_str(),
-            |config: &mut AppConfig, _, value| config.$section.$field = value,
-            |_, _, _| true,
-            [$(($label, $value)),+]
-        )
-    };
     ($title:literal, $desc:literal, taskbar.$field:ident, TASKBAR_MODES) => {
         choices!($title, $desc, taskbar.$field, &[
             ("全透明", "clear"), ("毛玻璃", "blur"), ("亚克力", "acrylic"), ("系统默认", "normal"),
@@ -336,6 +327,15 @@ macro_rules! choices {
             ("继承默认", "inherit"), ("全透明", "clear"), ("毛玻璃", "blur"), ("亚克力", "acrylic"),
             ("系统默认", "normal"), ("云母", "mica"), ("纯色", "solid"), ("渐变", "gradient")
         ])
+    };
+    ($title:literal, $desc:literal, $($field:ident).+, &[$(($label:literal, $value:expr)),+ $(,)?]) => {
+        choice_row!(
+            $title, $desc,
+            |config, _| config.$($field).+.as_str(),
+            |config: &mut AppConfig, _, value| config.$($field).+ = value,
+            |_, _, _| true,
+            [$(($label, $value)),+]
+        )
     };
 }
 
@@ -437,6 +437,7 @@ pub(super) fn reset_tab(tab: usize, config: &mut AppConfig, dock: usize) {
     TABS[tab].reset(config, dock);
     if tab == ISLAND_LOOK_TAB {
         config.island.expanded_slots = IslandPanelSlot::DEFAULT_ORDER.to_vec();
+        config.island.bubble_ai = lumi_core::config::BubbleAi::default();
     }
     if tab == AUDIO_TAB {
         config.audio.hidden_devices = AppConfig::default().audio.hidden_devices;
@@ -519,11 +520,11 @@ pub(super) const TABS: [Tab; 13] = [
     Tab {
         nav: "灵动岛交互",
         title: "灵动岛 · 交互与动效",
-        description: "调节灵动岛的展开速度、触发灵敏度以及遇到全屏应用时的处理方式。",
+        description: "",
         rows: &[
             slider!(
                 "展开与收起速度",
-                "调节灵动岛弹出和缩回的动画快慢。",
+                "",
                 island.expand_duration_ms,
                 100,
                 600,
@@ -533,7 +534,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             slider!(
                 "鼠标悬停等待",
-                "鼠标停在灵动岛上多久后再展开，防止划过误触。",
+                "",
                 island.hover_dwell_ms,
                 0,
                 800,
@@ -543,7 +544,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             slider!(
                 "移开后收起延迟",
-                "鼠标离开灵动岛后，等待多久再自动收起。",
+                "",
                 island.leave_grace_ms,
                 50,
                 1000,
@@ -553,7 +554,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             slider!(
                 "轻量提示停留时间",
-                "音量调节、切歌等小提示自动消失前的显示时长。",
+                "",
                 island.toast_duration_ms,
                 1000,
                 6000,
@@ -563,7 +564,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             choices!(
                 "应用在前台时",
-                "点击展开保留状态条，沉到桌面会放到应用窗口后方，隐藏后可悬停原停靠位置唤回。",
+                "沉到桌面置于窗口后；隐藏后悬停原位置唤回",
                 island.app_open_policy,
                 &[
                     ("点击展开", "click_only"),
@@ -571,55 +572,55 @@ pub(super) const TABS: [Tab; 13] = [
                     ("隐藏", "hide")
                 ]
             ),
-            toggle!("自动避让", "无全屏应用时，灵动岛会在所有模式下沿停靠边避开窗口。", island.auto_avoidance),
-            toggle!("启用挤压态", "仅在点击展开模式下生效。窗口挡住灵动岛且没有侧移空间时，显示可点击的挤压状态。", island.squeeze_enabled),
-            choices!("挤压表情", "自动模式会根据最大化或窗口重叠选择表情。", island.squeeze_style,
+            toggle!("自动避让", "非全屏时沿停靠边自动避开窗口", island.auto_avoidance),
+            toggle!("启用挤压态", "仅「点击展开」生效：无避让空间时贴边挤压显示", island.squeeze_enabled),
+            choices!("挤压表情", "", island.squeeze_style,
                 &[("自动", "auto"), ("探头偷看", "peek"), ("压扁挣扎", "struggle"),
                     ("努力顶出", "push"), ("委屈被挤", "pout")]),
             slider!("挤压厚度", "", island.squeeze_thickness, 6, 14, 1, " DIP", false),
-            choices!("出场动画", "灵动岛出现或解除挤压时播放。", island.entrance_animation,
+            choices!("出场动画", "", island.entrance_animation,
                 &[("机器人拉出", "robot_pull"), ("探头滑出", "peek_slide"),
                     ("液态滴落", "liquid_drop"), ("弹性蹦出", "spring_pop"),
                     ("扫描开机", "cyber_scan"), ("光缝传送", "portal_warp"),
                     ("自动随机", "random"), ("关闭", "off")]),
             toggle!(
                 "展开时自动切到音乐页",
-                "开始或恢复播放时切换，关闭后保留当前页面。",
+                "",
                 island.switch_to_music_when_expanded
             ),
             toggle!(
                 "搭子工资联动",
-                "收入达标或下班时，小搭子会做出回应。",
+                "",
                 island.salary_reactions
             ),
-            slider!("搭子设备数量", "首页最多显示的在线设备数。", island.companion_device_limit, 1, 4, 1, " 台", false),
-            toggle!("合并显示多模型额度", "同一账户的三至四个周期额度在一页显示。", island.compare_quota_windows),
-            toggle!("搭子显示置物架", "没有通知时显示暂存文件数量，点击进入置物页。", island.companion_shelf),
-            toggle!("底部图标导航", "天气和邮箱独立显示，扩展收纳到更多。高度不足 280 时使用顶部页签。", island.island_icon_nav),
-            toggle!("悬停快捷控歌", "悬停显示上一首、播放和下一首。点击歌名展开完整面板。", island.quick_music_controls),
+            slider!("搭子设备数量", "", island.companion_device_limit, 1, 4, 1, " 台", false),
+            toggle!("合并显示多模型额度", "同账户多周期额度合并在一页显示", island.compare_quota_windows),
+            toggle!("搭子显示置物架", "无通知时显示暂存文件数", island.companion_shelf),
+            toggle!("底部图标导航", "高度不足 280px 时自动回退顶部页签", island.island_icon_nav),
+            toggle!("悬停快捷控歌", "", island.quick_music_controls),
         ],
     },
     Tab {
         nav: "灵动岛外观",
         title: "灵动岛 · 外观与显示",
-        description: "设置灵动岛的停靠位置、造型和展示的信息内容。",
+        description: "",
         rows: &[
-            toggle!("开启灵动岛", "在屏幕边缘显示灵动岛状态栏。", island.enabled),
+            toggle!("开启灵动岛", "", island.enabled),
             choice_row!(
-                "待机显示", "空闲时常驻，或移到屏幕边缘呼出。",
+                "待机显示", "",
                 |config, _| config.island.show_idle,
                 |config: &mut AppConfig, _, value| config.island.show_idle = value,
                 |_, _, _| true,
                 [("常驻显示", true), ("悬停呼出", false)]
             ),
             choices!(
-                "灵动岛配色", "可随壁纸顶部亮度调整，也可固定配色。",
+                "灵动岛配色", "",
                 island.theme_mode,
                 &[("跟随壁纸", "auto"), ("深色", "dark"), ("浅色", "light")]
             ),
             choices!(
                 "停靠位置",
-                "选择灵动岛吸附在屏幕的哪一条边。",
+                "",
                 island.edge,
                 &[
                     ("顶部", "top"),
@@ -630,13 +631,13 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             choices!(
                 "外观造型",
-                "贴合顶部时可使用刘海样式，其余位置为悬浮胶囊。",
+                "",
                 island.style,
                 &[("顶部刘海", "notch"), ("悬浮胶囊", "pill")]
             ),
             choice_row!(
                 "展开尺寸",
-                "调整宽度或高度会切换到自定义。",
+                "",
                 |config, _| config.island.expanded_size,
                 |config: &mut AppConfig, _, value| config.island.expanded_size = value,
                 |_, _, _| true,
@@ -651,27 +652,63 @@ pub(super) const TABS: [Tab; 13] = [
             island_dimension("展开高度", 1),
             toggle!(
                 "显示实时歌词",
-                "播放音乐时在灵动岛上滚动显示歌词。",
+                "",
                 island.show_lyrics
             ),
             toggle!(
                 "显示系统状态提示",
-                "调节音量或切换设备时弹出轻量提示。",
+                "",
                 island.show_system_indicators
             ),
-            toggle!("显示额度监控页", "在灵动岛展开面板中显示「额度」独立标签页。", island.show_quota_tab),
-            toggle!("显示无线外设", "在灵动岛「设备音频」中显示无线外设和电量。", island.show_device_tab),
+            toggle!("显示额度监控页", "", island.show_quota_tab),
+            toggle!("显示无线外设", "", island.show_device_tab),
+            choices!(
+                "灵动岛字体",
+                "",
+                island.font_family,
+                &[("跟随系统", "auto"), ("MiSans", "misans"), ("微软雅黑", "yahei"), ("Segoe UI", "segoe")]
+            ),
+            slider!(
+                "缩略态字号",
+                "",
+                island.compact_font_size,
+                10,
+                15,
+                1,
+                " DIP",
+                false
+            ),
+            slider!(
+                "表情左间距",
+                "",
+                island.robot_padding_left,
+                4,
+                36,
+                1,
+                " DIP",
+                false
+            ),
+            slider!(
+                "表情右间距",
+                "",
+                island.robot_padding_right,
+                4,
+                36,
+                1,
+                " DIP",
+                false
+            ),
             section("表情"),
-            toggle!("状态表情", "机器人随音乐、交互和系统事件切换表情。", island.robot_expressions),
-            toggle!("桌面陪伴", "根据闲置、持续输入和系统报告的视频播放改变表情。输入判断仅使用本机活动时间和鼠标位置。", island.robot_companionship),
+            toggle!("状态表情", "", island.robot_expressions),
+            toggle!("桌面陪伴", "仅依据本机活动时间与光标位置，不读取输入内容", island.robot_companionship),
             choices!(
                 "陪伴性格",
-                "控制表情联动和趣味彩蛋频率，戏精搭子开启全套互动与场景反馈。",
+                "控制互动与彩蛋触发频率",
                 island.robot_companion_style,
                 &[("安静", "quiet"), ("克制陪伴", "balanced"), ("戏精搭子", "playful")]
             ),
-            toggle!("表情动效", "开启眨眼、视线跟随和节拍动作。", island.robot_face_motion),
-            toggle!("手势联动", "根据表情自动挥手、鼓掌、比心或做出其他手势。", island.robot_gestures),
+            toggle!("表情动效", "", island.robot_face_motion),
+            toggle!("手势联动", "", island.robot_gestures),
             expression_previews("日常"),
             expression_previews("陪伴"),
             expression_previews("音乐"),
@@ -683,22 +720,72 @@ pub(super) const TABS: [Tab; 13] = [
             expression_previews("避让"),
             expression_previews("游戏"),
             expression_previews("彩蛋"),
-            toggle!("自动显示外设电量", "为选中「自动外设」的位置显示电量。", island.show_standby_devices),
+            toggle!("自动显示外设电量", "对设为「自动外设」的槽位显示电量", island.show_standby_devices),
             Row { title: "左侧图标", description: "", control: Control::StandbyIcon(0), presets: false },
             Row { title: "右侧图标", description: "", control: Control::StandbyIcon(1), presets: false },
+            section("气泡与语言"),
+            toggle!("灵动岛气泡提示", "", island.robot_bubbles),
+            choices!(
+                "气泡风格方案",
+                "智能双轨按场景自动匹配四种气泡形态",
+                island.robot_bubble_style,
+                &[
+                    ("智能双轨", "auto"),
+                    ("侧翼胶囊", "side_pill"),
+                    ("无缝对话泡", "seamless"),
+                    ("Linear 流光条", "linear_bar"),
+                    ("空气感弹幕", "air_mist"),
+                ]
+            ),
+            choices!(
+                "气泡停靠方向",
+                "",
+                island.robot_bubble_position,
+                &[("自动跟随", "auto"), ("侧翼齐平", "side")]
+            ),
+            toggle!(
+                "AI 后台文案池（L2）",
+                "定时缓存短句，离线或空池时回退本地文案",
+                island.bubble_ai.l2_enabled
+            ),
+            toggle!(
+                "稀有节点实时生成（L3）",
+                "",
+                island.bubble_ai.l3_enabled
+            ),
+            slider!(
+                "L2 后台补货冷却",
+                "",
+                island.bubble_ai.refill_cooldown_hours,
+                1,
+                24,
+                1,
+                " 小时",
+                false
+            ),
+            slider!(
+                "L2 补货触发水位",
+                "",
+                island.bubble_ai.low_watermark,
+                1,
+                10,
+                1,
+                " 条",
+                false
+            ),
         ],
     },
     Tab {
         nav: "桌面频谱",
         title: "桌面音乐频谱",
-        description: "随电脑播放的声音实时跳动，支持移动、缩放和自定义配色。",
+        description: "",
         rows: &[
             toggle!(
                 "开启桌面频谱",
-                "播放音乐或视频时在桌面显示律动频谱。",
+                "",
                 visualizer.enabled
             ),
-            choice_row!("频谱音源", "应用可多选，系统输出单独使用。",
+            choice_row!("频谱音源", "应用可多选，「系统输出」独占",
                 |config, _| config.visualizer.source.as_str(),
                 |config: &mut AppConfig, _, name: String| config.visualizer.toggle_source(&name),
                 |_, _, _| true, [
@@ -706,13 +793,13 @@ pub(super) const TABS: [Tab; 13] = [
                 ("Spotify", "spotify.exe"), ("酷狗", "kugou.exe"), ("酷我", "kwmusic.exe"), ("波点音乐", "bodian_pc.exe"),
                 ("Chrome", "chrome.exe"), ("Edge", "msedge.exe"), ("Firefox", "firefox.exe")
             ]),
-            choices!("律动响应", "轻柔适合背景音乐，节奏突出鼓点。", visualizer.response, &[
+            choices!("律动响应", "", visualizer.response, &[
                 ("轻柔", "soft"), ("均衡", "balanced"), ("节奏", "beat")
             ]),
-            toggle!("实时预览", "关闭后使用样式演示。", visualizer.live_preview),
+            toggle!("实时预览", "", visualizer.live_preview),
             choice_row!(
                 "波形样式",
-                "切换时保留位置与尺寸。",
+                "",
                 |config, _| config.visualizer.spectrum_style(),
                 |config: &mut AppConfig, _, value| config.visualizer.style = value,
                 |_, _, _| true,
@@ -730,12 +817,12 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             toggle!(
                 "静音时呼吸",
-                "无声时轻微律动，关闭后保持静止。",
+                "",
                 visualizer.idle_breathing
             ),
             slider!(
                 "频谱柱数量",
-                "数量越多波形越细腻，数量越少律动越饱满。",
+                "",
                 visualizer.bar_count,
                 8,
                 MAX_SPECTRUM_BARS,
@@ -743,11 +830,11 @@ pub(super) const TABS: [Tab; 13] = [
                 " 根",
                 false
             ),
-            percent_slider!("阻尼柔和度", "数值越小，波形回落越慢。", damping_decay, 5, 22, 1, 100.0, "decimal"),
-            percent_slider!("视觉存在感", "调整波形高度与亮度。", presence_scale, 45, 135, 5, 100.0, "%"),
+            percent_slider!("阻尼柔和度", "数值越小回落越慢", damping_decay, 5, 22, 1, 100.0, "decimal"),
+            percent_slider!("视觉存在感", "", presence_scale, 45, 135, 5, 100.0, "%"),
             choice_row!(
                 "物理阻尼与存在感",
-                "仅重置上方两项。",
+                "仅重置阻尼与存在感",
                 |config, _| config.visualizer.damping_decay != 0.11 || config.visualizer.presence_scale != 1.0,
                 |config: &mut AppConfig, _, _: bool| {
                     let defaults = lumi_core::config::Visualizer::default();
@@ -757,18 +844,18 @@ pub(super) const TABS: [Tab; 13] = [
                 |_, _, _| true,
                 [("重置", false)]
             ),
-            percent_slider!("响应灵敏度", "调整频谱对音量变化的响应强度。", sensitivity, 50, 250, 5, 100.0, "%"),
-            percent_slider!("边缘羽化", "向频谱两端渐隐，让波形融入桌面。", edge_feather_ratio, 0, 40, 1, 100.0, "%"),
-            percent_slider!("频谱不透明度", "调整无边框效果的整体亮度。", opacity, 20, 100, 1, 100.0, "%"),
+            percent_slider!("响应灵敏度", "", sensitivity, 50, 250, 5, 100.0, "%"),
+            percent_slider!("边缘羽化", "", edge_feather_ratio, 0, 40, 1, 100.0, "%"),
+            percent_slider!("频谱不透明度", "", opacity, 20, 100, 1, 100.0, "%"),
             section("位置"),
-            choices!("频谱屏幕", "副屏断开后暂用主屏。", visualizer.display, &[
+            choices!("频谱屏幕", "副屏断开时回退主屏", visualizer.display, &[
                 ("跟随灵动岛", "island"), ("主屏", "primary"), ("首个副屏", "secondary")
             ]),
-            toggle!("全屏暂停", "频谱所在屏幕全屏时暂停桌面绘制。", visualizer.pause_fullscreen),
-            toggle!("电池省电", "使用电池时降低频谱帧率并暂停静音呼吸。", visualizer.battery_saver),
+            toggle!("全屏暂停", "", visualizer.pause_fullscreen),
+            toggle!("电池省电", "电池供电时降帧并暂停静音呼吸", visualizer.battery_saver),
             choice_row!(
                 "显示位置",
-                "桌面频谱位于普通窗口后方。",
+                "",
                 |config, _| match config.visualizer.mount.as_str() {
                     "floating" => "desktop_workerw",
                     mount => mount,
@@ -779,13 +866,13 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             choices!(
                 "对齐位置",
-                "自由悬浮可以移动和缩放，自动对齐会将频谱居中贴在所选边缘。",
+                "",
                 visualizer.anchor,
                 &[("自由悬浮", "floating"), ("任务栏上方", "above_taskbar"), ("屏幕底部", "screen_bottom")]
             ),
             choice_row!(
                 "铺展宽度",
-                "半宽和全宽以屏幕宽度为准，高度和垂直位置保持不变。",
+                "",
                 |config, _| config.visualizer.size_mode,
                 |config: &mut AppConfig, _, mode| config.visualizer.size_mode = mode,
                 |config, _, _| config.visualizer.mount != "embedded_only",
@@ -795,15 +882,15 @@ pub(super) const TABS: [Tab; 13] = [
                     ("全宽", lumi_core::config::SpectrumSizeMode::FullWidth),
                 ]
             ),
-            percent_slider!("默认高度", "恢复默认布局时使用的高度。", height_px, 80, 360, 10, 1.0, " px"),
+            percent_slider!("默认高度", "重置布局时使用的高度", height_px, 80, 360, 10, 1.0, " px"),
             toggle!(
                 "解锁位置与大小",
-                "在自由悬浮时，拖动框内移动频谱，拖动边缘或四角缩放。",
+                "仅自由悬浮生效：拖框内移动，拖边缘缩放",
                 visualizer.drag_unlocked
             ),
             choice_row!(
                 "恢复默认布局",
-                "恢复当前样式的默认位置和大小。",
+                "",
                 |config, _| config.visualizer.position.is_some() || config.visualizer.size.is_some()
                     || config.visualizer.size_mode != lumi_core::config::SpectrumSizeMode::Standard,
                 |config: &mut AppConfig, _, _: bool| {
@@ -817,7 +904,7 @@ pub(super) const TABS: [Tab; 13] = [
             section("颜色"),
             choice_row!(
                 "频谱配色",
-                "选择配色会清除已应用的自定义颜色。",
+                "切换将清除自定义颜色",
                 |config, _| if config.visualizer.color_rgb.is_none() { config.visualizer.palette.as_str() } else { "" },
                 |config: &mut AppConfig, _, value| {
                     config.visualizer.palette = value;
@@ -834,37 +921,37 @@ pub(super) const TABS: [Tab; 13] = [
                     ("暮色玫瑰", "violet_mist"),
                 ]
             ),
-            toggle!("跟随歌曲封面配色", "自动配色时使用当前歌曲封面的主色。", visualizer.sync_album_color),
+            toggle!("跟随歌曲封面配色", "仅「自动配色」下生效", visualizer.sync_album_color),
         ],
     },
     Tab {
         nav: "任务栏",
         title: "任务栏",
-        description: "关闭美化即可恢复系统任务栏，并保留当前方案。",
+        description: "",
         rows: &[
             toggle!(
                 "任务栏美化（关闭恢复原生）",
-                "自动将系统任务栏设为透明、毛玻璃或亚克力效果。",
+                "",
                 taskbar.enabled
             ),
             toggle!(
                 "Win11 原生透明引擎",
-                "推荐开启；如遇兼容问题可关闭切换为传统模式。",
+                "推荐开启，遇兼容问题可切回传统模式",
                 taskbar.use_win11_tap
             ),
             choices!(
                 "在桌面时的任务栏",
-                "没有最大化窗口时，任务栏呈现的外观效果。",
+                "",
                 taskbar.desktop_mode,
                 TASKBAR_MODES
             ),
             choices!(
                 "窗口最大化时的任务栏",
-                "有应用全屏或最大化时，任务栏呈现的外观效果。",
+                "",
                 taskbar.maximized_mode,
                 TASKBAR_MODES
             ),
-            toggle!("智能场景", "关闭后固定使用桌面材质。", taskbar.smart_scenes),
+            toggle!("智能场景", "关闭后固定使用桌面材质", taskbar.smart_scenes),
             choices!("普通窗口", "", taskbar.window_mode, &[
                 ("跟随桌面", "inherit"), ("全透明", "clear"), ("毛玻璃", "blur"),
                 ("亚克力", "acrylic"), ("系统默认", "normal")
@@ -876,14 +963,14 @@ pub(super) const TABS: [Tab; 13] = [
             ]),
             Row {
                 title: "应用与屏幕规则",
-                description: "code.exe=blur；DISPLAY2=clear",
+                description: "格式：进程名或屏幕=材质，分号分隔",
                 control: Control::TaskbarText(binding!(taskbar.rules)),
                 presets: false,
             },
             toggle!("自定义着色（透明与亚克力）", "", taskbar.custom_tint),
             Row {
                 title: "背景色",
-                description: "#RRGGBB",
+                description: "",
                 control: Control::TaskbarText(binding!(taskbar.tint_hex)),
                 presets: false,
             },
@@ -906,13 +993,13 @@ pub(super) const TABS: [Tab; 13] = [
             toggle!("空白区 Shift + 滚轮调节亮度（DDC/CI）", "", taskbar.wheel_brightness),
             Row {
                 title: "按应用隐藏列表",
-                description: "填写 .exe 文件名，分号分隔，如 code.exe；chrome.exe",
+                description: "",
                 control: Control::TaskbarText(binding!(taskbar.hide_apps)),
                 presets: false,
             },
             toggle!(
                 "隐藏后释放工作区空间",
-                "隐藏完成后将底部空间释放给最大化窗口，唤醒或退出时自动还原。",
+                "隐藏时释放底部空间给窗口，唤醒或退出还原",
                 taskbar.release_workarea
             ),
             slider!("显示动画时长", "", taskbar.show_duration_ms, 0, 1000, 20, " ms", false),
@@ -929,7 +1016,7 @@ pub(super) const TABS: [Tab; 13] = [
                 ("显示/隐藏 Dock", "toggle_dock"), ("切换任务栏美化", "toggle_taskbar"),
                 ("静音切换", "mute"), ("播放/暂停", "play_pause")
             ]),
-            toggle!("双击时钟打开日历", "双击系统时钟区域弹出日历与通知中心。", taskbar.clock_double_click),
+            toggle!("双击时钟打开日历", "", taskbar.clock_double_click),
             choices!("左下角热角动作", "", taskbar.corner_bl_action, &[
                 ("关闭", "none"), ("打开微光设置", "open_lumi"), ("显示桌面", "show_desktop"),
                 ("任务管理器", "task_manager"), ("切换灵动岛", "toggle_island"),
@@ -942,25 +1029,25 @@ pub(super) const TABS: [Tab; 13] = [
                 ("显示/隐藏 Dock", "toggle_dock"), ("切换任务栏美化", "toggle_taskbar"),
                 ("静音切换", "mute"), ("播放/暂停", "play_pause")
             ]),
-            toggle!("壁纸自动取色", "根据当前桌面壁纸底部主色自动调整任务栏着色。", taskbar.wallpaper_tint),
+            toggle!("壁纸自动取色", "", taskbar.wallpaper_tint),
             Row {
                 title: "渐变结束色",
-                description: "#RRGGBB（选择“渐变”材质时生效）",
+                description: "",
                 control: Control::TaskbarText(binding!(taskbar.gradient_end_hex)),
                 presets: false,
             },
-            toggle!("深色 / 浅色模式独立配置", "开启后可为浅色主题单独指定桌面与最大化材质。", taskbar.separate_theme_modes),
+            toggle!("深色 / 浅色模式独立配置", "", taskbar.separate_theme_modes),
             choices!("浅色模式 · 桌面材质", "", taskbar.light_desktop_mode, TASKBAR_MODES_OR_INHERIT),
             choices!("浅色模式 · 最大化材质", "", taskbar.light_maximized_mode, TASKBAR_MODES_OR_INHERIT),
-            choices!("鼠标悬停材质", "鼠标停留在任务栏上时临时切换材质以提升可读性。", taskbar.hover_mode, TASKBAR_MODES_OR_INHERIT),
-            toggle!("节能模式自动降级", "Windows 节电模式开启时自动降级高开销模糊特效。", taskbar.battery_saver_downgrade),
-            toggle!("远程桌面自动降级", "远程桌面会话下自动降级为轻量外观。", taskbar.rdp_downgrade),
-            toggle!("隐藏天气 / 小组件按钮", "关闭或退出时自动恢复系统原设置。", taskbar.hide_widgets),
-            toggle!("隐藏搜索按钮", "关闭或退出时自动恢复系统原设置。", taskbar.hide_search),
-            toggle!("隐藏任务视图按钮", "关闭或退出时自动恢复系统原设置。", taskbar.hide_task_view),
+            choices!("鼠标悬停材质", "", taskbar.hover_mode, TASKBAR_MODES_OR_INHERIT),
+            toggle!("节能模式自动降级", "", taskbar.battery_saver_downgrade),
+            toggle!("远程桌面自动降级", "", taskbar.rdp_downgrade),
+            toggle!("隐藏天气 / 小组件按钮", "", taskbar.hide_widgets),
+            toggle!("隐藏搜索按钮", "", taskbar.hide_search),
+            toggle!("隐藏任务视图按钮", "", taskbar.hide_task_view),
             toggle!(
                 "启用任务栏信息组件",
-                "在任务栏空白区域显示实时网速或系统状态；空间不足时自动避让隐藏。",
+                "空间不足时自动避让隐藏",
                 taskbar.info_widget_enabled
             ),
             choices!("显示内容", "", taskbar.info_widget_mode, &[
@@ -975,12 +1062,12 @@ pub(super) const TABS: [Tab; 13] = [
     Tab {
         nav: "Dock容器",
         title: "Dock容器",
-        description: "把常用程序直接拖到 Dock 容器即可固定；拖动边缘可按图标大小自由调整行列。",
+        description: "",
         rows: &[
-            toggle!("开启 Dock 容器", "在桌面上显示快捷 Dock 容器。", dock.enabled),
+            toggle!("开启 Dock 容器", "", dock.enabled),
             choice_row!(
                 "容器材质",
-                "让图标直接浮在桌面上，或用柔和的玻璃背景衬托。",
+                "",
                 |config, dock| container(config, dock).material,
                 set_dock_material,
                 |_, _, _| true,
@@ -996,7 +1083,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             choice_row!(
                 "停靠位置",
-                "快速定位到屏幕对应边缘；贴边后仍可直接拖动或用下方滑块自由调整沿边缘位置。",
+                "",
                 |config, dock| bar(config, dock).edge,
                 set_dock_edge,
                 |_, _, _| true,
@@ -1010,7 +1097,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             dock_slider!(
                 "沿边缘位置",
-                "贴边停靠时自由调节位置（0% 靠左上，50% 居中，100% 靠右下）；也可直接拖动 Dock 沿边缘滑动。",
+                "0% 靠左上，50% 居中，100% 靠右下",
                 bar,
                 bar_mut,
                 edge_align,
@@ -1022,7 +1109,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             choice_row!(
                 "显示方式",
-                "自动避让在前台窗口靠近时收起，自动隐藏在鼠标移开后收起。悬浮 Dock 距工作区边缘 12 个逻辑像素以内时从边缘唤出，否则从原位置唤出。",
+                "自动避让：窗口靠近收起；自动隐藏：鼠标移开收起",
                 |config, dock| bar(config, dock).hide_mode,
                 set_dock_hide_mode,
                 |_, _, _| true,
@@ -1034,7 +1121,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             choice_row!(
                 "自动隐藏响应速度",
-                "调整鼠标移入后展开和移开后收起的速度。",
+                "",
                 |config, dock| bar(config, dock).auto_hide_speed,
                 |config: &mut AppConfig, dock, speed| bar_mut(config, dock).auto_hide_speed = speed,
                 |_, _, _| true,
@@ -1048,7 +1135,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             Row {
                 title: "同屏窗口最大化时收起",
-                description: "贴边 Dock 可以从边缘唤出。远离边缘的悬浮 Dock 在窗口退出最大化后恢复，自动隐藏模式下仍可从原位置唤出。",
+                description: "贴边可从边缘唤出；悬浮在窗口还原后恢复",
                 control: Control::Toggle(Binding {
                     read: |config, dock| &bar(config, dock).hide_on_maximized,
                     write: |config, dock| &mut bar_mut(config, dock).hide_on_maximized,
@@ -1057,7 +1144,7 @@ pub(super) const TABS: [Tab; 13] = [
             },
             Row {
                 title: "锁定布局",
-                description: "锁定后仍可启动和切换应用，禁止在桌面移动、缩放或编辑此栏。",
+                description: "禁止拖动、缩放和编辑，仍可点击启动",
                 control: Control::Toggle(Binding {
                     read: |config, dock| &bar(config, dock).locked,
                     write: |config, dock| &mut bar_mut(config, dock).locked,
@@ -1066,7 +1153,7 @@ pub(super) const TABS: [Tab; 13] = [
             },
             Row {
                 title: "断屏时临时移至主屏",
-                description: "绑定的显示器离线时临时显示在主屏，重连后恢复原屏幕。",
+                description: "",
                 control: Control::Toggle(Binding {
                     read: |config, dock| &bar(config, dock).fallback_primary,
                     write: |config, dock| &mut bar_mut(config, dock).fallback_primary,
@@ -1075,7 +1162,7 @@ pub(super) const TABS: [Tab; 13] = [
             },
             dock_slider!(
                 "图标大小",
-                "调整快捷图标的显示尺寸，拖拽栏大小时也会按此步距对齐。",
+                "",
                 bar,
                 bar_mut,
                 icon_size,
@@ -1087,7 +1174,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             Row {
                 title: "每行图标数（列数）",
-                description: "设为 0 表示按图标数量自动伸缩；也可直接拖动图标栏左右边缘调整。",
+                description: "设为 0 按图标数自动伸缩",
                 control: Control::Slider(Slider {
                     binding: SliderBinding::DockColumns,
                     min: 0,
@@ -1099,7 +1186,7 @@ pub(super) const TABS: [Tab; 13] = [
             },
             Row {
                 title: "网格行数",
-                description: "设为 2 行以上即可排成 3×3、4×4 等桌面快捷面板；也可拖动上下边缘调整。",
+                description: "",
                 control: Control::Slider(Slider {
                     binding: SliderBinding::DockRows,
                     min: 1,
@@ -1111,7 +1198,7 @@ pub(super) const TABS: [Tab; 13] = [
             },
             dock_slider!(
                 "鼠标悬停放大",
-                "鼠标滑过图标时的放大倍数，100% 表示不放大。",
+                "",
                 bar,
                 bar_mut,
                 magnification,
@@ -1123,7 +1210,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             dock_slider!(
                 "离屏幕边缘距离",
-                "调整图标栏与屏幕边缘之间的留白间距。",
+                "",
                 bar,
                 bar_mut,
                 offset,
@@ -1135,7 +1222,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             dock_slider!(
                 "背景透明度",
-                "0% 为完全透明（仅显示干净图标），调高可显示半透明底板。",
+                "",
                 container,
                 container_mut,
                 opacity,
@@ -1147,7 +1234,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             dock_slider!(
                 "毛玻璃模糊",
-                "调整玻璃材质的底色浓度。",
+                "",
                 container,
                 container_mut,
                 glass,
@@ -1159,7 +1246,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             dock_slider!(
                 "背景圆角",
-                "开启底板或毛玻璃时，调整四个角的圆润程度。",
+                "",
                 container,
                 container_mut,
                 corner_radius,
@@ -1171,7 +1258,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             dock_slider!(
                 "图标间距",
-                "调整相邻两个图标之间的空隙大小。",
+                "",
                 container,
                 container_mut,
                 spacing,
@@ -1183,7 +1270,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             Row {
                 title: "图标底部倒影",
-                description: "单行模式下在每个图标正下方绘制柔和的镜面倒影。",
+                description: "仅单行模式生效",
                 control: Control::Toggle(Binding {
                     read: |config, dock| &container(config, dock).reflection,
                     write: |config, dock| &mut container_mut(config, dock).reflection,
@@ -1192,7 +1279,7 @@ pub(super) const TABS: [Tab; 13] = [
             },
             Row {
                 title: "显示图标文件名",
-                description: "在 Dock 图标下方显示应用或文件名称。",
+                description: "",
                 control: Control::Toggle(Binding {
                     read: |config, dock| &bar(config, dock).show_labels,
                     write: |config, dock| &mut bar_mut(config, dock).show_labels,
@@ -1201,7 +1288,7 @@ pub(super) const TABS: [Tab; 13] = [
             },
             choice_row!(
                 "边缘提示样式",
-                "切换不同风格的屏幕边缘提示条，并自动载入对应推荐参数。",
+                "",
                 |config, dock| bar(config, dock).edge_hint_style,
                 set_dock_edge_hint_style,
                 |config, dock, _| {
@@ -1220,7 +1307,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             choice_row!(
                 "边缘提示主题色",
-                "默认自动冷白会随浅色/深色主题自适应对比度，也可切换光效主题色。",
+                "",
                 |config, dock| bar(config, dock).edge_hint_color,
                 |config, dock, color| bar_mut(config, dock).edge_hint_color = color,
                 |config, dock, _| {
@@ -1237,7 +1324,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             dock_slider!(
                 "提示条长度",
-                "调整边缘提示条沿屏幕边缘的基准长度。",
+                "",
                 bar,
                 bar_mut,
                 edge_hint_length,
@@ -1249,7 +1336,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             dock_slider!(
                 "提示条厚度",
-                "调整边缘提示条的基准粗细。",
+                "",
                 bar,
                 bar_mut,
                 edge_hint_thickness,
@@ -1261,7 +1348,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             dock_slider!(
                 "提示条贴边距离",
-                "调整边缘提示条常态下与屏幕边缘的距离。",
+                "",
                 bar,
                 bar_mut,
                 edge_hint_offset,
@@ -1273,7 +1360,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             dock_slider!(
                 "提示条常态透明度",
-                "调整鼠标未靠近时边缘提示条的常态不透明度。",
+                "",
                 bar,
                 bar_mut,
                 edge_hint_idle_opacity,
@@ -1288,17 +1375,17 @@ pub(super) const TABS: [Tab; 13] = [
     Tab {
         nav: "音频快捷键",
         title: "音频设备与快捷键",
-        description: "设置一键切换耳机/音箱或麦克风的全局快捷键，并隐藏不需要的设备。",
+        description: "",
         rows: &[
             Row {
                 title: "切换播放设备快捷键",
-                description: "点击输入框后按下想要的组合键（例如 Alt+1）。",
+                description: "",
                 control: Control::Hotkey(binding!(audio.hotkey_cycle_output)),
                 presets: false,
             },
             Row {
                 title: "切换麦克风快捷键",
-                description: "点击输入框后按下想要的组合键（例如 Alt+2）。",
+                description: "",
                 control: Control::Hotkey(binding!(audio.hotkey_cycle_input)),
                 presets: false,
             },
@@ -1307,17 +1394,17 @@ pub(super) const TABS: [Tab; 13] = [
     Tab {
         nav: "蓝牙与外设",
         title: "蓝牙与无线外设",
-        description: "管理蓝牙与 2.4G 外设电量监控、手动扫描状态，并查看当前已适配的设备型号。",
+        description: "",
         rows: &[
             section("监控配置"),
             toggle!(
                 "无线外设电量监控",
-                "监测蓝牙耳机、AirPods 与 2.4G 键鼠电量，并在低电时提醒。",
+                "",
                 devices.enabled
             ),
             slider!(
                 "外设轮询间隔",
-                "温和查询外设电量的周期，间隔越长越省电。",
+                "",
                 devices.poll_interval_secs,
                 60,
                 600,
@@ -1327,7 +1414,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             slider!(
                 "低电量告警阈值",
-                "外设电量低于该百分比时弹出提醒。",
+                "",
                 devices.low_battery_threshold,
                 5,
                 50,
@@ -1335,57 +1422,57 @@ pub(super) const TABS: [Tab; 13] = [
                 "%",
                 false
             ),
-            toggle!("显示离线外设", "在设备列表中保留近期曾连接但当前离线的外设。", devices.show_offline_devices),
-            toggle!("真无线耳机分项电量", "为 AirPods 等耳机分别显示左耳、右耳与充电盒电量。", devices.show_earbuds_detail),
+            toggle!("显示离线外设", "", devices.show_offline_devices),
+            toggle!("真无线耳机分项电量", "", devices.show_earbuds_detail),
         ],
     },
     Tab {
         nav: "伴侣与天气",
         title: "伴侣与天气",
-        description: "管理灵动岛天气与扩展页面显示；光影随行已迁移至扩展中心。",
+        description: "",
         rows: &[
             section("天气"),
-            toggle!("显示天气与扩展页", "在灵动岛中显示独立的「天气」页与扩展内容。", island.show_overview_tab),
-            toggle!("天气监控", "在「天气」页显示当前天气和逐时预报。", weather.enabled),
-            slider!("天气刷新间隔", "自动刷新天气数据的周期。", weather.refresh_interval_mins, 10, 120, 10, "分钟", false),
+            toggle!("显示天气与扩展页", "", island.show_overview_tab),
+            toggle!("天气监控", "", weather.enabled),
+            slider!("天气刷新间隔", "", weather.refresh_interval_mins, 10, 120, 10, "分钟", false),
         ],
     },
     Tab {
         nav: "待办与邮箱",
         title: "待办与邮箱",
-        description: "管理剪贴板记录、邮箱验证码监控和灵动岛「邮箱」页使用的关联账户。",
+        description: "",
         rows: &[
             section("待办与置物"),
-            toggle!("剪贴板历史记录", "在本机保留最近 30 条文字和固定内容，关闭后停止记录。", clipboard.enabled),
+            toggle!("剪贴板历史记录", "仅本机保留最近 30 条记录", clipboard.enabled),
             section("天气"),
-            toggle!("显示天气与扩展页", "在灵动岛中显示独立的「天气」页与扩展内容。", island.show_overview_tab),
-            toggle!("天气监控", "在「天气」页显示当前天气和逐时预报。", weather.enabled),
-            slider!("天气刷新间隔", "自动刷新天气数据的周期。", weather.refresh_interval_mins, 10, 120, 10, " 分钟", false),
+            toggle!("显示天气与扩展页", "", island.show_overview_tab),
+            toggle!("天气监控", "", weather.enabled),
+            slider!("天气刷新间隔", "", weather.refresh_interval_mins, 10, 120, 10, " 分钟", false),
             section("邮箱监控与整理"),
             toggle!(
                 "后台邮箱验证码监控",
-                "自动监听已启用的关联邮箱，收到验证码时在灵动岛弹出并支持一键复制。",
+                "",
                 mail.enabled
             ),
-            toggle!("仅提醒验证码", "只对识别出一次性验证码的新邮件弹出提醒。", mail.otp_only_notify),
+            toggle!("仅提醒验证码", "", mail.otp_only_notify),
             toggle!(
                 "同步邮件操作到邮箱",
-                "开启后，收件箱中的标为已读/移入回收站会安全同步到 IMAP 服务器；关闭时仅在本机记录。",
+                "已读/删除同步至 IMAP，关闭仅本机生效",
                 mail.sync_actions
             ),
             toggle!(
                 "复制验证码后自动标为已读",
-                "在灵动岛点击复制验证码后，自动将该邮件在服务器标记为已读。",
+                "",
                 mail.otp_auto_mark_seen
             ),
             toggle!(
                 "同时监测垃圾箱验证码",
-                "部分海外服务的验证码可能被误判进垃圾箱，开启后后台会顺带扫描 Junk/Spam。",
+                "同时扫描 Junk/Spam 防止误判漏收",
                 mail.scan_junk
             ),
             slider!(
                 "验证码自动遮罩时间",
-                "验证码卡片显示后自动遮罩并隐藏的秒数（若邮件写了更短有效期则以更短者为准）。",
+                "邮件标注更短有效期时优先采用",
                 mail.otp_auto_hide_secs,
                 15,
                 180,
@@ -1395,7 +1482,7 @@ pub(super) const TABS: [Tab; 13] = [
             ),
             slider!(
                 "后台检查间隔",
-                "后台轮询新邮件验证码的时间间隔。",
+                "",
                 mail.poll_interval_secs,
                 30,
                 300,
@@ -1408,21 +1495,21 @@ pub(super) const TABS: [Tab; 13] = [
     Tab {
         nav: "额度监控",
         title: "额度监控 · AI 额度与数据源",
-        description: "设置 AI 额度的显示方式与刷新间隔，并管理已添加的额度监控。",
+        description: "",
         rows: &[
             toggle!(
                 "AI 额度监控",
-                "按需轮询已添加的 AI 额度监控数据源（默认关闭）。",
+                "",
                 quota.enabled
             ),
             toggle!(
                 "显示剩余额度",
-                "开启时显示剩余额度，关闭时显示已用额度。",
+                "",
                 quota.show_remaining
             ),
             slider!(
                 "AI 额度轮询间隔",
-                "刷新外部 AI 额度接口的周期。",
+                "",
                 quota.poll_interval_secs,
                 60,
                 900,
@@ -1435,53 +1522,58 @@ pub(super) const TABS: [Tab; 13] = [
     Tab {
         nav: "扩展与程序",
         title: "扩展与程序",
-        description: "管理程序启动、隐私保护、扩展联动以及数据与日志维护。",
+        description: "",
         rows: &[
             section("程序"),
             toggle!(
                 "开机自动启动",
-                "登录 Windows 后在后台启动 Lumi（微光）。",
+                "",
                 general.autostart
             ),
             toggle!(
                 "高优先级提前自启",
-                "需开启「开机自动启动」。登录时通过计划任务 LumiAutoStart 提前启动，注册成功后不显示在任务管理器的启动应用中。切换时可能需要管理员授权。",
+                "需开启自启，通过计划任务提前启动（可能请求管理员权限）",
                 general.autostart_high_priority
             ),
             toggle!(
                 "防截屏与录屏保护",
-                "截屏、录屏或共享屏幕时自动隐藏 Lumi 悬浮组件。",
+                "",
                 general.exclude_from_capture
             ),
             toggle!(
                 "OLED 屏幕防烧屏",
-                "定期微移组件，减少 OLED 屏幕上的静态残影。",
+                "",
                 general.oled_pixel_shift
             ),
             toggle!(
                 "全屏游戏时暂停动画",
-                "全屏游戏时暂停桌面特效，减少资源占用。",
+                "",
                 general.game_mode_suspend
+            ),
+            toggle!(
+                "跟随 Windows 系统代理",
+                "未设代理时直连；运行中插件需重启生效",
+                general.follow_system_proxy
             ),
             section("扩展联动"),
             toggle!(
                 "开启扩展联动",
-                "允许外部小组件或浏览器扩展向 Lumi 发送状态信息。",
+                "",
                 plugins.enabled
             ),
             toggle!(
                 "本机程序联动通道",
-                "允许本机其他工具通过系统内部通道发送通知到灵动岛。",
+                "通过 Named Pipe 接收本机工具通知",
                 plugins.pipe_server
             ),
             toggle!(
                 "浏览器网页音乐同步",
-                "配合浏览器扩展，自动获取网页播放的歌名、封面与歌词。",
+                "",
                 plugins.wnp_enabled
             ),
             choice_row!(
                 "网页音乐同步端口",
-                "与浏览器插件配对的本机端口，如无冲突保持 8974 即可。",
+                "需与浏览器扩展端口一致，默认 8974",
                 |config, _| config.plugins.wnp_port,
                 |config: &mut AppConfig, _, value| config.plugins.wnp_port = value,
                 |_, _, _| true,
@@ -1501,13 +1593,13 @@ pub(super) const TABS: [Tab; 13] = [
             },
             Row {
                 title: "查看运行日志",
-                description: "在设置中心查看已有的运行日志。",
+                description: "",
                 control: Control::OpenDiagnostics,
                 presets: false,
             },
             Row {
                 title: "恢复全部主配置默认",
-                description: "重置灵动岛、频谱、任务栏和通用设置。",
+                description: "",
                 control: Control::ResetAll,
                 presets: false,
             },
@@ -1567,6 +1659,41 @@ mod tests {
 
         page.reset(&mut config, 0);
         assert_eq!(config.island, Island::default());
+    }
+
+    #[test]
+    fn island_typography_and_robot_padding_controls_roundtrip_and_reset() {
+        let mut config = AppConfig::default();
+        let page = &TABS[ISLAND_LOOK_TAB];
+        let control = |title| &page.rows.iter().find(|row| row.title == title).unwrap().control;
+        let Control::Choices(font) = control("灵动岛字体") else { panic!("expected font choices"); };
+        let Control::Slider(font_size) = control("缩略态字号") else { panic!("expected font size slider"); };
+        let Control::Slider(pad_left) = control("表情左间距") else { panic!("expected left padding slider"); };
+        let Control::Slider(pad_right) = control("表情右间距") else { panic!("expected right padding slider"); };
+
+        (font.write)(&mut config, 0, 2);
+        font_size.write(&mut config, 0, 14);
+        pad_left.write(&mut config, 0, 22);
+        pad_right.write(&mut config, 0, 8);
+        assert_eq!(config.island.font_family, "yahei");
+        assert_eq!(config.island.compact_font_size, 14);
+        assert_eq!(config.island.robot_padding_left, 22);
+        assert_eq!(config.island.robot_padding_right, 8);
+
+        page.reset(&mut config, 0);
+        assert_eq!(config.island, Island::default());
+    }
+
+    #[test]
+    fn program_proxy_defaults_to_system_and_resets() {
+        let mut config = AppConfig::default();
+        let row = TABS[PROGRAM_TAB].rows.iter().find(|r| r.title == "跟随 Windows 系统代理").unwrap();
+        let Control::Toggle(proxy) = &row.control else { panic!("expected proxy toggle") };
+        assert!(*proxy.read(&config, 0));
+        proxy.write(&mut config, 0, false);
+        assert!(!config.general.follow_system_proxy);
+        reset_tab(PROGRAM_TAB, &mut config, 0);
+        assert!(*proxy.read(&config, 0));
     }
 
     #[test]

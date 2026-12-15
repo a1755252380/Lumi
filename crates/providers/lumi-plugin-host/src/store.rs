@@ -463,101 +463,7 @@ fn read_zip_manifest(data: &[u8]) -> io::Result<Manifest> {
     Err(invalid("plugin package is missing manifest.json at archive root"))
 }
 
-/// 读取 Windows 系统手动 HTTP 代理（HKCU Internet Settings），供 reqwest 访问 GitHub Releases 使用。
-pub(crate) fn system_http_proxy() -> Option<String> {
-    use windows::{
-        Win32::System::Registry::{HKEY_CURRENT_USER, RegGetValueW, RRF_RT_REG_DWORD, RRF_RT_REG_SZ},
-        core::{PCWSTR, w},
-    };
-
-    fn read_dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
-        let mut data: u32 = 0;
-        let mut size = std::mem::size_of::<u32>() as u32;
-        let status = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                subkey,
-                value,
-                RRF_RT_REG_DWORD,
-                None,
-                Some((&mut data as *mut u32).cast()),
-                Some(&mut size),
-            )
-        };
-        (status.0 == 0).then_some(data)
-    }
-
-    fn read_sz(subkey: PCWSTR, value: PCWSTR) -> Option<String> {
-        let mut size: u32 = 0;
-        let status = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                subkey,
-                value,
-                RRF_RT_REG_SZ,
-                None,
-                None,
-                Some(&mut size),
-            )
-        };
-        if status.0 != 0 || size < 2 {
-            return None;
-        }
-        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
-        let status = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                subkey,
-                value,
-                RRF_RT_REG_SZ,
-                None,
-                Some(buf.as_mut_ptr().cast()),
-                Some(&mut size),
-            )
-        };
-        if status.0 != 0 {
-            return None;
-        }
-        let len = buf.iter().position(|&ch| ch == 0).unwrap_or(buf.len());
-        let text = String::from_utf16_lossy(&buf[..len]);
-        let trimmed = text.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    }
-
-    let subkey = w!(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
-    if read_dword(subkey, w!("ProxyEnable")).unwrap_or(0) == 0 {
-        return None;
-    }
-    let server = read_sz(subkey, w!("ProxyServer"))?;
-    let candidate = if server.contains('=') {
-        let mut https_val = None;
-        let mut http_val = None;
-        for part in server.split(';') {
-            let Some((scheme, addr)) = part.trim().split_once('=') else {
-                continue;
-            };
-            let scheme = scheme.trim();
-            let addr = addr.trim();
-            if scheme.eq_ignore_ascii_case("https") && !addr.is_empty() {
-                https_val = Some(addr);
-            } else if scheme.eq_ignore_ascii_case("http") && !addr.is_empty() {
-                http_val = Some(addr);
-            }
-        }
-        https_val.or(http_val)?
-    } else {
-        server.as_str()
-    };
-    let trimmed = candidate.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.contains("://") {
-        Some(trimmed.to_owned())
-    } else {
-        Some(format!("http://{trimmed}"))
-    }
-}
+pub(crate) use lumi_core::proxy::http_proxy_url as system_http_proxy;
 
 pub(crate) fn format_reqwest_error(err: &reqwest::Error) -> String {
     use std::error::Error;
@@ -620,6 +526,7 @@ fn fetch_bytes_with_progress(
     }
 
     let mut builder = reqwest::blocking::Client::builder()
+        .no_proxy()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(timeout)
         .user_agent("Lumi-PluginHost/0.1");

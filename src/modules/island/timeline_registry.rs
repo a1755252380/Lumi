@@ -7,8 +7,8 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use lumi_core::{config::RobotCompanionStyle, expressions::Expression};
-use lumi_island::{Gesture, GestureOverride, ReactionPriority, RobotFx, RobotMood};
+pub(crate) use lumi_core::{config::RobotCompanionStyle, expressions::Expression};
+pub(crate) use lumi_island::{Gesture, GestureOverride, ReactionPriority, RobotFx, RobotMood};
 
 /// 侧边窗口靠近方向（用于 `window_avoidance` / `FacingPolicy`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -156,6 +156,21 @@ pub(crate) struct TimelineContext {
     pub clipboard_text_burst_4s: u8,
     pub volume_edge: Option<VolumeEdge>,
     pub last_fullscreen_secs: Option<u32>,
+    // 1.2 扩展信号 — 会话与电源（单 tick 脉冲，本轮 tick 后清零）
+    pub last_lock_away_secs: Option<u32>,
+    pub session_resumed_from_sleep: bool,
+    // 1.2 扩展信号 — 键盘微习惯（滑动窗口 / 持续状态）
+    pub backspace_burst_2s: u8,
+    pub backspace_hold_ms: u32,
+    pub caps_lock_on: bool,
+    pub caps_alpha_burst_5s: u8,
+    // 1.2 扩展信号 — 窗口与拖岛物理
+    pub foreground_switch_burst_3s: u8,
+    pub window_shake_active: bool,
+    pub island_dragging: bool,
+    pub island_drag_vx: f32,
+    pub island_drag_reversals_1500ms: u8,
+    pub island_drag_wall_hit: bool,
 }
 
 impl Default for TimelineContext {
@@ -196,6 +211,18 @@ impl Default for TimelineContext {
             clipboard_text_burst_4s: 0,
             volume_edge: None,
             last_fullscreen_secs: None,
+            last_lock_away_secs: None,
+            session_resumed_from_sleep: false,
+            backspace_burst_2s: 0,
+            backspace_hold_ms: 0,
+            caps_lock_on: false,
+            caps_alpha_burst_5s: 0,
+            foreground_switch_burst_3s: 0,
+            window_shake_active: false,
+            island_dragging: false,
+            island_drag_vx: 0.0,
+            island_drag_reversals_1500ms: 0,
+            island_drag_wall_hit: false,
         }
     }
 }
@@ -310,6 +337,7 @@ pub(crate) struct ResolvedMood {
 /// 仲裁后的瞬时反应输出。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ResolvedReaction {
+    pub source_id: &'static str,
     pub expression: Expression,
     pub duration_secs: f32,
     pub priority: ReactionPriority,
@@ -317,6 +345,48 @@ pub(crate) struct ResolvedReaction {
     pub fx: Option<RobotFx>,
     pub mirror_x: bool,
     pub bubble: Option<Cow<'static, str>>,
+}
+
+impl ResolvedReaction {
+    /// 将事件线产出的台词转换为统一气泡请求，供现有及后续新导入事件线直接接入无缝话泡系统。
+    pub(crate) fn to_bubble_request(&self) -> Option<lumi_island::BubbleRequest> {
+        let text = self.bubble.as_deref()?.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let tone = match self.priority {
+            ReactionPriority::Alert => lumi_island::BubbleTone::Warning,
+            ReactionPriority::Interactive => lumi_island::BubbleTone::Accent,
+            _ => match self.expression {
+                Expression::Happy | Expression::Love => lumi_island::BubbleTone::Success,
+                Expression::Shocked | Expression::Angry | Expression::Dizzy => {
+                    lumi_island::BubbleTone::Warning
+                }
+                _ => lumi_island::BubbleTone::Info,
+            },
+        };
+        let (channel, tag) = if self.priority == ReactionPriority::Ambient {
+            (lumi_island::BubbleChannel::Ambient, None)
+        } else {
+            match self.source_id {
+                "network_state" | "volume_extreme" | "clipboard_reaction" => {
+                    (lumi_island::BubbleChannel::System, Some("系统"))
+                }
+                "notify_reaction" => (lumi_island::BubbleChannel::Plugin, Some("消息")),
+                _ => (lumi_island::BubbleChannel::Companion, None),
+            }
+        };
+        let mut req = lumi_island::BubbleRequest::companion(text)
+            .with_channel(channel)
+            .with_tone(tone)
+            .with_priority(self.priority)
+            .with_duration_secs(self.duration_secs)
+            .with_source_id(self.source_id);
+        if let Some(t) = tag {
+            req = req.with_tag(t);
+        }
+        Some(req)
+    }
 }
 
 pub(crate) fn parse_priority(name: &str) -> ReactionPriority {
@@ -603,6 +673,12 @@ impl TimelineRegistry {
         registry.register(Box::new(super::high_load_cheer::HighLoadCheerController::default()));
         registry.register(Box::new(super::fullscreen_return::FullscreenReturnController::default()));
         registry.register(Box::new(super::clipboard_reaction::ClipboardReactionController::default()));
+        registry.register(Box::new(super::backspace_rage::BackspaceRageTimeline::default()));
+        registry.register(Box::new(super::caps_lock_shout::CapsLockShoutTimeline::default()));
+        registry.register(Box::new(super::island_drag_physics::IslandDragPhysicsTimeline::default()));
+        registry.register(Box::new(super::lock_screen_reunion::LockScreenReunionTimeline::default()));
+        registry.register(Box::new(super::rapid_window_switch::RapidWindowSwitchTimeline::default()));
+        registry.register(Box::new(super::window_shake_dizzy::WindowShakeDizzyTimeline::default()));
         // <AUTO_TIMELINES_END>
         registry
     }
@@ -729,6 +805,7 @@ impl TimelineRegistry {
                     .is_none_or(|cur| c.dir.priority > cur.priority)
                 {
                     best_reaction = Some(ResolvedReaction {
+                        source_id: c.id,
                         expression: c.dir.expression,
                         duration_secs: secs,
                         priority: c.dir.priority,

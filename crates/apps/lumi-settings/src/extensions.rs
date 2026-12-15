@@ -268,6 +268,52 @@ impl Draft {
         fields
     }
 
+    fn baseline_value(&self, key: &str) -> Option<String> {
+        if self.plugin_id == "salary" && matches!(key, SHIFT_START | SHIFT_END) {
+            let saved = |field_key: &str| {
+                let field = self.form.schema.iter().find(|field| field.key == field_key)?;
+                self.form
+                    .config
+                    .values
+                    .get(field_key)
+                    .or(field.default.as_ref())?
+                    .as_u64()
+            };
+            let start = saved(SHIFT_START)?.min(1439);
+            let duration = saved(SHIFT_END)?.clamp(1, 1440);
+            return Some(if key == SHIFT_START {
+                clock_text(start)
+            } else {
+                clock_text((start + duration) % 1440)
+            });
+        }
+        let field = self.form.schema.iter().find(|field| field.key == key)?;
+        let value = self
+            .form
+            .config
+            .values
+            .get(&field.key)
+            .or(field.default.as_ref());
+        Some(match field.kind {
+            SettingKind::Boolean => value.and_then(Value::as_bool).unwrap_or(false).to_string(),
+            SettingKind::Enum | SettingKind::Text | SettingKind::SecretRef => {
+                value.and_then(Value::as_str).unwrap_or("").to_string()
+            }
+            SettingKind::Integer
+            | SettingKind::Number
+            | SettingKind::Slider
+            | SettingKind::Rgb
+            | SettingKind::Group => value.map_or_else(String::new, Value::to_string),
+        })
+    }
+
+    fn is_dirty(&self) -> bool {
+        self.edits.iter().any(|(key, value)| {
+            self.baseline_value(key)
+                .is_none_or(|baseline| baseline != *value)
+        })
+    }
+
     fn config(&self) -> io::Result<PluginConfig> {
         let mut config = self.form.config.clone();
         let shift = self.salary_shift();
@@ -315,6 +361,37 @@ fn is_newer_version(remote: &str, local: &str) -> bool {
 
 fn model<T: Clone + 'static>(values: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(values))
+}
+
+/// 将受控字段（布尔开关、枚举下拉框、时钟选择器、派生只读值）的编辑结果回写到 Slint 表单模型。
+fn sync_edited_field(
+    fields: &ModelRc<ExtensionField>,
+    draft: &Draft,
+    key: &str,
+    value: SharedString,
+) {
+    if let Some(index) = fields.iter().position(|field| field.kind == 7 && field.key == key)
+        && let Some(mut field) = fields.row_data(index)
+    {
+        set_clock_field(&mut field, value.as_str());
+        fields.set_row_data(index, field);
+    }
+    let update = if matches!(key, SHIFT_START | SHIFT_END) {
+        draft
+            .salary_shift()
+            .map(|(start, end)| (SHIFT_HOURS, shift_hours_text(&start, &end).into()))
+    } else {
+        Some((key, value))
+    };
+    if let Some((row_key, text)) = update
+        && let Some(index) = fields
+            .iter()
+            .position(|field| field.key == row_key && matches!(field.kind, 0 | 1 | 8))
+        && let Some(mut field) = fields.row_data(index)
+    {
+        field.value = text;
+        fields.set_row_data(index, field);
+    }
 }
 
 #[derive(Deserialize)]
@@ -463,32 +540,20 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
         {
             return;
         }
-        draft.edits.insert(key.to_string(), value.to_string());
-        let fields = ui.global::<Extensions>().get_fields();
-        if let Some(index) = fields.iter().position(|field| field.kind == 7 && field.key == key)
-            && let Some(mut field) = fields.row_data(index)
-        {
-            set_clock_field(&mut field, value.as_str());
-            fields.set_row_data(index, field);
-        }
-        let update = if matches!(key.as_str(), SHIFT_START | SHIFT_END) {
-            draft.salary_shift().map(|(start, end)| (SHIFT_HOURS, shift_hours_text(&start, &end).into()))
+        if draft.baseline_value(key.as_str()).as_deref() == Some(value.as_str()) {
+            draft.edits.remove(key.as_str());
         } else {
-            Some((key.as_str(), value))
-        };
-        if let Some((row_key, text)) = update
-            && let Some(index) = fields.iter().position(|field| {
-                field.key == row_key && matches!(field.kind, 0 | 8)
-            })
-        {
-            if let Some(mut field) = fields.row_data(index) {
-                field.value = text;
-                fields.set_row_data(index, field);
-            }
+            draft.edits.insert(key.to_string(), value.to_string());
         }
+        let global = ui.global::<Extensions>();
+        global.set_dirty(draft.is_dirty());
+        let fields = global.get_fields();
+        sync_edited_field(&fields, draft, key.as_str(), value);
     });
+    let slide_weak = ui.as_weak();
     let slide_draft = Rc::clone(&draft);
     global.on_slide(move |key, position| {
+        let Some(ui) = slide_weak.upgrade() else { return };
         let mut draft = slide_draft.borrow_mut();
         let Some(draft) = draft.as_mut() else { return };
         let Some((min, step, max)) = draft
@@ -502,7 +567,21 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
         };
         let index = f64::from(position).round().clamp(0.0, f64::from(max));
         let value = (min + step * index).to_string();
-        draft.edits.insert(key.to_string(), value);
+        if draft.baseline_value(key.as_str()).as_deref() == Some(value.as_str()) {
+            draft.edits.remove(key.as_str());
+        } else {
+            draft.edits.insert(key.to_string(), value.clone());
+        }
+        let global = ui.global::<Extensions>();
+        global.set_dirty(draft.is_dirty());
+        let fields = global.get_fields();
+        if let Some(row) = fields.iter().position(|field| field.kind == 6 && field.key == key)
+            && let Some(mut field) = fields.row_data(row)
+        {
+            field.slide_index = index as f32;
+            field.value = value.into();
+            fields.set_row_data(row, field);
+        }
     });
     let weak = ui.as_weak();
     let request_draft = Rc::clone(&draft);
@@ -532,11 +611,13 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                 draft.edits.clear();
                 global.set_fields(model(draft.rows()));
             }
+            global.set_dirty(false);
             global.set_request_revision(global.get_request_revision().wrapping_add(1));
             return;
         }
         if operation == "close" {
             *request_draft.borrow_mut() = None;
+            global.set_dirty(false);
             global.set_selected("".into());
             global.set_selected_title("".into());
             global.set_schema("".into());
@@ -703,6 +784,7 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                     } else { title };
                     global.set_selected_title(title);
                     global.set_selected(id.clone());
+                    global.set_dirty(false);
                     global.set_fields(model(rows));
                 }
                 "save" | "reset_settings" => {
@@ -711,6 +793,10 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                         draft.form.config = config;
                         draft.edits.clear();
                         global.set_fields(model(draft.rows()));
+                    }
+                    global.set_dirty(false);
+                    if operation == "save" {
+                        global.set_save_revision(global.get_save_revision().wrapping_add(1));
                     }
                     status(
                         &ui,
@@ -1155,6 +1241,30 @@ mod tests {
     }
 
     #[test]
+    fn draft_dirty_tracks_edits_and_clears_when_reverted_to_baseline() {
+        let form: ConfigForm = serde_json::from_value(json!({
+            "config": { "schema_version": 1, "revision": 1, "values": { "mode": "auto" } },
+            "schema": [{
+                "key": "mode",
+                "label": "模式",
+                "type": "enum",
+                "default": "auto",
+                "options": ["auto", "manual"]
+            }]
+        })).unwrap();
+        let mut draft = Draft {
+            plugin_id: "demo".into(),
+            form,
+            edits: BTreeMap::new(),
+        };
+        assert!(!draft.is_dirty());
+        draft.edits.insert("mode".into(), "manual".into());
+        assert!(draft.is_dirty());
+        draft.edits.insert("mode".into(), "auto".into());
+        assert!(!draft.is_dirty());
+    }
+
+    #[test]
     #[ignore = "需要 Windows 图形会话，在隐藏窗口验证动态导航"]
     fn native_sidebar_navigation_and_removal() {
         let ui = SettingsCenter::new().unwrap();
@@ -1231,5 +1341,41 @@ mod tests {
 
         draft.edits.insert(SHIFT_END.into(), "24:00".into());
         assert!(draft.config().is_err());
+    }
+
+    #[test]
+    fn enum_field_edit_updates_controlled_model_row() {
+        let manifest: lumi_sdk::Manifest = serde_json::from_str(include_str!(
+            "../../../plugins/plugin-startup/manifest.json"
+        ))
+        .unwrap();
+        let mut draft = Draft {
+            plugin_id: manifest.id,
+            form: ConfigForm {
+                config: serde_json::from_value(json!({
+                    "schema_version": 1,
+                    "revision": 1,
+                    "values": {}
+                }))
+                .unwrap(),
+                schema: manifest.settings_schema,
+            },
+            edits: BTreeMap::new(),
+        };
+        let fields = model(draft.rows());
+        let login_mode_value = || {
+            fields
+                .iter()
+                .find(|field| field.key == "login_mode")
+                .unwrap()
+                .value
+                .to_string()
+        };
+        assert_eq!(login_mode_value(), "解锁后启动");
+
+        draft.edits.insert("login_mode".into(), "静默预启动".into());
+        sync_edited_field(&fields, &draft, "login_mode", "静默预启动".into());
+        assert_eq!(login_mode_value(), "静默预启动");
+        assert_eq!(draft.config().unwrap().values["login_mode"], "静默预启动");
     }
 }

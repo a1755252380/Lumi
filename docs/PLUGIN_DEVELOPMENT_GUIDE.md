@@ -57,6 +57,12 @@ crates/plugins/plugin-<id>/
 
 ---
 
+### 2.4 插件网络代理
+
+宿主在启动插件时按「跟随 Windows 系统代理」设置构建独立的进程环境。启用且存在 Windows 手动 HTTP 代理时，宿主写入 `HTTP_PROXY`、`HTTPS_PROXY` 和 `ALL_PROXY`，并通过 `NO_PROXY` 标记本机回环地址。否则清除这四个继承值。代理切换后请重新启动插件。
+
+插件应选用支持环境代理的客户端。例如 ureq 2 使用 `.try_proxy_from_env(true)`。访问本地服务时请确认客户端支持回环地址排除。插件自行创建的原始套接字不会自动走代理。
+
 ## 3. `manifest.json` 规范
 
 `manifest.json` 采用 `#[serde(deny_unknown_fields)]` 严格校验（上限 32 KiB），任何未定义字段都会导致校验失败。

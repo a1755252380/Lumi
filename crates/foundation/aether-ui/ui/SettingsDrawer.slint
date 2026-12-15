@@ -8,6 +8,7 @@ export component SettingsDrawer inherits FocusScope {
     private property <float> open-progress: opened ? 1.0 : 0.0;
     animate open-progress { duration: Theme.drawer-motion; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     enabled: opened;
+    visible: opened || open-progress > 0;
     forward-focus: close-button;
     key-pressed(event) => {
         if event.text == Key.Escape { root.dismissed(); return accept; }
@@ -28,6 +29,8 @@ export component SettingsDrawer inherits FocusScope {
         width: min(Theme.drawer-width, parent.width - 2 * Theme.shell-inset);
         height: parent.height - 2 * Theme.shell-inset;
         border-radius: Theme.panel-radius;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
         background: Theme.bg-card;
         drop-shadow-color: Theme.panel-shadow;
         drop-shadow-blur: 26px;

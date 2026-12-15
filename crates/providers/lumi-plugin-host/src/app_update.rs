@@ -94,6 +94,7 @@ fn build_client(
     follow_redirects: bool,
 ) -> io::Result<reqwest::blocking::Client> {
     let mut builder = reqwest::blocking::Client::builder()
+        .no_proxy()
         .connect_timeout(CHECK_CONNECT_TIMEOUT)
         .timeout(timeout)
         .user_agent(user_agent);
@@ -476,6 +477,18 @@ fn watch_installer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "需要启用本机 Windows HTTP 代理并可访问 GitHub"]
+    fn update_client_uses_local_system_proxy() {
+        let endpoint = lumi_core::proxy::system_http_proxy().expect("未启用代理");
+        let ip: std::net::IpAddr = endpoint.host.parse().unwrap();
+        assert!(ip.is_loopback());
+        let client = build_client(Duration::from_secs(12), "Lumi-ProxyTest", false).unwrap();
+        let response = client.head(APP_RELEASES_PAGE).send().unwrap();
+        assert_eq!(response.remote_addr(), Some((ip, endpoint.port).into()));
+        assert!(response.status().is_success() || response.status().is_redirection());
+    }
 
     #[test]
     fn version_comparison_handles_v_prefix() {

@@ -200,7 +200,20 @@ impl Candidate {
 
     pub fn config(&self) -> io::Result<PluginConfig> {
         match read_json::<PluginConfig>(&self.config_path, MAX_MANIFEST_BYTES) {
-            Ok(config) if config.schema_version == 1 => Ok(config),
+            Ok(mut config) if config.schema_version == 1 => {
+                // 仅忽略新版序曲移除的键，旧插件和其他未知字段仍按原清单校验。
+                if self.manifest.id == "startup" {
+                    for key in [
+                        "splash_enabled", "multi_monitor_sync", "theme_preset", "sound_enabled",
+                        "sound_volume", "night_quiet_mode", "splash_timeout_secs",
+                    ] {
+                        if !self.manifest.settings_schema.iter().any(|field| field.key == key) {
+                            config.values.remove(key);
+                        }
+                    }
+                }
+                Ok(config)
+            }
             Ok(_) => Err(invalid("unsupported config schema version")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(PluginConfig {
                 schema_version: 1,

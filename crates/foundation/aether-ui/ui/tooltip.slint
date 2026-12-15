@@ -1,0 +1,147 @@
+import { Theme } from "theme.slint";
+
+// 全局悬浮提示状态：由窗口根层的 TooltipOverlay 统一渲染，避免被 ScrollView 或兄弟卡片遮挡。
+export global TooltipHost {
+    in-out property <bool> open: false;
+    in-out property <string> text;
+    in-out property <length> anchor-x;
+    in-out property <length> anchor-y;
+    in-out property <length> anchor-width;
+    in-out property <length> anchor-height;
+
+    public function show(tip: string, ax: length, ay: length, aw: length, ah: length) {
+        if tip == "" {
+            root.open = false;
+            return;
+        }
+        root.text = tip;
+        root.anchor-x = ax;
+        root.anchor-y = ay;
+        root.anchor-width = aw;
+        root.anchor-height = ah;
+        root.open = true;
+    }
+
+    public function hide(tip: string) {
+        if root.text == tip {
+            root.open = false;
+        }
+    }
+
+    public function dismiss() {
+        root.open = false;
+    }
+}
+
+// 紧凑型问号提示触发器：悬停或聚焦时通过 TooltipHost 显示完整说明。
+export component HelpTooltip inherits Rectangle {
+    in property <string> text;
+    width: 16px;
+    height: 16px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.accent-primary : Theme.border-strong;
+    background: touch.has-hover ? Theme.accent-soft : Theme.bg-control;
+    animate background, border-color { duration: Theme.anim-duration == 0ms ? 0ms : 120ms; }
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    private property <bool> hovered: touch.has-hover;
+    changed hovered => {
+        if self.hovered && root.text != "" {
+            TooltipHost.show(
+                root.text,
+                root.absolute-position.x,
+                root.absolute-position.y,
+                root.width,
+                root.height
+            );
+        } else {
+            TooltipHost.hide(root.text);
+        }
+    }
+
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: "?";
+        color: touch.has-hover ? Theme.accent-text : Theme.text-muted;
+        font-size: 10.5px;
+        font-weight: 650;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if TooltipHost.open && TooltipHost.text == root.text {
+                TooltipHost.dismiss();
+            } else if root.text != "" {
+                TooltipHost.show(
+                    root.text,
+                    root.absolute-position.x,
+                    root.absolute-position.y,
+                    root.width,
+                    root.height
+                );
+            }
+        }
+    }
+}
+
+// 窗口顶层 Tooltip 浮层：无 TouchArea，不拦截鼠标事件，自动避让窗口边界。
+export component TooltipOverlay inherits Rectangle {
+    background: transparent;
+    private property <float> fade: TooltipHost.open ? 1 : 0;
+    animate fade { duration: Theme.anim-duration == 0ms ? 0ms : 120ms; easing: ease-out; }
+    visible: TooltipHost.open || root.fade > 0;
+
+    private property <length> edge-margin: 12px;
+    private property <length> gap: 8px;
+    private property <length> max-bubble-width: min(320px, max(160px, root.width - 2 * root.edge-margin));
+
+    bubble := Rectangle {
+        private property <length> desired-width: min(root.max-bubble-width, tip-measure.preferred-width + 22px);
+        private property <length> desired-height: tip-label.preferred-height + 16px;
+        private property <length> anchor-center-x: TooltipHost.anchor-x + TooltipHost.anchor-width / 2;
+        private property <length> above-y: TooltipHost.anchor-y - self.desired-height - root.gap;
+        private property <length> below-y: TooltipHost.anchor-y + TooltipHost.anchor-height + root.gap;
+        private property <bool> place-above: self.above-y >= root.edge-margin;
+
+        width: self.desired-width;
+        height: self.desired-height;
+        x: max(
+            root.edge-margin,
+            min(root.width - self.width - root.edge-margin, self.anchor-center-x - self.width / 2)
+        );
+        y: (self.place-above ? self.above-y : min(root.height - self.height - root.edge-margin, self.below-y))
+            + (self.place-above ? 4px : -4px) * (1 - root.fade);
+        opacity: root.fade;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        background: Theme.bg-card;
+        drop-shadow-color: Theme.panel-shadow;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-blur: 18px;
+
+        // 用于计算单行理想宽度（不换行），再与 max-bubble-width 取较小值。
+        tip-measure := Text {
+            visible: false;
+            text: TooltipHost.text;
+            font-size: 12px;
+        }
+
+        tip-label := Text {
+            x: 11px;
+            y: 8px;
+            width: parent.width - 22px;
+            text: TooltipHost.text;
+            color: Theme.text-primary;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}

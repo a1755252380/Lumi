@@ -98,10 +98,19 @@ if "!STOPPED_ANY!"=="0" (
 )
 echo.
 
-:: 3. 编译 Release 产物
+:: 3. 编译 Release 产物（编译前清理 target\debug，保留 target\release）
 if "%SKIP_BUILD%"=="1" (
     echo [2/4] 已指定 --skip-build，跳过 cargo 编译步骤。
 ) else (
+    if exist "%ROOT_DIR%\target\debug" (
+        echo [2/4] 正在清理 target\debug 缓存...
+        rd /s /q "%ROOT_DIR%\target\debug" 2>nul
+        if exist "%ROOT_DIR%\target\debug" (
+            echo [警告] target\debug 部分文件可能正被占用，未能完全删除，将继续编译。
+        ) else (
+            echo [完成] 已清理 target\debug。
+        )
+    )
     echo [2/4] 正在编译主程序与任务栏组件...
     echo.
     cargo build --release -p lumi -p lumi-taskbar-tap

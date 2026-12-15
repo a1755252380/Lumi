@@ -4,6 +4,10 @@ import { Theme } from "theme.slint";
 
 import { OptionItem, JellyToggle, JellySegment, SectionTabs } from "../../../foundation/aether-ui/ui/navigation.slint";
 export { OptionItem, JellyToggle, JellySegment, SectionTabs }
+import { LoadingBar, ScopedLoadingOverlay } from "../../../foundation/aether-ui/ui/feedback.slint";
+export { LoadingBar, ScopedLoadingOverlay }
+import { TooltipHost, HelpTooltip, TooltipOverlay } from "../../../foundation/aether-ui/ui/tooltip.slint";
+export { TooltipHost, HelpTooltip, TooltipOverlay }
 
 export component TactileSlider inherits VerticalLayout {
     in property <int> value;
@@ -11,7 +15,9 @@ export component TactileSlider inherits VerticalLayout {
     in property <int> maximum: 100;
     in property <int> step: 1;
     in property <string> unit;
+    in property <string> display-value;
     in property <[int]> presets;
+    in property <bool> enabled: true;
     callback changed(int);
     in property <bool> compact: false;
     spacing: 8px;
@@ -67,6 +73,7 @@ export component TactileSlider inherits VerticalLayout {
                 animate width, height { duration: Theme.anim-duration; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
             }
             slider-focus := FocusScope {
+                enabled: root.enabled;
                 key-pressed(event) => {
                     if event.text == Key.LeftArrow || event.text == Key.RightArrow {
                         root.changed(max(root.minimum, min(root.maximum, root.value + (event.text == Key.LeftArrow ? -root.step : root.step))));
@@ -76,7 +83,8 @@ export component TactileSlider inherits VerticalLayout {
                 }
             }
             slider-touch := TouchArea {
-                mouse-cursor: pointer;
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
                 function update-value() {
                     root.changed(max(root.minimum, min(root.maximum, root.minimum + round(max(0, min(1, (self.mouse-x - 12px) / max(1px, self.width - 24px))) * (root.maximum - root.minimum) / max(1, root.step)) * root.step)));
                 }
@@ -98,7 +106,8 @@ export component TactileSlider inherits VerticalLayout {
             value-label := Text {
                 width: parent.width;
                 height: parent.height;
-                text: root.unit == "decimal" ? "\{root.value / 100.0}" : root.unit == "tenths_px" ? "\{root.value / 10.0} px" : "\{root.value}\{root.unit}";
+                text: root.display-value != "" ? root.display-value
+                    : root.unit == "decimal" ? "\{root.value / 100.0}" : root.unit == "tenths_px" ? "\{root.value / 10.0} px" : "\{root.value}\{root.unit}";
                 color: root.compact ? Theme.text-secondary : Theme.accent-text;
                 font-family: root.compact ? "Cascadia Mono" : "";
                 horizontal-alignment: root.compact ? right : center;

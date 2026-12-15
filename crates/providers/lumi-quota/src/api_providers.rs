@@ -30,6 +30,7 @@ use crate::protocols::{
 };
 use crate::provider::{QuotaProvider, error, number, reset, snapshot};
 
+const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 const MAX_BODY: usize = 1024 * 1024;
 
 std::thread_local! {
@@ -120,7 +121,7 @@ fn query(source: &QuotaSource, cancelled: &dyn Fn() -> bool) -> Result<Vec<Quota
         "oneapi" | "one_api" | "one-api" => (Kind::Relay(Relay::OneApi), ""),
         "sub2api" | "sub2_api" | "sub2-api" => (Kind::Relay(Relay::Sub2Api), ""),
         "relay_general" => (Kind::Relay(Relay::General), ""),
-        "codex_subscription" => (Kind::Codex, "https://chatgpt.com/backend-api/wham/usage"),
+        "codex_subscription" => (Kind::Codex, CODEX_USAGE_URL),
         "grok" | "grokbot" | "grok_bot" | "grok bot" => (Kind::Grok, ""),
         "gemini_web" => (Kind::Gemini, ""),
         "antigravity_oauth" => (Kind::Google(google_quota::Kind::Antigravity), ""),
@@ -468,6 +469,24 @@ pub(crate) fn request_json(
         .map_err(|_| "额度接口返回的 JSON 无效")
 }
 
+// 只对固定的 Codex 订阅接口提供登录指引，其他平台依赖原有错误文本。
+fn auth_error(url: &Url, status: u32) -> &'static str {
+    match (url.as_str(), status) {
+        (CODEX_USAGE_URL, 401) => "401 凭据无效，请更新令牌或改用「Codex CLI」",
+        (CODEX_USAGE_URL, 403) => "403 访问被拒，请检查账号权限和网络",
+        _ => "额度接口拒绝凭据",
+    }
+}
+
+#[test]
+fn codex_auth_errors_distinguish_login_from_access_denial() {
+    let url = Url::parse(CODEX_USAGE_URL).unwrap();
+    assert!(auth_error(&url, 401).contains("Codex CLI"));
+    assert!(auth_error(&url, 403).contains("权限"));
+    let other = Url::parse("https://example.org/").unwrap();
+    assert_eq!(auth_error(&other, 401), "额度接口拒绝凭据");
+}
+
 fn request(
     url: &Url,
     payload: Option<&[u8]>,
@@ -488,7 +507,11 @@ fn request(
     let session = Handle::take(unsafe {
         WinHttpOpen(
             w!("Lumi"),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            if lumi_core::proxy::follow_system() {
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+            } else {
+                windows::Win32::Networking::WinHttp::WINHTTP_ACCESS_TYPE_NO_PROXY
+            },
             PCWSTR::null(),
             PCWSTR::null(),
             0,
@@ -576,7 +599,7 @@ fn request(
     .map_err(|_| HTTP_ERROR)?;
     match status {
         200..=299 => {}
-        401 | 403 => return Err("额度接口拒绝凭据"),
+        401 | 403 => return Err(auth_error(url, status)),
         429 => {
             let mut retry_after = 0u32;
             let mut retry_len = std::mem::size_of::<u32>() as u32;
