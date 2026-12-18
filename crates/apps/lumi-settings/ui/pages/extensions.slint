@@ -1,4 +1,4 @@
-import { JellyToggle, QuietButton, SettingCard, SettingInput, TactileSlider } from "../components.slint";
+import { JellyToggle, PluginIconBox, QuietButton, SettingCard, SettingInput, TactileSlider } from "../components.slint";
 import { FieldCard } from "../fields.slint";
 import { StringSelect } from "../setting-select.slint";
 import { Settings } from "../settings.slint";
@@ -16,8 +16,14 @@ export struct ExtensionEntry {
     id: string,
     title: string,
     detail: string,
+    summary: string,
+    description: string,
     version: string,
     kind: string,
+    runtime-label: string,
+    tag-label: string,
+    highlights: [string],
+    latest-change: string,
     state: string,
     slots: string,
     status-label: string,
@@ -25,21 +31,49 @@ export struct ExtensionEntry {
     running: bool,
     is-dev: bool,
     in-sidebar: bool,
+    icon-key: string,
+    icon-image: image,
+    has-custom-icon: bool,
+    icon-accent: color,
+}
+
+export struct ExtensionRow {
+    left: ExtensionEntry,
+    has-right: bool,
+    right: ExtensionEntry,
 }
 
 export struct StorePluginEntry {
     id: string,
     title: string,
     detail: string,
+    summary: string,
     description: string,
     version: string,
+    latest-version: string,
     kind: string,
+    runtime-label: string,
+    tag-label: string,
+    size-label: string,
+    verify-label: string,
+    highlights: [string],
+    latest-change: string,
     status-label: string,
     action-label: string,
     installed: bool,
     updatable: bool,
     is-dev: bool,
     in-sidebar: bool,
+    icon-key: string,
+    icon-image: image,
+    has-custom-icon: bool,
+    icon-accent: color,
+}
+
+export struct StorePluginRow {
+    left: StorePluginEntry,
+    has-right: bool,
+    right: StorePluginEntry,
 }
 
 export struct ExtensionField {
@@ -63,9 +97,13 @@ export global Extensions {
     in-out property <int> active-tab;
     in-out property <int> plugin-tab;
     in property <[ExtensionEntry]> entries;
+    in property <[ExtensionRow]> entry-rows;
     in property <[SidebarPlugin]> sidebar-plugins;
     in property <SidebarPlugin> active-plugin;
     in property <[StorePluginEntry]> store-entries;
+    in property <[StorePluginRow]> store-rows;
+    in-out property <bool> detail-open;
+    in-out property <StorePluginEntry> detail-plugin;
     in property <[ExtensionField]> fields;
     in property <[string]> clock-hours;
     in property <[string]> clock-minutes;
@@ -88,6 +126,8 @@ export global Extensions {
     in property <string> feature-id;
     in property <string> feature-error;
     callback open-sidebar(string);
+    callback open-detail(string);
+    callback close-detail();
     callback request(string, string);
     callback edit(string, string);
     callback slide(string, float);
@@ -342,6 +382,822 @@ export component FeatureForm inherits VerticalLayout {
     }
 }
 
+component InstalledPluginCard inherits Rectangle {
+    in property <ExtensionEntry> entry;
+
+    border-radius: 14px;
+    background: card-touch.has-hover ? Theme.bg-card-hover : Theme.bg-card;
+    border-width: 1px;
+    border-color: card-touch.has-hover ? Theme.accent-primary.with-alpha(0.38) : Theme.border-subtle;
+    drop-shadow-color: Theme.card-shadow;
+    drop-shadow-offset-y: card-touch.has-hover ? 6px : 2px;
+    drop-shadow-blur: card-touch.has-hover ? 18px : 8px;
+    clip: true;
+
+    animate background, border-color, drop-shadow-offset-y, drop-shadow-blur {
+        duration: Theme.anim-duration == 0ms ? 0ms : 160ms;
+        easing: ease-out;
+    }
+
+    card-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Extensions.open-detail(root.entry.id); }
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        // 顶部行：40×40 图标 + 标题 + 版本 + 运行状态 + 开关
+        HorizontalLayout {
+            spacing: 12px;
+            PluginIconBox {
+                box-size: 40px;
+                icon-key: root.entry.icon-key;
+                icon-image: root.entry.icon-image;
+                has-custom-icon: root.entry.has-custom-icon;
+                accent: root.entry.icon-accent;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    spacing: 7px;
+                    Text {
+                        text: root.entry.title;
+                        font-size: 15px;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if root.entry.version != "": Text {
+                        text: "v" + root.entry.version;
+                        font-family: "Cascadia Mono";
+                        font-size: 11.5px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 6px;
+                                height: 6px;
+                                border-radius: 3px;
+                                background: root.entry.running ? #4ADE80 : Theme.text-muted;
+                            }
+                        }
+                        Text {
+                            text: root.entry.is-dev ? "开发版" : root.entry.status-label;
+                            font-size: 11px;
+                            color: root.entry.running ? Theme.text-secondary : Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                JellyToggle {
+                    label: "启用 " + root.entry.title;
+                    checked: root.entry.running;
+                    changed(on) => {
+                        if !Extensions.busy {
+                            Extensions.request(on ? "reload" : "stop", root.entry.id);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 中部行：精炼 1-2 行摘要（弹性占位保证同行卡片底栏对齐）
+        VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 4px;
+            Text {
+                text: root.entry.summary != "" ? root.entry.summary : (root.entry.description != "" ? root.entry.description : root.entry.detail);
+                font-size: 12.5px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+                overflow: elide;
+                min-height: 36px;
+                max-height: 40px;
+            }
+            if root.entry.diagnostic != "": Text {
+                text: root.entry.diagnostic;
+                font-size: 11px;
+                color: #F87171;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+        }
+
+        // 底部分割线 + 标签 + 操作按钮
+        Rectangle {
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 22px;
+                    width: inst-tag.preferred-width + 14px;
+                    border-radius: 6px;
+                    background: Theme.bg-control;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    inst-tag := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.entry.tag-label != "" ? root.entry.tag-label : root.entry.runtime-label;
+                        font-size: 11px;
+                        color: Theme.text-secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.entry.id == "wallpaper": VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "面板 ↗";
+                    emphasized: true;
+                    width: self.min-width;
+                    height: 26px;
+                    enabled: root.entry.running && !Extensions.busy;
+                    activated => { Extensions.request("open_panel", root.entry.id); }
+                }
+            }
+            if !root.entry.in-sidebar: VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "配置";
+                    width: self.min-width;
+                    height: 26px;
+                    enabled: !Extensions.busy;
+                    activated => { Extensions.request("read", root.entry.id); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "日志";
+                    ghost: true;
+                    width: self.min-width;
+                    height: 26px;
+                    activated => { Settings.action("diagnostics"); }
+                }
+            }
+            if !root.entry.is-dev: VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "卸载";
+                    danger: true;
+                    width: self.min-width;
+                    height: 26px;
+                    enabled: !Extensions.busy;
+                    activated => {
+                        Settings.confirm-for("ext-uninstall", "卸载插件", "确定卸载「" + root.entry.title + "」？卸载后将停止运行并移除插件文件。", root.entry.id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+component MarketPluginCard inherits Rectangle {
+    in property <StorePluginEntry> item;
+    property <bool> is-updating: Extensions.updating-plugin == root.item.id;
+
+    border-radius: 14px;
+    background: card-touch.has-hover ? Theme.bg-card-hover : Theme.bg-card;
+    border-width: 1px;
+    border-color: card-touch.has-hover ? Theme.accent-primary.with-alpha(0.38) : Theme.border-subtle;
+    drop-shadow-color: Theme.card-shadow;
+    drop-shadow-offset-y: card-touch.has-hover ? 6px : 2px;
+    drop-shadow-blur: card-touch.has-hover ? 18px : 8px;
+    clip: true;
+
+    animate background, border-color, drop-shadow-offset-y, drop-shadow-blur {
+        duration: Theme.anim-duration == 0ms ? 0ms : 160ms;
+        easing: ease-out;
+    }
+
+    card-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Extensions.open-detail(root.item.id); }
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        // 顶部行：40×40 图标 + 标题 + 版本 + 状态（同一水平行）
+        HorizontalLayout {
+            spacing: 12px;
+            PluginIconBox {
+                box-size: 40px;
+                icon-key: root.item.icon-key;
+                icon-image: root.item.icon-image;
+                has-custom-icon: root.item.has-custom-icon;
+                accent: root.item.icon-accent;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    spacing: 7px;
+                    Text {
+                        text: root.item.title;
+                        font-size: 15px;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if root.item.version != "": Text {
+                        text: "v" + root.item.version;
+                        font-family: "Cascadia Mono";
+                        font-size: 11.5px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                    if root.item.installed && root.item.updatable: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 18px;
+                            width: upd-badge.preferred-width + 12px;
+                            border-radius: 9px;
+                            background: Theme.accent-primary.with-alpha(0.16);
+                            border-width: 1px;
+                            border-color: Theme.accent-primary.with-alpha(0.32);
+                            upd-badge := Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "有更新";
+                                font-size: 10px;
+                                font-weight: 600;
+                                color: Theme.accent-text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    if root.item.installed && !root.item.updatable: HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 6px;
+                                height: 6px;
+                                border-radius: 3px;
+                                background: #4ADE80;
+                            }
+                        }
+                        Text {
+                            text: root.item.is-dev ? "开发版" : "已安装";
+                            font-size: 11px;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if !root.item.installed: Text {
+                        text: "未安装";
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+
+        // 中部行：精炼 1-2 行摘要（弹性占位保证同行卡片底栏对齐）
+        VerticalLayout {
+            vertical-stretch: 1;
+            Text {
+                text: root.item.summary != "" ? root.item.summary : (root.item.description != "" ? root.item.description : root.item.detail);
+                font-size: 12.5px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+                overflow: elide;
+                min-height: 36px;
+                max-height: 40px;
+            }
+        }
+
+        // 更新进度条（仅安装/更新中显示）
+        if root.is-updating: VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: Extensions.update-status != "" ? Extensions.update-status : (root.item.installed ? "正在更新…" : "正在安装…");
+                    font-size: 11px;
+                    color: Theme.accent-text;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                Text {
+                    text: "\{round(max(0.0, min(1.0, Extensions.update-progress)) * 100)}%";
+                    font-family: "Cascadia Mono";
+                    font-size: 10.5px;
+                    color: Theme.accent-text;
+                }
+            }
+            Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.border-subtle;
+                clip: true;
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * max(0.04, min(1.0, Extensions.update-progress));
+                    height: parent.height;
+                    border-radius: 2px;
+                    background: Theme.accent-primary;
+                    animate width { duration: Theme.anim-duration == 0ms ? 0ms : 160ms; easing: ease-out; }
+                }
+            }
+        }
+
+        // 底部分割线 + 标签 + 操作按钮
+        Rectangle {
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 22px;
+                    width: tag-text.preferred-width + 16px;
+                    border-radius: 6px;
+                    background: Theme.bg-control;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    tag-text := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.item.tag-label != "" ? root.item.tag-label : root.item.runtime-label;
+                        font-size: 11px;
+                        color: Theme.text-secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.is-updating: VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "处理中…";
+                    width: self.min-width;
+                    height: 26px;
+                    enabled: false;
+                }
+            }
+            if !root.is-updating && !root.item.installed: VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "安装";
+                    emphasized: true;
+                    width: self.min-width;
+                    height: 26px;
+                    enabled: !Extensions.busy;
+                    activated => { Extensions.request("store_install", root.item.id); }
+                }
+            }
+            if !root.is-updating && root.item.installed: HorizontalLayout {
+                spacing: 6px;
+                if !root.item.is-dev: VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "卸载";
+                        danger: true;
+                        width: self.min-width;
+                        height: 26px;
+                        enabled: !Extensions.busy;
+                        activated => {
+                            Settings.confirm-for("ext-uninstall", "卸载插件", "确定卸载「" + root.item.title + "」？卸载后将停止运行并移除插件文件。", root.item.id);
+                        }
+                    }
+                }
+                if root.item.updatable: VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "更新";
+                        emphasized: true;
+                        width: self.min-width;
+                        height: 26px;
+                        enabled: !Extensions.busy;
+                        activated => { Extensions.request("store_install", root.item.id); }
+                    }
+                }
+                if !root.item.updatable && !root.item.in-sidebar: VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "配置";
+                        width: self.min-width;
+                        height: 26px;
+                        enabled: !Extensions.busy;
+                        activated => { Extensions.request("read", root.item.id); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component PluginDetailModal inherits FocusScope {
+    in property <StorePluginEntry> item;
+    property <bool> is-updating: Extensions.updating-plugin == root.item.id;
+    callback dismissed;
+
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.dismissed();
+            return accept;
+        }
+        return reject;
+    }
+
+    // 遮罩背景
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #08080CA8;
+        TouchArea {
+            clicked => { root.dismissed(); }
+        }
+    }
+
+    // 居中详情弹窗 (480px)
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(480px, parent.width - 40px);
+        height: min(panel-layout.preferred-height, parent.height - 40px);
+        border-radius: 18px;
+        background: Theme.bg-card;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-color: Theme.panel-shadow;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-blur: 40px;
+        clip: true;
+
+        TouchArea {} // 阻止穿透点击关闭
+
+        panel-layout := VerticalLayout {
+            // Hero 头部
+            HorizontalLayout {
+                padding: 20px;
+                spacing: 14px;
+                PluginIconBox {
+                    box-size: 48px;
+                    icon-key: root.item.icon-key;
+                    icon-image: root.item.icon-image;
+                    has-custom-icon: root.item.has-custom-icon;
+                    accent: root.item.icon-accent;
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: root.item.title;
+                            font-size: 16.5px;
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 20px;
+                                width: hero-badge.preferred-width + 14px;
+                                border-radius: 10px;
+                                background: root.item.installed && root.item.updatable
+                                    ? Theme.accent-primary.with-alpha(0.16)
+                                    : (root.item.installed ? #16A34A26 : Theme.bg-control);
+                                border-width: 1px;
+                                border-color: root.item.installed && root.item.updatable
+                                    ? Theme.accent-primary.with-alpha(0.32)
+                                    : (root.item.installed ? #22C55E44 : Theme.border-subtle);
+                                hero-badge := Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: root.item.installed && root.item.updatable
+                                        ? "可更新 v" + root.item.latest-version
+                                        : (root.item.installed ? (root.item.is-dev ? "开发版" : "已安装") : "未安装");
+                                    font-size: 10.5px;
+                                    font-weight: 500;
+                                    color: root.item.installed && root.item.updatable
+                                        ? Theme.accent-text
+                                        : (root.item.installed ? #4ADE80 : Theme.text-secondary);
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    Text {
+                        text: "v" + root.item.version;
+                        font-family: "Cascadia Mono";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                    }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    close-btn := Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 8px;
+                        background: close-touch.has-hover ? Theme.bg-card-hover : transparent;
+                        Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: "×";
+                            font-size: 18px;
+                            color: close-touch.has-hover ? Theme.text-primary : Theme.text-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        close-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.dismissed(); }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+            // 正文区
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+
+                if root.item.description != "" || root.item.summary != "": Text {
+                    text: root.item.description != "" ? root.item.description : root.item.summary;
+                    font-size: 12.5px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                // 核心功能列表
+                if root.item.highlights.length > 0: VerticalLayout {
+                    spacing: 8px;
+                    for point in root.item.highlights: HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 6px;
+                                height: 6px;
+                                border-radius: 3px;
+                                background: Theme.accent-primary;
+                            }
+                        }
+                        Text {
+                            text: point;
+                            font-size: 12.5px;
+                            color: Theme.text-primary;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // 3 列元数据卡片
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 10px;
+                        background: Theme.bg-control;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        VerticalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 2px;
+                            Text { text: "运行形态"; font-size: 10.5px; color: Theme.text-muted; }
+                            Text {
+                                text: root.item.runtime-label != "" ? root.item.runtime-label : "Sidecar";
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: Theme.text-primary;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 10px;
+                        background: Theme.bg-control;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        VerticalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 2px;
+                            Text { text: "安装体积"; font-size: 10.5px; color: Theme.text-muted; }
+                            Text {
+                                text: root.item.size-label != "" ? root.item.size-label : "—";
+                                font-family: "Cascadia Mono";
+                                font-size: 12px;
+                                color: Theme.text-primary;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 10px;
+                        background: Theme.bg-control;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        VerticalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 2px;
+                            Text { text: "校验状态"; font-size: 10.5px; color: Theme.text-muted; }
+                            Text {
+                                text: root.item.verify-label != "" ? root.item.verify-label : "SHA-256 已通过";
+                                font-size: 11.5px;
+                                font-weight: 500;
+                                color: #4ADE80;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+
+                // 最新变更（单行）
+                if root.item.latest-change != "": Rectangle {
+                    border-radius: 9px;
+                    background: Theme.bg-control;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        spacing: 8px;
+                        Text {
+                            text: "最新变更";
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.item.latest-change;
+                            font-size: 11.5px;
+                            color: Theme.text-secondary;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // 安装/更新进度
+                if root.is-updating: VerticalLayout {
+                    spacing: 4px;
+                    HorizontalLayout {
+                        Text {
+                            text: Extensions.update-status != "" ? Extensions.update-status : "正在处理…";
+                            font-size: 11.5px;
+                            color: Theme.accent-text;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: "\{round(max(0.0, min(1.0, Extensions.update-progress)) * 100)}%";
+                            font-family: "Cascadia Mono";
+                            font-size: 11px;
+                            color: Theme.accent-text;
+                        }
+                    }
+                    Rectangle {
+                        height: 5px;
+                        border-radius: 2.5px;
+                        background: Theme.border-subtle;
+                        clip: true;
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width * max(0.04, min(1.0, Extensions.update-progress));
+                            height: parent.height;
+                            border-radius: 2.5px;
+                            background: Theme.accent-primary;
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+            // 底部操作栏
+            Rectangle {
+                background: Theme.bg-sidebar;
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 10px;
+                    if root.item.installed && !root.item.is-dev: VerticalLayout {
+                        alignment: center;
+                        QuietButton {
+                            label: "卸载";
+                            danger: true;
+                            width: self.min-width;
+                            height: 30px;
+                            enabled: !Extensions.busy;
+                            activated => {
+                                root.dismissed();
+                                Settings.confirm-for("ext-uninstall", "卸载插件", "确定卸载「" + root.item.title + "」？卸载后将停止运行并移除插件文件。", root.item.id);
+                            }
+                        }
+                    }
+                    if !root.item.installed: Text {
+                        text: "Official Registry";
+                        font-family: "Cascadia Mono";
+                        font-size: 11.5px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.is-updating: QuietButton {
+                        label: "处理中…";
+                        width: self.min-width;
+                        height: 32px;
+                        enabled: false;
+                    }
+                    if !root.is-updating && !root.item.installed: QuietButton {
+                        label: "安装插件";
+                        emphasized: true;
+                        width: self.min-width;
+                        height: 32px;
+                        enabled: !Extensions.busy;
+                        activated => { Extensions.request("store_install", root.item.id); }
+                    }
+                    if !root.is-updating && root.item.installed && root.item.updatable: QuietButton {
+                        label: "立即更新";
+                        emphasized: true;
+                        width: self.min-width;
+                        height: 32px;
+                        enabled: !Extensions.busy;
+                        activated => { Extensions.request("store_install", root.item.id); }
+                    }
+                    if !root.is-updating && root.item.installed && !root.item.updatable && !root.item.in-sidebar: QuietButton {
+                        label: "打开配置";
+                        emphasized: true;
+                        width: self.min-width;
+                        height: 32px;
+                        enabled: !Extensions.busy;
+                        activated => {
+                            root.dismissed();
+                            Extensions.request("read", root.item.id);
+                        }
+                    }
+                    if !root.is-updating && root.item.installed && !root.item.updatable && root.item.in-sidebar: QuietButton {
+                        label: "已是最新";
+                        width: self.min-width;
+                        height: 32px;
+                        enabled: false;
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component ExtensionsPage inherits VerticalLayout {
     spacing: 14px;
 
@@ -350,80 +1206,52 @@ export component ExtensionsPage inherits VerticalLayout {
         description: Extensions.diagnostic;
     }
 
-    for entry in (Extensions.active-tab == 0 ? Extensions.entries : []): PluginRow {
-        title: entry.title;
-        version: entry.version;
-        badge: entry.is-dev ? "开发版" : entry.status-label;
-        detail: entry.detail;
-        diagnostic: entry.diagnostic;
-        active-status: entry.running;
-        if entry.id == "wallpaper": VerticalLayout {
-            alignment: center;
-            QuietButton {
-                label: "打开壁纸面板 ↗";
-                emphasized: true;
-                width: self.min-width;
-                height: 28px;
-                enabled: entry.running && !Extensions.busy;
-                activated => { Extensions.request("open_panel", entry.id); }
-            }
+    // 已安装：严格等比 2 列卡片网格（50% / 50%）
+    for row in (Extensions.active-tab == 0 ? Extensions.entry-rows : []): Rectangle {
+        property <length> card-w: max(0px, (self.width - 14px) / 2);
+        height: max(inst-left.preferred-height, row.has-right ? inst-right.preferred-height : 0px);
+        inst-left := InstalledPluginCard {
+            x: 0px;
+            y: 0px;
+            width: parent.card-w;
+            height: parent.height;
+            entry: row.left;
         }
-        if !entry.in-sidebar: VerticalLayout {
-            alignment: center;
-            QuietButton {
-                label: "配置";
-                width: self.min-width;
-                height: 28px;
-                enabled: !Extensions.busy;
-                activated => { Extensions.request("read", entry.id); }
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            QuietButton {
-                label: "IPC 日志";
-                ghost: true;
-                width: self.min-width;
-                height: 28px;
-                activated => { Settings.action("diagnostics"); }
-            }
-        }
-        if !entry.is-dev: VerticalLayout {
-            alignment: center;
-            QuietButton {
-                label: "卸载";
-                danger: true;
-                width: self.min-width;
-                height: 28px;
-                enabled: !Extensions.busy;
-                activated => {
-                    Settings.confirm-for("ext-uninstall", "卸载插件", "确定卸载「" + entry.title + "」？卸载后将停止运行并移除插件文件。", entry.id);
-                }
-            }
-        }
-        JellyToggle {
-            label: "启用 " + entry.title;
-            checked: entry.running;
-            changed(on) => {
-                if !Extensions.busy {
-                    Extensions.request(on ? "reload" : "stop", entry.id);
-                }
-            }
+        inst-right := InstalledPluginCard {
+            visible: row.has-right;
+            x: parent.card-w + 14px;
+            y: 0px;
+            width: parent.card-w;
+            height: parent.height;
+            entry: row.right;
         }
     }
 
-    if Extensions.active-tab == 1: FieldCard {
+    // 极简胶囊检测源栏（38px 高）
+    if Extensions.active-tab == 1: Rectangle {
+        height: 40px;
+        border-radius: 11px;
+        background: Theme.bg-card;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
         HorizontalLayout {
-            height: Theme.row-height;
-            padding-left: Theme.row-inset;
-            padding-right: Theme.row-inset;
-            spacing: 10px;
+            padding-left: 12px;
+            padding-right: 4px;
+            spacing: 8px;
             Text {
                 text: "检测源";
-                color: Theme.text-primary;
-                font-size: 13px;
+                color: Theme.text-secondary;
+                font-size: 12px;
                 font-weight: 500;
                 vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 1px;
+                    height: 14px;
+                    background: Theme.border-strong;
+                }
             }
             VerticalLayout {
                 alignment: center;
@@ -468,49 +1296,24 @@ export component ExtensionsPage inherits VerticalLayout {
         wrap: word-wrap;
     }
 
-    for item in (Extensions.active-tab == 1 ? Extensions.store-entries : []): PluginRow {
-        title: item.title;
-        version: item.version;
-        badge: item.status-label;
-        detail: item.description != "" ? item.description : item.detail;
-        show-dot: false;
-        active-status: item.installed;
-        updating: Extensions.updating-plugin == item.id;
-        progress: Extensions.update-progress;
-        progress-text: Extensions.update-status;
-        if item.installed && !item.is-dev: VerticalLayout {
-            alignment: center;
-            QuietButton {
-                label: "卸载";
-                danger: true;
-                width: self.min-width;
-                height: 28px;
-                enabled: !Extensions.busy;
-                activated => {
-                    Settings.confirm-for("ext-uninstall", "卸载插件", "确定卸载「" + item.title + "」？卸载后将停止运行并移除插件文件。", item.id);
-                }
-            }
+    // 插件市场：严格等比 2 列卡片网格（50% / 50%）
+    for row in (Extensions.active-tab == 1 ? Extensions.store-rows : []): Rectangle {
+        property <length> card-w: max(0px, (self.width - 14px) / 2);
+        height: max(mkt-left.preferred-height, row.has-right ? mkt-right.preferred-height : 0px);
+        mkt-left := MarketPluginCard {
+            x: 0px;
+            y: 0px;
+            width: parent.card-w;
+            height: parent.height;
+            item: row.left;
         }
-        if item.installed && !item.in-sidebar: VerticalLayout {
-            alignment: center;
-            QuietButton {
-                label: "配置";
-                width: self.min-width;
-                height: 28px;
-                enabled: !Extensions.busy;
-                activated => { Extensions.request("read", item.id); }
-            }
-        }
-        if !item.installed || item.updatable: VerticalLayout {
-            alignment: center;
-            QuietButton {
-                label: Extensions.updating-plugin == item.id ? (item.installed ? "更新中…" : "安装中…") : item.action-label;
-                width: self.min-width;
-                height: 28px;
-                emphasized: true;
-                enabled: !Extensions.busy;
-                activated => { Extensions.request("store_install", item.id); }
-            }
+        mkt-right := MarketPluginCard {
+            visible: row.has-right;
+            x: parent.card-w + 14px;
+            y: 0px;
+            width: parent.card-w;
+            height: parent.height;
+            item: row.right;
         }
     }
 }

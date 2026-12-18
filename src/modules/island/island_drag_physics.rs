@@ -88,7 +88,10 @@ impl IslandTimeline for IslandDragPhysicsTimeline {
                     gesture: GestureOverride::Suppress,
                     fx: Some(RobotFx::Sweat),
                     facing,
-                    bubble: None,
+                    bubble: Some(super::timeline_registry::TimelineBubble(
+                        Some(lumi_island::BubbleIntent::DragWallHit),
+                        "撞到啦".into(),
+                    )),
                 });
             }
 
@@ -163,7 +166,10 @@ impl IslandTimeline for IslandDragPhysicsTimeline {
                     gesture: GestureOverride::Suppress,
                     fx: Some(RobotFx::Sweat),
                     facing: FacingPolicy::None,
-                    bubble: None,
+                    bubble: Some(super::timeline_registry::TimelineBubble(
+                        Some(lumi_island::BubbleIntent::DragDizzy),
+                        "有点晕".into(),
+                    )),
                 }),
                 DragPhase::FastFling => Some(TimelineDirective {
                     expression: Expression::Relieved,

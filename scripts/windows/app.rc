@@ -1,5 +1,53 @@
+#pragma code_page(65001)
+
 #define RT_MANIFEST 24
 1 RT_MANIFEST "scripts/windows/app.manifest"
 1 ICON "assets/Lumi_Glass_Icons/01_windows_app_icon/lumi.ico"
 2 ICON "assets/Lumi_Glass_Icons/02_taskbar_tray/lumi_tray.ico"
 3 ICON "assets/Lumi_Glass_Icons/02_taskbar_tray/lumi_tray.ico"
+
+// 版本号由 build.rs 从 Cargo.toml 自动注入，保留默认值便于独立编译检查
+#ifndef LUMI_VER_MAJOR
+#define LUMI_VER_MAJOR 1
+#endif
+#ifndef LUMI_VER_MINOR
+#define LUMI_VER_MINOR 8
+#endif
+#ifndef LUMI_VER_PATCH
+#define LUMI_VER_PATCH 0
+#endif
+
+#define LUMI_STR_INNER(x) #x
+#define LUMI_STR(x) LUMI_STR_INNER(x)
+#define LUMI_FILE_VERSION_STR LUMI_STR(LUMI_VER_MAJOR) "." LUMI_STR(LUMI_VER_MINOR) "." LUMI_STR(LUMI_VER_PATCH) ".0"
+#define LUMI_PRODUCT_VERSION_STR LUMI_STR(LUMI_VER_MAJOR) "." LUMI_STR(LUMI_VER_MINOR) "." LUMI_STR(LUMI_VER_PATCH)
+
+// 嵌入 Windows 版本信息：使任务管理器、启动项、音量合成器、托盘设置等系统界面直接显示「Lumi 微光」
+// 直接使用 Win32 标准常量数值，避免依赖 SDK 头文件包含路径
+1 VERSIONINFO
+FILEVERSION     LUMI_VER_MAJOR, LUMI_VER_MINOR, LUMI_VER_PATCH, 0
+PRODUCTVERSION  LUMI_VER_MAJOR, LUMI_VER_MINOR, LUMI_VER_PATCH, 0
+FILEFLAGSMASK   0x3fL
+FILEFLAGS       0x0L
+FILEOS          0x00040004L
+FILETYPE        0x00000001L
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName",      "Lumi"
+            VALUE "FileDescription",  "Lumi 微光"
+            VALUE "FileVersion",      LUMI_FILE_VERSION_STR
+            VALUE "InternalName",     "lumi"
+            VALUE "OriginalFilename", "lumi.exe"
+            VALUE "ProductName",      "Lumi 微光"
+            VALUE "ProductVersion",   LUMI_PRODUCT_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

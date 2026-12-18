@@ -38,11 +38,11 @@ component ChoiceGrid inherits Rectangle {
                 source: Settings.spectrum-thumbnails[i];
                 image-fit: contain;
                 height: 32px;
-                colorize: i == root.selected ? #fff : Theme.text-primary;
+                colorize: i == root.selected ? Theme.accent-ink : Theme.text-primary;
             }
             Text {
                 text: option.label;
-                color: i == root.selected ? #fff : Theme.text-primary;
+                color: i == root.selected ? Theme.accent-ink : Theme.text-primary;
                 font-size: 12px;
                 horizontal-alignment: center;
                 vertical-alignment: center;

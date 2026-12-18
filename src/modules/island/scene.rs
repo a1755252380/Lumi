@@ -102,6 +102,7 @@ struct TimelineSignals {
     clipboard_event: Option<ClipboardKind>,
     clipboard_text_timestamps: VecDeque<Instant>,
     volume_edge: Option<VolumeEdge>,
+    fullscreen_since: Option<Instant>,
     last_fullscreen_secs: Option<u32>,
     // 会话与电源（单 tick 脉冲）
     lock_desktop_since: Option<Instant>,
@@ -140,6 +141,7 @@ impl Default for TimelineSignals {
             clipboard_event: None,
             clipboard_text_timestamps: VecDeque::new(),
             volume_edge: None,
+            fullscreen_since: None,
             last_fullscreen_secs: None,
             lock_desktop_since: None,
             last_lock_away_secs: None,
@@ -309,6 +311,8 @@ pub struct Scene {
     bubble_window: Option<OverlayWindow>,
     pub(crate) bubble_state: BubbleState,
     bubble_copy: BubbleCopyEngine,
+    companion: super::companionship::Companion,
+    pending_ambient: Option<BubbleIntent>,
     bubble_ai: BubbleAiService,
     bubble_tail: BubbleTail,
     bubble_island_hit: Option<RECT>,
@@ -340,6 +344,7 @@ pub struct Scene {
     side_dodge: SideDodge,
     timeline_registry: TimelineRegistry,
     timeline_signals: TimelineSignals,
+    signal_probes: super::signal_probes::SignalProbes,
     last_poke: Option<Instant>,
     poke_count: u8,
     pub(crate) lyric_deadline: Option<Instant>,
@@ -366,12 +371,18 @@ pub struct Scene {
 
 impl Scene {
     pub(crate) fn new(host: HWND, config: &Island, events: EventSink) -> Self {
+        let mut bubble_copy = BubbleCopyEngine::default();
+        if config.companion_preferences.enabled {
+            bubble_copy.set_min_ambient_interval(config.companion_preferences.global_interval_secs());
+        }
         Self {
             file_drop: None,
             window: None,
             bubble_window: None,
             bubble_state: BubbleState::default(),
-            bubble_copy: BubbleCopyEngine::default(),
+            bubble_copy,
+            companion: Default::default(),
+            pending_ambient: None,
             bubble_ai: BubbleAiService::default(),
             bubble_tail: BubbleTail::TopLeft,
             bubble_island_hit: None,
@@ -403,6 +414,7 @@ impl Scene {
             side_dodge: SideDodge::default(),
             timeline_registry: TimelineRegistry::build_default(),
             timeline_signals: TimelineSignals::default(),
+            signal_probes: super::signal_probes::SignalProbes::default(),
             last_poke: None,
             poke_count: 0,
             lyric_deadline: None,
@@ -493,6 +505,9 @@ impl Scene {
                 if !config.island.enabled {
                     return Ok(false);
                 }
+                let channel =
+                    super::signal_probes::classify_notify_channel(&toast.title, &toast.detail);
+                self.push_notify_pulse(channel);
                 self.state.show_toast(IslandToast {
                     title: toast.title,
                     detail: toast.detail,
@@ -578,6 +593,23 @@ impl Scene {
     }
 
     pub(crate) fn apply_config(&mut self, previous: &AppConfig, config: &AppConfig) {
+        self.companion.configure(&config.island);
+        self.bubble_copy.set_min_ambient_interval(
+            if config.island.companion_preferences.enabled {
+                config.island.companion_preferences.global_interval_secs()
+            } else {
+                15
+            },
+        );
+        if previous.island.bubble_ai != config.island.bubble_ai
+            || previous.island.companion_preferences != config.island.companion_preferences
+            || previous.island.robot_bubbles != config.island.robot_bubbles
+            || previous.island.robot_companionship != config.island.robot_companionship
+            || previous.island.robot_companion_style != config.island.robot_companion_style
+        {
+            self.bubble_ai.cancel_pending();
+            self.pending_ambient = None;
+        }
         self.state.sync_monitor_settings(
             &config.island, &config.quota, &config.devices, &config.weather,
         );
@@ -658,9 +690,23 @@ impl Scene {
         show_windows: bool,
         foreground: ForegroundWindow,
     ) -> WinResult<()> {
+        let was_fullscreen = self.foreground.state == ForegroundState::Fullscreen;
         self.foreground = foreground;
         self.top_windows = None;
         let fullscreen = foreground.fullscreen_on(self.monitor);
+        let now_fullscreen = foreground.state == ForegroundState::Fullscreen;
+        match (was_fullscreen, now_fullscreen) {
+            (false, true) => {
+                self.timeline_signals.fullscreen_since = Some(Instant::now());
+            }
+            (true, false) => {
+                if let Some(since) = self.timeline_signals.fullscreen_since.take() {
+                    let secs = Instant::now().saturating_duration_since(since).as_secs() as u32;
+                    self.push_fullscreen_exit(secs);
+                }
+            }
+            _ => {}
+        }
         let desktop = foreground.state == ForegroundState::Desktop
             || (foreground.state == ForegroundState::Fullscreen && !fullscreen);
         self.show_windows = show_windows;
@@ -1143,9 +1189,10 @@ impl Scene {
 
     fn sync_robot_activity(&mut self, host: HWND, config: &Island) -> WinResult<()> {
         // 规范 1.3.2：Quiet 模式不断链，仅关闭伴随轮询，仍保持 TimelineRegistry 驱动 Alert 与 Interactive 交互。
-        let enabled = config.robot_expressions
+        // 开启气泡时即使关闭了小表情，也保持轮询以驱动时间线气泡与 L3 AI 气泡回传。
+        let enabled = (config.robot_expressions || config.robot_bubbles)
             && self.visible
-            && !self.avoidance.is_squeezed()
+            && (!self.avoidance.is_squeezed() || config.robot_bubbles)
             && !self.state.standby_bar()
             && self.state.mode() != IslandMode::Hidden;
         if enabled == self.robot_activity_timer {
@@ -1158,6 +1205,10 @@ impl Scene {
             self.robot_activity = RobotActivity::default();
             self.side_dodge = SideDodge::default();
             self.state.set_companion_mood(None);
+            self.state
+                .robot
+                .set_mood_details(lumi_island::GestureOverride::Auto, None, false);
+            self.timeline_signals.drain_pulses();
         }
         self.robot_activity_timer = enabled;
         Ok(())
@@ -1169,6 +1220,13 @@ impl Scene {
 
     fn build_timeline_context(&mut self, config: &Island) -> TimelineContext {
         let now = Instant::now();
+        let probes = self.signal_probes.sample(now);
+        self.set_dnd_enabled(probes.dnd_enabled);
+        self.set_network_online(probes.network_online);
+        self.set_cpu_load_pct(probes.cpu_load_pct);
+        if let Some(kind) = probes.clipboard_event {
+            self.push_clipboard_pulse(kind);
+        }
         self.timeline_signals.sample_system_habits(now);
         self.timeline_signals.prune_windows(now);
 
@@ -1203,6 +1261,7 @@ impl Scene {
             .or_else(|| self.state.current_slot_expression());
 
         TimelineContext {
+            bubbles_enabled: config.robot_bubbles && config.robot_companionship,
             companion_style: config.companion_style(),
             video_playing: self.state.video_playing(),
             music_playing: self
@@ -1216,9 +1275,9 @@ impl Scene {
             avoidance_covered: self.avoidance.is_squeezed(),
             foreground_fullscreen: self.foreground.state == ForegroundState::Fullscreen,
             foreground_maximized: self.foreground.maximized,
-            auth_status: None,
-            camera_on: false,
-            mic_on: false,
+            auth_status: probes.auth_status,
+            camera_on: probes.camera_on,
+            mic_on: probes.mic_on,
             dnd_enabled: self.timeline_signals.dnd_enabled,
             avoidance_side,
             local_minute,
@@ -1328,15 +1387,77 @@ impl Scene {
                     .set_mood_details(lumi_island::GestureOverride::Auto, None, false);
             }
 
-            if let Some(ready_l3) = self.bubble_ai.poll_l3() {
-                let _ = self.emit_bubble(host, config, ready_l3);
+            if let Some(ready_l3) = self.bubble_ai.poll_l3(
+                &config.bubble_ai,
+                config.robot_bubbles
+                    && !self.timeline_signals.dnd_enabled
+                    && self.foreground.state != ForegroundState::Fullscreen,
+            ) {
+                let event = self.pending_ambient.take();
+                if self.emit_bubble(host, config, ready_l3)? && event.is_some() {
+                    self.companion.shown(config, event.as_ref(), Instant::now());
+                }
             }
-            if let Some(r) = reg_reaction {
+            if let Some(mut r) = reg_reaction {
+                let persona = config.bubble_ai.personas.current();
+                let ambient = r.priority < lumi_island::ReactionPriority::Interactive;
+                if let Some(p) = persona
+                    && r.priority != lumi_island::ReactionPriority::Alert
+                {
+                    let rule = r
+                        .bubble
+                        .as_ref()
+                        .and_then(|b| b.0.as_ref())
+                        .and_then(|i| p.events.get(i.event_key()));
+                    if p.expression < 30 || rule.is_some_and(|v| v.suppress_gesture) {
+                        r.gesture = lumi_island::GestureOverride::Suppress;
+                        r.fx = None;
+                    }
+                    if let Some(face) = rule.and_then(|v| v.face) {
+                        r.expression = face.expression();
+                    } else if r.source_id == "petting_and_hold"
+                        && matches!(
+                            r.bubble.as_ref().and_then(|b| b.0.as_ref()),
+                            Some(BubbleIntent::Petting)
+                        )
+                    {
+                        r.expression = if p.expression >= 70 {
+                            lumi_core::expressions::Expression::Love
+                        } else if p.expression < 50 {
+                            lumi_core::expressions::Expression::Shy
+                        } else {
+                            r.expression
+                        };
+                    }
+                }
+                use super::companionship::Mood;
+                let mut mood = Mood::Neutral;
+                let quiet = timeline_ctx.dnd_enabled || timeline_ctx.foreground_fullscreen;
+                if !quiet && let Some(intent) = r.bubble.as_ref().and_then(|b| b.0.as_ref()) {
+                    mood = self.companion.observe(config, intent, Instant::now());
+                    if mood != Mood::Neutral && persona.is_none_or(|p| {
+                        p.expression >= 30 && p.events.get(intent.event_key()).is_none_or(|e| e.face.is_none())
+                    }) {
+                        use lumi_core::expressions::Expression;
+                        r.expression = match mood {
+                            Mood::Resting => Expression::Sleepy,
+                            Mood::Excited => Expression::Love,
+                            _ => Expression::Shy,
+                        };
+                        if mood == Mood::Resting {
+                            r.gesture = lumi_island::GestureOverride::Suppress;
+                            r.fx = None;
+                        }
+                    }
+                }
                 let bubble_plan = config
                     .robot_bubbles
                     .then(|| r.to_bubble_request())
                     .flatten()
-                    .map(|mut req| {
+                    .and_then(|mut req| {
+                        if quiet || (ambient && !allow_companion) {
+                            return None;
+                        }
                         let slots = BubbleSlots {
                             style: timeline_ctx.companion_style,
                             local_minute: timeline_ctx.local_minute,
@@ -1345,7 +1466,16 @@ impl Scene {
                             fullscreen_min: timeline_ctx.last_fullscreen_secs.map(|s| s / 60),
                             detail: None,
                         };
-                        let intent = BubbleIntent::from_timeline_source(r.source_id, &req.text);
+                        let intent =
+                            r.bubble
+                                .as_ref()
+                                .and_then(|b| b.0.clone())
+                                .unwrap_or_else(|| {
+                                    BubbleIntent::from_timeline_source(r.source_id, &req.text)
+                                });
+                        if ambient && self.companion.muted(config, &intent, Instant::now()) {
+                            return None;
+                        }
                         if let Some(pack_tone) = self.bubble_copy.pack_tone_for(&intent) {
                             req.tone = pack_tone;
                         }
@@ -1353,9 +1483,9 @@ impl Scene {
                         let pool_ref = l2_pool
                             .as_mut()
                             .map(|p| p as &mut dyn lumi_island::BubblePoolSource);
-                        if let Some(dynamic_text) = self.bubble_copy.resolve(&intent, &slots, pool_ref) {
-                            req.text = dynamic_text;
-                        }
+                        req.text = self
+                            .bubble_copy
+                            .decide_with_mood(&intent, &slots, pool_ref, persona, ambient, mood.line())?;
                         if config.bubble_ai.l2_enabled {
                             self.bubble_ai.maybe_schedule_refill(
                                 &config.bubble_ai,
@@ -1363,7 +1493,7 @@ impl Scene {
                                 slots.local_minute,
                             );
                         }
-                        (intent, slots, req)
+                        Some((intent, slots, req))
                     });
                 self.state.robot.react_with_details(
                     r.expression,
@@ -1375,11 +1505,19 @@ impl Scene {
                     None,
                 );
                 if let Some((intent, slots, req)) = bubble_plan {
+                    self.bubble_ai.cancel_pending();
+                    self.pending_ambient = None;
                     let deferred_to_l3 = config.bubble_ai.l3_enabled
+                        && persona.is_none_or(|p| {
+                            p.events
+                                .get(intent.event_key())
+                                .is_none_or(|r| r.lines.is_empty())
+                        })
                         && BubbleAiService::is_l3_whitelisted(&intent, &slots)
                         && self.bubble_ai.request_l3(&config.bubble_ai, &intent, &slots, req.clone());
-                    if !deferred_to_l3 {
-                        let _ = self.emit_bubble(host, config, req);
+                    self.pending_ambient = (ambient && deferred_to_l3).then(|| intent.clone());
+                    if !deferred_to_l3 && self.emit_bubble(host, config, req)? && ambient {
+                        self.companion.shown(config, Some(&intent), Instant::now());
                     }
                 }
             } else if let Some((expression, seconds)) = dodge.reaction {
@@ -1491,8 +1629,16 @@ impl Scene {
         let was_dragging = self.drag.is_some();
         let moved = self.advance_drag(dt, &config.island);
         let lyric_changed = self.state.sync_lyric_transition(&config.island);
-        if let Some(ready_l3) = self.bubble_ai.poll_l3() {
-            let _ = self.emit_bubble(host, &config.island, ready_l3);
+        if let Some(ready_l3) = self.bubble_ai.poll_l3(
+            &config.island.bubble_ai,
+            config.island.robot_bubbles
+                && !self.timeline_signals.dnd_enabled
+                && self.foreground.state != ForegroundState::Fullscreen,
+        ) {
+            let event = self.pending_ambient.take();
+            if self.emit_bubble(host, &config.island, ready_l3)? && event.is_some() {
+                self.companion.shown(&config.island, event.as_ref(), Instant::now());
+            }
         }
         let presentation_changed = self.state.advance_presentation(dt);
         let bubble_was_visible = self.bubble_state.is_visible();
@@ -1529,7 +1675,11 @@ impl Scene {
 
     pub(crate) fn needs_frames(&self) -> bool {
         if self.avoidance.is_squeezed() && self.state.mode() != IslandMode::Expanded {
-            return self.visible && (self.state.presentation_is_animating() || self.seek_reply.is_some());
+            return self.visible
+                && (self.state.presentation_is_animating()
+                    || self.bubble_state.is_animating()
+                    || self.bubble_ai.has_pending_l3()
+                    || self.seek_reply.is_some());
         }
         self.visible
             && (self.state.presentation_is_animating()
@@ -2421,9 +2571,58 @@ impl Scene {
             } else {
                 self.state.robot.celebrate();
             }
+            if config.robot_bubbles && !self.timeline_registry.has_domain("poke_combo") {
+                self.respond_to_poke(host, config)?;
+            }
             self.state.trigger_poke_burst();
         }
         Ok(hit)
+    }
+
+    /// 直接轻戳已有自己的表情动画，只补语言，不重复触发动作。
+    fn respond_to_poke(&mut self, host: HWND, config: &Island) -> WinResult<()> {
+        if self.timeline_signals.dnd_enabled
+            || self.foreground.state == ForegroundState::Fullscreen
+        {
+            return Ok(());
+        }
+        let intent = BubbleIntent::Custom {
+            domain: "poke_react".into(),
+            fallback: "嗯？".into(),
+        };
+        let slots = BubbleSlots {
+            style: config.companion_style(),
+            ..Default::default()
+        };
+        let persona = config.bubble_ai.personas.current();
+        if let Some(rule) = persona.and_then(|p| p.events.get("poke_react"))
+            && let Some(face) = rule.face
+        {
+            let gesture = if rule.suppress_gesture {
+                lumi_island::GestureOverride::Suppress
+            } else {
+                lumi_island::GestureOverride::Auto
+            };
+            self.state.robot.react_with_details(
+                face.expression(),
+                1.6,
+                lumi_island::ReactionPriority::Interactive,
+                gesture,
+                None,
+                false,
+                None,
+            );
+        }
+        if let Some(text) = self
+            .bubble_copy
+            .decide(&intent, &slots, None, persona, false)
+        {
+            self.bubble_ai.cancel_pending();
+            let req = BubbleRequest::companion(text)
+                .with_priority(lumi_island::ReactionPriority::Interactive);
+            self.emit_bubble(host, config, req)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn hover(&mut self, point: Option<POINT>) -> bool {
@@ -2510,7 +2709,6 @@ impl Scene {
             || !config.enabled
             || !self.island_allowed
             || !self.visible
-            || self.avoidance.is_squeezed()
             || self.state.mode() == IslandMode::Hidden
         {
             return Ok(false);
@@ -2518,6 +2716,8 @@ impl Scene {
         if !self.bubble_state.show(request) {
             return Ok(false);
         }
+        // 系统反馈或主动互动替换气泡后，右键不应算作拒绝陪伴。
+        self.companion.shown(config, None, Instant::now());
         self.arm_bubble_timer(host)?;
         self.draw_bubble_overlay(host, config)?;
         self.sync_frames()?;
@@ -2583,6 +2783,7 @@ impl Scene {
 
     pub(crate) fn on_bubble_rclick(&mut self, host: HWND, config: &Island) -> WinResult<()> {
         if self.bubble_state.dismiss(false) {
+            self.companion.dismiss(Instant::now());
             let _ = unsafe { KillTimer(host, BUBBLE_TIMER) };
             self.draw_bubble_overlay(host, config)?;
             self.sync_frames()?;

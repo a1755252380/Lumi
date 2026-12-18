@@ -1,5 +1,6 @@
+import { PersonaCard } from "persona.slint";
 import { Theme } from "../theme.slint";
-import { QuietButton, SettingInput } from "../components.slint";
+import { JellyToggle, QuietButton, SettingInput, TactileSlider } from "../components.slint";
 import { StringSelect } from "../setting-select.slint";
 import { FieldCard, FieldRow } from "../fields.slint";
 import { Settings, BubbleProviderItem } from "../settings.slint";
@@ -35,9 +36,10 @@ component SimActionGrid inherits Rectangle {
 component ProviderGrid inherits Rectangle {
     in property <[BubbleProviderItem]> items;
     callback selected(string);
+    in property <bool> available: true;
     property <int> columns: self.width < 590px ? 3 : 4;
     property <length> gutter: 8px;
-    property <length> line-height: 36px;
+    property <length> line-height: Theme.row-height;
     property <length> cell: (self.width - (columns - 1) * gutter) / columns;
     min-height: max(0, ceil(items.length / columns)) * (line-height + gutter) - gutter;
     preferred-height: self.min-height;
@@ -50,6 +52,7 @@ component ProviderGrid inherits Rectangle {
         height: root.line-height;
         label: item.label;
         label-visible: false;
+        enabled: root.available;
         emphasized: item.selected;
         primary: item.selected;
         activated => { root.selected(item.id); }
@@ -65,14 +68,15 @@ component ProviderGrid inherits Rectangle {
                     width: 6px;
                     height: 6px;
                     border-radius: 3px;
-                    background: item.selected ? #FFFFFF : Theme.mint;
+                    background: item.selected && root.available ? Theme.accent-ink : Theme.mint;
                 }
             }
             Text {
                 text: item.label;
-                color: item.selected ? #FFFFFF : Theme.text-primary;
+                color: item.selected && root.available ? Theme.accent-ink : Theme.text-primary;
                 font-size: 12px;
                 font-weight: item.selected ? 600 : 450;
+                wrap: word-wrap;
                 vertical-alignment: center;
                 horizontal-alignment: center;
                 overflow: elide;
@@ -84,7 +88,7 @@ component ProviderGrid inherits Rectangle {
 export component BubbleLanguagePage inherits VerticalLayout {
     private property <int> base: Settings.section-offsets.length > 1 ? Settings.section-offsets[1] + 1 : -1;
     private property <bool> l2-on: base >= 0 && base + 3 < Settings.fields.length && Settings.fields[base + 3].on;
-    private property <bool> show-api-key: false;
+
 
     spacing: Theme.section-gap;
 
@@ -187,7 +191,54 @@ export component BubbleLanguagePage inherits VerticalLayout {
         }
     }
 
-    // 卡片 2：基础气泡开关与 AI 引擎策略
+    PersonaCard { }
+    FieldCard {
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: Theme.item-gap;
+            HorizontalLayout {
+                Text { text: "本地互动记忆与情绪"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; horizontal-stretch: 1; }
+                JellyToggle { label: "本地互动记忆与情绪"; checked: Settings.local-memory;
+                    changed(on) => { Settings.local-change("enabled", on ? 1 : 0); } }
+            }
+            Text { text: "需开启桌面陪伴。互动记录按人格隔离，关闭或退出即清空。仅保存你选择的偏好，不上传。"; color: Theme.text-secondary; font-size: Theme.body-size; wrap: word-wrap; }
+            if Settings.local-memory: VerticalLayout {
+                spacing: Theme.item-gap;
+                VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "主动气泡最短间隔"; color: Theme.text-primary; font-size: Theme.body-size; }
+                    TactileSlider {
+                        compact: true;
+                        minimum: 5;
+                        maximum: 600;
+                        step: 5;
+                        unit: "秒";
+                        display-value: Settings.global-interval-text;
+                        presets: [5, 15, 30, 60, 300];
+                        value: Settings.global-interval;
+                        changed(value) => { Settings.local-change("global", value); }
+                    }
+                }
+                if Settings.persona-index > 0: HorizontalLayout {
+                    spacing: Theme.item-gap;
+                    Text { text: "当前人格（取较长间隔）"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+                    StringSelect { horizontal-stretch: 1; label: "当前人格间隔"; model: ["跟随通用","5 秒","15 秒","30 秒","1 分钟","5 分钟","15 分钟","30 分钟","60 分钟"]; current-index: Settings.personal-interval;
+                        selected(i, _) => { Settings.local-change("personal",i); } }
+                }
+                HorizontalLayout {
+                    Text { text: "右键关闭主动气泡后，暂时减少打扰"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                    JellyToggle { label: "自适应频率"; checked: Settings.local-adaptive;
+                        changed(on) => { Settings.local-change("adaptive",on ? 1 : 0); } }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                QuietButton { label: "清除全部陪伴偏好并关闭"; activated => { Settings.confirm("clear-local-preferences", "清除陪伴偏好", "清除所有人格的陪伴间隔和临时互动记录，并关闭本地互动记忆？", -1); } }
+            }
+        }
+    }
+
+    // 基础气泡开关与 AI 引擎策略
     if root.base >= 0 && root.base + 6 < Settings.fields.length: FieldCard {
         FieldRow { index: root.base; divided: false; }
         FieldRow { index: root.base + 1; divided: true; grid-columns: root.width < 580px ? 3 : 5; }
@@ -198,6 +249,74 @@ export component BubbleLanguagePage inherits VerticalLayout {
         if root.l2-on: FieldRow { index: root.base + 6; divided: true; }
     }
 
+    FieldCard {
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: Theme.item-gap;
+            HorizontalLayout {
+                spacing: Theme.item-gap;
+                Text { text: "管理模型和各功能使用的渠道"; color: Theme.text-secondary; font-size: Theme.body-size; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                QuietButton { label: "AI 调度"; activated => { Settings.navigate(13); } }
+            }
+            HorizontalLayout {
+                spacing: Theme.item-gap;
+                if Settings.bubble-ai-pool-summary != "": Text {
+                    text: Settings.bubble-ai-pool-summary;
+                    color: Theme.text-muted;
+                    font-size: 11.5px;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "查看补货文案";
+                        height: 32px;
+                        activated => {
+                            Settings.bubble-ai-refresh-pool();
+                            Settings.drawer = "bubble-pool";
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: Settings.bubble-ai-refilling ? "补货中…" : "手动补货";
+                        height: 32px;
+                        emphasized: true;
+                        enabled: !Settings.bubble-ai-fetching-models && !Settings.bubble-ai-testing && !Settings.bubble-ai-refilling;
+                        activated => { Settings.bubble-ai-manual-refill(); }
+                    }
+                }
+            }
+            if Settings.bubble-ai-status != "": Text { text: Settings.bubble-ai-status; wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.body-size; }
+        }
+    }
+}
+
+export component AiServicePage inherits VerticalLayout {
+    private property <bool> show-api-key: false;
+    private property <bool> guide-open: false;
+    private property <string> channel-error: Settings.form-error;
+    changed channel-error => { if channel-error != "" { url-field.focus(); } }
+    private property <bool> working: Settings.bubble-ai-testing || Settings.bubble-ai-fetching-models || Settings.bubble-ai-refilling;
+    spacing: Theme.section-gap;
+    FieldCard {
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: Theme.item-gap;
+            Text { text: "AI 调度"; font-size: Theme.body-size; color: Theme.text-primary; }
+            Text { text: "渠道选择即时生效，不会开启自动请求。密钥、模型和地址需单独保存。"; font-size: Theme.body-size; color: Theme.text-secondary; wrap: word-wrap; }
+            for title[i] in ["气泡补货","实时气泡","人格生成"]: HorizontalLayout {
+                spacing: Theme.item-gap;
+                Text { text: title; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+                StringSelect { horizontal-stretch: 1; label: title; model: Settings.service-names;
+                    current-index: i == 0 ? Settings.refill-route : i == 1 ? Settings.live-route : Settings.persona-route;
+                    selected(index, _) => { Settings.service-route(i,index); } }
+            }
+            if Settings.service-warning: Text { text: "有指定渠道未配置密钥或不可用，对应功能暂停联网。"; font-size: Theme.body-size; color: Theme.text-secondary; wrap: word-wrap; }
+        }
+    }
     // 卡片 3：按渠道独立隔离的 AI 模型配置与实时诊断
     FieldCard {
         VerticalLayout {
@@ -207,26 +326,52 @@ export component BubbleLanguagePage inherits VerticalLayout {
             HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    text: "AI 模型渠道";
+                    text: "默认渠道与模型";
                     color: Theme.text-primary;
                     font-size: 13.5px;
                     font-weight: 600;
                     vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
-                if Settings.bubble-ai-pool-summary != "": Text {
-                    text: Settings.bubble-ai-pool-summary;
-                    color: Theme.text-muted;
-                    font-size: 11.5px;
-                    vertical-alignment: center;
+                if Settings.free-guide != "": QuietButton {
+                    label: root.guide-open ? "收起教程" : "免费额度获取教程";
+                    ghost: true;
+                    activated => { root.guide-open = !root.guide-open; }
                 }
             }
 
             ProviderGrid {
                 items: Settings.bubble-ai-providers;
+                available: !root.working;
                 selected(id) => {
                     root.show-api-key = false;
-                    Settings.bubble-ai-select-provider(id);
+                    root.guide-open = false;
+                    Settings.request-provider(id);
+                }
+            }
+
+            if root.guide-open && Settings.free-guide != "": VerticalLayout {
+                spacing: Theme.item-gap;
+                Text {
+                    text: "1. " + Settings.free-guide + "\n3. 在下方填入 API Key，选择或自定义对应模型，确认使用官方地址并保存后点击「测试连接」。";
+                    font-size: Theme.body-size;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: Theme.item-gap;
+                    Text {
+                        text: "免费额度以账号和模型为准，测试也会消耗额度。";
+                        font-size: Theme.body-size;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                    QuietButton {
+                        label: "前往获取密钥 ↗";
+                        activated => { Settings.action("open-url:" + Settings.free-key-url); }
+                    }
                 }
             }
 
@@ -251,8 +396,7 @@ export component BubbleLanguagePage inherits VerticalLayout {
                     input-type: root.show-api-key ? InputType.text : InputType.password;
                     placeholder-text: "输入 API Key";
                     text <=> Settings.bubble-ai-api-key;
-                    edited(value) => { Settings.bubble-ai-update-api-key(value); }
-                    accepted => { Settings.bubble-ai-update-api-key(self.text); }
+                    edited(value) => { Settings.form-error = ""; }
                 }
                 VerticalLayout {
                     alignment: center;
@@ -293,7 +437,7 @@ export component BubbleLanguagePage inherits VerticalLayout {
                         QuietButton {
                             label: Settings.bubble-ai-fetching-models ? "拉取中…" : "拉取模型";
                             height: 32px;
-                            enabled: !Settings.bubble-ai-fetching-models && !Settings.bubble-ai-testing && !Settings.bubble-ai-refilling;
+                            enabled: !root.working && !Settings.channel-dirty;
                             activated => { Settings.bubble-ai-fetch-models(); }
                         }
                     }
@@ -322,8 +466,7 @@ export component BubbleLanguagePage inherits VerticalLayout {
                         input-label: "自定义模型名";
                         placeholder-text: "输入模型 ID，如 deepseek-chat";
                         text <=> Settings.bubble-ai-model-input;
-                        edited(value) => { Settings.bubble-ai-update-model(value); }
-                        accepted => { Settings.bubble-ai-update-model(self.text); }
+                        edited(value) => { Settings.form-error = ""; }
                     }
                 }
             }
@@ -338,15 +481,14 @@ export component BubbleLanguagePage inherits VerticalLayout {
                     vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
-                SettingInput {
+                url-field := SettingInput {
                     width: 344px;
                     input-label: "自定义 Base URL";
                     placeholder-text: Settings.bubble-ai-default-base-url != ""
                         ? Settings.bubble-ai-default-base-url
                         : "https://api.example.com/v1";
                     text <=> Settings.bubble-ai-base-url;
-                    edited(value) => { Settings.bubble-ai-update-base-url(value); }
-                    accepted => { Settings.bubble-ai-update-base-url(self.text); }
+                    edited(value) => { Settings.form-error = ""; }
                 }
             }
 
@@ -355,10 +497,32 @@ export component BubbleLanguagePage inherits VerticalLayout {
                 background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
             }
 
+            if Settings.bubble-ai-base-url != Settings.saved-url: Text {
+                text: "保存后，后续请求会将渠道密钥发送到新地址。请确认服务地址可信。";
+                color: Theme.text-primary; wrap: word-wrap; font-size: Theme.body-size;
+            }
+            if Settings.form-error != "": Text {
+                text: Settings.form-error; color: Theme.text-primary;
+                font-size: Theme.body-size; wrap: word-wrap;
+            }
             HorizontalLayout {
-                spacing: 8px;
+                spacing: Theme.item-gap;
                 Text {
-                    text: "渠道诊断与补货";
+                    text: Settings.channel-dirty ? "尚未保存，保存后可拉取模型或测试连接" : "渠道参数需手动保存";
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                    font-size: Theme.body-size;
+                }
+                QuietButton { label: "取消修改"; enabled: Settings.channel-dirty; activated => { Settings.discard-channel(); } }
+                QuietButton { label: "保存配置"; primary: true; enabled: Settings.channel-dirty && !root.working;
+                    activated => { root.show-api-key = false; Settings.save-channel(); } }
+            }
+            HorizontalLayout {
+                spacing: Theme.item-gap;
+                Text {
+                    text: "默认渠道诊断";
                     color: Theme.text-primary;
                     font-size: 13px;
                     font-weight: 500;
@@ -368,33 +532,13 @@ export component BubbleLanguagePage inherits VerticalLayout {
                 VerticalLayout {
                     alignment: center;
                     QuietButton {
-                        label: "查看补货文案";
-                        height: 32px;
-                        activated => {
-                            Settings.bubble-ai-refresh-pool();
-                            Settings.drawer = "bubble-pool";
-                        }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    QuietButton {
                         label: Settings.bubble-ai-testing ? "测试中…" : "测试连接";
                         height: 32px;
-                        enabled: !Settings.bubble-ai-testing && !Settings.bubble-ai-refilling && !Settings.bubble-ai-fetching-models;
+                        enabled: !root.working && !Settings.channel-dirty;
                         activated => { Settings.bubble-ai-test(); }
                     }
                 }
-                VerticalLayout {
-                    alignment: center;
-                    QuietButton {
-                        label: Settings.bubble-ai-refilling ? "补货中…" : "手动补货";
-                        height: 32px;
-                        emphasized: true;
-                        enabled: !Settings.bubble-ai-testing && !Settings.bubble-ai-refilling && !Settings.bubble-ai-fetching-models;
-                        activated => { Settings.bubble-ai-manual-refill(); }
-                    }
-                }
+
             }
 
             if Settings.bubble-ai-status != "": Text {
@@ -406,48 +550,4 @@ export component BubbleLanguagePage inherits VerticalLayout {
         }
     }
 
-    // 卡片 4：人设 Skill 文档与隐私说明
-    FieldCard {
-        VerticalLayout {
-            padding: Theme.row-inset;
-            spacing: 12px;
-            HorizontalLayout {
-                spacing: 12px;
-                Text {
-                    text: "人设 Skill 文档";
-                    color: Theme.text-primary;
-                    font-size: 13px;
-                    font-weight: 500;
-                    vertical-alignment: center;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                SettingInput {
-                    width: 268px;
-                    input-label: "人设 Skill 文档";
-                    placeholder-text: "留空使用默认 config/bubble_ai_skill.md";
-                    text <=> Settings.bubble-ai-skill-path;
-                    edited(value) => { Settings.bubble-ai-update-skill-path(value); }
-                    accepted => { Settings.bubble-ai-update-skill-path(self.text); }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    QuietButton {
-                        label: "浏览…";
-                        height: 32px;
-                        activated => { Settings.bubble-ai-browse-skill(); }
-                    }
-                }
-            }
-            Rectangle {
-                height: 1px;
-                background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
-            }
-            Text {
-                text: "仅发送脱敏时段与性格标签，不上传窗口标题、剪贴板或消息原文";
-                color: Theme.text-muted;
-                font-size: 11.5px;
-                wrap: word-wrap;
-            }
-        }
-    }
 }

@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use lumi_sdk::{Manifest, PluginKind, invalid, valid_id};
+use lumi_sdk::{Manifest, PluginIconSpec, PluginKind, invalid, valid_id};
 use flate2::read::DeflateDecoder;
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -41,16 +41,29 @@ pub struct RegistryIndex {
     pub plugins: Vec<RegistryPlugin>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct RegistryPlugin {
     pub id: String,
     pub name: String,
     pub version: String,
     pub kind: String,
     #[serde(default)]
+    pub runtime: String,
+    #[serde(default)]
     pub min_host_version: String,
     #[serde(default)]
+    pub icon: PluginIconSpec,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub highlights: Vec<String>,
+    #[serde(default)]
+    pub latest_change: String,
+    #[serde(default)]
+    pub size_bytes: u64,
     pub download_url: String,
     #[serde(default)]
     pub fallback_url: String,
@@ -338,8 +351,16 @@ fn inspect_zip_package(zip_path: &Path) -> io::Result<RegistryPlugin> {
         name: manifest.name,
         version: manifest.version,
         kind: kind_label(manifest.kind).to_owned(),
+        runtime: manifest.runtime.unwrap_or_default(),
         min_host_version: String::new(),
-        description: format!("本地插件包：{file_name}"),
+        icon: manifest.icon.unwrap_or_default(),
+        summary: manifest.summary.unwrap_or_default(),
+        description: manifest
+            .description
+            .unwrap_or_else(|| format!("本地插件包：{file_name}")),
+        highlights: manifest.highlights,
+        latest_change: manifest.latest_change.unwrap_or_default(),
+        size_bytes: bytes.len() as u64,
         download_url: zip_path.to_string_lossy().into_owned(),
         fallback_url: String::new(),
         sha256: sha256_hex(&bytes),
@@ -373,8 +394,16 @@ fn inspect_manifest_dir(root: &Path, plugin_dir: &Path) -> io::Result<RegistryPl
         name: manifest.name,
         version: manifest.version,
         kind: kind_label(manifest.kind).to_owned(),
+        runtime: manifest.runtime.unwrap_or_default(),
         min_host_version: String::new(),
-        description: format!("本地目录：{label}（仅版本检测）"),
+        icon: manifest.icon.unwrap_or_default(),
+        summary: manifest.summary.unwrap_or_default(),
+        description: manifest
+            .description
+            .unwrap_or_else(|| format!("本地目录：{label}（仅版本检测）")),
+        highlights: manifest.highlights,
+        latest_change: manifest.latest_change.unwrap_or_default(),
+        size_bytes: 0,
         download_url: String::new(),
         fallback_url: String::new(),
         sha256: "0".repeat(64),
@@ -1077,10 +1106,9 @@ mod tests {
             version: "0.1.0".into(),
             kind: "data".into(),
             min_host_version: "0.1.0".into(),
-            description: String::new(),
             download_url: zip_file.to_string_lossy().into_owned(),
-            fallback_url: String::new(),
             sha256: "0".repeat(64),
+            ..Default::default()
         };
         let err = download_and_verify(root, &entry).unwrap_err();
         assert!(err.to_string().contains("SHA-256"));
@@ -1123,10 +1151,9 @@ mod tests {
             version: "0.2.0".into(),
             kind: "data".into(),
             min_host_version: "0.1.0".into(),
-            description: String::new(),
             download_url: v2_zip.to_string_lossy().into_owned(),
-            fallback_url: String::new(),
             sha256: sha256_hex(&v2_zip_bytes),
+            ..Default::default()
         };
 
         let verified = download_and_verify(root, &entry).unwrap();

@@ -251,6 +251,41 @@ impl IslandPreview {
     }
 
     /// 在实时预览画布上弹出指定气泡文案（用于快速预览 L2 补货池文案）。
+    pub fn preview_persona(
+        &mut self,
+        key: &str,
+        persona: &lumi_core::persona::Persona,
+        text: &str,
+    ) {
+        let expression = persona.expression;
+        use lumi_core::expressions::Expression;
+        let face = match key {
+            "pet_head" if expression >= 70 => Expression::Love,
+            "pet_head" if expression < 50 => Expression::Shy,
+            "backspace_rage" | "cpu_high" | "network_offline" => Expression::Shocked,
+            "window_shake_dizzy" | "island_drag_dizzy" => Expression::Dizzy,
+            "work_fatigue" => Expression::Stretch,
+            _ => Expression::Happy,
+        };
+        let rule = persona.events.get(key);
+        let face = rule.and_then(|r| r.face).map_or(face, |f| f.expression());
+        let gesture = if expression < 30 || rule.is_some_and(|r| r.suppress_gesture) {
+            lumi_island::GestureOverride::Suppress
+        } else {
+            lumi_island::GestureOverride::Auto
+        };
+        self.state.robot.react_with_details(
+            face,
+            2.4,
+            lumi_island::ReactionPriority::Interactive,
+            gesture,
+            None,
+            false,
+            None,
+        );
+        self.show_bubble_text(text);
+    }
+
     pub fn show_bubble_text(&mut self, text: &str) {
         let trimmed = text.trim();
         if trimmed.is_empty() {

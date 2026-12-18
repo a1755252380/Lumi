@@ -7,16 +7,117 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// 插件图标描述（支持阶段一内置矢量 key 秒开占位，以及阶段二本地/远程图片覆盖）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginIconSpec {
+    /// 阶段一：内置图标 key（兜底 & 秒开占位，如 "layers" / "coins" / "shield"）
+    #[serde(default)]
+    pub key: String,
+    /// 插件包内图标相对路径（仅 manifest.json 使用，如 "assets/icon.png"）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// 阶段二：远程图标地址（仅 registry.json 由打包脚本注入）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// 可选：远程图标 SHA-256 完整性校验值
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// 可选：图标容器微光强调色（如 "#6366F1"）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+}
+
+/// 同步解析当前可直接用于渲染的图标路径（无阻塞）。
+/// 优先使用已安装插件包内图标，其次读远程图标本地缓存，均未命中返回 `None` 交由内置矢量图标兜底。
+pub fn resolve_local_icon_path(
+    plugin_id: &str,
+    version: &str,
+    spec: &PluginIconSpec,
+    installed_dir: Option<&Path>,
+    cache_dir: &Path,
+) -> Option<PathBuf> {
+    // 1. 优先读已安装插件包内的本地图标（仅接受安全相对路径）
+    if let (Some(dir), Some(rel)) = (installed_dir, &spec.file) {
+        let rel_path = Path::new(rel);
+        if is_safe_relative_asset_path(rel_path) {
+            let local = dir.join(rel_path);
+            if local.is_file() {
+                return Some(local);
+            }
+        }
+    }
+
+    // 2. 其次读远程图标的本地缓存
+    if let Some(url) = &spec.url {
+        let clean_url = url.split(['?', '#']).next().unwrap_or(url);
+        let raw_ext = clean_url.rsplit('.').next().unwrap_or("png");
+        let ext = if raw_ext.len() <= 5 && raw_ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            raw_ext.to_ascii_lowercase()
+        } else {
+            "png".to_owned()
+        };
+        let cached = cache_dir.join(format!("{plugin_id}-{version}.{ext}"));
+        if cached.is_file() {
+            return Some(cached);
+        }
+    }
+
+    // 3. 均未命中返回 None，交由 Slint 按 spec.key 渲染内置图标，同时可触发后台下载
+    None
+}
+
+fn is_safe_relative_asset_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && !path.is_absolute()
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+}
+
+fn is_valid_hex_color(value: &str) -> bool {
+    value.len() == 7
+        && value.starts_with('#')
+        && value.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
+    #[serde(default)]
     pub manifest_version: u32,
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub version: String,
     pub kind: PluginKind,
+    #[serde(default)]
     pub entry: PathBuf,
     pub protocol: ProtocolRange,
+    /// 可选：展示用运行形态标签（如 "Sidecar" / "Data" / "Window"）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    /// 可选：插件图标描述（内置矢量 key + 包内图片/远程 URL + 强调色）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<PluginIconSpec>,
+    /// 可选：卡片一行/两行精简摘要
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// 可选：详情弹窗完整简介
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 可选：详情弹窗核心亮点列表（建议 3 条）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<String>,
+    /// 可选：当前版本最新变更摘要（单行）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_change: Option<String>,
     #[serde(default)]
     pub capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,6 +305,40 @@ impl Manifest {
                 .any(|name| name == "sidecar-anchor")
         {
             return Err(invalid("sidecar-anchor requires a sidecar plugin"));
+        }
+        if self.kind != PluginKind::Sidecar
+            && self.capabilities.iter().any(|name| name == crate::rpc::PERSONA_BINDING)
+        {
+            return Err(invalid("persona-binding requires a sidecar plugin"));
+        }
+        if let Some(icon) = &self.icon {
+            if icon.key.len() > 64 {
+                return Err(invalid("invalid icon.key length"));
+            }
+            if let Some(file) = &icon.file {
+                if !is_safe_relative_asset_path(Path::new(file)) || file.len() > 256 {
+                    return Err(invalid("invalid icon.file path"));
+                }
+            }
+            if let Some(sha) = &icon.sha256 {
+                if !is_valid_sha256_hex(sha) {
+                    return Err(invalid("invalid icon.sha256"));
+                }
+            }
+            if let Some(accent) = &icon.accent {
+                if !is_valid_hex_color(accent) {
+                    return Err(invalid("invalid icon.accent hex color"));
+                }
+            }
+        }
+        if self.runtime.as_deref().is_some_and(|v| v.len() > 32)
+            || self.summary.as_deref().is_some_and(|v| v.len() > 256)
+            || self.description.as_deref().is_some_and(|v| v.len() > 1024)
+            || self.latest_change.as_deref().is_some_and(|v| v.len() > 256)
+            || self.highlights.len() > 8
+            || self.highlights.iter().any(|item| item.len() > 160)
+        {
+            return Err(invalid("invalid manifest presentation metadata"));
         }
         if let Some(icon) = &self.sidebar_icon {
             let trimmed = icon.trim();
@@ -477,5 +612,62 @@ mod surface_tests {
             manifest.capabilities.push(capability.into());
             assert!(manifest.validate().is_ok());
         }
+    }
+
+    #[test]
+    fn parses_legacy_and_extended_manifest_metadata() {
+        let legacy: Manifest = serde_json::from_value(serde_json::json!({
+            "manifest_version": 1,
+            "id": "legacy",
+            "name": "旧版插件",
+            "version": "1.0.0",
+            "kind": "data",
+            "entry": "plugin-legacy.exe",
+            "protocol": { "min": 1, "max": 1 }
+        }))
+        .unwrap();
+        assert!(legacy.validate().is_ok());
+        assert!(legacy.icon.is_none());
+        assert!(legacy.highlights.is_empty());
+
+        let extended: Manifest = serde_json::from_value(serde_json::json!({
+            "manifest_version": 1,
+            "id": "wallpaper",
+            "name": "光影随行",
+            "version": "3.1.0",
+            "kind": "sidecar",
+            "runtime": "Sidecar",
+            "entry": "plugin-wallpaper.exe",
+            "protocol": { "min": 1, "max": 1 },
+            "icon": {
+                "key": "layers",
+                "file": "assets/icon.png",
+                "accent": "#6366F1"
+            },
+            "summary": "独立壁纸管理与 Wallpaper Engine 联动控制。",
+            "description": "独立壁纸管理窗口，支持本地静态/动态壁纸切换，深度对接 Wallpaper Engine 播放控制。",
+            "highlights": [
+                "支持本地壁纸库与 Wallpaper Engine 统一管理",
+                "根据当前壁纸明暗自动同步 Lumi 主题色",
+                "独立窗口进程，不阻塞主程序渲染"
+            ],
+            "latest_change": "新增动态壁纸帧率自适应与休眠暂停机制"
+        }))
+        .unwrap();
+        assert!(extended.validate().is_ok());
+        assert_eq!(extended.runtime.as_deref(), Some("Sidecar"));
+        assert_eq!(extended.icon.as_ref().unwrap().key, "layers");
+        assert_eq!(extended.icon.as_ref().unwrap().accent.as_deref(), Some("#6366F1"));
+        assert_eq!(extended.highlights.len(), 3);
+    }
+
+    #[test]
+    fn icon_spec_defaults_missing_fields() {
+        let icon: PluginIconSpec = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(icon.key.is_empty());
+        assert!(icon.file.is_none());
+        assert!(icon.url.is_none());
+        assert!(icon.sha256.is_none());
+        assert!(icon.accent.is_none());
     }
 }

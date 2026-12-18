@@ -25,6 +25,8 @@ pub enum BubbleIntent {
     TimeOffWork,
     FocusStreak,
     FullscreenReturn,
+    Hold,
+    Screenshot,
     Petting,
     ClipboardCopy,
     ClipboardBurst,
@@ -62,6 +64,8 @@ impl BubbleIntent {
             Self::TimeOffWork => "time_off_work",
             Self::FocusStreak => "work_fatigue",
             Self::FullscreenReturn => "fullscreen_return",
+            Self::Hold => "long_press_hold",
+            Self::Screenshot => "sys_screenshot",
             Self::Petting => "pet_head",
             Self::ClipboardCopy => "clipboard_copy",
             Self::ClipboardBurst => "clipboard_burst",
@@ -96,6 +100,7 @@ impl BubbleIntent {
             | Self::TimeOffWork => "time_rituals",
             Self::FocusStreak => "focus_streak",
             Self::FullscreenReturn => "fullscreen_return",
+            Self::Hold | Self::Screenshot => self.event_key(),
             Self::Petting => "petting",
             Self::ClipboardCopy | Self::ClipboardBurst => "clipboard",
             Self::NetworkOffline | Self::NetworkRestored => "network",
@@ -303,6 +308,8 @@ pub struct BubbleCopyEngine {
     recent: VecDeque<String>,
     seed: u64,
     pack: Option<BubbleCopyPack>,
+    last_ambient: Option<Instant>,
+    min_ambient_secs: u64,
     event_cooldowns: HashMap<String, Instant>,
 }
 
@@ -314,8 +321,10 @@ impl Default for BubbleCopyEngine {
             .unwrap_or(0x51a7_2026_beef_cafe);
         let mut engine = Self::with_seed(nanos | 1);
         // 优先加载运行时热覆盖词库 `config/bubble_copy_l1.json`，其次回退 `assets/bubble_copy_l1.json`。
-        if !engine.load_from_path(Path::new("config/bubble_copy_l1.json")) {
-            let _ = engine.load_from_path(Path::new("assets/bubble_copy_l1.json"));
+        if !engine.load_from_path(Path::new("config/bubble_copy_l1.json"))
+            && !engine.load_from_path(Path::new("assets/bubble_copy_l1.json"))
+        {
+            let _ = engine.load_pack_json(include_str!("../../../../assets/bubble_copy_l1.json"));
         }
         engine
     }
@@ -327,8 +336,15 @@ impl BubbleCopyEngine {
             recent: VecDeque::with_capacity(RECENT_CAPACITY),
             seed: seed | 1,
             pack: None,
+            last_ambient: None,
+            min_ambient_secs: 15,
             event_cooldowns: HashMap::new(),
         }
+    }
+
+    /// 同步全局主动气泡最短间隔（最低 5 秒），避免底层 60s 硬冷却架空用户拖动条设置。
+    pub fn set_min_ambient_interval(&mut self, secs: u64) {
+        self.min_ambient_secs = secs.max(5);
     }
 
     /// 从 JSON 字符串加载 L1 词库包（供单元测试、热重载与 `import_bubble_copy.bat` 配合使用）。
@@ -366,22 +382,121 @@ impl BubbleCopyEngine {
         slots: &BubbleSlots,
         pool: Option<&mut dyn BubblePoolSource>,
     ) -> Option<String> {
-        if let Some(pool) = pool
-            && let Some(raw) = pool.pop(intent.domain(), slots.style)
-            && let Some(clean) = sanitize_bubble_copy(&raw)
-            && !self.is_recent(&clean)
+        self.decide(intent, slots, pool, None, false)
+    }
+
+    /// 所有来源共用门控。静默不得通过原台词、缓存或实时模型绕过。
+    pub fn decide(
+        &mut self,
+        intent: &BubbleIntent,
+        slots: &BubbleSlots,
+        pool: Option<&mut dyn BubblePoolSource>,
+        persona: Option<&lumi_core::persona::Persona>,
+        ambient: bool,
+    ) -> Option<String> {
+        self.decide_with_mood(intent, slots, pool, persona, ambient, None)
+    }
+
+    /// 情绪候选仍须经过概率、冷却、禁词和去重，用户指定台词优先。
+    pub fn decide_with_mood(
+        &mut self,
+        intent: &BubbleIntent,
+        slots: &BubbleSlots,
+        pool: Option<&mut dyn BubblePoolSource>,
+        persona: Option<&lumi_core::persona::Persona>,
+        ambient: bool,
+        mood_line: Option<&str>,
+    ) -> Option<String> {
+        if ambient
+            && self
+                .last_ambient
+                .is_some_and(|t| t.elapsed().as_secs() < self.min_ambient_secs)
         {
-            self.remember(&clean);
-            return Some(clean);
+            return None;
         }
-
-        if let Some(pack_out) = self.resolve_from_pack(intent, slots) {
-            return pack_out;
+        let key = intent.event_key();
+        let rule = persona.and_then(|p| p.events.get(key));
+        let event = self.pack.as_ref().and_then(|p| p.events.get(key));
+        let cooldown = rule
+            .and_then(|r| r.cooldown)
+            .map(u64::from)
+            .unwrap_or_else(|| event.map_or(0, |e| e.cooldown_sec));
+        let scale = persona.map_or(1.0, |p| {
+            if ambient {
+                p.initiative as f32 / 65.0
+            } else {
+                p.speech as f32 / 70.0
+            }
+        });
+        let chance = rule
+            .and_then(|r| r.probability)
+            .map_or_else(
+                || event.map_or(1.0, |e| e.speak_prob) * scale,
+                |v| v as f32 / 100.0,
+            )
+            .clamp(0., 1.);
+        if self
+            .event_cooldowns
+            .get(key)
+            .is_some_and(|t| t.elapsed().as_secs() < cooldown)
+            || chance < 1. && (self.next_rand() % 10000) as f32 >= chance * 10000.
+        {
+            return None;
         }
-
+        let local = self.resolve_from_pack(intent, slots);
+        let lines = rule.map(|r| r.lines.as_slice()).unwrap_or_default();
+        let custom = if lines.is_empty() {
+            None
+        } else {
+            let idx = self.next_rand() as usize % lines.len();
+            (0..lines.len())
+                .map(|i| &lines[(i + idx) % lines.len()])
+                .find(|s| !self.is_recent(s))
+                .or_else(|| lines.get(idx))
+                .and_then(|l| sanitize_bubble_copy(l))
+        };
+        if custom.is_none() && local == Some(None) {
+            return None;
+        }
+        let mut text = custom
+            .or_else(|| mood_line.filter(|s| !self.is_recent(s) && persona.is_none_or(|p| p.allows(s))).map(str::to_owned))
+            .or_else(|| {
+                pool.and_then(|p| p.pop(key, slots.style))
+                    .and_then(|s| sanitize_bubble_copy(&s))
+                    .filter(|t| !self.is_recent(t) && persona.is_none_or(|p| p.allows(t)))
+            })
+            .or_else(|| local.flatten())
+            .or_else(|| self.fallback(intent, slots))?;
+        if let Some(p) = persona {
+            if lines.is_empty() && !p.catchphrase.is_empty() && self.next_rand().is_multiple_of(5) {
+                text =
+                    sanitize_bubble_copy(&format!("{}，{}", p.catchphrase, text)).unwrap_or(text);
+            }
+            if !p.address.is_empty() && matches!(key, "time_greeting" | "lock_screen_reunion") {
+                text = sanitize_bubble_copy(&format!("{}，{}", p.address, text)).unwrap_or(text);
+            }
+            if self.next_rand() % 100 >= p.emoji as u64 {
+                text.retain(
+                    |c| !matches!(c as u32,0x1f000..=0x1faff|0x2600..=0x27ff|0xfe0f|0x200d),
+                );
+            }
+            if !p.allows(&text) {
+                return None;
+            }
+        }
+        let out = sanitize_bubble_copy(&text)?;
+        let now = Instant::now();
+        self.event_cooldowns.insert(key.into(), now);
+        if ambient {
+            self.last_ambient = Some(now);
+        }
+        self.remember(&out);
+        Some(out)
+    }
+    fn fallback(&mut self, intent: &BubbleIntent, slots: &BubbleSlots) -> Option<String> {
         if let BubbleIntent::Custom { fallback, .. } = intent {
             let clean = sanitize_bubble_copy(fallback)?;
-            self.remember(&clean);
+
             return Some(clean);
         }
 
@@ -409,7 +524,7 @@ impl BubbleCopyEngine {
         }
 
         let result = chosen?;
-        self.remember(&result);
+
         Some(result)
     }
 
@@ -426,22 +541,6 @@ impl BubbleCopyEngine {
         let event = self.pack.as_ref()?.events.get(&key)?.clone();
         let shared = self.pack.as_ref()?.shared_slots.clone();
 
-        let now = Instant::now();
-        if event.cooldown_sec > 0
-            && let Some(last) = self.event_cooldowns.get(&key)
-            && now.saturating_duration_since(*last).as_secs() < event.cooldown_sec
-        {
-            return Some(None);
-        }
-
-        let prob = event.speak_prob.clamp(0.0, 1.0);
-        if prob < 1.0 {
-            let roll = (self.next_rand() % 10_000) as f32 / 10_000.0;
-            if roll >= prob {
-                return Some(None);
-            }
-        }
-
         let style_key = match slots.style {
             RobotCompanionStyle::Quiet => "quiet",
             RobotCompanionStyle::Balanced => "balanced",
@@ -453,7 +552,10 @@ impl BubbleCopyEngine {
             .iter()
             .filter(|rule| {
                 (rule.styles.is_empty()
-                    || rule.styles.iter().any(|s| s.eq_ignore_ascii_case(style_key)))
+                    || rule
+                        .styles
+                        .iter()
+                        .any(|s| s.eq_ignore_ascii_case(style_key)))
                     && rule.when.as_ref().is_none_or(|w| {
                         (w.hours.is_empty() || w.hours.contains(&hour))
                             && w.min_streak_min
@@ -496,13 +598,7 @@ impl BubbleCopyEngine {
             }
         }
 
-        if let Some(text) = chosen {
-            self.event_cooldowns.insert(key, now);
-            self.remember(&text);
-            Some(Some(text))
-        } else {
-            Some(None)
-        }
+        Some(chosen)
     }
 
     fn render_pack_pattern(
@@ -748,6 +844,8 @@ fn templates_for(intent: &BubbleIntent, style: RobotCompanionStyle) -> &'static 
                 ]
             }
         }
+        BubbleIntent::Hold => &["放我下来呀"],
+        BubbleIntent::Screenshot => &["抓拍成功"],
         BubbleIntent::Petting => {
             if playful {
                 &[
@@ -765,21 +863,13 @@ fn templates_for(intent: &BubbleIntent, style: RobotCompanionStyle) -> &'static 
             "已存好啦",
             "复制成功{soft_tail}",
         ],
-        BubbleIntent::ClipboardBurst => &[
-            "复制狂魔上线{soft_tail}",
-            "手速好快呀!",
-            "搬运工模式启动✨",
-        ],
-        BubbleIntent::NetworkOffline => &[
-            "哎呀断网了!",
-            "网络信号溜走了…",
-            "暂时离线，检查下网络吧",
-        ],
-        BubbleIntent::NetworkRestored => &[
-            "网络满血复活{soft_tail}",
-            "重新连上啦✨",
-            "信号回来咯",
-        ],
+        BubbleIntent::ClipboardBurst => {
+            &["复制狂魔上线{soft_tail}", "手速好快呀!", "搬运工模式启动✨"]
+        }
+        BubbleIntent::NetworkOffline => {
+            &["哎呀断网了!", "网络信号溜走了…", "暂时离线，检查下网络吧"]
+        }
+        BubbleIntent::NetworkRestored => &["网络满血复活{soft_tail}", "重新连上啦✨", "信号回来咯"],
         BubbleIntent::HighLoadWarm => &[
             "有点忙 ({cpu_pct}%)，加油撑住…",
             "CPU 在全力奔跑中 ({cpu_pct}%)",
@@ -877,7 +967,9 @@ mod tests {
         assert_eq!(out, "今晚风很轻，喝口水吧");
 
         // 不合格（含“主人”或超长）L2 文案被质检丢弃，自动无缝降级 L1
-        let mut bad_pool = MockPool(Some("主人您好，作为AI助手我建议您现在立刻去休息一下".into()));
+        let mut bad_pool = MockPool(Some(
+            "主人您好，作为AI助手我建议您现在立刻去休息一下".into(),
+        ));
         let fallback = engine
             .resolve(&BubbleIntent::TimeLateNight, &slots, Some(&mut bad_pool))
             .unwrap();
@@ -915,10 +1007,89 @@ mod tests {
             streak_min: Some(45),
             ..Default::default()
         };
-        assert_eq!(engine.pack_tone_for(&BubbleIntent::FocusStreak), Some(BubbleTone::Info));
         assert_eq!(
-            engine.resolve(&BubbleIntent::FocusStreak, &slots, None).as_deref(),
+            engine.pack_tone_for(&BubbleIntent::FocusStreak),
+            Some(BubbleTone::Info)
+        );
+        assert_eq!(
+            engine
+                .resolve(&BubbleIntent::FocusStreak, &slots, None)
+                .as_deref(),
             Some("专注45分钟啦~")
         );
+    }
+
+    #[test]
+    fn persona_gate_before_pool_and_cooldown() {
+        let mut engine = BubbleCopyEngine::with_seed(2);
+        engine
+            .load_pack_json(include_str!("../../../../assets/bubble_copy_l1.json"))
+            .unwrap();
+        for k in lumi_core::persona::EVENTS {
+            assert!(engine.pack.as_ref().unwrap().events.contains_key(k));
+        }
+        let mut p = lumi_core::persona::presets()["lumi"].clone();
+        let rule = p.events.entry("long_press_hold".into()).or_default();
+        rule.lines.clear();
+        rule.probability = Some(0);
+        let mut pool = MockPool(Some("松手啦".into()));
+        let slots = BubbleSlots::default();
+        assert_eq!(
+            engine.decide(
+                &BubbleIntent::Hold,
+                &slots,
+                Some(&mut pool),
+                Some(&p),
+                false
+            ),
+            None
+        );
+        assert!(pool.0.is_some());
+        p.events.get_mut("long_press_hold").unwrap().probability = Some(100);
+        assert!(
+            engine
+                .decide(
+                    &BubbleIntent::Hold,
+                    &slots,
+                    Some(&mut pool),
+                    Some(&p),
+                    false
+                )
+                .is_some()
+        );
+        pool.0 = Some("第二条".into());
+        assert!(
+            engine
+                .decide(
+                    &BubbleIntent::Hold,
+                    &slots,
+                    Some(&mut pool),
+                    Some(&p),
+                    false
+                )
+                .is_none()
+        );
+        assert!(pool.0.is_some());
+    }
+    #[test]
+    fn five_offline_voices() {
+        let mut texts = std::collections::HashSet::new();
+        for preset in lumi_core::persona::presets().values() {
+            let mut p = preset.clone();
+            p.events.get_mut("pet_head").unwrap().probability = Some(100);
+            let mut engine = BubbleCopyEngine::with_seed(1);
+            texts.insert(
+                engine
+                    .decide(
+                        &BubbleIntent::Petting,
+                        &BubbleSlots::default(),
+                        None,
+                        Some(&p),
+                        false,
+                    )
+                    .unwrap(),
+            );
+        }
+        assert_eq!(texts.len(), 5);
     }
 }

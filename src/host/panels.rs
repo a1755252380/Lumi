@@ -56,7 +56,7 @@ impl PanelWindows {
 
 impl Drop for PanelWindows {
     fn drop(&mut self) {
-        let processes = [SETTINGS_TITLE, UPDATE_DIALOG_TITLE, crate::modules::mail::TITLE].map(|title| unsafe {
+        let processes = [SETTINGS_TITLE, UPDATE_DIALOG_TITLE, crate::modules::mail::TITLE, lumi_core::settings_ipc::CHAT_TITLE].map(|title| unsafe {
             let hwnd = FindWindowW(None, title).ok()?;
             let mut pid = 0;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));

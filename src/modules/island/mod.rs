@@ -1,11 +1,14 @@
 mod avoidance;
 mod file_drop;
+mod companionship;
 pub mod scene;
 mod robot_activity;
 mod side_dodge;
 mod side_dodge_scripts;
 mod declarative_timeline;
+mod signal_probes;
 mod timeline_registry;
+pub(crate) use timeline_registry::VolumeEdge;
 
 #[allow(dead_code)]
 mod system_auth;

@@ -1,4 +1,8 @@
 mod bubble_ai_tools;
+mod chat_request;
+mod chat_memory;
+mod chat;
+pub use chat::run_chat;
 mod controller;
 mod diagnostics;
 mod dock_canvas;

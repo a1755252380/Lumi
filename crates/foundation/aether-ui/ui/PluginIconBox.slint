@@ -1,0 +1,153 @@
+component BuiltinPluginGlyph inherits Rectangle {
+    in property <string> key;
+    in property <color> tint: #8B7CF6;
+    in property <length> size: 20px;
+
+    width: root.size;
+    height: root.size;
+    background: transparent;
+
+    // layers（光影随行 / 壁纸）
+    if root.key == "layers": Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: "M 12 3 L 21 8 L 12 13 L 3 8 Z M 3 13 L 12 18 L 21 13 M 3 17.5 L 12 22 L 21 17.5";
+    }
+
+    // coins（碎银几两 / 薪资）
+    if root.key == "coins": Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: "M 11 5.8 A 7.2 7.2 0 1 0 11 20.2 A 7.2 7.2 0 1 0 11 5.8 Z M 13 10.8 C 12 9.8 9.2 10 9.2 11.6 C 9.2 13.1 13 12.8 13 14.8 C 13 16.4 10 16.6 9 15.6 M 11 8.4 L 11 9.5 M 11 16.3 L 11 17.4 M 19 3.5 L 19 6.5 M 17.5 5 L 20.5 5";
+    }
+
+    // message（消息捕手 / 通知）
+    if root.key == "message": Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: "M 21 11.5 A 8.4 8.4 0 0 1 12.5 20 A 8.5 8.5 0 0 1 8.7 19.1 L 3 21 L 4.9 15.3 A 8.4 8.4 0 0 1 4 11.5 A 8.5 8.5 0 0 1 12.5 3 A 8.4 8.4 0 0 1 21 11.5 Z M 17.5 5.5 A 1.3 1.3 0 1 0 17.5 8.1 A 1.3 1.3 0 1 0 17.5 5.5 Z";
+    }
+
+    // shield（静界 / 网络守卫）
+    if root.key == "shield": Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: "M 12 22 C 12 22 20 18 20 12 L 20 5 L 12 2 L 4 5 L 4 12 C 4 18 12 22 12 22 Z M 9.5 11.5 L 14.5 11.5 L 14.5 15.5 L 9.5 15.5 Z M 10.5 11.5 L 10.5 9.8 A 1.5 1.5 0 0 1 13.5 9.8 L 13.5 11.5";
+    }
+
+    // zap（序曲 / 启动调度）
+    if root.key == "zap": Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: "M 13 2 L 3 14 L 12 14 L 11 22 L 21 10 L 12 10 L 13 2 Z";
+    }
+
+    // orbit（星轨额度 / AI 监控）
+    if root.key == "orbit": Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: "M 12 8.8 A 3.2 3.2 0 1 0 12 15.2 A 3.2 3.2 0 1 0 12 8.8 Z M 3.8 16.4 C 2.2 13.4 4.8 9 9.7 6.4 C 14.6 3.8 19.6 4.4 20.2 7.6 C 21.8 10.6 19.2 15 14.3 17.6 C 9.4 20.2 4.4 19.6 3.8 16.4 Z";
+    }
+
+    // 默认兜底（通用扩展方格）
+    if root.key != "layers" && root.key != "coins" && root.key != "message" && root.key != "shield" && root.key != "zap" && root.key != "orbit": Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: transparent;
+        commands: "M 4 4 L 10 4 L 10 10 L 4 10 Z M 14 4 L 20 4 L 20 10 L 14 10 Z M 14 14 L 20 14 L 20 20 L 14 20 Z M 4 14 L 10 14 L 10 20 L 4 20 Z";
+    }
+}
+
+/// 插件图标容器：阶段二命中时渲染自定义图片，否则渲染内置矢量图标占位。
+export component PluginIconBox inherits Rectangle {
+    in property <string> icon-key;
+    in property <image> icon-image;
+    in property <bool> has-custom-icon;
+    in property <color> accent: #8B7CF6;
+    in property <length> box-size: 40px;
+
+    width: root.box-size;
+    height: root.box-size;
+    border-radius: 10px;
+    background: root.accent.with-alpha(0.14);
+    border-width: 1px;
+    border-color: root.accent.with-alpha(0.28);
+    clip: true;
+
+    // 阶段二命中：直接渲染自定义图
+    if root.has-custom-icon : Image {
+        width: root.box-size * 0.62;
+        height: root.box-size * 0.62;
+        source: root.icon-image;
+        image-fit: contain;
+    }
+
+    // 阶段一兜底：渲染内置矢量图标
+    if !root.has-custom-icon : BuiltinPluginGlyph {
+        key: root.icon-key;
+        tint: root.accent;
+        size: root.box-size * 0.52;
+    }
+}

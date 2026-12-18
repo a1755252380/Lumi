@@ -4,7 +4,21 @@
   "name": "序曲",
   "version": "2.1.1",
   "kind": "sidecar",
+  "runtime": "Sidecar",
   "entry": "plugin-startup.exe",
+  "icon": {
+    "key": "zap",
+    "file": "assets/icon.png",
+    "accent": "#818CF8"
+  },
+  "summary": "开机启动顺序调度、备份恢复与 3D 机甲开屏动画。",
+  "description": "将并发自启项编排为错峰调度队列以缓解开机卡顿，并提供 60fps 全屏 3D 机甲开屏动画与启动项快照备份。",
+  "highlights": [
+    "可视化开机启动顺序编排与延迟控制",
+    "全屏 60fps 3D 机甲开屏过场动画",
+    "一键备份与恢复本机启动项快照"
+  ],
+  "latest_change": "优化启动项快照格式，提升冷启动稳定性",
   "protocol": {
     "min": 1,
     "max": 1

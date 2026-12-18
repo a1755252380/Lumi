@@ -106,7 +106,6 @@ impl IslandTimeline for NotifyReactionController {
 
         if ctx.companion_style == RobotCompanionStyle::Quiet
             || ctx.dnd_enabled
-            || ctx.avoidance_covered
             || ctx.foreground_fullscreen
         {
             return None;
@@ -124,7 +123,7 @@ impl IslandTimeline for NotifyReactionController {
             self.bubble_idx = self.bubble_idx.wrapping_add(1);
             return Some(
                 TimelineDirective::from_stage("overloaded", "interactive", Some(3_000))
-                    .with_bubble(text),
+                    .with_intent(lumi_island::BubbleIntent::NotifyFlood, text),
             );
         }
 
@@ -135,7 +134,7 @@ impl IslandTimeline for NotifyReactionController {
                 self.bubble_idx = self.bubble_idx.wrapping_add(1);
                 Some(
                     TimelineDirective::from_stage("boss", "event", Some(1_800))
-                        .with_bubble(text),
+                        .with_intent(lumi_island::BubbleIntent::NotifyGentle, text),
                 )
             }
             NotifyChannel::Social => {

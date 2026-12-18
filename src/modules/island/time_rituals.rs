@@ -208,6 +208,8 @@ pub(crate) struct TimeRitualsController {
     midnight_count: u8,
     monday_count: u8,
     friday_count: u8,
+    greeted: bool,
+    focus_block: u32,
 }
 
 impl TimeRitualsController {
@@ -218,6 +220,7 @@ impl TimeRitualsController {
             self.midnight_count = 0;
             self.monday_count = 0;
             self.friday_count = 0;
+            self.greeted = false;
         }
         self.last_minute = Some(local_minute);
     }
@@ -249,7 +252,6 @@ impl IslandTimeline for TimeRitualsController {
         if ctx.dnd_enabled
             || ctx.video_playing
             || ctx.foreground_fullscreen
-            || ctx.avoidance_covered
         {
             return None;
         }
@@ -266,7 +268,7 @@ impl IslandTimeline for TimeRitualsController {
             self.cooldown_left_ms = 30_000;
             return Some(
                 TimelineDirective::from_stage("coffee", "ambient", Some(3_000))
-                    .with_bubble("熬夜加杯咖啡"),
+                    .with_intent(lumi_island::BubbleIntent::TimeLateNight, "熬夜加杯咖啡"),
             );
         }
         if (720..=750).contains(&m) && self.lunch_count < 1 {
@@ -274,7 +276,7 @@ impl IslandTimeline for TimeRitualsController {
             self.cooldown_left_ms = 30_000;
             return Some(
                 TimelineDirective::from_stage("chewing", "ambient", Some(3_000))
-                    .with_bubble("干饭时间!"),
+                    .with_intent(lumi_island::BubbleIntent::TimeNoon, "干饭时间!"),
             );
         }
         if (1080..=1110).contains(&m) && self.dinner_count < 1 {
@@ -282,7 +284,7 @@ impl IslandTimeline for TimeRitualsController {
             self.cooldown_left_ms = 30_000;
             return Some(
                 TimelineDirective::from_stage("chewing", "ambient", Some(3_000))
-                    .with_bubble("该吃晚饭啦"),
+                    .with_intent(lumi_island::BubbleIntent::TimeEvening, "该吃晚饭啦"),
             );
         }
         if ctx.weekday == 1 && (540..=690).contains(&m) && self.monday_count < 2 {
@@ -290,7 +292,7 @@ impl IslandTimeline for TimeRitualsController {
             self.cooldown_left_ms = 1_800_000;
             return Some(
                 TimelineDirective::from_stage("yawn", "ambient", Some(2_600))
-                    .with_bubble("周一好困…"),
+                    .with_intent(lumi_island::BubbleIntent::TimeMonday, "周一好困…"),
             );
         }
         if ctx.weekday == 5 && (1050..=1080).contains(&m) && self.friday_count < 2 {
@@ -298,10 +300,27 @@ impl IslandTimeline for TimeRitualsController {
             self.cooldown_left_ms = 900_000;
             return Some(
                 TimelineDirective::from_stage("offwork", "ambient", Some(2_800))
-                    .with_bubble("快下班啦!"),
+                    .with_intent(lumi_island::BubbleIntent::TimeOffWork, "快下班啦!"),
             );
         }
 
+        if ctx.bubbles_enabled {
+            if !self.greeted && (360..720).contains(&m) {
+                self.greeted = true;
+                return Some(
+                    TimelineDirective::from_stage("happy", "ambient", Some(2400))
+                        .with_intent(lumi_island::BubbleIntent::TimeMorning, "早呀"),
+                );
+            }
+            let block = ctx.active_streak_secs / 2700;
+            let previous = std::mem::replace(&mut self.focus_block, block);
+            if block > previous {
+                return Some(
+                    TimelineDirective::from_stage("stretch", "ambient", Some(2400))
+                        .with_intent(lumi_island::BubbleIntent::FocusStreak, "休息一下吧"),
+                );
+            }
+        }
         None
     }
 }

@@ -1,10 +1,15 @@
+pub mod ai;
+pub mod ai_usage;
+pub mod chat_context;
 pub mod avoidance;
 pub mod config;
 pub mod display;
+pub mod dpapi;
 pub mod event;
 pub mod expressions;
 pub mod hot_reload;
 pub mod hotkey;
+pub mod persona;
 pub mod proxy;
 pub mod secrets;
 pub mod settings_ipc;

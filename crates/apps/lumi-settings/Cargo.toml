@@ -13,6 +13,7 @@ lumi-plugin-host = { path = "../../providers/lumi-plugin-host" }
 lumi-devices = { path = "../../providers/lumi-devices" }
 lumi-quota = { path = "../../providers/lumi-quota" }
 lumi-weather = { path = "../../providers/lumi-weather" }
+regex = "1"
 chrono = "0.4"
 lumi-mail = { path = "../../providers/lumi-mail" }
 lumi-island = { path = "../../modules/lumi-island" }

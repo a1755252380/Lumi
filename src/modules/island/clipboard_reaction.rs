@@ -68,8 +68,8 @@ use lumi_core::config::RobotCompanionStyle;
 
 use super::timeline_registry::{ClipboardKind, IslandTimeline, TimelineContext, TimelineDirective};
 
-const POSE_COOLDOWN_MS: u64 = 10_000;
-const CV_COOLDOWN_MS: u64 = 30_000;
+const POSE_COOLDOWN_MS: u64 = 8_000;
+const CV_COOLDOWN_MS: u64 = 15_000;
 const CV_BURST_THRESHOLD: u8 = 3;
 
 #[derive(Default)]
@@ -95,7 +95,6 @@ impl IslandTimeline for ClipboardReactionController {
 
         if ctx.companion_style == RobotCompanionStyle::Quiet
             || ctx.dnd_enabled
-            || ctx.avoidance_covered
             || ctx.foreground_fullscreen
         {
             return None;
@@ -113,7 +112,7 @@ impl IslandTimeline for ClipboardReactionController {
                 self.pose_step = self.pose_step.wrapping_add(1);
                 Some(
                     TimelineDirective::from_stage(expr, "event", Some(1_600))
-                        .with_bubble(text),
+                        .with_intent(lumi_island::BubbleIntent::Screenshot, text),
                 )
             }
             ClipboardKind::Text
@@ -125,7 +124,17 @@ impl IslandTimeline for ClipboardReactionController {
                 let text = if self.cv_toggle { "CV大法好" } else { "熟练工!" };
                 Some(
                     TimelineDirective::from_stage("smug", "event", Some(2_000))
-                        .with_bubble(text),
+                        .with_intent(lumi_island::BubbleIntent::ClipboardBurst, text),
+                )
+            }
+            ClipboardKind::Text
+                if ctx.bubbles_enabled
+                    && ctx.clipboard_text_burst_4s < CV_BURST_THRESHOLD
+                    && self.cv_cooldown_ms == 0 =>
+            {
+                Some(
+                    TimelineDirective::from_stage("happy", "ambient", Some(1600))
+                        .with_intent(lumi_island::BubbleIntent::ClipboardCopy, "已复制"),
                 )
             }
             _ => None,

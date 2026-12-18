@@ -1,4 +1,6 @@
+export { CompanionChat, ChatLine, MemoryRow } from "chat.slint";
 import { SidebarBrand, SidebarIndicator, SidebarItem } from "../../../foundation/aether-ui/ui/sidebar.slint";
+import { PersonaDialog } from "pages/persona.slint";
 import { SettingsFeedback } from "feedback.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
@@ -6,7 +8,7 @@ import { Settings, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, Supp
 import { JellySegment, JellyToggle, QuietButton, VisualCard, OptionItem, TooltipHost, TooltipOverlay } from "components.slint";
 import { IslandMotionPage, IslandSlotsSection, IslandSimulation } from "pages/island_motion.slint";
 import { IslandLookPage } from "pages/island_look.slint";
-import { BubbleLanguagePage } from "pages/bubble_language.slint";
+import { BubbleLanguagePage, AiServicePage } from "pages/bubble_language.slint";
 import { SpectrumPage } from "pages/spectrum.slint";
 import { TaskbarSystemPage } from "pages/taskbar_system.slint";
 import { DockPage } from "pages/dock.slint";
@@ -17,8 +19,8 @@ import { MailPage, MailConnectionForm } from "pages/mail.slint";
 import { WeatherPage, WeatherJsonDrawer } from "pages/weather.slint";
 import { QuotaPage, QuotaConnectionForm } from "pages/quota.slint";
 import { FieldList, FieldCard, FieldRow } from "fields.slint";
-import { Extensions, SidebarPlugin, ExtensionEntry, ExtensionField, StorePluginEntry, ExtensionsPage, FeatureForm, BuiltinFeaturePage } from "pages/extensions.slint";
-export { Extensions, SidebarPlugin, ExtensionEntry, ExtensionField, StorePluginEntry }
+import { Extensions, SidebarPlugin, ExtensionEntry, ExtensionRow, ExtensionField, StorePluginEntry, StorePluginRow, ExtensionsPage, FeatureForm, BuiltinFeaturePage, PluginDetailModal } from "pages/extensions.slint";
+export { Extensions, SidebarPlugin, ExtensionEntry, ExtensionRow, ExtensionField, StorePluginEntry, StorePluginRow }
 import { SettingsDrawer, SettingsDrawerForm, SettingsLogWindow, AppUpdateCard, AppUpdateDialog } from "overlays.slint";
 export { Settings, Theme, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, OptionItem }
 
@@ -129,6 +131,16 @@ export component SettingsCenter inherits Window {
             ]
         },
         {
+            label: "配置中心",
+            icon: "M 7 7 H 17 V 17 H 7 Z M 10 10 H 14 V 14 H 10 Z M 10 3 V 7 M 14 3 V 7 M 10 17 V 21 M 14 17 V 21 M 3 10 H 7 M 3 14 H 7 M 17 10 H 21 M 17 14 H 21",
+            tabs: [
+                { label: "AI 调度", page: 13 }
+            ],
+            options: [
+                { label: "AI 调度", enabled: true }
+            ]
+        },
+        {
             label: "通用与外观",
             icon: "M 4 6 H 20 M 4 12 H 20 M 4 18 H 20 M 8 3 V 9 M 16 9 V 15 M 10 15 V 21",
             tabs: [
@@ -152,7 +164,8 @@ export component SettingsCenter inherits Window {
     private property <int> group: page == 0 || page == 1 || page == 7 ? 0
         : page == 2 || page == 3 || page == 4 ? 1
         : page == 5 || page == 6 ? 2
-        : page == 8 || page == 9 ? 3 : 4;
+        : page == 8 || page == 9 ? 3
+        : page == 13 ? 4 : 5;
     private property <[NavigationTab]> tabs: nav[group].tabs;
     private property <int> section;
     private property <int> slot-mode;
@@ -161,7 +174,7 @@ export component SettingsCenter inherits Window {
         : group == 1 ? (page == 2 ? 1 : page == 3 ? 2 : 0)
         : group == 2 ? (page == 5 ? 1 : 0)
         : group == 3 ? (page == 9 ? 0 : section == 2 ? 2 : section == 1 ? 3 : 1)
-        : group == 4 ? section : 0;
+        : group == 5 ? section : 0;
     // 字段索引仍由 Rust 的原设置页定义，子页只改变显示范围。
     private property <int> expression-start: Settings.section-offsets[0];
     private property <int> tab-count: tabs.length;
@@ -179,9 +192,19 @@ export component SettingsCenter inherits Window {
     }
     private property <bool> extension-drawer: page == 11 && !Extensions.web-active && Extensions.selected != "";
     private property <bool> drawer-open: Settings.drawer != "" || extension-drawer;
-    private property <bool> covered: drawer-open || feedback.covered || Settings.diagnostics-open || Settings.app-update-modal-open;
+    private property <bool> covered: Settings.form-busy || Settings.persona-open || Settings.history-open || Settings.persona-busy || drawer-open || feedback.covered || Settings.diagnostics-open || Settings.app-update-modal-open;
     private property <bool> diagnostics-open: Settings.diagnostics-open;
-    private property <bool> has-unsaved: Extensions.dirty
+    public function request-provider(id: string) {
+        if id != Settings.channel-id {
+            if Settings.channel-dirty { root.prompt-unsaved("provider", 0, 0, id); }
+            else { Settings.bubble-ai-select-provider(id); }
+        }
+    }
+    public function form-finished(ok: bool) {
+        if ok && root.pending-leave-kind != "" { root.proceed-pending(); }
+        else { root.clear-pending(); }
+    }
+    private property <bool> has-unsaved: Extensions.dirty || Settings.channel-dirty
         || (root.page == 8 && root.section == 0 && Settings.mail-rules-dirty);
     private property <string> pending-leave-kind;
     private property <int> pending-leave-page;
@@ -244,7 +267,9 @@ export component SettingsCenter inherits Window {
         let target-section = root.pending-leave-section;
         let target-plugin = root.pending-leave-plugin;
         root.clear-pending();
-        if kind == "page" {
+        if kind == "provider" {
+            Settings.bubble-ai-select-provider(target-plugin);
+        } else if kind == "page" {
             root.section = target-section;
             Settings.navigate(target-page);
         } else if kind == "tab" {
@@ -264,6 +289,13 @@ export component SettingsCenter inherits Window {
     }
 
     function discard-and-proceed() {
+        if Settings.persona-open {
+            Settings.persona-action("close", 0);
+            root.clear-pending();
+            return;
+        }
+        if Settings.channel-dirty { Settings.discard-channel(); }
+        Settings.form-error = "";
         if Extensions.dirty {
             Extensions.request("discard", Extensions.selected);
         }
@@ -275,7 +307,14 @@ export component SettingsCenter inherits Window {
     }
 
     function save-and-proceed() {
-        if Extensions.dirty {
+        if Settings.persona-open {
+            root.clear-pending();
+            Settings.persona-action("save", 0);
+            return;
+        }
+        if Settings.channel-dirty {
+            Settings.save-channel();
+        } else if Extensions.dirty {
             root.awaiting-save = true;
             Extensions.request("save", Extensions.selected);
             if !Extensions.busy && Extensions.dirty {
@@ -284,11 +323,6 @@ export component SettingsCenter inherits Window {
             }
         } else if root.page == 8 && root.section == 0 && Settings.mail-rules-dirty {
             Settings.save-mail-rules(Settings.mail-ignored-senders, Settings.mail-custom-keywords);
-            if !Settings.mail-rules-dirty {
-                root.proceed-pending();
-            } else {
-                root.clear-pending();
-            }
         } else {
             root.proceed-pending();
         }
@@ -303,6 +337,7 @@ export component SettingsCenter inherits Window {
     }
 
     function close-drawer() {
+        if (Settings.drawer == "mail" && Settings.mail-busy) || (Settings.drawer == "quota" && Settings.quota-connecting) { return; }
         if root.extension-drawer && Extensions.dirty {
             root.prompt-unsaved("drawer", 0, 0, "");
             return;
@@ -317,7 +352,10 @@ export component SettingsCenter inherits Window {
         let target = Settings.confirm-target;
         Settings.confirm-command = "";
         Settings.confirm-target = "";
-        if command == "reset-all" { Settings.edit(index, 0); }
+        if command == "clear-local-preferences" { Settings.local-change("reset", 0); }
+        else if command == "reset-section" { Settings.reset-section(index); }
+        else if command == "reset-taskbar-section" { Settings.reset-taskbar-section(index); }
+        else if command == "reset-all" { Settings.edit(index, 0); }
         else if command == "mail-remove" { Settings.disconnect-mail(index); }
         else if command == "quota-remove" { Settings.remove-quota-account(index); }
         else if command == "ext-uninstall" { Extensions.request("store_uninstall", target); }
@@ -363,10 +401,10 @@ export component SettingsCenter inherits Window {
                         }
                     }
                     Rectangle {
-                        height: 206px;
+                        height: root.nav.length * 42px - 4px;
                         SidebarIndicator {
                             width: parent.width;
-                            visible: root.page < 11;
+                            visible: (root.page < 11 || root.page == 13);
                             selected: root.group;
                         }
                         for section[index] in root.nav: SidebarItem {
@@ -374,7 +412,7 @@ export component SettingsCenter inherits Window {
                             width: parent.width;
                             label: section.label;
                             icon: section.icon;
-                            active: index == root.group && root.page < 11;
+                            active: index == root.group && (root.page < 11 || root.page == 13);
                             enabled: !root.covered;
                             activated => {
                                 if !self.active {
@@ -426,8 +464,7 @@ export component SettingsCenter inherits Window {
                         }
                     }
                     // 插件导航单独滚动，不能挤走更新提示和底部操作。
-                    if Extensions.sidebar-plugins.length == 0: Rectangle { vertical-stretch: 1; }
-                    if Extensions.sidebar-plugins.length > 0: ScrollView {
+                    ScrollView {
                         vertical-stretch: 1;
                         min-height: 0px;
                         content-width: self.visible-width;
@@ -436,6 +473,13 @@ export component SettingsCenter inherits Window {
                             width: parent.visible-width;
                             height: self.preferred-height;
                             spacing: 4px;
+                            SidebarItem {
+                                width: parent.width;
+                                label: "陪伴聊天";
+                                icon: "M 5 4 H 19 Q 21 4 21 6 V 15 Q 21 17 19 17 H 11 L 6 21 V 17 H 5 Q 3 17 3 15 V 6 Q 3 4 5 4 Z M 8 10 H 16";
+                                enabled: !root.covered;
+                                activated => { Settings.action("open-chat"); }
+                            }
                             for plugin in Extensions.sidebar-plugins: SidebarItem {
                                 width: parent.width;
                                 label: plugin.title;
@@ -565,7 +609,11 @@ export component SettingsCenter inherits Window {
             header := Rectangle {
                 y: 0px;
                 width: parent.width;
-                height: Theme.titlebar-height + 6px;
+                property <length> row-size: Theme.titlebar-height + 6px;
+                property <bool> compact: self.width < 840px && root.page != 13
+                    && !(root.page == 1 && root.section == 3) && !(root.page == 10 && root.section == 3)
+                    && !(root.page == 8 && root.section != 0);
+                height: row-size + (compact ? Theme.row-height : 0px);
                 // 底层拖拽区位于标题栏控件下方，点击空白处可拖动/双击最大化，不遮挡前排标签与按钮。
                 TouchArea {
                     width: parent.width;
@@ -578,7 +626,8 @@ export component SettingsCenter inherits Window {
                 HorizontalLayout {
                     x: Theme.body-inset;
                     width: max(0px, parent.width - Theme.body-inset - Theme.shell-inset);
-                    height: parent.height;
+                    y: 0px;
+                    height: header.row-size;
                     spacing: 10px;
                     Text {
                         text: root.page == 12 ? Extensions.active-plugin.title : root.page == 11 ? "扩展中心" : root.nav[root.group].label;
@@ -624,13 +673,13 @@ export component SettingsCenter inherits Window {
                             }
                         }
                     }
-                    if root.page < 11 && root.tabs.length > 0: VerticalLayout {
+                    if root.page < 11 && root.tabs.length > 1: VerticalLayout {
                         alignment: center;
                         JellySegment {
                             inline-control: true;
                             width: min(
                                 root.tab-count == 6 ? 456px : root.tab-count == 5 ? 385px : root.tab-count * 82px,
-                                max(180px, header.width - 340px)
+                                max(180px, header.width - (header.compact ? 212px : 340px))
                             );
                             selected: root.active-tab;
                             options: root.nav[root.group].options;
@@ -638,6 +687,27 @@ export component SettingsCenter inherits Window {
                         }
                     }
                     Rectangle { horizontal-stretch: 1; min-width: 12px; }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 1px; height: 16px; background: Theme.border-subtle; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            WindowButton { label: "−"; command: "minimize"; description: "最小化"; activated => { Settings.action("minimize"); } }
+                            WindowButton { label: "□"; command: "maximize"; description: "最大化或还原"; activated => { Settings.action("maximize"); } }
+                            WindowButton { label: "×"; command: "close"; description: "关闭"; activated => { root.request-close-window(); } }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    x: Theme.body-inset;
+                    y: header.compact ? header.row-size : 0px;
+                    height: header.compact ? Theme.row-height : header.row-size;
+                    width: parent.width - Theme.body-inset - (header.compact ? Theme.body-inset : 136px);
+                    alignment: end;
+                    spacing: Theme.item-gap;
                     if root.page == 12 && (Extensions.active-plugin.panel-slot == "" || Extensions.plugin-tab == 1) && Extensions.selected == Extensions.feature-id && Extensions.fields.length > 0: HorizontalLayout {
                         spacing: 8px;
                         if Extensions.dirty: VerticalLayout {
@@ -759,36 +829,34 @@ export component SettingsCenter inherits Window {
                             label: "恢复默认";
                             ghost: true;
                             width: 78px; height: 28px;
-                            activated => { Settings.confirm("reset-page", "恢复本页设置", "确定将当前页面的设置恢复为默认值？", -1); }
+                            activated => { Settings.confirm("reset-page", "恢复当前 Dock 设置", "恢复当前容器的设置，不删除容器。", -1); }
                         }
                     }
-                    if root.page < 11 && root.page != 4 && root.page != 8 && root.page != 9: VerticalLayout {
+                    if root.page < 11 && root.page != 4 && root.page != 8 && root.page != 9 && !(root.page == 1 && root.section == 3) && !(root.page == 10 && root.section == 3): VerticalLayout {
                         alignment: center;
                         QuietButton {
-                            label: "恢复本页默认";
+                            label: root.page == 3 ? "恢复任务栏设置" : "恢复当前页默认";
                             ghost: true;
                             width: 110px; height: 28px;
-                            activated => { Settings.confirm("reset-page", "恢复本页设置", "确定将当前页面的设置恢复为默认值？", -1); }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle { width: 1px; height: 16px; background: Theme.border-subtle; }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        HorizontalLayout {
-                            spacing: 4px;
-                            WindowButton { label: "−"; command: "minimize"; description: "最小化"; activated => { Settings.action("minimize"); } }
-                            WindowButton { label: "□"; command: "maximize"; description: "最大化或还原"; activated => { Settings.action("maximize"); } }
-                            WindowButton { label: "×"; command: "close"; description: "关闭"; activated => { root.request-close-window(); } }
+                            activated => { let name = root.tabs[root.active-tab].label;
+                                Settings.confirm(root.page == 1 || root.page == 10 ? "reset-section" : "reset-page",
+                                    "恢复「" + name + "」设置",
+                                    root.page == 1 && root.section == 4 ? "仅恢复气泡样式、位置和生成开关等气泡参数。保留人格、陪伴偏好、渠道与其他标签设置。"
+                                    : root.page == 1 && root.section == 1 ? "恢复展开和静默插槽的内容与顺序，保留其他标签设置。"
+                                    : "将「" + name + "」中的设置恢复为默认值，其他页面保持不变。", root.section); }
                         }
                     }
                 }
             }
 
+            if Settings.save-failed: HorizontalLayout {
+                y: header.height; height: Theme.row-height;
+                x: Theme.body-inset; width: parent.width - Theme.body-inset * 2;
+                Text { text: "设置未写入，请检查配置文件后重试"; color: Theme.text-primary; vertical-alignment: center; }
+                QuietButton { label: "重试保存"; activated => { Settings.action("retry-save"); } }
+            }
             scroll := ScrollView {
-                y: header.height;
+                y: header.height + (Settings.save-failed ? Theme.row-height : 0px);
                 width: parent.width;
                 height: parent.height - self.y;
                 content-width: self.visible-width;
@@ -855,6 +923,7 @@ export component SettingsCenter inherits Window {
                     if Settings.page == 7: CompanionWallpaperPage {}
                     if Settings.page == 8 && root.section == 0: MailPage {}
                     if Settings.page == 8 && root.section == 2: WeatherPage {}
+                    if Settings.page == 13: AiServicePage {}
                     if Settings.page == 8 && root.section == 1: FieldList { start: 1; end: Settings.section-offsets[1]; }
                     if Settings.page == 9: QuotaPage {}
                     if Settings.page == 10 && root.section == 0: FieldCard {
@@ -1213,6 +1282,12 @@ export component SettingsCenter inherits Window {
         refreshed => { Settings.action("diagnostics"); }
     }
 
+    FocusScope {
+        focus-on-click: false;
+        enabled: (Settings.persona-open || Settings.history-open || Settings.persona-busy) && !Settings.form-busy && !Settings.unsaved-open;
+        PersonaDialog { width: root.width; height: root.height; }
+    }
+
     update-modal := AppUpdateDialog {
         width: root.width; height: root.height;
         opened: Settings.app-update-modal-open;
@@ -1225,6 +1300,13 @@ export component SettingsCenter inherits Window {
         dismissed => { Settings.app-update-modal-open = false; }
         update-now => { Settings.install-app-update(); }
         open-release => { Settings.open-app-release(); }
+    }
+
+    if Extensions.detail-open: PluginDetailModal {
+        width: root.width;
+        height: root.height;
+        item: Extensions.detail-plugin;
+        dismissed => { Extensions.close-detail(); }
     }
 
     feedback := SettingsFeedback {

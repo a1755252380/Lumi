@@ -124,6 +124,10 @@ flowchart TD
    - 仅 `side_dodge_single`、`side_dodge_both`、`daydream_pool` 三个域允许多个事件线共存参与随机抽选；其余所有 `trigger_domain` 均遵循**单域唯一主导**原则，防止异名重复争抢。
 5. **瞬时 `reaction` 边沿发射与去重**：
    - 瞬时反应（`duration_secs: Some(...)`）在 `500ms` 轮询周期下可能跨越多个 tick。事件线模块应采用**边沿发射**（仅在进入该阶段的第 1 个 tick 发出一次 `reaction`），或由 `TimelineRegistry` 按 `(timeline_id, stage_signature)` 去重，禁止连续多个 tick 重复下发同一瞬时反应，防止反复触发 240ms 切换果冻弹跳并无限延长气泡自动消失倒计时。
+   - **去重缓存写入铁律**：仅允许为本 tick 最终仲裁胜出的 `best_reaction` 写入去重签名；同 tick 内被更高优先级压制的候选不得写入缓存，以免胜出者结束后在下一 tick 被误吞。
+
+> **信号接通状态说明（宿主生产端）**
+> - **已全部接通**：`TimelineContext` 中全部信号均已接入宿主采集端。其中 `cpu_load_pct`（`GetSystemTimes`）、`network_online`（UDP 路由表零发包 + 防抖）、`dnd_enabled`（`SHQueryUserNotificationState`）、`camera_on` / `mic_on`（ConsentStore 注册表）、`auth_status`（凭据弹窗检测）、`clipboard_event` / `clipboard_text_burst_4s`（`GetClipboardSequenceNumber`）由 `src/modules/island/signal_probes.rs` 低频采集；`notify_channel` / `notify_burst_5s` 由插件通知流分类注入；`volume_edge` 与 `last_fullscreen_secs` 由系统音量事件与全屏状态切换注入。
 
 ---
 

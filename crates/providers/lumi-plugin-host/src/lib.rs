@@ -3,6 +3,7 @@ mod bundled;
 pub use bundled::install_bundled_plugins;
 mod child;
 mod dev_config;
+mod persona;
 mod session;
 mod slots;
 pub use slots::SlotIcons;

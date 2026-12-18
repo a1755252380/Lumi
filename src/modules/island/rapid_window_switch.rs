@@ -23,7 +23,7 @@ use super::timeline_registry::{
     RobotCompanionStyle, RobotFx, TimelineContext, TimelineDirective,
 };
 
-const COOLDOWN_MS: u64 = 45_000;
+const COOLDOWN_MS: u64 = 20_000;
 
 #[derive(Default)]
 pub(crate) struct RapidWindowSwitchTimeline {
@@ -62,7 +62,10 @@ impl IslandTimeline for RapidWindowSwitchTimeline {
                     gesture: GestureOverride::Suppress,
                     fx: Some(RobotFx::Sweat),
                     facing: FacingPolicy::None,
-                    bubble: None,
+                    bubble: Some(super::timeline_registry::TimelineBubble(
+                        Some(lumi_island::BubbleIntent::RapidWindowSwitch),
+                        "慢一点".into(),
+                    )),
                 });
             }
             return None;

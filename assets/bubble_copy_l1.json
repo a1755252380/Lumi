@@ -140,8 +140,8 @@
     },
     "fullscreen_return": {
       "tone": "success",
-      "speak_prob": 0.8,
-      "cooldown_sec": 600,
+      "speak_prob": 0.9,
+      "cooldown_sec": 120,
       "local_slots": {
         "greet": ["消失了", "全屏了", "等你", "一眨眼", "刚忙了"],
         "comment": ["终于舍得出来了", "战况如何？", "过瘾吗✨", "总算露面啦👋", "出来透口气？"]
@@ -159,7 +159,7 @@
     "pet_head": {
       "tone": "accent",
       "speak_prob": 1.0,
-      "cooldown_sec": 10,
+      "cooldown_sec": 5,
       "local_slots": {
         "sound": ["嗯…", "唔，", "嘿嘿，", ""],
         "feel": ["好舒服✨", "心情变好了", "头发要乱啦", "乖乖待着呢"],
@@ -177,7 +177,7 @@
     "poke_react": {
       "tone": "accent",
       "speak_prob": 1.0,
-      "cooldown_sec": 8,
+      "cooldown_sec": 5,
       "local_slots": {
         "head": ["干嘛呀", "别戳啦", "嗯？👀", "嘶…", "喂喂喂⚡"],
         "body": ["戳我上瘾了？", "要被戳漏气了", "找我有事吗", "手劲挺大啊", "痒死啦"]
@@ -194,7 +194,7 @@
     "long_press_hold": {
       "tone": "accent",
       "speak_prob": 1.0,
-      "cooldown_sec": 10,
+      "cooldown_sec": 5,
       "local_slots": {
         "panic": ["诶诶诶", "救命呀", "投降投降", "慢着⚡", "哇啊"],
         "plea": ["快放我下来！", "别按了要扁啦", "拎我干嘛呀", "松手啦松手啦", "脚离地了！"]
@@ -210,8 +210,8 @@
     },
     "clipboard_copy": {
       "tone": "success",
-      "speak_prob": 0.35,
-      "cooldown_sec": 60,
+      "speak_prob": 0.75,
+      "cooldown_sec": 15,
       "local_slots": {
         "act": ["收进兜里了", "记住了✨", "拷贝完成", "已暂存📋", "妥妥拿捏"],
         "tail": ["随时贴", "稳的", "丢不了", "等你粘贴", "尽管用"]
@@ -227,8 +227,8 @@
     },
     "clipboard_burst": {
       "tone": "accent",
-      "speak_prob": 0.8,
-      "cooldown_sec": 180,
+      "speak_prob": 0.9,
+      "cooldown_sec": 45,
       "local_slots": {
         "obs": ["复制这么快⚡", "剪贴板冒烟了🔥", "一顿狂抄", "Ctrl+C还好吗", "手速惊人"],
         "tease": ["在疯狂搬砖？", "效率拉满啊", "别把键帽按飞", "灵感大爆发？", "这是大工程呀"]
@@ -331,8 +331,8 @@
     },
     "volume_mute": {
       "tone": "neutral",
-      "speak_prob": 0.7,
-      "cooldown_sec": 60,
+      "speak_prob": 0.85,
+      "cooldown_sec": 20,
       "local_slots": {
         "act": ["嘘，静音了🔇", "世界安静了", "闭麦成功", "已消音🌙", "进入静音区"],
         "tip": ["偷偷摸鱼？", "别忘开回来", "独享清静时刻", "耳朵放假中", "专心做事啦"]
@@ -348,8 +348,8 @@
     },
     "volume_loud": {
       "tone": "warning",
-      "speak_prob": 0.8,
-      "cooldown_sec": 180,
+      "speak_prob": 0.9,
+      "cooldown_sec": 45,
       "local_slots": {
         "warn": ["声音好大🔊", "音量爆表啦⚡", "哇有点震耳", "动静不小呀", "声浪来袭"],
         "care": ["耳朵顶得住吗", "稍微拧小点？", "邻居都要嗨了", "差点把我震飞", "保护听力哦"]
@@ -365,8 +365,8 @@
     },
     "notify_arrive": {
       "tone": "info",
-      "speak_prob": 0.45,
-      "cooldown_sec": 30,
+      "speak_prob": 0.75,
+      "cooldown_sec": 15,
       "local_slots": {
         "ping": ["叮，新消息🔔", "来活儿了", "有新动静", "收到通知✨", "咚咚咚"],
         "hint": ["瞥一眼？", "快去看看", "有人找你哦", "别漏掉啦", "刚热乎的"]
@@ -399,8 +399,8 @@
     },
     "backspace_rage": {
       "tone": "accent",
-      "speak_prob": 0.7,
-      "cooldown_sec": 240,
+      "speak_prob": 0.85,
+      "cooldown_sec": 60,
       "local_slots": {
         "interj": ["嘶，", "哇，", "慢点，", ""],
         "observe": ["退格键要冒烟了🔥", "删得这么狠", "键盘挺无辜的", "一顿狂删"],
@@ -417,8 +417,8 @@
     },
     "caps_lock_shout": {
       "tone": "warning",
-      "speak_prob": 0.75,
-      "cooldown_sec": 180,
+      "speak_prob": 0.85,
+      "cooldown_sec": 45,
       "local_slots": {
         "obs": ["全是大写", "CapsLock亮着呢", "气势好足⚡", "声音太大啦🔊", "大写锁定中"],
         "tease": ["别喊啦听得见", "在跟谁吵架吗", "冷静冷静呀", "字面意义大声", "屏幕都在抖啦"]
@@ -485,8 +485,8 @@
     },
     "rapid_window_switch": {
       "tone": "accent",
-      "speak_prob": 0.7,
-      "cooldown_sec": 180,
+      "speak_prob": 0.85,
+      "cooldown_sec": 45,
       "local_slots": {
         "obs": ["切这么快⚡", "Alt+Tab出残影了", "窗口在跳舞", "一心多用啊", "切换手速拉满"],
         "tease": ["老板路过了？", "眼睛跟不上啦", "慢点切别晃眼", "今天挺忙啊", "在找哪个宝贝？"]
@@ -502,8 +502,8 @@
     },
     "window_shake_dizzy": {
       "tone": "accent",
-      "speak_prob": 0.85,
-      "cooldown_sec": 60,
+      "speak_prob": 0.9,
+      "cooldown_sec": 20,
       "local_slots": {
         "cry": ["别晃啦", "地震了吗⚡", "停一下", "晃得眼花", "要晕车啦"],
         "follow": ["天旋地转的", "哦是你在摇窗口", "再摇真晕倒了", "屏幕都晃花了", "放过窗口吧"]
@@ -519,8 +519,8 @@
     },
     "sys_screenshot": {
       "tone": "success",
-      "speak_prob": 0.6,
-      "cooldown_sec": 30,
+      "speak_prob": 0.85,
+      "cooldown_sec": 15,
       "local_slots": {
         "snap": ["咔嚓✨", "定格成功", "截好啦", "完美抓拍", "已存证📋"],
         "praise": ["构图不错哦", "这帧很稳", "手速挺快", "清晰留档", "帅的帅的"]

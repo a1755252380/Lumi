@@ -45,7 +45,7 @@ fn set_transient_status(ui: &SettingsCenter, message: impl Into<slint::SharedStr
 fn reload(ui: &SettingsCenter, accounts: &RefCell<Vec<MailAccount>>) {
     let settings = ui.global::<Settings>();
     settings.set_gmail_configured(inbox::gmail_configured());
-    if let Ok(path) = AppConfig::path()
+    if !settings.get_mail_rules_dirty() && let Ok(path) = AppConfig::path()
         && let Ok(cfg) = AppConfig::load(&path)
     {
         let ignored: slint::SharedString = cfg.mail.ignored_senders.join(", ").into();
@@ -74,6 +74,7 @@ fn reload(ui: &SettingsCenter, accounts: &RefCell<Vec<MailAccount>>) {
 
 fn run(
     ui: &SettingsCenter,
+    linking: bool,
     working: &str,
     success: &'static str,
     job: impl FnOnce() -> io::Result<()> + Send + 'static,
@@ -95,6 +96,9 @@ fn run(
                 settings.set_mail_busy(false);
                 match result {
                     Ok(()) => {
+                        if linking && settings.get_drawer().as_str() == "mail" {
+                            settings.set_drawer(Default::default());
+                        }
                         set_transient_status(&ui, success);
                         settings.invoke_refresh_mail();
                     }
@@ -125,49 +129,20 @@ pub fn bind(ui: &SettingsCenter) {
 
     {
         let weak = ui.as_weak();
-        settings.on_save_mail_rules(move |ignored, keywords| {
-            let Some(ui) = weak.upgrade() else { return };
-            let split_items = |raw: &str| -> Vec<String> {
-                raw.split([',', '，', ';', '；', '\n'])
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            };
-            let parsed_ignored = split_items(&ignored);
-            let parsed_keywords = split_items(&keywords);
-            let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-                let path = AppConfig::path()?;
-                let mut cfg = AppConfig::load(&path)?;
-                cfg.mail.ignored_senders = parsed_ignored.clone();
-                cfg.mail.custom_otp_keywords = parsed_keywords.clone();
-                cfg.save(&path)
-            })();
-            match result {
-                Ok(()) => {
-                    let settings = ui.global::<Settings>();
-                    let normalized_ignored: slint::SharedString = parsed_ignored.join(", ").into();
-                    let normalized_keywords: slint::SharedString = parsed_keywords.join(", ").into();
-                    settings.set_mail_ignored_senders(normalized_ignored.clone());
-                    settings.set_mail_saved_ignored_senders(normalized_ignored);
-                    settings.set_mail_custom_keywords(normalized_keywords.clone());
-                    settings.set_mail_saved_custom_keywords(normalized_keywords);
-                    set_transient_status(&ui, "验证码识别规则已保存");
-                }
-                Err(err) => set_transient_status(&ui, format!("保存规则失败：{err}")),
-            }
-        });
-    }
-
-    {
-        let weak = ui.as_weak();
         settings.on_connect_mail(
             move |provider_idx, username, secret, custom_host, custom_port, use_proxy| {
                 let Some(ui) = weak.upgrade() else { return };
                 let Some(provider) = Provider::from_index(provider_idx) else {
                     return;
                 };
-                let port = custom_port.trim().parse::<u16>().unwrap_or(993);
+                let Ok(port @ 1..=65535) = custom_port.trim().parse::<u16>() else {
+                    set_transient_status(&ui, "端口必须是 1 到 65535 的整数");
+                    return;
+                };
+                if provider_idx == 7 && custom_host.trim().is_empty() {
+                    set_transient_status(&ui, "请填写 IMAP 服务器域名");
+                    return;
+                }
                 let working = if matches!(provider, Provider::GmailApi) {
                     "请在系统浏览器完成 Gmail 授权…"
                 } else {
@@ -181,7 +156,7 @@ pub fn bind(ui: &SettingsCenter) {
                     custom_port: port,
                     use_proxy,
                 };
-                run(&ui, working, "邮箱已关联并验证通过", move || {
+                run(&ui, true, working, "邮箱已关联并验证通过", move || {
                     inbox::connect_request(req, |url| {
                         native::open_path(Path::new(url))
                             .then_some(())
@@ -207,6 +182,7 @@ pub fn bind(ui: &SettingsCenter) {
             };
             run(
                 &ui,
+                false,
                 "正在取消关联…",
                 "邮箱已取消关联并清除凭据",
                 move || inbox::disconnect(&account),
@@ -225,7 +201,7 @@ pub fn bind(ui: &SettingsCenter) {
             else {
                 return;
             };
-            run(&ui, "正在测试邮箱连接…", "连接测试通过", move || {
+            run(&ui, false, "正在测试邮箱连接…", "连接测试通过", move || {
                 inbox::test_connection(&account)
             });
         });
@@ -295,6 +271,7 @@ pub fn bind(ui: &SettingsCenter) {
             let path = PathBuf::from(path);
             run(
                 &ui,
+                false,
                 "正在导入 Gmail 配置…",
                 "Gmail OAuth 配置已导入",
                 move || inbox::import_gmail_config(&path),
@@ -309,6 +286,7 @@ pub fn bind(ui: &SettingsCenter) {
             if let Some(path) = native::pick_json_file() {
                 run(
                     &ui,
+                    false,
                     "正在导入 Gmail 配置…",
                     "Gmail OAuth 配置已导入",
                     move || inbox::import_gmail_config(&path),

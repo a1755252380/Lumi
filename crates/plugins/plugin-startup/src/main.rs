@@ -89,47 +89,40 @@ fn main() -> io::Result<()> {
         });
     }
 
-    // 2. 初始化 Slint 管理面板窗口（默认隐藏）
-    let manager = ManagerWindow::new().map_err(io::Error::other)?;
+    // 2. 延迟创建 Slint 管理面板窗口：开机调度与后台驻留期间不初始化 OpenGL/GPU 上下文，
+    //    避免与驱动初始化并发时触发 AMD atio6axx.dll 崩溃，同时降低常驻资源占用。
     let toast_timer = Rc::new(Timer::default());
+    let manager_slot: Rc<std::cell::RefCell<Option<Rc<ManagerWindow>>>> =
+        Rc::new(std::cell::RefCell::new(None));
+    let pending_removal = Rc::new(std::cell::RefCell::new(None::<(u64, String, bool)>));
 
-    {
-        let manager_weak = manager.as_weak();
-        let timer = toast_timer.clone();
-        manager.window().on_close_requested(move || {
-            timer.stop();
-            if let Some(win) = manager_weak.upgrade() {
-                win.set_toast_visible(false);
-                let _ = win.hide();
-            }
-            CloseRequestResponse::HideWindow
-        });
-    }
-    {
-        let manager_weak = manager.as_weak();
-        manager.on_drag_window(move || {
-            if let Some(win) = manager_weak.upgrade() {
-                drag_standalone_window(win.window());
-            }
-        });
-    }
-    {
-        let manager_weak = manager.as_weak();
-        let timer = toast_timer.clone();
-        manager.on_close_window(move || {
-            timer.stop();
-            if let Some(win) = manager_weak.upgrade() {
-                win.set_toast_visible(false);
-                let _ = win.hide();
-            }
-        });
-    }
+    let (jobs, rx) = mpsc::channel();
+    let cfg = settings.clone();
+    let tx = ui_tx.clone();
+    std::thread::spawn(move || worker::run(rx, tx, cfg));
+    let send = {
+        let jobs = jobs.clone();
+        let q = queue.clone();
+        Rc::new(move |index: i32, edit: Edit| {
+            let id = q
+                .lock()
+                .unwrap()
+                .items
+                .get(index as usize)
+                .map(|i| i.id.clone())
+                .unwrap_or_default();
+            let _ = jobs.send(Request(edit, id));
+        })
+    };
 
     let refresh_manager_model = {
-        let manager_weak = manager.as_weak();
+        let manager_slot = manager_slot.clone();
         let queue = queue.clone();
 
         Rc::new(move || {
+            let Some(win) = manager_slot.borrow().clone() else {
+                return;
+            };
             let guard = queue.lock().unwrap();
             let models: Vec<StartupItemModel> = guard
                 .items
@@ -173,22 +166,21 @@ fn main() -> io::Result<()> {
                 .collect();
             let scene = guard.scene;
             drop(guard);
-            if let Some(win) = manager_weak.upgrade() {
-                win.set_scene(scene as i32);
-                win.set_items(ModelRc::new(VecModel::from(models)));
-            }
+            win.set_scene(scene as i32);
+            win.set_items(ModelRc::new(VecModel::from(models)));
         })
     };
 
     let show_toast = {
-        let manager_weak = manager.as_weak();
+        let manager_slot = manager_slot.clone();
         let toast_timer = toast_timer.clone();
         Rc::new(move |msg: &str| {
-            if let Some(win) = manager_weak.upgrade() {
-                win.set_toast_text(SharedString::from(msg));
-                win.set_toast_visible(true);
-            }
-            let weak = manager_weak.clone();
+            let Some(win) = manager_slot.borrow().clone() else {
+                return;
+            };
+            win.set_toast_text(SharedString::from(msg));
+            win.set_toast_visible(true);
+            let weak = win.as_weak();
             toast_timer.start(
                 TimerMode::SingleShot,
                 Duration::from_millis(2400),
@@ -201,183 +193,238 @@ fn main() -> io::Result<()> {
         })
     };
 
-    let (jobs, rx) = mpsc::channel();
-    let cfg = settings.clone();
-    let tx = ui_tx.clone();
-    std::thread::spawn(move || worker::run(rx, tx, cfg));
-    let send = {
+    let ensure_manager = {
+        let manager_slot = manager_slot.clone();
+        let toast_timer = toast_timer.clone();
+        let queue = queue.clone();
         let jobs = jobs.clone();
-        let q = queue.clone();
-        Rc::new(move |index: i32, edit: Edit| {
-            let id = q
-                .lock()
-                .unwrap()
-                .items
-                .get(index as usize)
-                .map(|i| i.id.clone())
-                .unwrap_or_default();
-            let _ = jobs.send(Request(edit, id));
-        })
-    };
-    macro_rules! bind {
-        ($name:ident,$edit:expr) => {{
-            let send = send.clone();
-            manager.$name(move || send(-1, $edit));
-        }};
-        ($name:ident,$idx:ident,$edit:expr) => {{
-            let send = send.clone();
-            manager.$name(move |$idx| send($idx, $edit));
-        }};
-    }
-    let clean_jobs = jobs.clone();
-    manager.on_clean_missing(move |id, path| {
-        let _ = clean_jobs.send(Request(Edit::Clean(path.to_string()), id.to_string()));
-    });
-    {
-        let q = queue.clone();
-        manager.on_drop_index(move |from, delta| {
-            let q = q.lock().unwrap();
-            drop_index(&q, from as usize, delta) as i32
-        });
-    }
-    bind!(on_move_up, k, Edit::Move(-1));
-    bind!(on_move_down, k, Edit::Move(1));
-    {
         let send = send.clone();
-        manager.on_move_to(move |from, to| {
-            if from >= 0 && to >= 0 && from != to {
-                send(from, Edit::MoveTo(to as usize));
+        let pending_removal = pending_removal.clone();
+        let host_tx = host_tx.clone();
+        let ui_tx = ui_tx.clone();
+        let control = control.clone();
+        let refresh_manager_model = refresh_manager_model.clone();
+        move |theme_is_light: Option<bool>, backup_label: &str, is_running: bool| {
+            if let Some(win) = manager_slot.borrow().clone() {
+                return Some(win);
             }
-        });
-    }
-    bind!(on_cycle_stage, k, Edit::Stage);
-    bind!(on_add_app, Edit::Add);
-    // 捕获稳定的条目 ID，不在异步确认返回后复用可能已排序的列表下标。
-    let pending_removal = Rc::new(std::cell::RefCell::new(None::<(u64, String, bool)>));
-    {
-        let pending = pending_removal.clone();
-        let weak = manager.as_weak();
-        let tx = host_tx.clone();
-        let counter = std::cell::Cell::new((std::process::id() as u64) << 32);
-        manager.on_request_removal(move |id, name| {
-            let Some(win) = weak.upgrade() else { return };
-            if win.get_running() || pending.borrow().is_some() {
-                return;
-            }
-            let token = counter.get() + 1;
-            counter.set(token);
-            let name: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
-            let message = format!("将「{name}」移出启动队列？");
-            *pending.borrow_mut() = Some((token, id.to_string(), win.get_embedded()));
-            win.set_removal_message(message.clone().into());
-            if win.get_embedded() {
-                let _ = tx.send(HostCommand::Overlay(rpc::PanelOverlay {
-                    token,
-                    kind: rpc::OverlayKind::Confirm,
-                    message,
-                }));
-            }
-        });
-    }
-    {
-        let pending = pending_removal.clone();
-        let weak = manager.as_weak();
-        let tx = host_tx.clone();
-        let jobs = jobs.clone();
-        manager.on_resolve_removal(move |confirmed| {
-            let Some((token, id, remote)) = pending.borrow_mut().take() else {
-                return;
-            };
-            if remote {
-                let _ = tx.send(HostCommand::Overlay(rpc::PanelOverlay {
-                    token,
-                    kind: rpc::OverlayKind::Close,
-                    message: String::new(),
-                }));
-            }
-            if let Some(win) = weak.upgrade() {
-                win.set_removal_message("".into());
-                if confirmed && !win.get_running() {
-                    let _ = jobs.send(Request(Edit::Remove, id));
+            let manager = match ManagerWindow::new() {
+                Ok(win) => win,
+                Err(err) => {
+                    let _ = host_tx.send(HostCommand::UpsertSlot(SlotUpdate {
+                        address: slot_addr("boot_done", "startup"),
+                        content: SlotContent::Notice {
+                            title: preview("序曲", 64),
+                            detail: preview(&format!("管理面板初始化失败：{err}"), 192),
+                        },
+                        reaction: None,
+                    }));
+                    return None;
                 }
+            };
+            {
+                let manager_weak = manager.as_weak();
+                let timer = toast_timer.clone();
+                manager.window().on_close_requested(move || {
+                    timer.stop();
+                    if let Some(win) = manager_weak.upgrade() {
+                        win.set_toast_visible(false);
+                        let _ = win.hide();
+                    }
+                    CloseRequestResponse::HideWindow
+                });
             }
-        });
-    }
-    {
-        let tx = ui_tx.clone();
-        manager.on_preview_test(move |id| {
-            let _ = tx.send(UiCommand::PreviewTest(id.to_string()));
-        });
-    }
-    {
-        let tx = ui_tx.clone();
-        manager.on_execute_test(move || {
-            let _ = tx.send(UiCommand::ExecuteTest);
-        });
-    }
-    {
-        let tx = ui_tx.clone();
-        manager.on_open_rules(move |id| {
-            let _ = tx.send(UiCommand::Rules(id.to_string()));
-        });
-    }
-    {
-        let jobs = jobs.clone();
-        manager.on_rule(move |id, key| {
-            let _ = jobs.send(Request(Edit::Rule(key.to_string()), id.to_string()));
-        });
-    }
-    bind!(on_rescan_clicked, Edit::Scan);
-    bind!(on_self_check_clicked, Edit::Inspect);
-    bind!(on_test_item, k, Edit::Inspect);
-    bind!(on_membership, k, Edit::Membership);
-    bind!(on_history_clicked, Edit::History);
-    {
-        let send = send.clone();
-        manager.on_confirm_restore(move |token| send(-1, Edit::Confirm(token.to_string())));
-    }
-    {
-        let send = send.clone();
-        manager.on_browse(move |k| send(-1, Edit::Browse(k as usize)));
-    }
-    {
-        let send = send.clone();
-        manager.on_change_scene(move |k| send(-1, Edit::Scene(k as u8)));
-    }
-    bind!(on_export_plan, Edit::Export);
-    bind!(on_import_plan, Edit::Import);
-    bind!(on_backup_now_clicked, Edit::Backup);
-    bind!(on_restore_all_clicked, Edit::Release);
-    {
-        let send = send.clone();
-        manager.on_toggle_managed(move |k, v| send(k, Edit::Toggle(v)));
-    }
-    {
-        let send = send.clone();
-        manager.on_adjust_delay(move |k, v| send(k, Edit::Delay(v)));
-    }
-    {
-        let tx = ui_tx.clone();
-        manager.on_simulate_clicked(move || {
-            let _ = tx.send(UiCommand::StartQueue(None));
-        });
-    }
-    {
-        let ctrl = control.clone();
-        let w = manager.as_weak();
-        manager.on_pause(move || {
-            let old = ctrl
-                .paused
-                .fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
-            if let Some(w) = w.upgrade() {
-                w.set_paused(!old)
+            {
+                let manager_weak = manager.as_weak();
+                manager.on_drag_window(move || {
+                    if let Some(win) = manager_weak.upgrade() {
+                        drag_standalone_window(win.window());
+                    }
+                });
             }
-        });
-    }
-    {
-        let ctrl = control.clone();
-        manager.on_abort(move || ctrl.request_abort());
-    }
+            {
+                let manager_weak = manager.as_weak();
+                let timer = toast_timer.clone();
+                manager.on_close_window(move || {
+                    timer.stop();
+                    if let Some(win) = manager_weak.upgrade() {
+                        win.set_toast_visible(false);
+                        let _ = win.hide();
+                    }
+                });
+            }
+            macro_rules! bind {
+                ($name:ident,$edit:expr) => {{
+                    let send = send.clone();
+                    manager.$name(move || send(-1, $edit));
+                }};
+                ($name:ident,$idx:ident,$edit:expr) => {{
+                    let send = send.clone();
+                    manager.$name(move |$idx| send($idx, $edit));
+                }};
+            }
+            let clean_jobs = jobs.clone();
+            manager.on_clean_missing(move |id, path| {
+                let _ = clean_jobs.send(Request(Edit::Clean(path.to_string()), id.to_string()));
+            });
+            {
+                let q = queue.clone();
+                manager.on_drop_index(move |from, delta| {
+                    let q = q.lock().unwrap();
+                    drop_index(&q, from as usize, delta) as i32
+                });
+            }
+            bind!(on_move_up, k, Edit::Move(-1));
+            bind!(on_move_down, k, Edit::Move(1));
+            {
+                let send = send.clone();
+                manager.on_move_to(move |from, to| {
+                    if from >= 0 && to >= 0 && from != to {
+                        send(from, Edit::MoveTo(to as usize));
+                    }
+                });
+            }
+            bind!(on_cycle_stage, k, Edit::Stage);
+            bind!(on_add_app, Edit::Add);
+            // 捕获稳定的条目 ID，不在异步确认返回后复用可能已排序的列表下标。
+            {
+                let pending = pending_removal.clone();
+                let weak = manager.as_weak();
+                let tx = host_tx.clone();
+                let counter = std::cell::Cell::new((std::process::id() as u64) << 32);
+                manager.on_request_removal(move |id, name| {
+                    let Some(win) = weak.upgrade() else { return };
+                    if win.get_running() || pending.borrow().is_some() {
+                        return;
+                    }
+                    let token = counter.get() + 1;
+                    counter.set(token);
+                    let name: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
+                    let message = format!("将「{name}」移出启动队列？");
+                    *pending.borrow_mut() = Some((token, id.to_string(), win.get_embedded()));
+                    win.set_removal_message(message.clone().into());
+                    if win.get_embedded() {
+                        let _ = tx.send(HostCommand::Overlay(rpc::PanelOverlay {
+                            token,
+                            kind: rpc::OverlayKind::Confirm,
+                            message,
+                        }));
+                    }
+                });
+            }
+            {
+                let pending = pending_removal.clone();
+                let weak = manager.as_weak();
+                let tx = host_tx.clone();
+                let jobs = jobs.clone();
+                manager.on_resolve_removal(move |confirmed| {
+                    let Some((token, id, remote)) = pending.borrow_mut().take() else {
+                        return;
+                    };
+                    if remote {
+                        let _ = tx.send(HostCommand::Overlay(rpc::PanelOverlay {
+                            token,
+                            kind: rpc::OverlayKind::Close,
+                            message: String::new(),
+                        }));
+                    }
+                    if let Some(win) = weak.upgrade() {
+                        win.set_removal_message("".into());
+                        if confirmed && !win.get_running() {
+                            let _ = jobs.send(Request(Edit::Remove, id));
+                        }
+                    }
+                });
+            }
+            {
+                let tx = ui_tx.clone();
+                manager.on_preview_test(move |id| {
+                    let _ = tx.send(UiCommand::PreviewTest(id.to_string()));
+                });
+            }
+            {
+                let tx = ui_tx.clone();
+                manager.on_execute_test(move || {
+                    let _ = tx.send(UiCommand::ExecuteTest);
+                });
+            }
+            {
+                let tx = ui_tx.clone();
+                manager.on_open_rules(move |id| {
+                    let _ = tx.send(UiCommand::Rules(id.to_string()));
+                });
+            }
+            {
+                let jobs = jobs.clone();
+                manager.on_rule(move |id, key| {
+                    let _ = jobs.send(Request(Edit::Rule(key.to_string()), id.to_string()));
+                });
+            }
+            bind!(on_rescan_clicked, Edit::Scan);
+            bind!(on_self_check_clicked, Edit::Inspect);
+            bind!(on_test_item, k, Edit::Inspect);
+            bind!(on_membership, k, Edit::Membership);
+            bind!(on_history_clicked, Edit::History);
+            {
+                let send = send.clone();
+                manager.on_confirm_restore(move |token| send(-1, Edit::Confirm(token.to_string())));
+            }
+            {
+                let send = send.clone();
+                manager.on_browse(move |k| send(-1, Edit::Browse(k as usize)));
+            }
+            {
+                let send = send.clone();
+                manager.on_change_scene(move |k| send(-1, Edit::Scene(k as u8)));
+            }
+            bind!(on_export_plan, Edit::Export);
+            bind!(on_import_plan, Edit::Import);
+            bind!(on_backup_now_clicked, Edit::Backup);
+            bind!(on_restore_all_clicked, Edit::Release);
+            {
+                let send = send.clone();
+                manager.on_toggle_managed(move |k, v| send(k, Edit::Toggle(v)));
+            }
+            {
+                let send = send.clone();
+                manager.on_adjust_delay(move |k, v| send(k, Edit::Delay(v)));
+            }
+            {
+                let tx = ui_tx.clone();
+                manager.on_simulate_clicked(move || {
+                    let _ = tx.send(UiCommand::StartQueue(None));
+                });
+            }
+            {
+                let ctrl = control.clone();
+                let w = manager.as_weak();
+                manager.on_pause(move || {
+                    let old = ctrl
+                        .paused
+                        .fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
+                    if let Some(w) = w.upgrade() {
+                        w.set_paused(!old)
+                    }
+                });
+            }
+            {
+                let ctrl = control.clone();
+                manager.on_abort(move || ctrl.request_abort());
+            }
+            if let Some(is_light) = theme_is_light {
+                manager.set_dark_mode(!is_light);
+            }
+            if !backup_label.is_empty() {
+                manager.set_backup_status(backup_label.into());
+            }
+            manager.set_running(is_running);
+            let manager = Rc::new(manager);
+            *manager_slot.borrow_mut() = Some(manager.clone());
+            refresh_manager_model();
+            Some(manager)
+        }
+    };
+
     let mut running = false;
     let mut pending_test = None;
     let mut login_wait = None;
@@ -385,74 +432,77 @@ fn main() -> io::Result<()> {
     let mut silent = false;
     let mut visible = true;
     let mut pending_progress = None;
+    let mut theme_is_light: Option<bool> = None;
+    let mut last_backup_label = String::new();
     let ui_timer = Timer::default();
-    let manager_weak = manager.as_weak();
     let ui_tx_clone = ui_tx.clone();
     let mut embedded_parent: Option<isize> = None;
     let mut saved_window_style: Option<isize> = None;
+    let manager_slot_loop = manager_slot.clone();
     ui_timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
         while let Ok(cmd) = ui_rx.try_recv() {
             match cmd {
                 UiCommand::ShowManager => {
+                    let Some(win) = ensure_manager(theme_is_light, &last_backup_label, running)
+                    else {
+                        continue;
+                    };
                     refresh_manager_model();
-                    if let Some(win) = manager_weak.upgrade() {
-                        if let Some(parent) = embedded_parent {
-                            if !focus_parent_window(parent) {
-                                detach_manager_window(
-                                    &win,
-                                    &mut embedded_parent,
-                                    saved_window_style,
-                                );
-                                let _ = win.show();
-                            }
-                        } else {
-                            win.set_embedded(false);
+                    if let Some(parent) = embedded_parent {
+                        if !focus_parent_window(parent) {
+                            detach_manager_window(&win, &mut embedded_parent, saved_window_style);
                             let _ = win.show();
                         }
+                    } else {
+                        win.set_embedded(false);
+                        let _ = win.show();
                     }
                 }
                 UiCommand::OverlayResult(answer) => {
                     let matches = pending_removal.borrow().as_ref()
                         .is_some_and(|(token, _, remote)| *remote && *token == answer.token);
                     if matches {
-                        if let Some(win) = manager_weak.upgrade() {
+                        if let Some(win) = manager_slot_loop.borrow().clone() {
                             win.invoke_resolve_removal(answer.confirmed);
                         }
                     }
                 }
                 UiCommand::EmbedPanel(embed) => {
-                    if let Some(win) = manager_weak.upgrade() {
-                        if embed.visible && embed.parent_hwnd != 0 {
-                            win.set_dark_mode(embed.dark_mode);
-                            win.set_accent_index(embed.accent_index);
-                            if embedded_parent != Some(embed.parent_hwnd as isize) {
-                                refresh_manager_model();
-                            }
-                            embed_manager_window(
-                                &win,
-                                embed,
-                                &mut embedded_parent,
-                                &mut saved_window_style,
-                            );
-                        } else {
-                            detach_manager_window(&win, &mut embedded_parent, saved_window_style);
+                    if embed.visible && embed.parent_hwnd != 0 {
+                        let Some(win) = ensure_manager(theme_is_light, &last_backup_label, running)
+                        else {
+                            continue;
+                        };
+                        win.set_dark_mode(embed.dark_mode);
+                        win.set_accent_index(embed.accent_index);
+                        if embedded_parent != Some(embed.parent_hwnd as isize) {
+                            refresh_manager_model();
                         }
+                        embed_manager_window(
+                            &win,
+                            embed,
+                            &mut embedded_parent,
+                            &mut saved_window_style,
+                        );
+                    } else if let Some(win) = manager_slot_loop.borrow().clone() {
+                        detach_manager_window(&win, &mut embedded_parent, saved_window_style);
                     }
                 }
                 UiCommand::ApplySettings(new_cfg) => {
                     *settings.lock().unwrap() = new_cfg;
                 }
                 UiCommand::ThemeChanged(is_light) => {
-                    if let Some(win) = manager_weak.upgrade() {
+                    theme_is_light = Some(is_light);
+                    if let Some(win) = manager_slot_loop.borrow().clone() {
                         win.set_dark_mode(!is_light);
                     }
                 }
                 UiCommand::Feedback(s)=>show_toast(&s),
                 UiCommand::Rules(id)=>{
-                    if let Some(w)=manager_weak.upgrade(){show_rules(&w,&queue.lock().unwrap(),&id);}
+                    if let Some(w)=manager_slot_loop.borrow().clone(){show_rules(&w,&queue.lock().unwrap(),&id);}
                 }
                 UiCommand::History(text,list)=>{
-                    if let Some(w)=manager_weak.upgrade(){
+                    if let Some(w)=manager_slot_loop.borrow().clone(){
                         clear_view(&w); w.set_detail(text.into());
                         if let Some(run)=list.first(){
                             let duration=run.elapsed_ms.max(1) as f32;
@@ -472,10 +522,10 @@ fn main() -> io::Result<()> {
                     if items.is_empty(){show_toast("没有可实测的应用");continue}
                     let mut text=format!("真实启动测试 · {} 项\n将按当前条件启动以下应用，已运行的应用会跳过。中止不会关闭已启动的应用。\n",items.len());
                     for i in &items{text.push_str(&format!("\n阶段 {}    {}    {}    延迟 {} 秒\n{}\n",i.stage+1,i.display_name,i.rule_label(),i.delay_secs,i.command));}
-                    if let Some(w)=manager_weak.upgrade(){clear_view(&w);w.set_detail(text.into());w.set_confirm_test(true);pending_test=Some(items);}
+                    if let Some(w)=manager_slot_loop.borrow().clone(){clear_view(&w);w.set_detail(text.into());w.set_confirm_test(true);pending_test=Some(items);}
                 }
                 UiCommand::Detail(text, digest, page, count) => {
-                    if let Some(w) = manager_weak.upgrade() {
+                    if let Some(w) = manager_slot_loop.borrow().clone() {
                         w.set_detail(text.into());
                         clear_view(&w);w.set_page(page);
                         w.set_page_count(count);
@@ -487,18 +537,18 @@ fn main() -> io::Result<()> {
                 UiCommand::Init => send(-1, Edit::Init),
                 UiCommand::Updated(q, label, msg) => {
                     *queue.lock().unwrap() = q;
+                    last_backup_label = label.clone();
                     refresh_manager_model();
-                    if let Some(w) = manager_weak.upgrade() {
+                    let panel_visible = if let Some(w) = manager_slot_loop.borrow().clone() {
                         if w.get_confirm_test(){pending_test=None;w.set_show_detail(false);w.set_confirm_test(false);}
                         let id=w.get_editing();
                         if !id.is_empty()&&w.get_show_detail(){show_rules(&w,&queue.lock().unwrap(),id.as_str())}
                         w.set_backup_status(label.into());
-                    }
-                    if msg.starts_with("操作失败")
-                        && manager_weak
-                            .upgrade()
-                            .is_some_and(|w| !w.window().is_visible())
-                    {
+                        w.window().is_visible()
+                    } else {
+                        false
+                    };
+                    if msg.starts_with("操作失败") && !panel_visible {
                         let _ = host_tx.send(HostCommand::UpsertSlot(SlotUpdate {
                             address: slot_addr("boot_done", "startup"),
                             content: SlotContent::Notice {
@@ -573,7 +623,7 @@ fn main() -> io::Result<()> {
                     visible = !silent;
                     running = true;
                     control.reset();
-                    if let Some(w) = manager_weak.upgrade() {
+                    if let Some(w) = manager_slot_loop.borrow().clone() {
                         if real_test{w.set_confirm_test(false);w.set_show_detail(false);}
                         w.set_running(true);
                         w.set_paused(false);
@@ -619,7 +669,7 @@ fn main() -> io::Result<()> {
                         if std::mem::take(&mut deferred_login) {
                             let _ = ui_tx_clone.send(UiCommand::Login);
                         }
-                        if let Some(w) = manager_weak.upgrade() {
+                        if let Some(w) = manager_slot_loop.borrow().clone() {
                             w.set_running(false);
                         }
                     } else if !visible {
@@ -632,7 +682,7 @@ fn main() -> io::Result<()> {
                 UiCommand::Shutdown => {
                     control.request_abort();
                     toast_timer.stop();
-                    if let Some(win) = manager_weak.upgrade() {
+                    if let Some(win) = manager_slot_loop.borrow().clone() {
                         detach_manager_window(&win, &mut embedded_parent, saved_window_style);
                     }
                     let _ = slint::quit_event_loop();

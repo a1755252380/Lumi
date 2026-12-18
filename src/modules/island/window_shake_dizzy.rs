@@ -107,7 +107,10 @@ impl IslandTimeline for WindowShakeDizzyTimeline {
                 gesture: GestureOverride::Suppress,
                 fx: Some(RobotFx::Sweat),
                 facing: FacingPolicy::None,
-                bubble: None,
+                bubble: Some(super::timeline_registry::TimelineBubble(
+                    Some(lumi_island::BubbleIntent::WindowShakeDizzy),
+                    "晕啦".into(),
+                )),
             });
         }
 

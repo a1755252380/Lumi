@@ -106,7 +106,10 @@ impl IslandTimeline for CapsLockShoutTimeline {
                 gesture: GestureOverride::Explicit(Gesture::Cover),
                 fx: Some(RobotFx::Question),
                 facing: FacingPolicy::None,
-                bubble: None,
+                bubble: Some(super::timeline_registry::TimelineBubble(
+                    Some(lumi_island::BubbleIntent::CapsLockShout),
+                    "小声点".into(),
+                )),
             });
         }
 

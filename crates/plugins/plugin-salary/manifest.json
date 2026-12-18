@@ -2,9 +2,23 @@
   "manifest_version": 1,
   "id": "salary",
   "name": "碎银几两",
-  "version": "2.0.0",
+  "version": "2.1.1",
   "kind": "data",
+  "runtime": "Data",
   "entry": "plugin-salary.exe",
+  "icon": {
+    "key": "coins",
+    "file": "assets/icon.png",
+    "accent": "#F5C16C"
+  },
+  "summary": "在灵动岛查看今日、当月和本年收入估算。",
+  "description": "在灵动岛的「扩展 → 收入」查看当日、月度和年度估算，点击卡片隐藏收入或记录带薪休息。按当前月薪和排班回算，单日加班可覆盖默认时长。",
+  "highlights": [
+    "支持弹性工时与大小周实时收益估算",
+    "灵动岛进度条与下班倒计时联动",
+    "发薪日倒计时、收入里程碑和一键隐藏金额"
+  ],
+  "latest_change": "新增收入页、带薪休息计时、午休扣除和单日加班记录。",
   "protocol": {
     "min": 1,
     "max": 1
@@ -17,6 +31,53 @@
       "priority": 18,
       "template": "metric",
       "action": "refresh"
+    },
+    {
+      "id": "privacy",
+      "mode": "grid",
+      "surface": "panel_tab",
+      "tab_title": "收入",
+      "group": "earnings",
+      "priority": 25,
+      "template": "list",
+      "action": "privacy"
+    },
+    {
+      "id": "income",
+      "mode": "grid",
+      "surface": "panel_tab",
+      "tab_title": "收入",
+      "group": "earnings",
+      "priority": 24,
+      "template": "metric"
+    },
+    {
+      "id": "rest",
+      "mode": "grid",
+      "surface": "panel_tab",
+      "tab_title": "收入",
+      "group": "earnings",
+      "priority": 23,
+      "template": "list",
+      "action": "rest"
+    },
+    {
+      "id": "goals",
+      "mode": "grid",
+      "surface": "panel_tab",
+      "tab_title": "收入",
+      "group": "earnings",
+      "priority": 22,
+      "template": "list"
+    },
+    {
+      "id": "rest_idle",
+      "mode": "grid",
+      "surface": "panel_tab",
+      "tab_title": "收入",
+      "group": "earnings",
+      "priority": 23,
+      "template": "list"
     }
   ],
   "settings_schema": [
@@ -33,6 +94,14 @@
       "default": 0,
       "min": 0,
       "max": 100000000
+    },
+    {
+      "key": "payday",
+      "label": "每月发薪日（短月取月末）",
+      "type": "integer",
+      "default": 15,
+      "min": 1,
+      "max": 31
     },
     {
       "key": "display_mode",
@@ -75,6 +144,26 @@
       "max": 1439
     },
     {
+      "key": "break_enabled",
+      "label": "扣除午休（暂停计薪，日薪不变）",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "key": "break_start",
+      "label": "午休开始",
+      "type": "text",
+      "default": "12:00",
+      "max_length": 5
+    },
+    {
+      "key": "break_end",
+      "label": "午休结束",
+      "type": "text",
+      "default": "13:00",
+      "max_length": 5
+    },
+    {
       "key": "unit",
       "label": "计薪粒度",
       "type": "enum",
@@ -92,7 +181,7 @@
     },
     {
       "key": "circuit_breaker_enabled",
-      "label": "启用下班熔断（仅在上班及缓冲期显示）",
+      "label": "非工作时段隐藏搭子工资卡（收入页保留）",
       "type": "boolean",
       "default": true
     },
@@ -106,12 +195,19 @@
     },
     {
       "key": "overtime_hours",
-      "label": "加班时长（小时，0 表示不加班）",
+      "label": "每个工作日加班时长（小时，按当前排班估算全月）",
       "type": "slider",
       "default": 0,
       "min": 0,
       "max": 12,
       "step": 0.5
+    },
+    {
+      "key": "overtime_dates",
+      "label": "单日加班（如 2026-12-21=2，休息日需另设补班）",
+      "type": "text",
+      "default": "",
+      "max_length": 4096
     },
     {
       "key": "overtime_pay_mode",
@@ -134,13 +230,31 @@
     },
     {
       "key": "skip_weekends",
-      "label": "自动避开周末（周六、周日）",
+      "label": "启用每周休息日（关闭后仍按假期设置休息）",
       "type": "boolean",
       "default": true
     },
     {
+      "key": "weekend_mode",
+      "label": "休息日（double 双休 / single 周日 / alternate 大小周）",
+      "type": "enum",
+      "default": "double",
+      "options": [
+        "double",
+        "single",
+        "alternate"
+      ]
+    },
+    {
+      "key": "working_saturday",
+      "label": "大小周基准（填写一个上班的周六）",
+      "type": "text",
+      "default": "2026-01-03",
+      "max_length": 10
+    },
+    {
       "key": "skip_statutory_holidays",
-      "label": "自动避开内置固定法定节假日",
+      "label": "跳过固定假日（1月1日、5月1日、10月1日至3日）",
       "type": "boolean",
       "default": true
     },
@@ -165,5 +279,8 @@
       "default": "放假充电中",
       "max_length": 64
     }
+  ],
+  "capabilities": [
+    "surface-panel-tab"
   ]
 }

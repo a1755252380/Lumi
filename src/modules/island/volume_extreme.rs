@@ -92,14 +92,14 @@ impl IslandTimeline for VolumeExtremeController {
         match edge {
             VolumeEdge::Muted => Some(
                 TimelineDirective::from_stage("muted", "event", Some(2_000))
-                    .with_bubble("嘘——"),
+                    .with_intent(lumi_island::BubbleIntent::VolumeMuted, "嘘——"),
             ),
             VolumeEdge::TooLoud => {
                 self.loud_toggle = !self.loud_toggle;
                 let text = if self.loud_toggle { "好大声!" } else { "震耳欲聋" };
                 Some(
                     TimelineDirective::from_stage("annoyed", "event", Some(2_000))
-                        .with_bubble(text),
+                        .with_intent(lumi_island::BubbleIntent::VolumeLoud, text),
                 )
             }
         }

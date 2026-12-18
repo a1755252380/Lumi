@@ -65,20 +65,34 @@ crates/plugins/plugin-<id>/
 
 ## 3. `manifest.json` 规范
 
-`manifest.json` 采用 `#[serde(deny_unknown_fields)]` 严格校验（上限 32 KiB），任何未定义字段都会导致校验失败。
+`manifest.json` 采用 `#[serde(deny_unknown_fields)]` 校验（上限 32 KiB），同时所有扩展展示字段与 `PluginIconSpec` 均标注 `#[serde(default)]`，保证 100% 兼容历史旧版 `manifest.json`。
 
 ### 3.1 顶层字段
 
 ```json
 {
   "manifest_version": 1,
-  "id": "pomodoro",
-  "name": "番茄钟",
-  "version": "0.1.0",
-  "kind": "data",
-  "entry": "plugin-pomodoro.exe",
+  "id": "wallpaper",
+  "name": "光影随行",
+  "version": "3.1.0",
+  "kind": "sidecar",
+  "runtime": "Sidecar",
+  "entry": "plugin-wallpaper.exe",
+  "icon": {
+    "key": "layers",
+    "file": "assets/icon.png",
+    "accent": "#6366F1"
+  },
+  "summary": "独立壁纸管理与 Wallpaper Engine 联动控制。",
+  "description": "独立壁纸管理窗口，支持本地静态/动态壁纸切换，深度对接 Wallpaper Engine 播放控制。",
+  "highlights": [
+    "支持本地壁纸库与 Wallpaper Engine 统一管理",
+    "根据当前壁纸明暗自动同步 Lumi 主题色",
+    "独立窗口进程，不阻塞主程序渲染"
+  ],
+  "latest_change": "新增动态壁纸帧率自适应与休眠暂停机制",
   "protocol": { "min": 1, "max": 1 },
-  "capabilities": [],
+  "capabilities": ["sidecar-anchor", "surface-panel-tab"],
   "slots": [ ... ],
   "settings_schema": [ ... ]
 }
@@ -87,6 +101,29 @@ crates/plugins/plugin-<id>/
 - `manifest_version`：当前固定为 `1`。
 - `protocol`：`{ "min": 1, "max": 1 }`（当前协议版本 `lumi_sdk::PROTOCOL_VERSION = 1`）。
 - `capabilities`：可选能力声明（最多 32 项，每项须符合 `valid_id`），如天气插件使用 `["ambient-reaction"]` 以允许触发机器人环境表情。
+- **插件市场展示元数据（全部可选，带 `#[serde(default)]`）**：
+  - `runtime`：展示用运行形态标签（如 `"Sidecar"` / `"Data"` / `"Window"`），上限 32 字节。
+  - `icon`：双阶段图标描述对象 `PluginIconSpec`：
+    - `key`：阶段一内置矢量图标占位 key（支持 `layers`、`coins`、`message`、`shield`、`zap`、`orbit`，其余回退至通用方格图标）。
+    - `file`：插件包内相对图标路径（如 `"assets/icon.png"`，仅 `manifest.json` 使用，禁止绝对路径或 `..` 穿越）。
+    - `url`：阶段二远程图标地址（仅 `registry.json` 由 `scripts/pack_plugins.ps1` 自动提取并注入）。
+    - `sha256`：可选远程图标 SHA-256 完整性校验值。
+    - `accent`：图标容器微光强调色（十六进制 `#RRGGBB`，如 `"#6366F1"`）。
+  - `summary`：市场卡片精简摘要（1–2 行，上限 256 字节）。
+  - `description`：详情弹窗完整简介（上限 1024 字节）。
+  - `highlights`：详情弹窗核心亮点列表（建议 3 条，上限 8 条，单条 ≤ 160 字节）。
+  - `latest_change`：当前版本最新变更摘要（单行，上限 256 字节）。
+
+### 3.1.1 双阶段图标渲染与 `PluginIconBox`
+
+设置中心「扩展中心」插件市场卡片（`40×40`）与详情弹窗（`48×48`）统一复用 Aether UI 的 `PluginIconBox` 组件（`crates/foundation/aether-ui/ui/PluginIconBox.slint`）：
+
+1. **阶段一（秒开兜底）**：使用 `icon.key` 与 `icon.accent` 即时渲染内置矢量图标，无阻塞 IO。
+2. **阶段二（自定义图命中）**：通过 `lumi_sdk::resolve_local_icon_path` 依次解析已安装插件包内 `icon.file` 或本地缓存目录 `%APPDATA%\Lumi\cache\plugin-icons\<id>-<version>.<ext>`，命中后直接渲染自定义图片。
+
+### 3.1.2 `registry.json` 索引与打包
+
+`scripts/pack_plugins.ps1` 自动从各插件 `manifest.json` 读取 `runtime`、`icon`、`summary`、`description`、`highlights`、`latest_change`，计算 `.zip` 体积（`size_bytes`）与 SHA-256；若包内存在 `icon.file`，脚本会将其复制至 `dist/plugins/icons/<id>-<version>.<ext>` 并向 `registry.json` 注入 `icon.url` 与 `icon.sha256`。GitHub 工作流 `.github/workflows/release-plugins.yml` 会一并上传图标资源并同步至 `Lumi-plugins` 仓库。
 
 ### 3.2 插槽声明（`slots`）
 
@@ -212,6 +249,25 @@ crates/plugins/plugin-<id>/
 | 宿主 → 插件 | `theme.changed` | Notify | 主程序主题变化广播（`ThemeChanged { light: bool }`） |
 | 宿主 → 插件 | `media.state` | Notify | 主程序媒体播放状态变化广播（`MediaState { playing: bool }`） |
 | 宿主 → 插件 | `plugin.shutdown` | Request | 优雅退出请求（更新/卸载/停止/主程序退出时发送），**必须在 2 秒内回复 `Null` 并退出进程**，否则宿主强制结束 |
+
+#### Sidecar 人格绑定（可选）
+
+仅 kind 为 sidecar 且 capabilities 包含 `persona-binding` 的插件可使用。用户在「灵动岛 → 气泡与语言」开启共享后，所有声明该能力并主动订阅的 Sidecar 均能获得各自的绑定标识。默认关闭。SDK 类型位于 `lumi_sdk::rpc::PersonaBinding`。
+
+| 方向 | 方法 | 约定 |
+|---|---|---|
+| 插件 → 宿主 | `persona.current` | ready 后发送带 id 的请求，params 为 null。成功返回当前绑定并订阅本连接后续变化 |
+| 宿主 → 插件 | `persona.changed` | 通知的 params 与上面结果同型，只传最新状态，重连须重新请求 |
+
+```json
+{"jsonrpc":"2.0","id":12,"method":"persona.current","params":null}
+{"jsonrpc":"2.0","id":12,"result":{"binding":null,"revision":0}}
+```
+
+- 开启后 binding 是 64 位十六进制字符串，按插件 ID 和当前人格 ID 分区。revision 只在当前宿主运行期间用于判变，同一人格修改对话人设会更新 revision。不得以 revision 为历史主键。
+- 关闭或撤回后为 null 和 0，必须解除旧绑定并丢弃旧在途结果。未授权时不要把 null 当作跨用户共享的会话键。断开连接后订阅自动结束。
+- 能力缺失返回 -32003，非空参数返回 -32602。不能传入其他插件 ID 或要求读取其他人格。旧宿主报告未知方法时停用绑定功能。
+- 绑定可关联历史，已知预设可能被识别。绑定不提供授权、插件真实性保证或密钥访问。协议不传递人设原文、称呼、模型配置、Skill、聊天记录或凭据。当前未开放模型代理及桌面交互控制。
 
 ### 4.2 插槽内容模板与长度限制（`SlotContent`）
 

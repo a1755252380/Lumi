@@ -1,0 +1,162 @@
+//! AI 调度和本地陪伴分别保存，渠道变更不会覆盖私人偏好。
+use super::*;
+use lumi_core::config::{BUBBLE_AI_PRESETS, Island};
+
+const GLOBAL_SLIDER_MIN: u32 = 5;
+const GLOBAL_SLIDER_MAX: u32 = 600;
+const PERSONAL_SECONDS: [u32; 8] = [5, 15, 30, 60, 300, 900, 1800, 3600];
+
+fn format_interval(secs: u32) -> String {
+    if secs < 60 {
+        format!("{secs} 秒")
+    } else if secs.is_multiple_of(60) {
+        format!("{} 分钟", secs / 60)
+    } else {
+        format!("{} 分 {} 秒", secs / 60, secs % 60)
+    }
+}
+
+/// 仅提供官方控制台入口。免费资格由平台和模型决定，不能根据渠道推断当前请求免费。
+fn free_guide(id: &str) -> (&'static str, &'static str) {
+    match id {
+        "gemini" => (
+            "https://aistudio.google.com/apikey",
+            "登录 Google AI Studio，选择或创建项目，确认项目使用 Free Tier 后创建 API Key。\n2. 在 Gemini API 定价页确认所选模型的免费层可用。",
+        ),
+        "zhipu" => (
+            "https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys",
+            "登录智谱开放平台，在项目的 API 密钥管理中创建通用 API Key。\n2. 在模型广场查找明确标为免费的 Flash 模型，核对完整模型 ID。",
+        ),
+        "siliconflow" => (
+            "https://cloud.siliconflow.cn/account/ak",
+            "登录硅基流动，在 API 密钥页面新建密钥。\n2. 在模型广场筛选免费对话模型，确认输入和输出单价均为 0，复制完整模型 ID。",
+        ),
+        "groq" => (
+            "https://console.groq.com/keys",
+            "登录 Groq Console，确认当前组织使用 Free Plan，点击 Create API Key。\n2. 在 Limits 中查看免费计划支持的模型及请求上限。",
+        ),
+        "openrouter" => (
+            "https://openrouter.ai/settings/keys",
+            "登录 OpenRouter，在 API Keys 页面点击 Create Key。\n2. 在 Models 中选择免费模型，复制包含 :free 后缀的完整模型 ID。",
+        ),
+        _ => ("", ""),
+    }
+}
+
+#[test]
+fn guides_match_free_presets() {
+    for preset in BUBBLE_AI_PRESETS {
+        let (url, steps) = free_guide(preset.id);
+        assert_eq!(
+            url.starts_with("https://"),
+            preset.free_tier,
+            "{}",
+            preset.id
+        );
+        assert_eq!(!steps.is_empty(), preset.free_tier, "{}", preset.id);
+    }
+}
+
+pub(super) fn sync(ui: &SettingsCenter, cfg: &Island) {
+    let s = ui.global::<Settings>();
+    let ai = &cfg.bubble_ai;
+    let preset = ai.preset();
+    let (url, steps) = if preset.free_tier {
+        free_guide(preset.id)
+    } else {
+        ("", "")
+    };
+    s.set_free_key_url(url.into());
+    s.set_free_guide(steps.into());
+    let labels = std::iter::once("跟随默认渠道".into())
+        .chain(BUBBLE_AI_PRESETS.iter().map(|p| p.label.into()))
+        .collect();
+    sync_vec_model(s.get_service_names(), labels, |m| s.set_service_names(m));
+    let index = |id: &str| {
+        BUBBLE_AI_PRESETS
+            .iter()
+            .position(|p| p.id == id)
+            .map_or(0, |i| i as i32 + 1)
+    };
+    s.set_refill_route(index(&ai.routes.refill));
+    s.set_live_route(index(&ai.routes.live));
+    s.set_persona_route(index(&ai.routes.persona));
+    s.set_service_warning(
+        [&ai.routes.refill, &ai.routes.live, &ai.routes.persona]
+            .iter()
+            .any(|id| !id.is_empty() && (index(id) == 0 || !ai.has_configured_key(id))),
+    );
+    let prefs = &cfg.companion_preferences;
+    s.set_local_memory(prefs.enabled);
+    s.set_local_adaptive(prefs.adaptive);
+    let global_secs = prefs.global_interval_secs().min(u64::from(u32::MAX)) as u32;
+    s.set_global_interval(global_secs.clamp(GLOBAL_SLIDER_MIN, GLOBAL_SLIDER_MAX) as i32);
+    s.set_global_interval_text(format_interval(global_secs).into());
+    s.set_personal_interval(
+        prefs
+            .personal_interval_secs(&ai.personas.active)
+            .and_then(|secs| PERSONAL_SECONDS.iter().position(|&v| u64::from(v) == secs))
+            .map_or(0, |i| i as i32 + 1),
+    );
+}
+
+impl Controller {
+    pub(super) fn bind_services(self: &Rc<Self>, ui: &SettingsCenter) {
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        ui.global::<Settings>()
+            .on_service_route(move |task, index| {
+                let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else {
+                    return;
+                };
+                let mut next = ctl.state.borrow().file.config.island.bubble_ai.clone();
+                let id = match index {
+                    0 => String::new(),
+                    i if i > 0 && i as usize <= BUBBLE_AI_PRESETS.len() => {
+                        BUBBLE_AI_PRESETS[i as usize - 1].id.to_owned()
+                    }
+                    _ => return,
+                };
+                match task {
+                    0 => next.routes.refill = id,
+                    1 => next.routes.live = id,
+                    2 => next.routes.persona = id,
+                    _ => return,
+                }
+                ctl.apply(&ui, Change::BubbleAi(next));
+            });
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        ui.global::<Settings>().on_local_change(move |key, index| {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else {
+                return;
+            };
+            let state = ctl.state.borrow();
+            let cfg = &state.file.config.island;
+            let mut prefs = cfg.companion_preferences.clone();
+            let id = cfg.bubble_ai.personas.active.clone();
+            drop(state);
+            match key.as_str() {
+                "enabled" => prefs.enabled = index != 0,
+                "adaptive" => prefs.adaptive = index != 0,
+                "global" => {
+                    let secs = (index.max(0) as u32).clamp(GLOBAL_SLIDER_MIN, GLOBAL_SLIDER_MAX);
+                    prefs.interval_seconds = secs;
+                    prefs.interval_minutes = 0;
+                }
+                "personal" if !id.is_empty() => {
+                    if index == 0 {
+                        prefs.personal_seconds.remove(&id);
+                        prefs.personal_minutes.remove(&id);
+                    } else if let Some(&secs) = PERSONAL_SECONDS.get(index.saturating_sub(1) as usize) {
+                        prefs.personal_seconds.insert(id.clone(), secs);
+                        prefs.personal_minutes.remove(&id);
+                    }
+                }
+                "reset" => prefs = Default::default(),
+                _ => return,
+            }
+            ctl.apply(&ui, Change::Companion(prefs));
+        });
+    }
+}

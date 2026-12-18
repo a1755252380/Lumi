@@ -109,7 +109,7 @@ impl IslandTimeline for PettingAndHoldController {
             let text = if self.bubble_toggle { "轻点捏~" } else { "放开我呀" };
             return Some(
                 TimelineDirective::from_stage("shy", "interactive", Some(1_400))
-                    .with_bubble(text),
+                    .with_intent(lumi_island::BubbleIntent::Hold, text),
             );
         }
 
@@ -129,7 +129,7 @@ impl IslandTimeline for PettingAndHoldController {
                 return Some(
                     TimelineDirective::from_stage("love", "interactive", Some(2_200))
                         .with_facing(FacingPolicy::TowardCursor)
-                        .with_bubble(text),
+                        .with_intent(lumi_island::BubbleIntent::Petting, text),
                 );
             }
         } else {

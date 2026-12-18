@@ -341,11 +341,15 @@ fn serve(
     let receives_anchor = candidate.manifest.kind == lumi_sdk::PluginKind::Sidecar
         && candidate.manifest.capabilities.iter().any(|value| value == "sidecar-anchor");
     let mut sent_anchor = None;
+    let mut persona = crate::persona::Subscription::default();
     while !stop.load(Relaxed) {
         alive(child)?;
         let now = Instant::now();
         while let Some((method, params)) = notifications.lock().unwrap().pop_front() {
             pipe.send(&Message::call(None, method, params), WRITE)?;
+        }
+        if let Some(update) = persona.changed(&candidate.manifest.id, &slots.persona) {
+            pipe.send(&update, WRITE)?;
         }
         if receives_anchor {
             let anchor = *slots.sidecar_anchor.lock().unwrap();
@@ -399,6 +403,12 @@ fn serve(
                 }
                 match message {
                     Message::Call(call) => {
+                        if call.method == rpc::PERSONA_CURRENT {
+                            if let Some(reply) = persona.request(&call, &candidate.manifest, &slots.persona) {
+                                pipe.send(&reply, WRITE)?;
+                            }
+                            continue;
+                        }
                         let outcome = match call.method.as_str() {
                             rpc::PING => Ok(()),
                             rpc::PANEL_OVERLAY => serde_json::from_value::<rpc::PanelOverlay>(call.params)

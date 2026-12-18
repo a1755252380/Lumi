@@ -27,6 +27,7 @@ impl ModuleRegistry {
         //
         // Register drop-in desktop feature modules here:
         registry.add_feature(crate::modules::mail::MailFeature);
+        registry.add_feature(crate::modules::chat::ChatFeature);
         registry.add_feature(crate::modules::workspace_panel::WorkspacePanel::default());
         registry
     }

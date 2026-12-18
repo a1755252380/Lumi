@@ -11,6 +11,19 @@ pub const SNAPSHOT: &str = "host.snapshot";
 pub const PING: &str = "plugin.ping";
 pub const SHUTDOWN: &str = "plugin.shutdown";
 pub const CONFIG_APPLY: &str = "config.apply";
+/// Sidecar 在 ready 后发送空参数请求，成功后本次连接订阅绑定变化。
+pub const PERSONA_CURRENT: &str = "persona.current";
+pub const PERSONA_CHANGED: &str = "persona.changed";
+pub const PERSONA_BINDING: &str = "persona-binding";
+
+/// binding 为插件专属会话分区键，撤回共享时为 null。revision 只在当前宿主代内比较。
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersonaBinding {
+    pub binding: Option<String>,
+    pub revision: u64,
+}
+
 pub const SIDECAR_ANCHOR: &str = "sidecar.anchor";
 pub const PANEL_EMBED: &str = "panel.embed";
 

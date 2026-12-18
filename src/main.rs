@@ -13,6 +13,7 @@ use windows::{
 use host::Instance;
 
 fn main() {
+    host::crash::install();
     if std::env::args().any(|arg| arg == "--update-dialog") {
         lumi_settings::run_update_dialog();
         return;
@@ -21,6 +22,10 @@ fn main() {
         matches!(arg.as_str(), "--settings" | "--settings-salary" | "--settings-update")
     }) {
         lumi_settings::run_settings();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--chat") {
+        modules::chat::run();
         return;
     }
     if std::env::args().any(|arg| arg == "--mail") {

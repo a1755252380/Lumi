@@ -341,6 +341,7 @@ fn normalized(path: &str) -> String {
         .to_lowercase()
 }
 
+#[derive(Clone)]
 pub(crate) struct AppIdentity {
     names: Vec<String>,
     aumid: Option<String>,
@@ -670,11 +671,126 @@ impl RunningWindow {
             }
         }
     }
+
+    /// 唤醒最小化到系统托盘而隐藏的已有主窗口，避免重复启动新实例（如微信）。
+    pub fn restore_hidden(&self) {
+        let Some(hwnd) = self.current() else { return };
+        // SAFETY: 已校验窗口进程归属，异步显示并置前，避免阻塞 UI 线程。
+        unsafe {
+            let _ = ShowWindowAsync(hwnd, SW_SHOW);
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            }
+            if SetForegroundWindow(hwnd).as_bool() {
+                crate::sounds::opened();
+            }
+        }
+    }
 }
 
-pub(crate) fn activate(target: &str, window: Option<&RunningWindow>) {
+/// 过滤系统托盘隐藏主窗口：要求具备标准应用窗口样式且非工具/免激活/被拥有窗口，
+/// 排除托盘消息窗、自绘标题栏辅助窗和 IME 窗口。
+fn is_hidden_app_window_style(style: u32, ex_style: u32, has_owner: bool) -> bool {
+    let required = WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0;
+    !has_owner
+        && (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0)
+        && (style & required == required)
+}
+
+struct HiddenSearch<'a> {
+    identity: &'a AppIdentity,
+    names: HashMap<u32, Option<String>>,
+    found: Option<RunningWindow>,
+}
+
+fn hidden_main_window(identity: &AppIdentity) -> Option<RunningWindow> {
+    let mut state = HiddenSearch {
+        identity,
+        names: HashMap::new(),
+        found: None,
+    };
+    let _ = unsafe {
+        EnumWindows(
+            Some(find_hidden_window),
+            LPARAM((&mut state as *mut HiddenSearch<'_>) as isize),
+        )
+    };
+    state.found
+}
+
+unsafe extern "system" fn find_hidden_window(
+    hwnd: HWND,
+    param: LPARAM,
+) -> windows::Win32::Foundation::BOOL {
+    unsafe {
+        let state = &mut *(param.0 as *mut HiddenSearch<'_>);
+        if IsWindowVisible(hwnd).as_bool() {
+            return true.into();
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let has_owner = GetWindow(hwnd, GW_OWNER).is_ok();
+        if !is_hidden_app_window_style(style, ex_style, has_owner) {
+            return true.into();
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        );
+        if cloaked != 0 || GetWindowTextLengthW(hwnd) <= 0 {
+            return true.into();
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err()
+            || rect.right <= rect.left
+            || rect.bottom <= rect.top
+        {
+            return true.into();
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return true.into();
+        }
+        let exe = state
+            .names
+            .entry(pid)
+            .or_insert_with(|| process_path(pid))
+            .clone();
+        let candidate = RunningWindow {
+            hwnd: hwnd.0 as isize,
+            pid,
+            active: false,
+            exe,
+            aumid: state
+                .identity
+                .needs_aumid()
+                .then(|| {
+                    let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
+                    app_id(&store)
+                })
+                .flatten(),
+        };
+        if state.identity.matches(&candidate) {
+            state.found = Some(candidate);
+            return false.into();
+        }
+        true.into()
+    }
+}
+
+pub(crate) fn activate(
+    target: &str,
+    identity: Option<&AppIdentity>,
+    window: Option<&RunningWindow>,
+) {
     if let Some(window) = window.filter(|w| w.current().is_some()) {
         window.focus(true);
+    } else if let Some(hidden) = identity.and_then(hidden_main_window) {
+        hidden.restore_hidden();
     } else {
         launch_app(target);
     }
@@ -758,5 +874,17 @@ mod tests {
             aumid: None,
         }));
         Ok(())
+    }
+
+    #[test]
+    fn hidden_app_window_filter_accepts_tray_main_window_and_rejects_helpers() {
+        // 标准托盘隐藏主窗口（如 Weixin / Telegram 主窗）
+        assert!(is_hidden_app_window_style(0x06cf_0000, 0x0000_0100, false));
+        // 托盘消息窗口 / 自绘标题栏辅助窗（缺少 WS_SYSMENU / WS_MINIMIZEBOX）
+        assert!(!is_hidden_app_window_style(0x04c0_0000, 0x0000_0100, false));
+        assert!(!is_hidden_app_window_style(0x04c0_0000, 0x0808_0120, false));
+        // 工具窗口或被其他窗口拥有的辅助窗（如 IME）
+        assert!(!is_hidden_app_window_style(0x06cf_0000, WS_EX_TOOLWINDOW.0, false));
+        assert!(!is_hidden_app_window_style(0x06cf_0000, 0x0000_0100, true));
     }
 }

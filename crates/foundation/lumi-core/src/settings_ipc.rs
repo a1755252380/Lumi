@@ -20,6 +20,9 @@ pub const SETTINGS_CLASS: PCWSTR = w!("Lumi.Settings");
 pub const SETTINGS_TITLE: PCWSTR = w!("Lumi 设置中心");
 pub const SETTINGS_MESSAGE_CLASS: PCWSTR = w!("Lumi.Settings.Host");
 pub const OPEN_SALARY_SETTINGS: PCWSTR = w!("Lumi.Settings.OpenSalary");
+/// 仅传递打开窗口的意图，消息参数不携带任何会话数据。
+pub const CHAT_OPEN: PCWSTR = w!("Lumi.Companion.Open");
+pub const CHAT_TITLE: PCWSTR = w!("Lumi 陪伴聊天");
 pub const MAIL_TITLE: PCWSTR = w!("Lumi 收件箱");
 /// Named mutex that keeps a single settings process alive.
 pub const SETTINGS_MUTEX: PCWSTR = w!("Local\\Lumi.Settings.Singleton");

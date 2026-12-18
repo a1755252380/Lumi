@@ -111,6 +111,11 @@ impl DevHost {
         self.slots.action(key, Some(action))
     }
 
+    /// 在初始配置和热重载时发布一次，避免随渲染帧重复计算。
+    pub fn sync_persona(&self, config: &lumi_core::config::AppConfig) {
+        self.slots.persona.update(config);
+    }
+
     pub fn set_sidecar_anchor(&self, anchor: Option<lumi_sdk::rpc::SidecarAnchor>) {
         *self.slots.sidecar_anchor.lock().unwrap() = anchor;
     }
@@ -441,6 +446,12 @@ impl Manager {
                     "name": entry.candidate.manifest.name,
                     "version": entry.candidate.manifest.version,
                     "kind": entry.candidate.manifest.kind,
+                    "runtime": entry.candidate.manifest.runtime,
+                    "icon": entry.candidate.manifest.icon,
+                    "summary": entry.candidate.manifest.summary,
+                    "description": entry.candidate.manifest.description,
+                    "highlights": entry.candidate.manifest.highlights,
+                    "latest_change": entry.candidate.manifest.latest_change,
                     "slots": entry.candidate.manifest.slots,
                     "settings_sidebar": settings_sidebar(&entry.candidate.manifest),
                     "state": state,

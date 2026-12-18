@@ -460,6 +460,9 @@ pub struct Island {
     pub robot_bubble_style: String,
     /// L2 后台异步文案进货池与 L3 稀有节点实时生成配置（默认全关闭）。
     pub bubble_ai: BubbleAi,
+    /// 私人陪伴偏好独立于可导出的人格包。
+    #[serde(skip_serializing_if = "CompanionPreferences::is_default")]
+    pub companion_preferences: CompanionPreferences,
     /// 灵动岛缩略态统一文字字号（DIP）。
     pub compact_font_size: u32,
     /// 灵动岛界面字体族（auto / misans / yahei / segoe）。
@@ -619,6 +622,9 @@ pub struct BubbleAiProviderProfile {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BubbleAi {
+    /// 旧配置留空时继承原有陪伴风格，分享时只序列化单个人格。
+    #[serde(skip_serializing_if = "crate::persona::Library::is_empty")]
+    pub personas: crate::persona::Library,
     /// L2：开启后台定时批量生成气泡文案并缓存至本地池（默认关闭）。
     pub l2_enabled: bool,
     /// L3：仅在稀有高价值节点实时请求模型，超时 1200ms 自动降级 L1（默认关闭）。
@@ -633,6 +639,8 @@ pub struct BubbleAi {
     pub api_key: String,
     /// 按渠道 ID 独立隔离的账户、端点、模型名与在线模型缓存。
     pub profiles: std::collections::BTreeMap<String, BubbleAiProviderProfile>,
+    #[serde(skip_serializing_if = "AiRoutes::is_default")]
+    pub routes: AiRoutes,
     /// L2 后台补货冷却时间（小时，默认 6 小时，范围 1~48）。
     pub refill_cooldown_hours: u32,
     /// L2 单桶触发后台补货的最低余量水位（默认 3 条，范围 1~10）。
@@ -644,6 +652,7 @@ pub struct BubbleAi {
 impl Default for BubbleAi {
     fn default() -> Self {
         Self {
+            personas: Default::default(),
             l2_enabled: false,
             l3_enabled: false,
             provider: "gemini".into(),
@@ -651,6 +660,7 @@ impl Default for BubbleAi {
             model: String::new(),
             api_key: String::new(),
             profiles: std::collections::BTreeMap::new(),
+            routes: AiRoutes::default(),
             refill_cooldown_hours: 6,
             low_watermark: 3,
             skill_md_path: String::new(),
@@ -658,7 +668,57 @@ impl Default for BubbleAi {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum AiTask {
+    Refill,
+    Live,
+    Persona,
+}
+
+/// 空值跟随默认渠道。单独指定时只允许使用对应渠道自己的凭据。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiRoutes {
+    pub refill: String,
+    pub live: String,
+    pub persona: String,
+}
+
+impl AiRoutes {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 impl BubbleAi {
+    pub fn for_task(&self, task: AiTask) -> Result<Self, &'static str> {
+        let id = match task {
+            AiTask::Refill => &self.routes.refill,
+            AiTask::Live => &self.routes.live,
+            AiTask::Persona => &self.routes.persona,
+        };
+        if id.is_empty() {
+            return Ok(self.clone());
+        }
+        if !BUBBLE_AI_PRESETS.iter().any(|p| p.id == id) || !self.has_configured_key(id) {
+            return Err("请在 AI 调度为指定渠道配置 API Key");
+        }
+        let mut selected = self.clone();
+        selected.ensure_migrated();
+        selected.provider.clone_from(id);
+        Ok(selected)
+    }
+
+    /// 缓存隔离只使用非密钥信息的摘要，不把密钥或地址写入桶名。
+    pub fn pool_identity(&self, skill: &str) -> String {
+        let id = if self.routes.refill.is_empty() { self.preset().id } else { &self.routes.refill };
+        let profile = self.profiles.get(id);
+        let legacy = self.profiles.is_empty() && id == self.preset().id;
+        let model = profile.map_or(if legacy { self.model.as_str() } else { "" }, |p| &p.model);
+        let url = profile.map_or(if legacy { self.base_url.as_str() } else { "" }, |p| &p.base_url);
+        self.personas.fingerprint(&format!("{id}\0{model}\0{url}\0{skill}"))
+    }
+
     pub fn preset(&self) -> &'static BubbleAiPreset {
         BUBBLE_AI_PRESETS
             .iter()
@@ -910,6 +970,61 @@ where
     }))
 }
 
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+/// 只持久化用户选择，不写入互动次数、时间或气泡内容。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct CompanionPreferences {
+    pub enabled: bool,
+    pub adaptive: bool,
+    pub interval_minutes: u16,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub interval_seconds: u32,
+    pub personal_minutes: std::collections::BTreeMap<String, u16>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub personal_seconds: std::collections::BTreeMap<String, u32>,
+}
+
+impl CompanionPreferences {
+    pub const MIN_INTERVAL_SECS: u32 = 5;
+    pub const MAX_INTERVAL_SECS: u32 = 3600;
+
+    fn is_default(&self) -> bool { self == &Self::default() }
+
+    /// 通用主动气泡最短间隔（秒），优先读取秒级配置，缺省时兼容旧版分钟字段。
+    pub fn global_interval_secs(&self) -> u64 {
+        if self.interval_seconds > 0 {
+            u64::from(self.interval_seconds.clamp(Self::MIN_INTERVAL_SECS, 86_400))
+        } else {
+            u64::from(self.interval_minutes.clamp(1, 1440)) * 60
+        }
+    }
+
+    /// 指定人格的自定义最短间隔（秒），未配置时返回 `None`。
+    pub fn personal_interval_secs(&self, id: &str) -> Option<u64> {
+        if let Some(&secs) = self.personal_seconds.get(id)
+            && secs > 0
+        {
+            Some(u64::from(secs.clamp(Self::MIN_INTERVAL_SECS, 86_400)))
+        } else {
+            self.personal_minutes
+                .get(id)
+                .copied()
+                .filter(|&m| m > 0)
+                .map(|m| u64::from(m.clamp(1, 1440)) * 60)
+        }
+    }
+
+    pub fn interval(&self, id: &str) -> u64 {
+        // 人格可以更安静，但不能突破全局打扰上限。
+        let global = self.global_interval_secs();
+        self.personal_interval_secs(id).map_or(global, |personal| global.max(personal))
+    }
+}
+
 impl Default for Island {
     fn default() -> Self {
         Self {
@@ -927,6 +1042,7 @@ impl Default for Island {
             robot_bubble_position: "auto".into(),
             robot_bubble_style: "auto".into(),
             bubble_ai: BubbleAi::default(),
+            companion_preferences: CompanionPreferences::default(),
             compact_font_size: 12,
             font_family: "auto".into(),
             robot_padding_left: 14,
@@ -1353,6 +1469,9 @@ impl Default for RecentFiles {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Plugins {
+    /// 只允许声明能力的 Sidecar 绑定人格，不公开用户填写的任何文本。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub share_persona_binding: bool,
     pub enabled: bool,
     pub pipe_server: bool,
     pub disabled_packs: Vec<String>,
@@ -1365,6 +1484,7 @@ pub struct Plugins {
 impl Default for Plugins {
     fn default() -> Self {
         Self {
+            share_persona_binding: false,
             enabled: true,
             pipe_server: true,
             disabled_packs: Vec::new(),
@@ -1938,6 +2058,16 @@ impl DockContainerConfig {
 }
 
 impl AppConfig {
+    /// 将旧版物理存储路径封装在宿主内部，聊天与插件不需要读取气泡配置。
+    pub fn personas(&self) -> &crate::persona::Library {
+        &self.island.bubble_ai.personas
+    }
+
+    pub fn personas_mut(&mut self) -> &mut crate::persona::Library {
+        &mut self.island.bubble_ai.personas
+    }
+
+
     pub fn data_dir() -> PathBuf {
         if let Some(root) = std::env::var_os("LUMI_DATA_DIR").filter(|value| !value.is_empty())
         {
@@ -2678,6 +2808,29 @@ pause_fullscreen = false
         assert!(!config.devices.enabled);
         assert!(!toml::to_string_pretty(&config).unwrap().contains("[pet]"));
         assert!(AppConfig::parse("[typo]\nenabled = true").is_err());
+    }
+
+    #[test]
+    fn ai_routes_and_local_preferences_round_trip() {
+        let mut cfg = AppConfig::parse("").unwrap();
+        assert!(!cfg.island.companion_preferences.enabled);
+        let ai = &mut cfg.island.bubble_ai;
+        ai.api_key = "legacy-test".into();
+        let original = ai.pool_identity("skill");
+        assert_eq!(ai.for_task(AiTask::Live).unwrap().active_profile().api_key, "legacy-test");
+        let other = BUBBLE_AI_PRESETS.iter().find(|p| p.id != ai.provider).unwrap().id;
+        ai.routes.refill = other.into();
+        assert!(ai.for_task(AiTask::Refill).is_err());
+        ai.ensure_migrated();
+        ai.profiles.entry(other.into()).or_default().api_key = "second-test".into();
+        assert_eq!(ai.for_task(AiTask::Refill).unwrap().active_profile().api_key, "second-test");
+        assert_eq!(ai.for_task(AiTask::Persona).unwrap().active_profile().api_key, "legacy-test");
+        assert_ne!(ai.pool_identity("skill"), original);
+        ai.routes.live = "unknown".into();
+        assert!(ai.for_task(AiTask::Live).is_err());
+        cfg.island.companion_preferences.enabled = true;
+        cfg.island.companion_preferences.personal_minutes.insert("bean".into(), 15);
+        assert_eq!(AppConfig::parse(&toml::to_string(&cfg).unwrap()).unwrap(), cfg);
     }
 
     #[test]

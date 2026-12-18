@@ -409,19 +409,23 @@ pub(super) struct Tab {
 impl Tab {
     pub fn reset(&self, config: &mut AppConfig, dock: usize) {
         let defaults = AppConfig::default();
-        for row in self.rows {
+        self.reset_rows(config, dock, &defaults, 0..self.rows.len());
+    }
+
+    fn reset_rows(&self, config: &mut AppConfig, dock: usize, defaults: &AppConfig, range: std::ops::Range<usize>) {
+        for row in &self.rows[range] {
             match &row.control {
-                Control::Toggle(binding) => binding.reset(config, dock, &defaults),
-                Control::Slider(slider) => slider.reset(config, dock, &defaults),
+                Control::Toggle(binding) => binding.reset(config, dock, defaults),
+                Control::Slider(slider) => slider.reset(config, dock, defaults),
                 Control::Choices(choices) => {
-                    if let Some(index) = (choices.selected)(&defaults, 0) {
+                    if let Some(index) = (choices.selected)(defaults, 0) {
                         (choices.write)(config, dock, index);
                     }
                 }
                 Control::StandbyIcon(slot) => {
                     config.island.standby_icons[*slot] = defaults.island.standby_icons[*slot].clone();
                 }
-                Control::Hotkey(binding) | Control::TaskbarText(binding) => binding.reset(config, dock, &defaults),
+                Control::Hotkey(binding) | Control::TaskbarText(binding) => binding.reset(config, dock, defaults),
                 Control::OpenDiagnostics
                 | Control::OpenDataDirectory
                 | Control::ResetAll
@@ -433,11 +437,44 @@ impl Tab {
     }
 }
 
+/// 页面编号会被多个标签共用。按展示分组定位，分组缺失时禁止回退为整页清空。
+pub(super) fn reset_section(tab: usize, section: usize, config: &mut AppConfig) {
+    let Some(range) = section_range(tab, section) else { return };
+    let page = &TABS[tab];
+    let defaults = AppConfig::default();
+    page.reset_rows(config, 0, &defaults, range);
+    if tab == ISLAND_LOOK_TAB && section == 1 {
+        config.island.expanded_slots = IslandPanelSlot::DEFAULT_ORDER.to_vec();
+    }
+    if tab == PROGRAM_TAB && section == 0 {
+        config.general.settings_theme = defaults.general.settings_theme;
+        config.general.settings_accent = defaults.general.settings_accent;
+    }
+}
+
+pub(super) fn section_range(tab: usize, section: usize) -> Option<std::ops::Range<usize>> {
+    let rows = TABS.get(tab)?.rows;
+    let marker = |n| rows.iter().enumerate()
+        .filter_map(|(i, row)| matches!(row.control, Control::Section).then_some(i)).nth(n);
+    match (tab, section) {
+        (ISLAND_LOOK_TAB, 0) => Some(0..marker(0)?),
+        (ISLAND_LOOK_TAB, 1) => Some(marker(1)?.checked_sub(3)?..marker(1)?),
+        (ISLAND_LOOK_TAB, 2) => Some(marker(0)? + 1..marker(0)? + 6),
+        (ISLAND_LOOK_TAB, 4) => Some(marker(1)? + 1..rows.len()),
+        (PROGRAM_TAB, 0) => Some(0..0),
+        (PROGRAM_TAB, 1) => Some(0..marker(1)?),
+        (PROGRAM_TAB, 2) => Some(marker(1)?..marker(2)?),
+        _ => None,
+    }
+}
+
 pub(super) fn reset_tab(tab: usize, config: &mut AppConfig, dock: usize) {
     TABS[tab].reset(config, dock);
     if tab == ISLAND_LOOK_TAB {
         config.island.expanded_slots = IslandPanelSlot::DEFAULT_ORDER.to_vec();
-        config.island.bubble_ai = lumi_core::config::BubbleAi::default();
+        // 渠道和密钥由服务中心独立管理。上方字段重置已关闭自动联网。
+        config.island.bubble_ai.skill_md_path.clear();
+        config.island.companion_preferences = Default::default();
     }
     if tab == AUDIO_TAB {
         config.audio.hidden_devices = AppConfig::default().audio.hidden_devices;
@@ -511,12 +548,11 @@ pub(super) fn reset_taskbar_section(section: usize, config: &mut AppConfig) {
 
 pub(super) const MAIL_TAB: usize = 8;
 pub(super) const QUOTA_TAB: usize = 9;
-#[cfg(test)]
 const PROGRAM_TAB: usize = 10;
 pub(super) const EXTENSIONS_TAB: usize = 11;
 pub(super) const PLUGIN_SETTINGS_TAB: usize = 12;
 
-pub(super) const TABS: [Tab; 13] = [
+pub(super) const TABS: [Tab; 14] = [
     Tab {
         nav: "灵动岛交互",
         title: "灵动岛 · 交互与动效",
@@ -1622,6 +1658,12 @@ pub(super) const TABS: [Tab; 13] = [
         nav: "插件设置",
         title: "插件设置",
         description: "",
+        rows: &[],
+    },
+    Tab {
+        nav: "AI 调度",
+        title: "AI 调度",
+        description: "管理模型渠道和功能分配",
         rows: &[],
     },
 ];

@@ -1,0 +1,319 @@
+import { Modal, LoadingOverlay } from "../../../../foundation/aether-ui/ui/index.slint";
+import { ScrollView, TextEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { JellyToggle, JellySegment, TactileSlider, QuietButton, SettingInput } from "../components.slint";
+import { StringSelect } from "../setting-select.slint";
+import { FieldCard } from "../fields.slint";
+import { Settings } from "../settings.slint";
+
+component Hint inherits Text {
+    wrap: word-wrap;
+    color: Theme.text-primary;
+    font-size: Theme.body-size;
+    vertical-alignment: center;
+}
+
+component HistoryForm inherits VerticalLayout {
+    spacing: Theme.item-gap;
+
+    HorizontalLayout { spacing: Theme.item-gap;
+        SettingInput { input-label: "关系"; placeholder-text: "关系，如大学同学（可选）"; text <=> Settings.history-relationship; }
+        SettingInput { input-label: "简短描述"; placeholder-text: "简短描述（可选），如平时爱接梗，安慰人时很认真"; text <=> Settings.history-description; }
+    }
+    if Settings.history-summary == "": VerticalLayout {
+        spacing: Theme.item-gap;
+        if Settings.history-info == "": Hint { text: "复制模板到记事本，替换示例后另存为 UTF-8 编码的 .txt 文件（最多 8 MiB）。每行一条，保留日期、时间、昵称和冒号，昵称可含空格。"; }
+        if Settings.history-info == "": Hint { text: Settings.history-template; color: Theme.text-secondary; }
+        HorizontalLayout { spacing: Theme.item-gap;
+            QuietButton { label: "复制模板"; activated => { Settings.history-action("copy"); } }
+            QuietButton { label: Settings.history-info == "" ? "选择 TXT" : "更换 TXT"; activated => { Settings.history-action("load"); } }
+            if Settings.history-info != "": QuietButton { label: "追加 TXT"; activated => { Settings.history-action("append"); } }
+        }
+    }
+    if Settings.history-info != "": VerticalLayout {
+        spacing: Theme.item-gap;
+        Hint { text: Settings.history-info; }
+        if Settings.history-summary == "": VerticalLayout {
+            spacing: Theme.item-gap;
+            HorizontalLayout { spacing: Theme.item-gap;
+                Hint { text: "提取谁的风格"; }
+                StringSelect { horizontal-stretch: 1; label: "分析对象"; model: Settings.history-people; current-index: Settings.history-index;
+                    selected(i, _) => { Settings.history-index = i; } }
+            }
+            Hint { text: "将使用所选昵称命名人格，生成后可改名。"; color: Theme.text-secondary; }
+            HorizontalLayout { spacing: Theme.item-gap;
+                SettingInput { input-label: "开始日期"; placeholder-text: "YYYY-MM-DD"; text <=> Settings.history-start; }
+                Hint { text: "至"; }
+                SettingInput { input-label: "结束日期"; placeholder-text: "YYYY-MM-DD"; text <=> Settings.history-end; }
+            }
+        }
+        if Settings.history-summary != "": VerticalLayout {
+            spacing: Theme.item-gap;
+            Hint { text: "本地统计    " + Settings.history-people[Settings.history-index] + " · " + Settings.history-summary; }
+            if Settings.history-reference != "": Hint { text: "本地对照 · 以下留出原话不发给模型，也不参与统计\n" + Settings.history-reference; color: Theme.text-secondary; }
+            Hint { text: "以下为按时间抽取的片段。“目标”用于分析，“上下文”仅帮助理解。"; color: Theme.text-secondary; }
+            Hint { text: "请确认有权使用这些记录。生成时会将关系、描述、统计及下方双方对话发送至人格 AI 服务。自动遮盖可能遗漏隐私，请先检查并删除敏感内容。"; }
+            TextEdit { height: Theme.body-size * 10; font-size: Theme.body-size; text <=> Settings.history-sample; }
+        }
+    }
+
+}
+
+export component PersonaCard inherits FieldCard {
+    VerticalLayout {
+        padding: Theme.row-inset;
+        spacing: Theme.item-gap;
+        HorizontalLayout { spacing: Theme.item-gap;
+            Text { text: "当前人格"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            StringSelect { horizontal-stretch: 1; label: "人格"; model: Settings.persona-names; current-index: Settings.persona-index;
+                selected(index, _) => { Settings.persona-action("select",index); } }
+            QuietButton { label: "新建";  activated => { Settings.persona-action("new",0); } }
+            QuietButton { label: Settings.persona-index > 5 ? "编辑" : "编辑副本";  activated => { Settings.persona-action("edit",0); } }
+            QuietButton { label: "复制"; enabled: Settings.persona-index > 5;  activated => { Settings.persona-action("copy",0); } }
+        }
+        HorizontalLayout { spacing: Theme.item-gap;
+            QuietButton { label: "从聊天记录创建"; enabled: !Settings.persona-busy; activated => { Settings.history-action("open"); } }
+            QuietButton { label: "导入 JSON";  activated => { Settings.persona-action("import",0); } }
+            QuietButton { label: "导出"; enabled: Settings.persona-index > 0;  activated => { Settings.persona-action("export",0); } }
+            QuietButton { label: "恢复默认";  activated => { Settings.persona-action("reset",0); } }
+            if Settings.persona-index > 5: QuietButton { label: Settings.persona-confirm ? "确认删除" : "删除"; danger: true; activated => {Settings.persona-action("delete",0);} }
+        }
+        HorizontalLayout {
+            spacing: Theme.item-gap;
+            Text {
+                text: "允许声明人格绑定的独立窗口插件获取当前人格标识和切换通知";
+                wrap: word-wrap;
+                color: Theme.text-primary;
+                font-size: Theme.body-size;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            JellyToggle {
+                label: "向插件共享人格标识";
+                checked: Settings.share-persona;
+                changed(on) => { Settings.share-persona-changed(on); }
+            }
+        }
+    }
+}
+
+component PercentRow inherits HorizontalLayout {
+    in property <string> caption;
+    in-out property <string> amount;
+    spacing: Theme.item-gap;
+    Hint { text: root.caption; width: Theme.body-size * 5; }
+    TactileSlider {
+        horizontal-stretch: 1;
+        value: round(root.amount.to-float());
+        compact: true;
+        unit: "%";
+        changed(v) => { root.amount = "\{v}"; }
+    }
+}
+
+component EditorForm inherits VerticalLayout {
+    private property <int> tab <=> Settings.persona-editor-tab;
+    spacing: Theme.section-gap;
+    JellySegment {
+        selected: root.tab;
+        options: [
+            { label: "基础人设", enabled: true, selected: root.tab == 0 },
+            { label: "说话习惯", enabled: true, selected: root.tab == 1 },
+            { label: "场景台词", enabled: true, selected: root.tab == 2 },
+            { label: "AI 试聊", enabled: true, selected: root.tab == 3 }
+        ];
+        changed(i) => { root.tab = i; if i == 3 { Settings.persona-action("review-trial", 0); } }
+    }
+    if root.tab == 0: VerticalLayout {
+        spacing: Theme.item-gap;
+        HorizontalLayout { spacing: Theme.item-gap;
+            Text { text: "名称"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            SettingInput { input-label: "人格名称"; placeholder-text: "人格名称"; text <=> Settings.persona-name; }
+            Text { text: "称呼"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            SettingInput { input-label: "如何称呼你"; placeholder-text: "如何称呼你"; text <=> Settings.persona-address; }
+        }
+        HorizontalLayout { spacing: Theme.item-gap;
+            Text { text: "人设"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            SettingInput { input-label: "身份、性格与说话风格"; placeholder-text: "身份、性格与说话风格"; text <=> Settings.persona-identity; }
+        }
+        PercentRow { caption: "话量"; amount <=> Settings.persona-speech; }
+        PercentRow { caption: "主动性"; amount <=> Settings.persona-initiative; }
+        PercentRow { caption: "表现力"; amount <=> Settings.persona-expression; }
+        PercentRow { caption: "Emoji"; amount <=> Settings.persona-emoji; }
+    }
+    if root.tab == 1: VerticalLayout {
+        spacing: Theme.item-gap;
+        HorizontalLayout { spacing: Theme.item-gap;
+            Text { text: "对话"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            SettingInput { input-label: "对话习惯"; placeholder-text: "对话习惯"; text <=> Settings.persona-chat; }
+        }
+        HorizontalLayout { spacing: Theme.item-gap;
+            Text { text: "口头禅"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            SettingInput { input-label: "可选"; placeholder-text: "可选"; text <=> Settings.persona-catchphrase; }
+            Text { text: "禁用词"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            SettingInput { input-label: "逗号分隔"; placeholder-text: "逗号分隔"; text <=> Settings.persona-forbidden; }
+        }
+        Hint { text: "禁用词用逗号分隔，生成与预览时会过滤这些词。"; color: Theme.text-secondary; }
+    }
+    if root.tab == 2: VerticalLayout {
+        spacing: Theme.item-gap;
+        HorizontalLayout { spacing: Theme.item-gap;
+            Text { text: "互动事件"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            StringSelect { horizontal-stretch: 1; label: "互动事件"; model: Settings.persona-events; current-index: Settings.persona-event; selected(index, _) => { Settings.persona-action("event",index); } }
+            QuietButton { label: "预览";  activated => { Settings.persona-action("preview",0); } }
+        }
+        HorizontalLayout { spacing: Theme.item-gap;
+            Text { text: "表情"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            StringSelect { horizontal-stretch: 1; label: "事件表情"; model: ["跟随事件", "开心", "害羞", "喜欢", "眩晕", "惊讶", "伸懒腰"];
+                current-index: Settings.persona-face;
+                selected(index, _) => { Settings.persona-face = index; }
+            }
+            Hint { text: "手势"; }
+            JellyToggle { label: "启用手势"; checked: !Settings.persona-still; changed(on) => { Settings.persona-still = !on; } }
+        }
+        if Settings.persona-sample != "": Text { text: Settings.persona-sample; color: Theme.text-primary; font-size: Theme.body-size; wrap: word-wrap; }
+        HorizontalLayout { spacing: Theme.item-gap;
+            Text { text: "台词"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            SettingInput { input-label: "用 | 分隔，每句最多 22 字，留空继承"; placeholder-text: "用 | 分隔，每句最多 22 字，留空继承"; text <=> Settings.persona-lines; }
+        }
+        HorizontalLayout {
+            spacing: Theme.item-gap;
+            Hint { text: "自定义开口概率"; horizontal-stretch: 1; }
+            JellyToggle { label: "自定义开口概率"; checked: Settings.persona-probability != "";
+                changed(on) => { Settings.persona-probability = on ? "100" : ""; } }
+        }
+        if Settings.persona-probability != "": PercentRow { caption: "开口概率"; amount <=> Settings.persona-probability; }
+        HorizontalLayout {
+            spacing: Theme.item-gap;
+            Hint { text: "冷却时间"; }
+            for seconds in ["", "30", "60", "300"]: QuietButton {
+                label: seconds == "" ? "继承" : seconds + " 秒";
+                emphasized: Settings.persona-cooldown == seconds;
+                activated => { Settings.persona-cooldown = seconds; }
+            }
+            SettingInput { input-label: "自定义冷却秒数"; placeholder-text: "自定义秒数"; text <=> Settings.persona-cooldown; }
+        }
+    }
+    if root.tab == 3: VerticalLayout {
+        spacing: Theme.item-gap;
+        HorizontalLayout {
+            spacing: Theme.item-gap;
+            QuietButton { label: "安慰"; activated => { Settings.persona-trial = "今天好累，事情也没做完。"; } }
+            QuietButton { label: "报喜"; activated => { Settings.persona-trial = "我今天通过面试啦！"; } }
+            QuietButton { label: "玩笑"; activated => { Settings.persona-trial = "我把闹钟按掉五次了哈哈。"; } }
+            QuietButton { label: "安静陪伴"; activated => { Settings.persona-trial = "我想安静待会儿。"; } }
+        }
+        Hint { text: "发送时会将当前人设、最近几轮试聊和本次输入交给人格 AI。关闭编辑器后清空，修改人设后重新开始。"; color: Theme.text-secondary; }
+        HorizontalLayout { spacing: Theme.item-gap;
+            SettingInput { input-label: "试聊"; placeholder-text: "输入消息"; text <=> Settings.persona-trial; }
+            QuietButton { label: Settings.trial-pending ? "停止等待" : "发送试聊"; enabled: Settings.trial-pending || Settings.persona-trial != ""; activated => { Settings.persona-action(Settings.trial-pending ? "stop-trial" : "trial",0); } }
+            QuietButton { label: "清空"; enabled: Settings.trial-pending || Settings.persona-reply != "" || Settings.persona-trial != ""; activated => { Settings.reset-trial(); } }
+        }
+        if Settings.trial-pending: Hint { text: "正在等待回复，停止等待后已发送的请求仍可能计费。"; }
+        if Settings.trial-error != "": Hint { text: Settings.trial-error; color: Theme.danger; }
+        if Settings.trial-usage != "": Hint { text: Settings.trial-usage; color: Theme.text-secondary; }
+        if Settings.trial-reference != "": Hint { text: "本地对照 · 历史原话（已遮盖）\n" + Settings.trial-reference; color: Theme.text-secondary; }
+        if Settings.trial-before != "": Hint { text: "校准前 · AI 模拟\n" + Settings.trial-before; color: Theme.text-secondary; }
+        if Settings.persona-reply != "": Hint { text: "当前草稿 · AI 模拟\n" + Settings.persona-reply; }
+        if Settings.calibration-applied != "": HorizontalLayout {
+            spacing: Theme.item-gap;
+            Hint { text: "已修改对话习惯，保存后生效。可重新发送同一问题对照。"; }
+            QuietButton { label: "撤销上次校准"; enabled: !Settings.trial-pending; activated => { Settings.persona-action("calibrate", 3); } }
+        }
+        if Settings.persona-reply != "" && !Settings.trial-pending: VerticalLayout {
+            spacing: Theme.item-gap;
+            Hint { text: "校准最后一条回复 · 只把规则写入草稿，保存后会随人格发送及导出，请勿填写隐私。"; }
+            SettingInput { input-label: "表达规则"; placeholder-text: "例如，安慰时先询问，再给建议"; text <=> Settings.calibration-note; }
+            HorizontalLayout {
+                spacing: Theme.item-gap;
+                QuietButton { label: "很像，保留规则"; activated => { Settings.persona-action("calibrate",0); } }
+                QuietButton { label: "不会这样说"; activated => { Settings.persona-action("calibrate",1); } }
+                QuietButton { label: "对方不知道这件事"; activated => { Settings.persona-action("calibrate",2); } }
+            }
+        }
+        HorizontalLayout { spacing: Theme.item-gap;
+            SettingInput { input-label: "输入描述，生成时仅发送此描述和格式要求"; placeholder-text: "输入描述，生成时仅发送此描述和格式要求"; text <=> Settings.persona-instruction; }
+            QuietButton { label: "AI 生成草稿"; enabled: !Settings.trial-pending;  activated => { Settings.persona-action("ai",0); } }
+        }
+    }
+}
+
+component HistoryResult inherits VerticalLayout {
+    spacing: Theme.item-gap;
+    Hint {
+        text: "本地统计    " + Settings.history-people[Settings.history-index] + "    ·    " + Settings.history-summary;
+        color: Theme.text-secondary;
+    }
+    Hint { text: "AI 分析    基于 " + Settings.history-used + " 条抽样发言"; font-weight: 650; }
+    Hint { text: Settings.history-style; }
+    Hint { text: "对话习惯"; font-weight: 650; }
+    Hint { text: Settings.history-habits; }
+    Hint { text: Settings.history-voice; }
+    Hint { text: "建议参数    " + Settings.history-scores; color: Theme.text-secondary; }
+    if Settings.history-examples.length == 0: Hint {
+        text: "下一步将根据以上风格生成 32 个场景的台词。只发送提炼后的风格与场景，不再发送聊天样本。";
+        color: Theme.text-secondary;
+    }
+    if Settings.history-examples.length > 0: VerticalLayout {
+        spacing: Theme.item-gap;
+        Hint { text: "场景台词    " + Settings.history-examples.length + " / 32 个场景，已生成 " + Settings.history-lines + " 条"; font-weight: 650; }
+        for example in Settings.history-examples: Hint { text: example; }
+    }
+}
+
+// 与设置中心其他弹窗共用遮罩和焦点管理，滚动区域只包含表单正文。
+export component PersonaDialog inherits Rectangle {
+    private property <bool> history: Settings.history-open;
+    private property <bool> result: history && Settings.history-draft != "";
+    private property <int> completed: Settings.history-examples.length;
+    private property <bool> ready: result && completed == 32;
+    private property <bool> review: history && Settings.history-summary != "";
+    Modal {
+        width: root.width;
+        height: root.height;
+        opened: root.history || Settings.persona-open;
+        dialog-width: 2 * Theme.dialog-width;
+        heading: root.ready ? "4 / 4   生成结果 · 草稿未保存"
+            : root.result ? "3 / 4   人格分析结果"
+            : root.review ? "2 / 4   确认分析样本" : root.history ? "1 / 4   从聊天记录创建人格" : Settings.editing-persona ? "编辑人格" : "新建人格";
+        message: root.ready ? "下方是生成的实际台词。可进入编辑器调整、试聊，点击「保存并启用」后生效。" : root.history && !root.review ? "开始分析会先在本地抽取样本，经你确认后才发送给 AI。" : "";
+        confirm-label: root.ready ? "编辑并试聊" : root.result ? (Settings.history-error == "" ? "生成场景台词" : "继续生成台词")
+            : root.review ? (Settings.history-error == "" ? "同意发送并分析" : "重新发送并分析") : root.history ? "开始分析" : "保存并启用";
+        cancel-label: root.result ? "放弃草稿" : "取消";
+        confirm-enabled: !Settings.persona-busy && (!root.history || Settings.history-info != "");
+        secondary-label: root.result ? (root.completed > 0 || Settings.history-error != "" ? (root.ready ? "" : "编辑已有结果") : "返回样本") : root.review ? "重新筛选" : "";
+        secondary-activated => { Settings.history-action(root.result ? (root.completed > 0 || Settings.history-error != "" ? "edit" : "review") : "back"); }
+        dismissed => {
+            if root.history { Settings.history-action("close"); }
+            else { Settings.persona-action("request-close", 0); }
+        }
+        confirmed => {
+            if root.result { Settings.history-action(root.ready ? "edit" : "scenes"); }
+            else if root.history { Settings.history-action(root.review ? "generate" : "preview"); }
+            else { Settings.persona-action("save", 0); }
+        }
+        if !root.history && Settings.form-error != "": Hint { text: Settings.form-error; }
+        if root.history && Settings.history-error != "": Hint { text: Settings.history-error; color: Theme.danger; }
+        scroll := ScrollView {
+            height: min(body.preferred-height, root.height - 9 * Theme.overlay-padding);
+            content-width: self.visible-width;
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                width: scroll.visible-width;
+                height: self.preferred-height;
+                padding-right: Theme.item-gap;
+                padding-top: Theme.item-gap;
+                padding-bottom: Theme.item-gap;
+                if root.history && !root.result: HistoryForm { }
+                if root.result: HistoryResult { }
+                if Settings.persona-open: EditorForm { }
+            }
+        }
+    }
+    LoadingOverlay {
+        busy: Settings.persona-busy;
+        progress: root.result ? root.completed / 32.0 : -1;
+        message: root.result ? "正在生成台词 · 第 " + (floor(root.completed / 8) + 1) + " / 4 批，已完成 " + root.completed + " 个场景"
+            : root.review ? "正在分析目标发言的语言风格和对话习惯…" : "正在处理人格…";
+    }
+}

@@ -34,12 +34,12 @@ jobs:
   build-and-release-plugins:
     runs-on: windows-latest
     steps:
-      - name: Checkout repository
+      - name: 📥 Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Resolve plugin target and release tag
+      - name: 🧭 Resolve plugin target and release tag
         shell: pwsh
         run: |
           if ("${{ github.event_name }}" -eq "workflow_dispatch") {
@@ -61,15 +61,15 @@ jobs:
 
           "TAG_NAME=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "PLUGIN_TARGET=$target" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Resolved TAG_NAME=$tag, PLUGIN_TARGET=$target"
+          Write-Host "🏷️ Resolved TAG_NAME=$tag, PLUGIN_TARGET=$target"
 
-      - name: Setup Rust toolchain
+      - name: 🦀 Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo dependencies
+      - name: 💾 Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Fetch existing registry.json from latest plugin release
+      - name: 🔄 Fetch existing registry.json from latest plugin release
         if: ${{ env.PLUGIN_TARGET != 'all' }}
         shell: pwsh
         env:
@@ -90,16 +90,16 @@ jobs:
               $regAsset = $latestPluginRelease.assets | Where-Object { $_.name -eq "registry.json" } | Select-Object -First 1
               if ($regAsset) {
                 Invoke-WebRequest -Uri $regAsset.browser_download_url -Headers $headers -OutFile ".\dist\plugins\registry.json" -UseBasicParsing
-                Write-Host "Fetched registry.json from $env:PLUGINS_REPO release '$($latestPluginRelease.tag_name)'."
+                Write-Host "✅ Fetched registry.json from $env:PLUGINS_REPO release '$($latestPluginRelease.tag_name)'."
                 exit 0
               }
             }
-            Write-Host "No prior plugin release with registry.json found, generating fresh registry."
+            Write-Host "ℹ️ No prior plugin release with registry.json found, generating fresh registry."
           } catch {
-            Write-Host "Failed to fetch previous registry.json ($($_.Exception.Message)), generating fresh registry."
+            Write-Host "⚠️ Failed to fetch previous registry.json ($($_.Exception.Message)), generating fresh registry."
           }
 
-      - name: Build and package plugins
+      - name: 📦 Build and package plugins
         shell: pwsh
         run: |
           $tagBase = "https://github.com/$env:PLUGINS_REPO/releases/download/$env:TAG_NAME"
@@ -116,7 +116,7 @@ jobs:
           pwsh -NoProfile -ExecutionPolicy Bypass -File ".\scripts\pack_plugins.ps1" @packArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Generate SHA-256 checksums
+      - name: 🔐 Generate SHA-256 checksums
         shell: pwsh
         run: |
           $zips = @(Get-ChildItem -LiteralPath ".\dist\plugins" -Filter "*.zip" -File)
@@ -130,7 +130,7 @@ jobs:
             Write-Host "$hash  $($zip.Name)"
           }
 
-      - name: 提取当前版本日志
+      - name: 📝 提取当前版本日志
         id: release_notes
         shell: pwsh
         run: |
@@ -170,7 +170,7 @@ jobs:
             "generate_notes=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           }
 
-      - name: Create GitHub Plugin Release in Lumi-plugins
+      - name: 🚀 Create GitHub Plugin Release in Lumi-plugins
         uses: softprops/action-gh-release@v2
         with:
           repository: ${{ env.PLUGINS_REPO }}
@@ -183,33 +183,41 @@ jobs:
             dist/plugins/*.zip
             dist/plugins/*.sha256
             dist/plugins/registry.json
+            dist/plugins/icons/*
           generate_release_notes: ${{ steps.release_notes.outputs.generate_notes == 'true' }}
 
-      - name: Checkout Lumi-plugins repository
+      - name: 📥 Checkout Lumi-plugins repository
         uses: actions/checkout@v4
         with:
           repository: ${{ env.PLUGINS_REPO }}
           token: ${{ secrets.PLUGINS_REPO_TOKEN }}
           path: lumi-plugins-repo
 
-      - name: Push updated registry.json to Lumi-plugins main
+      - name: 📤 Push updated registry.json and icons to Lumi-plugins main
         shell: pwsh
         run: |
           Copy-Item -Path ".\dist\plugins\registry.json" -Destination ".\lumi-plugins-repo\registry.json" -Force
+          if (Test-Path -LiteralPath ".\dist\plugins\icons") {
+            New-Item -ItemType Directory -Force -Path ".\lumi-plugins-repo\icons" | Out-Null
+            Copy-Item -Path ".\dist\plugins\icons\*" -Destination ".\lumi-plugins-repo\icons" -Force
+          }
           Push-Location ".\lumi-plugins-repo"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add registry.json
+          if (Test-Path -LiteralPath "icons") {
+            git add icons
+          }
           if (git status --porcelain) {
-            git commit -m "chore: update registry.json for $env:TAG_NAME"
+            git commit -m "chore: 🚀 update registry.json and icons for $env:TAG_NAME"
             git push origin HEAD:main
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            Write-Host "registry.json unchanged, skipping commit."
+            Write-Host "ℹ️ registry.json and icons unchanged, skipping commit."
           }
           Pop-Location
 
-      - name: Sync repository and tags to Gitee
+      - name: 🌐 Sync repository and tags to Gitee
         shell: pwsh
         env:
           GITEE_REPO: ${{ vars.GITEE_REPO || secrets.GITEE_REPO }}

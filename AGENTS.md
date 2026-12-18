@@ -46,6 +46,7 @@
 - [架构规范](docs/ARCHITECTURE.md)
 - [技术栈](docs/TECH_STACK.md)
 - [设计系统](docs/DESIGN_SYSTEM.md)
+- [表单填写、保存与提交](docs/FORM_GUIDELINES.md)
 - [组件库](docs/COMPONENTS.md)
 - [Rust 编码](docs/RUST_GUIDELINES.md)
 - [Slint 编码](docs/SLINT_GUIDELINES.md)
@@ -133,7 +134,7 @@
 
 4. **功能变更记录（CHANGELOG.md）**
 
-所有用户可感知的功能新增、修复、优化及删除，均需记录在 `Releases\CHANGELOG.md` 中。
+所有用户可感知的功能新增、修复、优化及删除，新增内容需要更加详细的记录以及功能解释，均需记录在 `Releases\CHANGELOG.md` 中。
 
 - **无需记录**：微小的视觉/样式调整（如字体、间距、对齐微调）或无感知的内部代码整理。
 - **合并规则**：按日期（`YYYY-MM-DD`）分组记录；同一天内的多次变更必须合并到同一个日期与对应分类下，避免重复出现相同日期或空分类。

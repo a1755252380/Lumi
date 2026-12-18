@@ -23,7 +23,7 @@ export component QuietButton inherits Rectangle {
         y: (parent.height - self.height) / 2;
         border-radius: Theme.control-radius;
         border-width: keyboard.has-focus ? 1px : 0px;
-        border-color: keyboard.has-focus ? Theme.accent-text : root.danger ? Theme.danger : root.primary ? Theme.accent-primary : Theme.border-subtle;
+        border-color: keyboard.has-focus ? (root.primary ? Theme.accent-ink : Theme.accent-text) : root.danger ? Theme.danger : root.primary ? Theme.accent-primary : Theme.border-subtle;
         background: !root.enabled ? (root.ghost ? transparent : Theme.bg-control) : root.ghost ? (area.has-hover ? Theme.bg-card-hover : transparent) : root.danger ? Theme.danger.transparentize(area.has-hover ? 0.78 : 0.86) : root.primary ? (area.has-hover ? Theme.accent-hover : Theme.accent-primary) : (area.has-hover ? Theme.bg-card-hover : Theme.bg-card);
         drop-shadow-color: root.ghost || !root.enabled || area.pressed ? transparent : Theme.card-shadow;
         drop-shadow-offset-y: 2px;
@@ -37,7 +37,7 @@ export component QuietButton inherits Rectangle {
         width: parent.width - 16px;
         height: parent.height;
         text: root.label;
-        color: !root.enabled ? Theme.text-muted : root.danger ? Theme.danger : root.primary ? #FFFFFF : root.ghost ? Theme.text-secondary : Theme.text-primary;
+        color: !root.enabled ? Theme.text-muted : root.danger ? Theme.danger : root.primary ? Theme.accent-ink : root.ghost ? Theme.text-secondary : Theme.text-primary;
         font-size: 13px;
         font-weight: root.primary ? 600 : 400;
         horizontal-alignment: center;

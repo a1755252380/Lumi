@@ -1,5 +1,6 @@
 pub mod autostart;
 pub mod config_store;
+pub mod crash;
 pub mod hooks;
 pub mod hotkeys;
 pub mod instance;

@@ -133,6 +133,14 @@ export component MailPage inherits VerticalLayout {
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
+            if Settings.mail-rules-dirty: QuietButton {
+                label: "取消修改";
+                activated => {
+                    Settings.mail-ignored-senders = Settings.mail-saved-ignored-senders;
+                    Settings.mail-custom-keywords = Settings.mail-saved-custom-keywords;
+                    Settings.form-error = "";
+                }
+            }
             if Settings.mail-rules-dirty: VerticalLayout {
                 alignment: center;
                 HorizontalLayout {
@@ -197,6 +205,7 @@ export component MailPage inherits VerticalLayout {
                     text <=> Settings.mail-custom-keywords;
                 }
             }
+            if Settings.form-error != "": Text { text: Settings.form-error; color: Theme.text-primary; wrap: word-wrap; font-size: Theme.body-size; }
         }
     }
 }
@@ -216,7 +225,6 @@ export component MailConnectionForm inherits SettingsDrawerForm {
             Settings.connect-mail(root.provider, root.address-value, root.secret-value,
                 root.provider == 7 ? root.custom-host-value : "",
                 root.provider == 7 ? root.custom-port-value : "993", root.use-proxy);
-            root.secret-value = "";
         }
     }
     // 0=QQ, 1=163, 2=126, 3=腾讯企业邮, 4=iCloud, 5=Gmail(IMAP), 6=Gmail(OAuth), 7=自定义IMAP
@@ -308,6 +316,10 @@ export component MailConnectionForm inherits SettingsDrawerForm {
         }
     }
 
+    if root.provider == 7: Text {
+        text: "IMAP 服务器与端口（1–65535）";
+        font-size: Theme.body-size; color: Theme.text-secondary;
+    }
     // Custom IMAP host & port
     if root.provider == 7: HorizontalLayout {
         spacing: 8px;

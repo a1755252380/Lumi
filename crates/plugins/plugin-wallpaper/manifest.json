@@ -4,7 +4,21 @@
   "name": "光影随行",
   "version": "3.0.0",
   "kind": "sidecar",
+  "runtime": "Sidecar",
   "entry": "plugin-wallpaper.exe",
+  "icon": {
+    "key": "layers",
+    "file": "assets/icon.png",
+    "accent": "#6366F1"
+  },
+  "summary": "独立壁纸管理与 Wallpaper Engine 联动控制。",
+  "description": "独立壁纸管理窗口，支持本地静态/动态壁纸切换，深度对接 Wallpaper Engine 播放控制，并自动采样壁纸色调同步 Lumi 主题。",
+  "highlights": [
+    "支持本地壁纸库与 Wallpaper Engine 统一管理",
+    "根据当前壁纸明暗自动同步 Lumi 主题色",
+    "独立窗口进程，不阻塞主程序渲染"
+  ],
+  "latest_change": "重构独立管理窗口，新增壁纸亮度主题自动同步",
   "protocol": {
     "min": 1,
     "max": 1

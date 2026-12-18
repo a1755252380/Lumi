@@ -260,6 +260,9 @@ impl Services {
         }
 
         self.configure_dev_plugins(config.plugins.enabled, events.thread);
+        if let Some(host) = &self.dev_plugins {
+            host.sync_persona(config);
+        }
 
         let needs_media = config.island.enabled
             || (config.visualizer.enabled && config.visualizer.sync_album_color);

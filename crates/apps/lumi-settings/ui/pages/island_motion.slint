@@ -379,7 +379,7 @@ export component IslandSlotsSection inherits VerticalLayout {
         slots: Settings.expanded-slots;
         can-add: Settings.can-add-expanded-slot;
     }
-    if root.mode == 1: FieldList { start: Settings.standby-field-start; }
+    if root.mode == 1: FieldList { start: Settings.standby-field-start; end: Settings.standby-field-start + 3; }
     if root.mode == 1: SlotOrder {
         heading: "静默态左侧插槽顺序";
         track: 1;

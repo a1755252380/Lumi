@@ -9,17 +9,19 @@ use std::{
 };
 
 use lumi_sdk::{
-    PluginConfig, SettingField, SettingKind,
+    PluginConfig, PluginIconSpec, SettingField, SettingKind,
     pipe::{Pipe, management_name},
+    resolve_local_icon_path,
     rpc::{Message, PanelEmbed},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::{
-    ExtensionEntry, ExtensionField, Extensions, Settings, SettingsCenter, StorePluginEntry,
-    SidebarPlugin, Theme, pages::{EXTENSIONS_TAB, PLUGIN_SETTINGS_TAB},
+    ExtensionEntry, ExtensionField, ExtensionRow, Extensions, Settings, SettingsCenter,
+    StorePluginEntry, StorePluginRow, SidebarPlugin, Theme,
+    pages::{EXTENSIONS_TAB, PLUGIN_SETTINGS_TAB},
 };
 
 static EMBEDDED_PLUGIN: Mutex<Option<String>> = Mutex::new(None);
@@ -82,6 +84,18 @@ struct Entry {
     #[serde(default)]
     kind: String,
     #[serde(default)]
+    runtime: Option<String>,
+    #[serde(default)]
+    icon: Option<PluginIconSpec>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    highlights: Vec<String>,
+    #[serde(default)]
+    latest_change: Option<String>,
+    #[serde(default)]
     slots: Vec<lumi_sdk::SlotSpec>,
     #[serde(default)]
     settings_sidebar: Option<SidebarSpec>,
@@ -108,7 +122,124 @@ struct StorePlugin {
     version: String,
     kind: String,
     #[serde(default)]
+    runtime: String,
+    #[serde(default)]
+    icon: PluginIconSpec,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
     description: String,
+    #[serde(default)]
+    highlights: Vec<String>,
+    #[serde(default)]
+    latest_change: String,
+    #[serde(default)]
+    size_bytes: u64,
+    #[serde(default)]
+    sha256: String,
+}
+
+fn parse_accent_color(hex: Option<&str>, fallback_id: &str) -> Color {
+    if let Some(raw) = hex.map(str::trim)
+        && raw.len() == 7
+        && raw.starts_with('#')
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&raw[1..3], 16),
+            u8::from_str_radix(&raw[3..5], 16),
+            u8::from_str_radix(&raw[5..7], 16),
+        )
+    {
+        return Color::from_rgb_u8(r, g, b);
+    }
+    match fallback_id {
+        "salary" => Color::from_rgb_u8(0xF5, 0xC1, 0x6C),
+        "wallpaper" => Color::from_rgb_u8(0x63, 0x66, 0xF1),
+        "notify" => Color::from_rgb_u8(0xA7, 0x8B, 0xFA),
+        "netguard" => Color::from_rgb_u8(0x34, 0xD3, 0x99),
+        "startup" => Color::from_rgb_u8(0x81, 0x8C, 0xF8),
+        "ai-quota" => Color::from_rgb_u8(0xFB, 0x71, 0x85),
+        _ => Color::from_rgb_u8(0x8B, 0x7C, 0xF6),
+    }
+}
+
+fn default_icon_key(spec_key: &str, plugin_id: &str) -> String {
+    let trimmed = spec_key.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_owned();
+    }
+    match plugin_id {
+        "salary" => "coins",
+        "wallpaper" => "layers",
+        "notify" => "message",
+        "netguard" => "shield",
+        "startup" => "zap",
+        "ai-quota" => "orbit",
+        _ => "puzzle",
+    }
+    .to_owned()
+}
+
+fn format_size_label(bytes: u64) -> String {
+    if bytes == 0 {
+        return "—".into();
+    }
+    let kb = bytes as f64 / 1024.0;
+    if kb < 1024.0 {
+        format!("{kb:.0} KB")
+    } else {
+        format!("{:.1} MB", kb / 1024.0)
+    }
+}
+
+fn plugin_tag_label(id: &str, kind: &str) -> &'static str {
+    match id {
+        "salary" | "notify" | "ai-quota" => "灵动岛",
+        "wallpaper" => "桌面组件",
+        "startup" | "netguard" => "Sidecar",
+        _ if kind == "sidecar" => "Sidecar",
+        _ => "扩展",
+    }
+}
+
+fn load_store_icon(plugin_id: &str, version: &str, spec: &PluginIconSpec) -> (Image, bool) {
+    let root = lumi_core::config::AppConfig::data_dir();
+    let installed_dir = root.join("plugins").join(plugin_id);
+    let cache_dir = root.join("cache").join("plugin-icons");
+    let local_path = resolve_local_icon_path(
+        plugin_id,
+        version,
+        spec,
+        installed_dir.is_dir().then_some(installed_dir.as_path()),
+        cache_dir.as_path(),
+    );
+    if let Some(path) = local_path
+        && let Ok(img) = Image::load_from_path(&path)
+    {
+        return (img, true);
+    }
+    (Image::default(), false)
+}
+
+fn chunk_store_rows(entries: &[StorePluginEntry]) -> Vec<StorePluginRow> {
+    entries
+        .chunks(2)
+        .map(|pair| StorePluginRow {
+            left: pair[0].clone(),
+            has_right: pair.len() > 1,
+            right: pair.get(1).cloned().unwrap_or_default(),
+        })
+        .collect()
+}
+
+fn chunk_extension_rows(entries: &[ExtensionEntry]) -> Vec<ExtensionRow> {
+    entries
+        .chunks(2)
+        .map(|pair| ExtensionRow {
+            left: pair[0].clone(),
+            has_right: pair.len() > 1,
+            right: pair.get(1).cloned().unwrap_or_default(),
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -162,11 +293,11 @@ fn shift_minutes(start: u64, end: u64) -> u64 {
     (end + 1440 - start - 1) % 1440 + 1
 }
 
-fn shift_hours_text(start: &str, end: &str) -> String {
+fn shift_hours_text(start: &str, end: &str, unpaid: u64) -> String {
     let Some((start, end)) = parse_clock(start).zip(parse_clock(end)) else {
         return "—".into();
     };
-    let duration = shift_minutes(start, end);
+    let duration = shift_minutes(start, end) - unpaid;
     let mut label = format!("{} 小时", duration / 60);
     if duration % 60 != 0 {
         label.push_str(&format!(" {} 分钟", duration % 60));
@@ -192,6 +323,31 @@ impl Draft {
             self.edits.get(SHIFT_START).cloned().unwrap_or_else(|| clock_text(start)),
             self.edits.get(SHIFT_END).cloned().unwrap_or_else(|| clock_text((start + duration) % 1440)),
         ))
+    }
+
+    // 用相对上班时间的偏移校验，夜班的午休也可跨过午夜。
+    fn unpaid_minutes(&self, start: &str, end: &str) -> io::Result<u64> {
+        let value = |key: &str| self.edits.get(key).cloned().or_else(|| self.baseline_value(key));
+        if value("break_enabled").as_deref() != Some("true") {
+            return Ok(0);
+        }
+        let clock = |text: &str| parse_clock(text).ok_or_else(|| io::Error::other("请选择有效的班次和午休时间"));
+        let start = clock(start)?;
+        let span = shift_minutes(start, clock(end)?);
+        let offset = |key: &str| clock(&value(key).unwrap_or_default()).map(|v| (v + 1440 - start) % 1440);
+        let from = offset("break_start")?;
+        let to = offset("break_end")?;
+        if from >= to || to > span || to - from == span {
+            return Err(io::Error::other("午休须在班次内，且需保留有效工时"));
+        }
+        Ok(to - from)
+    }
+
+    fn hours_label(&self, start: &str, end: &str) -> String {
+        match self.unpaid_minutes(start, end) {
+            Ok(minutes) => shift_hours_text(start, end, minutes),
+            Err(_) => "请检查午休时间".into(),
+        }
     }
 
     fn rows(&self) -> Vec<ExtensionField> {
@@ -259,10 +415,15 @@ impl Draft {
                 set_clock_field(&mut field, value);
                 field
             };
+            for field in &mut fields {
+                if matches!(field.key.as_str(), "break_start" | "break_end") {
+                    *field = clock(&field.key, &field.label, &field.value);
+                }
+            }
             fields.splice(index.min(fields.len())..index.min(fields.len()), [
                 clock(SHIFT_START, "上班时间", &start),
                 clock(SHIFT_END, "下班时间", &end),
-                ExtensionField { key: SHIFT_HOURS.into(), label: "每日工时".into(), value: shift_hours_text(&start, &end).into(), kind: 8, ..Default::default() },
+                ExtensionField { key: SHIFT_HOURS.into(), label: "每日工时".into(), value: self.hours_label(&start, &end).into(), kind: 8, ..Default::default() },
             ]);
         }
         fields
@@ -343,6 +504,40 @@ impl Draft {
             };
             config.values.insert(field.key.clone(), value);
         }
+        if let Some((start, end)) = shift {
+            self.unpaid_minutes(&start, &end)?;
+            let span = shift_minutes(parse_clock(&start).unwrap_or(0), parse_clock(&end).unwrap_or(0));
+            let overtime = config.values.get("overtime_hours").and_then(Value::as_f64).unwrap_or(0.0);
+            if span as f64 + overtime * 60.0 > 1440.0 {
+                return Err(io::Error::other("班次含午休和加班不能超过 24 小时"));
+            }
+            // 插件应用配置前先在草稿中指出错误，保留尚未保存的其它字段。
+            if config.values.get("skip_weekends").and_then(Value::as_bool).unwrap_or(true)
+                && config.values.get("weekend_mode").and_then(Value::as_str) == Some("alternate")
+            {
+                use chrono::Datelike;
+                let anchor = self.edits.get("working_saturday").cloned()
+                    .or_else(|| self.baseline_value("working_saturday")).unwrap_or_default();
+                if !chrono::NaiveDate::parse_from_str(anchor.trim(), "%Y-%m-%d")
+                    .is_ok_and(|day| day.weekday() == chrono::Weekday::Sat)
+                {
+                    return Err(io::Error::other("大小周基准须是有效的周六，格式 YYYY-MM-DD"));
+                }
+            }
+            let mut dates = std::collections::BTreeSet::new();
+            let records = config.values.get("overtime_dates").and_then(Value::as_str).unwrap_or_default();
+            for entry in records.split([',', '，', ';', '；', '\n']).map(str::trim).filter(|v| !v.is_empty()) {
+                let (date, hours) = entry.split_once('=')
+                    .ok_or_else(|| io::Error::other("单日加班格式为 YYYY-MM-DD=小时"))?;
+                let date = chrono::NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d")
+                    .map_err(|_| io::Error::other("加班日期无效"))?;
+                let hours = hours.trim().parse::<f64>().ok().filter(|h| (0.0..=12.0).contains(h))
+                    .ok_or_else(|| io::Error::other("单日加班应为 0 至 12 小时"))?;
+                if !dates.insert(date) || span * 60 + (hours * 3600.0).round() as u64 > 86400 {
+                    return Err(io::Error::other(format!("{date} 加班日期重复或班次超过 24 小时")));
+                }
+            }
+        }
         Ok(config)
     }
 }
@@ -376,20 +571,21 @@ fn sync_edited_field(
         set_clock_field(&mut field, value.as_str());
         fields.set_row_data(index, field);
     }
-    let update = if matches!(key, SHIFT_START | SHIFT_END) {
-        draft
-            .salary_shift()
-            .map(|(start, end)| (SHIFT_HOURS, shift_hours_text(&start, &end).into()))
-    } else {
-        Some((key, value))
-    };
-    if let Some((row_key, text)) = update
-        && let Some(index) = fields
-            .iter()
-            .position(|field| field.key == row_key && matches!(field.kind, 0 | 1 | 8))
+    if draft.plugin_id == "salary"
+        && matches!(key, SHIFT_START | SHIFT_END | "break_start" | "break_end" | "break_enabled")
+        && let Some((start, end)) = draft.salary_shift()
+        && let Some(index) = fields.iter().position(|field| field.key == SHIFT_HOURS)
         && let Some(mut field) = fields.row_data(index)
     {
-        field.value = text;
+        field.value = draft.hours_label(&start, &end).into();
+        fields.set_row_data(index, field);
+    }
+    if let Some(index) = fields
+            .iter()
+            .position(|field| field.key == key && matches!(field.kind, 0 | 1 | 8))
+        && let Some(mut field) = fields.row_data(index)
+    {
+        field.value = value;
         fields.set_row_data(index, field);
     }
 }
@@ -437,6 +633,54 @@ fn bind_sidebar(ui: &SettingsCenter) {
     ui.global::<Extensions>().on_open_sidebar(move |id| {
         if let Some(ui) = weak.upgrade() && !ui.global::<Extensions>().get_busy() {
             open_sidebar(&ui, id);
+        }
+    });
+    let weak_open = ui.as_weak();
+    ui.global::<Extensions>().on_open_detail(move |id| {
+        if let Some(ui) = weak_open.upgrade() {
+            let global = ui.global::<Extensions>();
+            if let Some(entry) = global
+                .get_store_entries()
+                .iter()
+                .find(|item| item.id == id)
+            {
+                global.set_detail_plugin(entry);
+                global.set_detail_open(true);
+            } else if let Some(entry) = global.get_entries().iter().find(|item| item.id == id) {
+                global.set_detail_plugin(StorePluginEntry {
+                    id: entry.id,
+                    title: entry.title,
+                    detail: entry.detail,
+                    summary: entry.summary,
+                    description: entry.description,
+                    version: entry.version.clone(),
+                    latest_version: entry.version,
+                    kind: entry.kind,
+                    runtime_label: entry.runtime_label,
+                    tag_label: entry.tag_label,
+                    size_label: "—".into(),
+                    verify_label: if entry.is_dev { "开发版".into() } else { "已安装".into() },
+                    highlights: entry.highlights,
+                    latest_change: entry.latest_change,
+                    status_label: entry.status_label,
+                    action_label: "已安装".into(),
+                    installed: true,
+                    updatable: false,
+                    is_dev: entry.is_dev,
+                    in_sidebar: entry.in_sidebar,
+                    icon_key: entry.icon_key,
+                    icon_image: entry.icon_image,
+                    has_custom_icon: entry.has_custom_icon,
+                    icon_accent: entry.icon_accent,
+                });
+                global.set_detail_open(true);
+            }
+        }
+    });
+    let weak_close = ui.as_weak();
+    ui.global::<Extensions>().on_close_detail(move || {
+        if let Some(ui) = weak_close.upgrade() {
+            ui.global::<Extensions>().set_detail_open(false);
         }
     });
 }
@@ -746,9 +990,11 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                     global.set_feature_error(error.into());
                 } else if operation == "list" {
                     global.set_entries(model(Vec::new()));
+                    global.set_entry_rows(model(Vec::new()));
                     global.set_diagnostic(format!("扩展宿主不可用 · {error}").into());
                 } else if operation == "store_list" {
                     global.set_store_entries(model(Vec::new()));
+                    global.set_store_rows(model(Vec::new()));
                     global.set_store_diagnostic(format!("无法获取插件市场索引 · {error}").into());
                 } else {
                     status(&ui, error);
@@ -841,31 +1087,86 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                             } else {
                                 "轻量数据"
                             };
-                            let detail = if item.description.is_empty() {
+                            let runtime_label = if !item.runtime.trim().is_empty() {
+                                if item.runtime.eq_ignore_ascii_case("sidecar") {
+                                    "Sidecar 进程".to_owned()
+                                } else {
+                                    item.runtime.clone()
+                                }
+                            } else if item.kind == "sidecar" {
+                                "Sidecar 进程".to_owned()
+                            } else {
+                                "轻量数据".to_owned()
+                            };
+                            let summary = if !item.summary.trim().is_empty() {
+                                item.summary.clone()
+                            } else {
+                                item.description.clone()
+                            };
+                            let detail = if summary.is_empty() {
                                 format!("v{} · {kind_label}", item.version)
                             } else {
-                                format!("v{} · {kind_label} · {}", item.version, item.description)
+                                format!("v{} · {kind_label} · {summary}", item.version)
                             };
+                            let icon_key = default_icon_key(&item.icon.key, &item.id);
+                            let icon_accent = parse_accent_color(item.icon.accent.as_deref(), &item.id);
+                            let (icon_image, has_custom_icon) =
+                                load_store_icon(&item.id, &item.version, &item.icon);
+                            let verify_label = if item.sha256.len() == 64 && item.sha256.bytes().all(|b| b == b'0') {
+                                "本地目录"
+                            } else if item.sha256.len() == 64 {
+                                "SHA-256 已通过"
+                            } else {
+                                "官方索引"
+                            };
+                            let highlights = model(
+                                item.highlights
+                                    .into_iter()
+                                    .map(SharedString::from)
+                                    .collect::<Vec<_>>(),
+                            );
                             let in_sidebar = has_sidebar(&ui, &item.id);
                             StorePluginEntry {
-                                id: item.id.into(),
+                                id: item.id.clone().into(),
                                 title: item.name.into(),
                                 detail: detail.into(),
+                                summary: summary.into(),
                                 description: item.description.into(),
-                                version: item.version.into(),
-                                kind: item.kind.into(),
+                                version: installed_meta
+                                    .map_or(item.version.as_str(), |meta| meta.version.as_str())
+                                    .into(),
+                                latest_version: item.version.into(),
+                                kind: item.kind.clone().into(),
+                                runtime_label: runtime_label.into(),
+                                tag_label: plugin_tag_label(&item.id, &item.kind).into(),
+                                size_label: format_size_label(item.size_bytes).into(),
+                                verify_label: verify_label.into(),
+                                highlights,
+                                latest_change: item.latest_change.into(),
                                 status_label: status_label.into(),
                                 action_label: action_label.into(),
                                 installed,
                                 updatable,
                                 is_dev,
                                 in_sidebar,
+                                icon_key: icon_key.into(),
+                                icon_image,
+                                has_custom_icon,
+                                icon_accent,
                             }
                         })
                         .collect();
                     let detected_count = entries.len();
                     let updatable_count = entries.iter().filter(|entry| entry.updatable).count();
+                    let rows = chunk_store_rows(&entries);
+                    if global.get_detail_open() {
+                        let open_id = global.get_detail_plugin().id;
+                        if let Some(updated) = entries.iter().find(|entry| entry.id == open_id) {
+                            global.set_detail_plugin(updated.clone());
+                        }
+                    }
                     global.set_store_entries(model(entries));
+                    global.set_store_rows(model(rows));
                     global.set_store_diagnostic(
                         if empty {
                             "当前索引源或目录中暂无可用插件。".into()
@@ -910,38 +1211,78 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                         global.set_fields(model(Vec::new()));
                     }
                     let empty = list.entries.iter().all(|entry| builtin_id(&entry.id));
-                    global.set_entries(model(
-                        list.entries
-                            .into_iter()
-                            .filter(|entry| !builtin_id(&entry.id))
-                            .map(|entry| {
-                                let (label, running) = match entry.state.as_str() {
-                                    "running" => ("运行中", true),
-                                    "starting" => ("启动中", true),
-                                    "retrying" => ("等待重试", true),
-                                    "failed" => ("启动失败", false),
-                                    _ => ("已停止", false),
-                                };
-                                let is_dev = entry.source == "dev";
-                                let origin = if is_dev { "开发版" } else { "已安装" };
-                                let in_sidebar = entry.settings_sidebar.is_some();
-                                ExtensionEntry {
-                                    id: entry.id.into(),
-                                    title: entry.name.into(),
-                                    detail: format!("{origin} · v{}", entry.version).into(),
-                                    version: entry.version.into(),
-                                    kind: entry.kind.into(),
-                                    state: entry.state.into(),
-                                    slots: serde_json::to_string(&entry.slots).unwrap_or_default().into(),
-                                    status_label: label.into(),
-                                    diagnostic: entry.detail.into(),
-                                    running,
-                                    is_dev,
-                                    in_sidebar,
-                                }
-                            })
-                            .collect(),
-                    ));
+                    let installed_entries: Vec<ExtensionEntry> = list
+                        .entries
+                        .into_iter()
+                        .filter(|entry| !builtin_id(&entry.id))
+                        .map(|entry| {
+                            let (label, running) = match entry.state.as_str() {
+                                "running" => ("运行中", true),
+                                "starting" => ("启动中", true),
+                                "retrying" => ("等待重试", true),
+                                "failed" => ("启动失败", false),
+                                _ => ("已停止", false),
+                            };
+                            let is_dev = entry.source == "dev";
+                            let origin = if is_dev { "开发版" } else { "已安装" };
+                            let in_sidebar = entry.settings_sidebar.is_some();
+                            let icon_spec = entry.icon.unwrap_or_default();
+                            let icon_key = default_icon_key(&icon_spec.key, &entry.id);
+                            let icon_accent = parse_accent_color(icon_spec.accent.as_deref(), &entry.id);
+                            let (icon_image, has_custom_icon) =
+                                load_store_icon(&entry.id, &entry.version, &icon_spec);
+                            let runtime_label = match entry.runtime.as_deref() {
+                                Some(rt) if rt.eq_ignore_ascii_case("sidecar") => "Sidecar 进程".to_owned(),
+                                Some(rt) if !rt.trim().is_empty() => rt.to_owned(),
+                                _ if entry.kind == "sidecar" => "Sidecar 进程".to_owned(),
+                                _ => "轻量数据".to_owned(),
+                            };
+                            let summary = entry
+                                .summary
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| entry.description.as_deref().filter(|s| !s.trim().is_empty()))
+                                .unwrap_or("")
+                                .to_owned();
+                            let description = entry.description.unwrap_or_default();
+                            let highlights = model(
+                                entry
+                                    .highlights
+                                    .into_iter()
+                                    .map(SharedString::from)
+                                    .collect::<Vec<_>>(),
+                            );
+                            let latest_change = entry.latest_change.unwrap_or_default();
+                            let tag_label = plugin_tag_label(&entry.id, &entry.kind);
+                            ExtensionEntry {
+                                id: entry.id.into(),
+                                title: entry.name.into(),
+                                detail: format!("{origin} · v{}", entry.version).into(),
+                                summary: summary.into(),
+                                description: description.into(),
+                                version: entry.version.into(),
+                                kind: entry.kind.into(),
+                                runtime_label: runtime_label.into(),
+                                tag_label: tag_label.into(),
+                                highlights,
+                                latest_change: latest_change.into(),
+                                state: entry.state.into(),
+                                slots: serde_json::to_string(&entry.slots).unwrap_or_default().into(),
+                                status_label: label.into(),
+                                diagnostic: entry.detail.into(),
+                                running,
+                                is_dev,
+                                in_sidebar,
+                                icon_key: icon_key.into(),
+                                icon_image,
+                                has_custom_icon,
+                                icon_accent,
+                            }
+                        })
+                        .collect();
+                    let entry_rows = chunk_extension_rows(&installed_entries);
+                    global.set_entries(model(installed_entries));
+                    global.set_entry_rows(model(entry_rows));
                     let diagnostic = if empty && list.diagnostic.is_empty() {
                         "暂无已安装插件。可前往插件市场安装。".into()
                     } else {
@@ -1229,14 +1570,14 @@ mod tests {
             edits: BTreeMap::from([
                 ("parallelism".into(), "3".into()),
                 ("adaptive".into(), "true".into()),
-                ("theme_preset".into(), "amber".into()),
+                ("login_mode".into(), "静默预启动".into()),
             ]),
         };
         assert_eq!(draft.rows().len(), draft.form.schema.len());
         let config = draft.config().unwrap();
         assert_eq!(config.values["parallelism"], 3);
         assert_eq!(config.values["adaptive"], true);
-        assert_eq!(config.values["theme_preset"], "amber");
+        assert_eq!(config.values["login_mode"], "静默预启动");
         assert_eq!(config.revision, 7);
     }
 
@@ -1336,9 +1677,35 @@ mod tests {
         assert_eq!(saved.values[SHIFT_START], 1350);
         assert_eq!(saved.values[SHIFT_END], 525);
         assert_eq!(saved.values["monthly_pay"], 12000);
-        assert_eq!(shift_hours_text("22:30", "07:15"), "8 小时 45 分钟（次日结束）");
-        assert_eq!(shift_hours_text("09:00", "09:00"), "24 小时（次日结束）");
+        assert_eq!(shift_hours_text("22:30", "07:15", 0), "8 小时 45 分钟（次日结束）");
+        assert_eq!(shift_hours_text("09:00", "09:00", 0), "24 小时（次日结束）");
 
+        draft.edits.insert("break_enabled".into(), "true".into());
+        assert!(draft.config().is_err());
+        draft.edits.insert("break_start".into(), "23:45".into());
+        draft.edits.insert("break_end".into(), "00:45".into());
+        assert_eq!(draft.hours_label("22:30", "07:15"), "7 小时 45 分钟（次日结束）");
+        let saved = draft.config().unwrap();
+        assert_eq!(saved.values["break_end"], "00:45");
+        draft.form.config = saved;
+        draft.edits.clear();
+        let fields = model(draft.rows());
+        let row = |key: &str| fields.iter().find(|field| field.key == key).unwrap();
+        assert_eq!(row("break_end").kind, 7);
+        assert_eq!(row("break_end").clock_minute, "45");
+        assert_eq!(row(SHIFT_HOURS).value, "7 小时 45 分钟（次日结束）");
+        draft.edits.insert("break_enabled".into(), "false".into());
+        sync_edited_field(&fields, &draft, "break_enabled", "false".into());
+        assert_eq!(row("break_enabled").value, "false");
+        assert_eq!(row(SHIFT_HOURS).value, "8 小时 45 分钟（次日结束）");
+        draft.edits.insert("weekend_mode".into(), "alternate".into());
+        draft.edits.insert("working_saturday".into(), "2026-12-20".into());
+        assert!(draft.config().is_err());
+        draft.edits.insert("working_saturday".into(), "2026-12-19".into());
+        draft.edits.insert("overtime_dates".into(), "2026-12-19=2，2026-12-19=0".into());
+        assert!(draft.config().is_err());
+        draft.edits.insert("overtime_dates".into(), "2026-12-19=2，2026-12-21=0".into());
+        assert!(draft.config().is_ok());
         draft.edits.insert(SHIFT_END.into(), "24:00".into());
         assert!(draft.config().is_err());
     }

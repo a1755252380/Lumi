@@ -93,13 +93,13 @@ impl IslandTimeline for FullscreenReturnController {
             let text = if self.long_toggle { "打完啦~" } else { "歇歇眼睛吧" };
             Some(
                 TimelineDirective::from_stage("stretch", "event", Some(2_600))
-                    .with_bubble(text),
+                    .with_intent(lumi_island::BubbleIntent::FullscreenReturn, text),
             )
         } else if secs >= SHORT_FULLSCREEN_SECS {
             self.cooldown_left_ms = COOLDOWN_MS;
             Some(
                 TimelineDirective::from_stage("happy", "event", Some(1_800))
-                    .with_bubble("欢迎回来~"),
+                    .with_intent(lumi_island::BubbleIntent::FullscreenReturn, "欢迎回来~"),
             )
         } else {
             None

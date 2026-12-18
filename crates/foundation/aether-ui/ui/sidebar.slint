@@ -52,6 +52,9 @@ export component SidebarItem inherits Rectangle {
     animate background { duration: Theme.anim-duration == 0ms ? 0ms : 140ms; }
     accessible-role: button;
     accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    border-width: nav-focus.has-focus ? 1px : 0px;
+    border-color: Theme.accent-text;
     property <color> ink: root.active ? Theme.accent-text : (nav-touch.has-hover ? Theme.text-primary : Theme.text-secondary);
     Path {
         x: 12px; y: 11px; width: 16px; height: 16px;

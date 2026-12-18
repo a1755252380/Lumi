@@ -1,14 +1,10 @@
 use std::{fs, path::PathBuf, slice, time::{SystemTime, UNIX_EPOCH}};
 
-use lumi_core::config::AppConfig;
+use lumi_core::{config::AppConfig,dpapi::protect};
 use serde::{Deserialize, Serialize};
 use windows::{
     Win32::{
-        Foundation::LocalFree,
         Foundation::{HANDLE, HGLOBAL, HWND},
-        Security::Cryptography::{
-            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
-        },
         System::{
             DataExchange::*,
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
@@ -102,40 +98,6 @@ impl History {
             recent += 1;
             recent <= RECENT_LIMIT
         });
-    }
-}
-
-fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: bytes.len() as u32,
-        pbData: bytes.as_ptr().cast_mut(),
-    };
-    let mut output = CRYPT_INTEGER_BLOB::default();
-    unsafe {
-        if encrypt {
-            CryptProtectData(
-                &input,
-                None,
-                None,
-                None,
-                None,
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )?;
-        } else {
-            CryptUnprotectData(
-                &input,
-                None,
-                None,
-                None,
-                None,
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )?;
-        }
-        let bytes = slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
-        let _ = LocalFree(windows::Win32::Foundation::HLOCAL(output.pbData.cast()));
-        Ok(bytes)
     }
 }
 

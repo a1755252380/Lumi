@@ -497,6 +497,135 @@ mod tests {
     };
 
     #[test]
+    fn salary_tab_renders_and_keeps_actions_reachable_after_hiding() {
+        use lumi_render::offscreen::OffscreenSurface;
+        use std::time::Duration;
+
+        let manifest: lumi_sdk::Manifest = serde_json::from_str(include_str!(
+            "../../../../plugins/plugin-salary/manifest.json"
+        ))
+        .unwrap();
+        let item = |slot: &str, id: &str, title: &str| {
+            let spec = manifest
+                .slots
+                .iter()
+                .find(|s| s.id == slot)
+                .unwrap()
+                .clone();
+            let content = if spec.template == "metric" {
+                SlotContent::Metric(lumi_sdk::slots::MetricContent {
+                    title: title.into(),
+                    detail: "按当前排班估算".into(),
+                    value: 12345.67,
+                    unit: "元".into(),
+                    rate: None,
+                    progress: Some(0.5),
+                    show_compact: true,
+                    revision: 1,
+                })
+            } else {
+                SlotContent::List {
+                    title: title.into(),
+                    items: vec!["本班次 00:15:00".into()],
+                }
+            };
+            PublishedSlot {
+                key: SlotKey {
+                    plugin_id: "salary".into(),
+                    generation: 1,
+                    address: SlotAddress {
+                        slot_id: slot.into(),
+                        item_id: id.into(),
+                    },
+                },
+                spec,
+                content,
+                expires: None,
+                reaction: None,
+            }
+        };
+        let mut cards = vec![
+            item("privacy", "privacy", "点击隐藏收入"),
+            item("rest", "rest", "点击开始摸鱼"),
+            item("income", "a_day", "今日收入"),
+            item("income", "b_month", "本月累计"),
+            item("income", "c_year", "本年累计"),
+            item("goals", "goals", "今日里程碑"),
+            item("summary", "salary", "今日收入"),
+        ];
+        let config = Island::default();
+        let mut state = IslandState::new(&config);
+        state.replace_slots(cards.clone(), Instant::now());
+        assert!(state.salary.is_some());
+        state.set_mode(IslandMode::Expanded);
+        let page = state.page_count() - 1;
+        assert_eq!(state.plugin_tab(page).unwrap().title, "收入");
+        state.select_panel_page(page);
+        state.advance(Duration::from_secs(2));
+        let (w, h) = state.expanded_size_dips();
+        for hidden in [false, true] {
+            if hidden {
+                cards.truncate(2);
+                cards[0] = item("privacy", "privacy", "点击显示收入");
+                state.replace_slots(cards.clone(), Instant::now());
+                assert!(state.salary.is_none());
+                assert_eq!(state.panel_page(), page);
+            }
+            let layout = Layout::new(w, h, &state);
+            let grid = Grid::plugin_tab(&state, layout.content, page);
+            let mut actions = Vec::new();
+            loop {
+                for index in 0..grid.rows * grid.columns {
+                    let tile = grid.tile(index);
+                    if let Some(IslandHit::PluginSlot(key)) = hit_test(
+                        w,
+                        h,
+                        (tile.left + tile.right) / 2.,
+                        (tile.top + tile.bottom) / 2.,
+                        &state,
+                    ) {
+                        actions.push(key.address.slot_id);
+                    }
+                }
+                if wheel(
+                    w,
+                    h,
+                    grid.area.left + 5.,
+                    grid.area.top + 5.,
+                    &mut state,
+                    true,
+                ) != Some(true)
+                {
+                    break;
+                }
+            }
+            assert!(
+                actions.iter().any(|id| id == "privacy") && actions.iter().any(|id| id == "rest")
+            );
+            state.plugin_tab_row = 0;
+            for dpi in [96, 120, 144, 192] {
+                let width = (w * dpi as f32 / 96.).ceil() as u32;
+                let height = (h * dpi as f32 / 96.).ceil() as u32;
+                let surface = OffscreenSurface::new(width, height).unwrap();
+                let mut pixels = vec![0; (width * height * 4) as usize];
+                surface
+                    .draw_rgba(dpi, &mut pixels, |canvas| {
+                        draw_expanded(
+                            canvas,
+                            h,
+                            &state,
+                            &config,
+                            &layout,
+                            &Palette::new(dpi > 120),
+                        )
+                    })
+                    .unwrap();
+                assert!(pixels.chunks_exact(4).any(|p| p[3] != 0));
+            }
+        }
+    }
+
+    #[test]
     fn persistent_slots_stay_expanded_and_compact_notices_have_no_action() {
         let new_item = |id: &str, mode| PublishedSlot {
             key: SlotKey {

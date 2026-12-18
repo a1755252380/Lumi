@@ -4,7 +4,21 @@
   "name": "消息捕手",
   "version": "2.0.0",
   "kind": "data",
+  "runtime": "Data",
   "entry": "plugin-notify.exe",
+  "icon": {
+    "key": "message",
+    "file": "assets/icon.png",
+    "accent": "#A78BFA"
+  },
+  "summary": "聚合微信、QQ、飞书与企微通知，支持隐私图标直达。",
+  "description": "将微信、QQ、飞书与企业微信消息统一收拢至灵动岛，支持隐私模式隐藏正文，点击卡片一键直达对应聊天窗口。",
+  "highlights": [
+    "多端即时消息无感聚合至灵动岛弹窗",
+    "隐私模式仅展示旁侧应用微标，防窥屏",
+    "点击通知卡片一键聚焦对应聊天窗口"
+  ],
+  "latest_change": "新增飞书与企微适配，优化隐私模式动画",
   "protocol": {
     "min": 1,
     "max": 1

@@ -1,41 +1,22 @@
 use std::{
     collections::HashMap,
-    ffi::c_void,
     path::PathBuf,
-    ptr::null_mut,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use chrono::Timelike;
+use lumi_core::ai::{Message, post_chat_completions, post_messages, winhttp_request};
 use lumi_core::config::{BUBBLE_AI_PRESETS, BubbleAi, RobotCompanionStyle};
 use lumi_island::sanitize_bubble_copy;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use windows::{
-    Win32::Networking::WinHttp::{
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
-        WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WinHttpSetTimeouts,
-    },
-    core::{HSTRING, PCWSTR, w},
-};
-
+use serde_json::Value;
 const POOL_CACHE_PATH: &str = "config/cache/bubble-pool.json";
-const DEFAULT_SKILL_MD_PATH: &str = "config/bubble_ai_skill.md";
-const MAX_SKILL_MD_CHARS: usize = 4000;
+use lumi_core::persona::pool_key as bucket_key;
 const POOL_TTL_SECS: u64 = 7 * 24 * 3600;
 const TEST_TIMEOUT_MS: i32 = 10_000;
 const REFILL_TIMEOUT_MS: i32 = 15_000;
-const MAX_HTTP_BODY: usize = 256 * 1024;
 
-const CORE_L2_DOMAINS: &[(&str, &str)] = &[
-    ("time_rituals", "日常问候/饭点/下班/深夜提醒"),
-    ("focus_streak", "连续专注提醒喝水或远眺"),
-    ("fullscreen_return", "刚退出全屏游戏或视频回来"),
-    ("petting", "被摸头或轻戳互动"),
-    ("clipboard", "复制文本或高频复制"),
-];
+use lumi_core::persona::{DOMAINS as CORE_L2_DOMAINS, bubble_prompt};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PoolEntry {
@@ -69,7 +50,8 @@ pub fn provider_rows(config: &BubbleAi) -> Vec<crate::BubbleProviderItem> {
         .iter()
         .map(|preset| crate::BubbleProviderItem {
             id: preset.id.into(),
-            label: preset.label.into(),
+            // 将计费条件独立成行，窄窗中避免末尾仅剩一两个字。
+            label: preset.label.replacen('（', "\n（", 1).into(),
             selected: preset.id == active_id,
             configured: config.has_configured_key(preset.id),
         })
@@ -139,13 +121,12 @@ pub fn fetch_models(config: &BubbleAi) -> Result<Vec<String>, String> {
     if base_url.is_empty() {
         return Err("请先填写该渠道的自定义 Base URL".into());
     }
-    let api_key = config
-        .resolved_api_key()
-        .ok_or_else(|| "请先填写该渠道的 API Key（或配置 Windows 凭据 bubble_ai_api_key）".to_owned())?;
-    let (https, host, port, path) = parse_endpoint_for(&base_url, "/models")?;
-    let body_text = winhttp_request(https, &host, port, "GET", &path, &api_key, None, TEST_TIMEOUT_MS)?;
-    let parsed: Value = serde_json::from_str(&body_text)
-        .map_err(|e| format!("解析模型列表 JSON 失败：{e}"))?;
+    let api_key = config.resolved_api_key().ok_or_else(|| {
+        "请先填写该渠道的 API Key（或配置 Windows 凭据 bubble_ai_api_key）".to_owned()
+    })?;
+    let body_text = winhttp_request(&base_url, "/models", &api_key, None, TEST_TIMEOUT_MS)?;
+    let parsed: Value =
+        serde_json::from_str(&body_text).map_err(|e| format!("解析模型列表 JSON 失败：{e}"))?;
     let mut models: Vec<String> = parsed
         .get("data")
         .and_then(Value::as_array)
@@ -166,8 +147,13 @@ pub fn fetch_models(config: &BubbleAi) -> Result<Vec<String>, String> {
     Ok(models)
 }
 
-/// 读取本地 L2 缓存池中全部未过期文案，供设置中心抽屉快速查看与预览。
-pub fn load_pool_rows() -> Vec<crate::BubblePoolRow> {
+/// 只读取当前人格 匹配的未过期文案，供设置中心抽屉快速查看与预览。
+pub fn load_pool_rows(ai: &BubbleAi, style: RobotCompanionStyle) -> Vec<crate::BubblePoolRow> {
+    let suffix = bucket_key(
+        "",
+        style,
+        &ai.pool_identity(""),
+    );
     let path = PathBuf::from(POOL_CACHE_PATH);
     let Some(disk) = load_pool_disk(&path) else {
         return Vec::new();
@@ -177,10 +163,15 @@ pub fn load_pool_rows() -> Vec<crate::BubblePoolRow> {
     keys.sort();
     let mut rows = Vec::new();
     for key in keys {
-        let Some(entries) = disk.buckets.get(key) else { continue };
+        if !key.ends_with(&suffix) {
+            continue;
+        }
+        let Some(entries) = disk.buckets.get(key) else {
+            continue;
+        };
         let (domain_raw, style_raw) = key.split_once(':').unwrap_or((key.as_str(), ""));
         let domain = domain_label(domain_raw);
-        let style = style_label(style_raw);
+        let style = style_label(style_raw.rsplit(':').next().unwrap_or_default());
         for entry in entries {
             if entry.expires_at <= now {
                 continue;
@@ -205,6 +196,9 @@ pub fn load_pool_rows() -> Vec<crate::BubblePoolRow> {
 }
 
 fn domain_label(key: &str) -> &'static str {
+    if let Some((_, label)) = CORE_L2_DOMAINS.iter().find(|(id, _)| *id == key) {
+        return label;
+    }
     match key {
         "time_rituals" => "日常问候",
         "focus_streak" => "专注提醒",
@@ -227,27 +221,8 @@ fn style_label(key: &str) -> &'static str {
 }
 
 /// 返回本地 L2 缓存池当前未过期条数摘要，供设置页展示。
-pub fn pool_summary(style: RobotCompanionStyle) -> String {
-    let path = PathBuf::from(POOL_CACHE_PATH);
-    let Some(disk) = load_pool_disk(&path) else {
-        return "本地 L2 缓存池：0 条（尚未补货）".to_owned();
-    };
-    let now = now_epoch_secs();
-    let style_suffix = format!(":{}", style_key(style));
-    let mut style_count = 0usize;
-    let mut total_count = 0usize;
-    for (key, entries) in &disk.buckets {
-        let valid = entries.iter().filter(|e| e.expires_at > now).count();
-        total_count += valid;
-        if key.ends_with(&style_suffix) {
-            style_count += valid;
-        }
-    }
-    if total_count == 0 {
-        "本地 L2 缓存池：0 条（待补货）".to_owned()
-    } else {
-        format!("本地 L2 缓存池：当前性格 {style_count} 条（总缓存 {total_count} 条）")
-    }
+pub fn pool_summary(count: usize) -> String {
+    format!("当前人格可用文案 {count} 条")
 }
 
 /// 测试当前配置的模型渠道是否连通顺畅（应在后台线程调用）。
@@ -270,7 +245,8 @@ pub fn test_connection(config: &BubbleAi) -> Result<String, String> {
 
 /// 手动触发一次真实的 L2 批量补货并写入本地缓存池（应在后台线程调用）。
 pub fn manual_refill(config: &BubbleAi, style: RobotCompanionStyle) -> Result<String, String> {
-    let (base_url, model, api_key) = validate_credentials(config)?;
+    let selected = config.for_task(lumi_core::config::AiTask::Refill)?;
+    let (base_url, model, api_key) = validate_credentials(&selected)?;
     let style_desc = style_prompt_desc(style);
     let now_local = chrono::Local::now();
     let period = period_label((now_local.hour() * 60 + now_local.minute()) as u16);
@@ -279,26 +255,30 @@ pub fn manual_refill(config: &BubbleAi, style: RobotCompanionStyle) -> Result<St
         .map(|(k, desc)| format!("- \"{k}\": {desc}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let base_system = "你是 Windows 桌面灵动岛小助手 Lumi（微光）的文案生成器。只输出合法 JSON 对象，不要输出任何额外解释或 Markdown。每条文案 4~18 个汉字，硬上限 22 字；口吻自然克制有陪伴感，禁用“主人”“您好”“作为AI”等模板腔；约 25% 的句子可点缀 1 个常见基础 Emoji，其余保持纯文字。";
-    let system_prompt = match load_custom_skill_md(config) {
-        Some(skill) => format!(
-            "{base_system}\n\n以下为用户导入的定制 Skill 规范（在不违反 JSON 格式与 22 字上限的前提下优先遵循）：\n{skill}"
-        ),
-        None => base_system.to_owned(),
-    };
+    let base_system = "你是 Windows 桌面灵动岛小助手 Lumi（微光）的文案生成器。只输出合法 JSON 对象，不要输出任何额外解释或 Markdown。每条文案 4~18 个汉字，硬上限 22 字；口吻自然克制有陪伴感，禁用“主人”“您好”“作为AI”等模板腔；遵循人设的 Emoji 偏好，最多一个。不要在可跨时段复用的台词中提及具体时段。";
+    let system_prompt = bubble_prompt(&config.personas, base_system);
+    let fingerprint = config.pool_identity("");
     let user_prompt = format!(
         "当前性格：{style_desc}；当前时段：{period}。\n请为以下每个事件 key 生成 3 条各不相同的短气泡文案，返回 JSON 对象（key 为事件名，value 为字符串数组）：\n{domain_list}"
     );
 
-    let content = post_chat_completions(
+    let est_in = lumi_core::chat_context::estimate_cost(&system_prompt)
+        + lumi_core::chat_context::estimate_cost(&user_prompt);
+    let reservation =
+        lumi_core::ai_usage::global().reserve(lumi_core::ai_usage::UsageKind::L2, est_in, 1400)?;
+    let reply = post_messages(
         &base_url,
         &api_key,
         &model,
-        &system_prompt,
-        &user_prompt,
-        640,
+        &[
+            Message::System(&system_prompt),
+            Message::User(&user_prompt),
+        ],
+        1400,
         REFILL_TIMEOUT_MS,
     )?;
+    reservation.commit(reply.input, reply.output);
+    let content = reply.text;
 
     let parsed = parse_json_object(&content)
         .ok_or_else(|| "模型返回内容不是合法 JSON 对象，无法解析补货文案".to_owned())?;
@@ -317,16 +297,21 @@ pub fn manual_refill(config: &BubbleAi, style: RobotCompanionStyle) -> Result<St
         let Some(arr) = parsed.get(*domain).and_then(Value::as_array) else {
             continue;
         };
-        let key = bucket_key(domain, style);
+        let key = bucket_key(domain, style, &fingerprint);
         let bucket = disk.buckets.entry(key).or_default();
         for item in arr {
             let Some(raw) = item.as_str() else { continue };
-            let Some(clean) = sanitize_bubble_copy(raw) else { continue };
+            let Some(clean) = sanitize_bubble_copy(raw) else {
+                continue;
+            };
             if !bucket.iter().any(|e| e.text == clean) {
                 if sample.is_none() {
                     sample = Some(clean.clone());
                 }
-                bucket.push(PoolEntry { text: clean, expires_at });
+                bucket.push(PoolEntry {
+                    text: clean,
+                    expires_at,
+                });
                 added += 1;
             }
         }
@@ -337,16 +322,20 @@ pub fn manual_refill(config: &BubbleAi, style: RobotCompanionStyle) -> Result<St
     }
 
     if added == 0 {
-        return Err("模型已响应，但未提取到通过 22 字质检的新文案，请检查模型或 Skill 提示词".into());
+        return Err(
+            "模型已响应，但未提取到通过 22 字质检的新文案，请检查模型或人格设置".into(),
+        );
     }
     disk.last_refill_epoch = now;
     save_pool_disk(&path, &disk)?;
 
     let sample_text = sample.unwrap_or_default();
-    Ok(format!("补货成功 · 新增 {added} 条（示例：「{sample_text}」）"))
+    Ok(format!(
+        "补货成功 · 新增 {added} 条（示例：「{sample_text}」）"
+    ))
 }
 
-fn validate_credentials(config: &BubbleAi) -> Result<(String, String, String), String> {
+pub(crate) fn validate_credentials(config: &BubbleAi) -> Result<(String, String, String), String> {
     let base_url = config.resolved_base_url().trim().to_owned();
     if base_url.is_empty() {
         return Err("请先填写自定义 Base URL".into());
@@ -359,18 +348,6 @@ fn validate_credentials(config: &BubbleAi) -> Result<(String, String, String), S
         .resolved_api_key()
         .ok_or_else(|| "请先填写 API Key（或配置 Windows 凭据 bubble_ai_api_key）".to_owned())?;
     Ok((base_url, model, api_key))
-}
-
-fn bucket_key(domain: &str, style: RobotCompanionStyle) -> String {
-    format!("{domain}:{}", style_key(style))
-}
-
-fn style_key(style: RobotCompanionStyle) -> &'static str {
-    match style {
-        RobotCompanionStyle::Quiet => "quiet",
-        RobotCompanionStyle::Balanced => "balanced",
-        RobotCompanionStyle::Playful => "playful",
-    }
 }
 
 fn style_prompt_desc(style: RobotCompanionStyle) -> &'static str {
@@ -413,24 +390,7 @@ fn save_pool_disk(path: &PathBuf, disk: &BubblePoolDisk) -> Result<(), String> {
     std::fs::write(path, json).map_err(|e| format!("写入缓存文件失败：{e}"))
 }
 
-fn load_custom_skill_md(config: &BubbleAi) -> Option<String> {
-    let candidate = {
-        let custom = config.skill_md_path.trim();
-        if !custom.is_empty() {
-            PathBuf::from(custom)
-        } else {
-            PathBuf::from(DEFAULT_SKILL_MD_PATH)
-        }
-    };
-    let raw = std::fs::read_to_string(candidate).ok()?;
-    let trimmed = raw.trim_start_matches('\u{feff}').trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(trimmed.chars().take(MAX_SKILL_MD_CHARS).collect())
-}
-
-fn parse_json_object(raw: &str) -> Option<Value> {
+pub(crate) fn parse_json_object(raw: &str) -> Option<Value> {
     let trimmed = raw
         .trim()
         .trim_start_matches("```json")
@@ -444,194 +404,10 @@ fn parse_json_object(raw: &str) -> Option<Value> {
     }
     let start = trimmed.find('{')?;
     let end = trimmed.rfind('}')?;
+    if end < start {
+        return None;
+    }
     serde_json::from_str::<Value>(&trimmed[start..=end])
         .ok()
         .filter(Value::is_object)
-}
-
-fn parse_endpoint_for(base_url: &str, suffix: &str) -> Result<(bool, String, u16, String), String> {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    let (https, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = trimmed.strip_prefix("http://") {
-        (false, r)
-    } else {
-        return Err("Base URL 必须以 https:// 或 http:// 开头".into());
-    };
-    let (host_port, base_path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, ""),
-    };
-    let (host, port) = match host_port.rsplit_once(':') {
-        Some((h, p)) if !h.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
-            (h.to_owned(), p.parse::<u16>().unwrap_or(if https { 443 } else { 80 }))
-        }
-        _ => (host_port.to_owned(), if https { 443 } else { 80 }),
-    };
-    if host.is_empty() {
-        return Err("Base URL 缺少主机名".into());
-    }
-    let normalized = base_path.strip_suffix("/chat/completions").unwrap_or(base_path);
-    let path = if normalized.ends_with(suffix) {
-        normalized.to_owned()
-    } else {
-        format!("{normalized}{suffix}")
-    };
-    Ok((https, host, port, path))
-}
-
-struct WinHttpGuard(*mut c_void);
-impl Drop for WinHttpGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let _ = WinHttpCloseHandle(self.0);
-            }
-        }
-    }
-}
-
-fn winhttp_request(
-    https: bool,
-    host: &str,
-    port: u16,
-    method: &str,
-    path: &str,
-    api_key: &str,
-    body_bytes: Option<&[u8]>,
-    timeout_ms: i32,
-) -> Result<String, String> {
-    let headers = HSTRING::from(format!(
-        "Content-Type: application/json\r\nAuthorization: Bearer {api_key}\r\n"
-    ));
-    let method_h = HSTRING::from(method);
-
-    unsafe {
-        let session = WinHttpOpen(
-            w!("Lumi-BubbleAI/1.0"),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        );
-        if session.is_null() {
-            return Err("初始化 WinHTTP 失败".into());
-        }
-        let _session_guard = WinHttpGuard(session);
-        let _ = WinHttpSetTimeouts(session, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
-
-        let host_h = HSTRING::from(host);
-        let connect = WinHttpConnect(session, &host_h, port, 0);
-        if connect.is_null() {
-            return Err("无法建立目标主机连接".into());
-        }
-        let _connect_guard = WinHttpGuard(connect);
-
-        let path_h = HSTRING::from(path);
-        let flags = if https { WINHTTP_FLAG_SECURE } else { Default::default() };
-        let request = WinHttpOpenRequest(
-            connect,
-            &method_h,
-            &path_h,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            null_mut(),
-            flags,
-        );
-        if request.is_null() {
-            return Err("创建 HTTP 请求失败".into());
-        }
-        let _req_guard = WinHttpGuard(request);
-
-        let (ptr, len) = match body_bytes {
-            Some(bytes) => (Some(bytes.as_ptr().cast()), bytes.len() as u32),
-            None => (None, 0),
-        };
-        WinHttpSendRequest(request, Some(headers.as_wide()), ptr, len, len, 0)
-            .map_err(|e| format!("发送请求失败（请检查网络或代理）：{e}"))?;
-
-        WinHttpReceiveResponse(request, null_mut())
-            .map_err(|e| format!("等待响应超时或中断：{e}"))?;
-
-        let mut status: u32 = 0;
-        let mut status_len = size_of::<u32>() as u32;
-        WinHttpQueryHeaders(
-            request,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some((&raw mut status).cast()),
-            &mut status_len,
-            null_mut(),
-        )
-        .map_err(|e| format!("读取响应头失败：{e}"))?;
-
-        let mut response_bytes = Vec::new();
-        let mut chunk = [0u8; 4096];
-        loop {
-            let mut read = 0u32;
-            if WinHttpReadData(request, chunk.as_mut_ptr().cast(), chunk.len() as u32, &mut read).is_err()
-                || read == 0
-            {
-                break;
-            }
-            let take = (read as usize).min(MAX_HTTP_BODY.saturating_sub(response_bytes.len()));
-            response_bytes.extend_from_slice(&chunk[..take]);
-            if response_bytes.len() >= MAX_HTTP_BODY {
-                break;
-            }
-        }
-
-        let body_text = String::from_utf8_lossy(&response_bytes).into_owned();
-        if !(200..300).contains(&status) {
-            let detail = serde_json::from_str::<Value>(&body_text)
-                .ok()
-                .and_then(|v| {
-                    v.get("error")
-                        .and_then(|e| e.get("message").and_then(Value::as_str).or_else(|| e.as_str()))
-                        .or_else(|| v.get("message").and_then(Value::as_str))
-                        .map(|s| s.chars().take(80).collect::<String>())
-                })
-                .unwrap_or_else(|| body_text.trim().chars().take(80).collect());
-            return Err(if detail.is_empty() {
-                format!("接口返回 HTTP {status}")
-            } else {
-                format!("HTTP {status}：{detail}")
-            });
-        }
-        Ok(body_text)
-    }
-}
-
-fn post_chat_completions(
-    base_url: &str,
-    api_key: &str,
-    model: &str,
-    system_prompt: &str,
-    user_prompt: &str,
-    max_tokens: u32,
-    timeout_ms: i32,
-) -> Result<String, String> {
-    let (https, host, port, path) = parse_endpoint_for(base_url, "/chat/completions")?;
-    let payload = json!({
-        "model": model,
-        "temperature": 0.85,
-        "max_tokens": max_tokens,
-        "messages": [
-            { "role": "system", "content": system_prompt },
-            { "role": "user", "content": user_prompt }
-        ]
-    });
-    let body_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
-    let body_text = winhttp_request(https, &host, port, "POST", &path, api_key, Some(&body_bytes), timeout_ms)?;
-    let parsed: Value = serde_json::from_str(&body_text)
-        .map_err(|e| format!("解析响应 JSON 失败：{e}"))?;
-    parsed
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|c| c.get("message"))
-        .and_then(|m| m.get("content"))
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| "响应缺少 choices[0].message.content 字段".into())
 }

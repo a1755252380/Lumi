@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    构建并打包 5 个官方可选插件，自动计算 SHA-256 并生成 dist/plugins/registry.json。
+    📦 构建并打包官方可选插件，自动提取 manifest 元数据与图标、计算 SHA-256 并生成 dist/plugins/registry.json。
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\pack_plugins.ps1
@@ -79,7 +79,7 @@ $LocalUrls = $Interactive -and -not $PSBoundParameters.ContainsKey('PrimaryBaseU
 if ($Interactive) {
     $AutoVersion = $true
     $AllChoice = [string]($Plugins.Count + 1)
-    Write-Host "选择要打包的插件" -ForegroundColor Cyan
+    Write-Host "🧩 选择要打包的插件" -ForegroundColor Cyan
     for ($i = 0; $i -lt $Plugins.Count; $i++) {
         $p = $Plugins[$i]
         $label = if ($p.DisplayName) { $p.DisplayName } else { $p.Package }
@@ -116,7 +116,7 @@ if ($AutoVersion -and $SkipBuild) {
 $PreviewById = @{}
 if ($Interactive) {
     Write-Host ""
-    Write-Host "选择版本更新类型（主版本.功能版本.修复版本）" -ForegroundColor Cyan
+    Write-Host "🏷️ 选择版本更新类型（主版本.功能版本.修复版本）" -ForegroundColor Cyan
     foreach ($Plugin in $Plugins) {
         $Preview = New-PluginVersionPlan (Join-Path $RootDir $Plugin.Dir) $SdkDir
         $PreviewById[$Preview.Name] = $Preview
@@ -168,9 +168,9 @@ try {
                     }
                 }
                 if ($Plan.Version -ne $Plan.Previous) {
-                    Write-Host "$($Plugin.Package) 版本 $($Plan.Previous) → $($Plan.Version)" -ForegroundColor Cyan
+                    Write-Host "✨ $($Plugin.Package) 版本 $($Plan.Previous) → $($Plan.Version)" -ForegroundColor Cyan
                 } else {
-                    Write-Host "$($Plugin.Package) 沿用版本 $($Plan.Version)"
+                    Write-Host "📌 $($Plugin.Package) 沿用版本 $($Plan.Version)"
                 }
             }
         }
@@ -186,13 +186,13 @@ try {
         foreach ($p in $Plugins) {
             $CargoArgs += @("-p", $p.Package)
         }
-        Write-Host "[1/3] 正在构建 $($Plugins.Count) 个官方插件 ($ProfileDir)..." -ForegroundColor Cyan
+        Write-Host "🔨 [1/3] 正在构建 $($Plugins.Count) 个官方插件 ($ProfileDir)..." -ForegroundColor Cyan
         & cargo @CargoArgs
         if ($LASTEXITCODE -ne 0) {
             throw "cargo build 失败，退出码: $LASTEXITCODE"
         }
     } else {
-        Write-Host "[1/3] 已指定 -SkipBuild，跳过 cargo build。" -ForegroundColor Yellow
+        Write-Host "⏭️ [1/3] 已指定 -SkipBuild，跳过 cargo build。" -ForegroundColor Yellow
     }
 
     $OutAbs = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $RootDir $OutDir }
@@ -218,7 +218,7 @@ try {
         }
     }
 
-    Write-Host "[2/3] 正在打包插件 ZIP 并计算 SHA-256..." -ForegroundColor Cyan
+    Write-Host "📦 [2/3] 正在打包插件 ZIP、提取图标资源并计算 SHA-256..." -ForegroundColor Cyan
 
     foreach ($p in $Plugins) {
         $PluginDir = Join-Path $RootDir $p.Dir
@@ -292,24 +292,63 @@ try {
         }
 
         $Sha256 = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        Write-Host "  + $ZipName  ($Sha256)" -ForegroundColor Green
+        $SizeBytes = (Get-Item -LiteralPath $ZipPath).Length
+        Write-Host "  ✅ $ZipName  ($([math]::Round($SizeBytes / 1MB, 2)) MB · $Sha256)" -ForegroundColor Green
 
         $PrimaryUrl = if ($LocalUrls) { ([uri]$ZipPath).AbsoluteUri } else { "$PrimaryTrim/$ZipName" }
         $FallbackUrl = if ($LocalUrls) { $PrimaryUrl } else { "$FallbackTrim/$ZipName" }
+
+        $Runtime = if ($Manifest.runtime) { [string]$Manifest.runtime } elseif ($Kind -eq "sidecar") { "Sidecar" } else { "Data" }
+        $Summary = if ($Manifest.summary) { [string]$Manifest.summary } else { "" }
+        $Description = if ($Manifest.description) { [string]$Manifest.description } else { [string]$p.Description }
+        $Highlights = if ($Manifest.highlights) { @($Manifest.highlights | ForEach-Object { [string]$_ }) } else { @() }
+        $LatestChange = if ($Manifest.latest_change) { [string]$Manifest.latest_change } else { "" }
+
+        $IconObj = [ordered]@{
+            key = if ($Manifest.icon -and $Manifest.icon.key) { [string]$Manifest.icon.key } else { "" }
+            accent = if ($Manifest.icon -and $Manifest.icon.accent) { [string]$Manifest.icon.accent } else { "#8B7CF6" }
+        }
+        if ($Manifest.icon -and $Manifest.icon.file) {
+            $IconRel = [string]$Manifest.icon.file
+            $IconSrc = Join-Path $PluginDir $IconRel
+            if (Test-Path -LiteralPath $IconSrc -PathType Leaf) {
+                $IconsOutDir = Join-Path $OutAbs "icons"
+                New-Item -ItemType Directory -Force -Path $IconsOutDir | Out-Null
+                $IconExt = [IO.Path]::GetExtension($IconSrc).TrimStart('.').ToLowerInvariant()
+                if (-not $IconExt) { $IconExt = "png" }
+                $IconOutName = "$Id-$Version.$IconExt"
+                $IconDst = Join-Path $IconsOutDir $IconOutName
+                Copy-Item -LiteralPath $IconSrc -Destination $IconDst -Force
+                $IconSha = (Get-FileHash -LiteralPath $IconDst -Algorithm SHA256).Hash.ToLowerInvariant()
+                $IconUrl = if ($LocalUrls) { ([uri]$IconDst).AbsoluteUri } else { "$PrimaryTrim/icons/$IconOutName" }
+                $IconObj["url"] = $IconUrl
+                $IconObj["sha256"] = $IconSha
+                Write-Host "    🖼️ 图标已提取：$IconOutName" -ForegroundColor DarkCyan
+            } else {
+                Write-Host "    ⚠️ 未找到图标文件 $IconRel，运行时将使用内置矢量图标 key='$($IconObj.key)' 兜底" -ForegroundColor Yellow
+            }
+        }
+
         $RegistryEntries.Add([ordered]@{
             id = $Id
             name = $Name
             version = $Version
             kind = $Kind
+            runtime = $Runtime
             min_host_version = $MinHostVersion
-            description = $p.Description
+            icon = $IconObj
+            summary = $Summary
+            description = $Description
+            highlights = $Highlights
+            latest_change = $LatestChange
+            size_bytes = $SizeBytes
             download_url = $PrimaryUrl
             fallback_url = $FallbackUrl
             sha256 = $Sha256
         })
     }
 
-    Write-Host "[3/3] 正在生成 registry.json..." -ForegroundColor Cyan
+    Write-Host "📝 [3/3] 正在生成 registry.json..." -ForegroundColor Cyan
     $RegistryObj = [ordered]@{
         registry_version = 1
         plugins = $RegistryEntries
@@ -318,7 +357,7 @@ try {
     $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($RegistryPath, $Json + "`n", $Utf8NoBom)
 
-    Write-Host "打包完成！索引路径: $RegistryPath" -ForegroundColor Green
+    Write-Host "🎉 打包完成！索引路径: $RegistryPath" -ForegroundColor Green
     $PackSucceeded = $true
 } finally {
     try {

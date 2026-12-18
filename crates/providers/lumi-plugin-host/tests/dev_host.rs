@@ -371,6 +371,15 @@ fn plugin() -> io::Result<()> {
             "token": pid, "kind": "confirm", "message": "测试确认"
         }))?;
     }
+    if id == "fixture-8" || id == "fixture-7" {
+        let request = client.request(rpc::PERSONA_CURRENT, Value::Null)?;
+        let result = client.receive(WAIT)?.result(request);
+        if id == "fixture-8" {
+            assert_eq!(result?, json!({"binding":null,"revision":0}));
+        } else {
+            assert!(result.is_err());
+        }
+    }
     fs::write(directory.join(format!("{tag}.ready")), initial)?;
     let crash = directory.join(format!("{tag}.crash"));
     loop {
@@ -382,6 +391,16 @@ fn plugin() -> io::Result<()> {
             result => result?,
         };
         let Message::Call(call) = frame else { continue };
+        if call.method == rpc::PERSONA_CHANGED {
+            assert_eq!(id, "fixture-8");
+            let state: rpc::PersonaBinding = serde_json::from_value(call.params)?;
+            let status = match state.binding {
+                Some(key) => { assert_eq!(key.len(), 64); "bound" }
+                None => "revoked",
+            };
+            fs::write(directory.join(format!("{tag}.persona")), status)?;
+            continue;
+        }
         if call.method == rpc::PANEL_OVERLAY_RESULT {
             assert_eq!(call.params, json!({"token": pid, "confirmed": true}));
             fs::write(directory.join(format!("{tag}.overlay")), b"confirmed")?;
@@ -427,7 +446,9 @@ fn managed_plugins() -> Result<(), Box<dyn std::error::Error>> {
         fs::write(
             &manifest,
             serde_json::to_vec(&json!({
-                "manifest_version": 1, "id": id, "name": id, "version": "0.1.0", "kind": "data",
+                "manifest_version": 1, "id": id, "name": id, "version": "0.1.0",
+                "kind": if index==8 {"sidecar"} else {"data"},
+                "capabilities": if index==8 {vec![rpc::PERSONA_BINDING]} else {vec![]},
                 "entry": filename, "protocol": {"min": 1, "max": 1},
                 "settings_schema": [{"key": "label", "label": "Label", "type": "text", "default": "first"}],
                 "slots": [
@@ -472,6 +493,16 @@ fn managed_plugins() -> Result<(), Box<dyn std::error::Error>> {
         }),
         9
     );
+    // 真正的命名管道订阅和撤权，等待 ready 文件避免与握手首个请求竞态。
+    wait_until(|| marker(directory, "fixture-8", "ready", "first"));
+    let mut config = lumi_core::config::AppConfig::default();
+    config.plugins.share_persona_binding = true;
+    host.sync_persona(&config);
+    wait_until(|| marker(directory, "fixture-8", "persona", "bound"));
+    config.plugins.share_persona_binding = false;
+    host.sync_persona(&config);
+    wait_until(|| marker(directory, "fixture-8", "persona", "revoked"));
+
     let id = "fixture-0";
     let reordered = call(&endpoint, "slots.reorder", json!({
         "group": "capsule", "id": "fixture-0", "target": "fixture-1"

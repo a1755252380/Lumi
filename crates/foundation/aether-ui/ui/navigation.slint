@@ -73,6 +73,7 @@ export component JellySegment inherits Rectangle {
     border-width: 0px;
     border-color: Theme.border-subtle;
     background: Theme.bg-control;
+    property <bool> moving;
     property <length> cell-width: max(0px, self.width - 6px) / max(1, options.length);
     property <float> target: max(0, min(root.selected, root.options.length - 1));
     // The two positions converge on the selected cell at different speeds.
@@ -108,7 +109,8 @@ export component JellySegment inherits Rectangle {
         y: 0px;
         width: root.cell-width;
         height: parent.height;
-        accessible-role: button;
+        accessible-role: tab;
+        accessible-checked: index == root.selected;
         accessible-label: option.label;
         accessible-enabled: option.enabled;
         border-radius: 9px;
@@ -123,9 +125,18 @@ export component JellySegment inherits Rectangle {
             overflow: elide;
             font-size: root.inline-control ? 12px : 12.5px;
         }
+        property <bool> current: index == root.selected;
+        changed current => { if self.current && root.moving { focus.focus(); root.moving = false; } }
         focus := FocusScope {
             enabled: option.enabled;
             key-pressed(event) => {
+                if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                    let next = index + (event.text == Key.LeftArrow ? -1 : 1);
+                    if next >= 0 && next < root.options.length && root.options[next].enabled {
+                        root.moving = true; root.changed(next);
+                    }
+                    return accept;
+                }
                 if event.text == Key.Return || event.text == " " {
                     root.changed(index);
                     return accept;
@@ -146,73 +157,81 @@ export component SectionTabs inherits Rectangle {
     in property <[string]> tabs;
     in property <int> selected: 0;
     callback changed(int);
-    preferred-height: 44px;
-    min-height: 44px;
+    preferred-height: Theme.row-height - 4px;
+    min-height: self.preferred-height;
     background: transparent;
-    property <length> tab-width: 128px;
-    property <length> tab-gap: 8px;
-    property <int> clamped: max(0, min(root.selected, root.tabs.length - 1));
 
-    // Bottom hairline spanning the full content width.
-    Rectangle {
-        x: 0px;
-        y: parent.height - 1px;
-        width: parent.width;
-        height: 1px;
-        background: Theme.border-subtle;
+    // 从实际排版取得中心点，使短标签和长标签的间距一致。
+    private property <length> indicator-center;
+    private property <int> focus-target: -1;
+    HorizontalLayout {
+        alignment: start;
+        spacing: Theme.row-inset;
+        for label[index] in root.tabs: Rectangle {
+            property <bool> active: index == root.selected;
+            property <length> center-x: self.x + self.width / 2;
+            changed center-x => { if self.active { root.indicator-center = self.center-x; } }
+            init => { if self.active { root.indicator-center = self.center-x; } }
+            changed active => { if self.active { root.indicator-center = self.center-x; } }
+            property <bool> focus-requested: root.focus-target == index;
+            changed focus-requested => {
+                if self.focus-requested { tab-focus.focus(); root.focus-target = -1; }
+            }
+            width: caption.preferred-width + Theme.row-inset;
+            border-radius: Theme.control-radius;
+            border-width: tab-focus.has-focus ? 1px : 0px;
+            border-color: Theme.accent-text;
+            accessible-role: tab;
+            accessible-label: label;
+            accessible-enabled: root.enabled;
+            accessible-checked: self.active;
+            caption := Text {
+                y: 0px;
+                width: parent.width;
+                height: parent.height - Theme.item-gap / 2;
+                text: label;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                color: !root.enabled ? Theme.text-muted : parent.active || tab-touch.has-hover ? Theme.text-primary : Theme.text-secondary;
+                font-size: 14px;
+                font-weight: parent.active ? 650 : 500;
+            }
+            tab-focus := FocusScope {
+                enabled: root.enabled;
+                key-pressed(event) => {
+                    if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                        let next = index + (event.text == Key.LeftArrow ? -1 : 1);
+                        if next >= 0 && next < root.tabs.length {
+                            root.focus-target = next;
+                            root.changed(next);
+                        }
+                        return accept;
+                    }
+                    if event.text == Key.Return || event.text == " " {
+                        root.changed(index);
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            tab-touch := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: pointer;
+                clicked => { root.changed(index); }
+            }
+        }
     }
-
-    // Sliding accent underline indicator for the active tab.
     Rectangle {
-        visible: root.tabs.length > 0;
-        x: root.clamped * (root.tab-width + root.tab-gap) + 18px;
-        y: parent.height - 3px;
-        width: root.tab-width - 36px;
+        visible: root.indicator-center > 0px && root.selected >= 0 && root.selected < root.tabs.length;
+        x: root.indicator-center - self.width / 2;
+        y: parent.height - Theme.item-gap;
+        width: Theme.section-gap;
         height: 3px;
-        border-radius: 1.5px;
+        border-radius: self.height / 2;
         background: Theme.accent-primary;
         animate x {
             duration: Theme.anim-duration == 0ms ? 0ms : 220ms;
             easing: cubic-bezier(0.22, 1, 0.36, 1);
-        }
-    }
-
-    for label[index] in root.tabs: Rectangle {
-        property <bool> active: index == root.selected;
-        x: index * (root.tab-width + root.tab-gap);
-        y: 2px;
-        width: root.tab-width;
-        height: parent.height - 8px;
-        border-radius: 10px;
-        background: tab-touch.has-hover && !self.active ? Theme.bg-control : self.active ? Theme.accent-soft : transparent;
-        animate background { duration: Theme.anim-duration == 0ms ? 0ms : 150ms; }
-        accessible-role: tab;
-        accessible-label: label;
-        Text {
-            width: parent.width;
-            height: parent.height;
-            text: label;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            color: parent.active ? Theme.accent-text : tab-touch.has-hover ? Theme.text-primary : Theme.text-secondary;
-            font-size: 14px;
-            font-weight: parent.active ? 600 : 500;
-            overflow: elide;
-        }
-        tab-focus := FocusScope {
-            enabled: root.enabled;
-            key-pressed(event) => {
-                if event.text == Key.Return || event.text == " " {
-                    root.changed(index);
-                    return accept;
-                }
-                return reject;
-            }
-        }
-        tab-touch := TouchArea {
-            enabled: root.enabled;
-            mouse-cursor: pointer;
-            clicked => { tab-focus.focus(); root.changed(index); }
         }
     }
 }

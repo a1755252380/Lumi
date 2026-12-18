@@ -17,6 +17,7 @@ use lumi_sdk::{
 };
 
 pub(crate) struct SlotHub {
+    pub(crate) persona: crate::persona::Bindings,
     pub(crate) sidecar_anchor: Mutex<Option<lumi_sdk::rpc::SidecarAnchor>>,
     sessions: Mutex<BTreeMap<String, Source>>,
     order: Mutex<SlotOrder>,
@@ -50,6 +51,7 @@ impl SlotHub {
     pub fn new(changed: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         Self {
             sessions: Default::default(),
+            persona: Default::default(),
             sidecar_anchor: Mutex::new(None),
             order: Default::default(),
             changed: Box::new(changed),

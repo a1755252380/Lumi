@@ -89,7 +89,7 @@ impl IslandTimeline for NetworkStateController {
                         Some(
                             TimelineDirective::from_stage("shocked", "alert", Some(ENTER_MS))
                                 .with_facing(FacingPolicy::None)
-                                .with_bubble("断网了!"),
+                                .with_intent(lumi_island::BubbleIntent::NetworkOffline, "断网了!"),
                         )
                     } else {
                         self.phase = Phase::Debouncing(next);
@@ -119,7 +119,7 @@ impl IslandTimeline for NetworkStateController {
                     let text = if self.bubble_toggle { "满血复活" } else { "连上啦~" };
                     Some(
                         TimelineDirective::from_stage("happy", "alert", Some(1_500))
-                            .with_bubble(text),
+                            .with_intent(lumi_island::BubbleIntent::NetworkRestored, text),
                     )
                 }
                 Phase::Online | Phase::Debouncing(_) => None,

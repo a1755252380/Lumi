@@ -4,7 +4,21 @@
   "name": "静界",
   "version": "1.0.0",
   "kind": "sidecar",
+  "runtime": "Sidecar",
   "entry": "plugin-netguard.exe",
+  "icon": {
+    "key": "shield",
+    "file": "assets/icon.png",
+    "accent": "#34D399"
+  },
+  "summary": "应用一键断网、临时放行更新与 GitHub 版本代查。",
+  "description": "基于系统防火墙规则封装的应用级网络边界工具，一键阻断后台联网，支持定时临时放行与 GitHub 版本代查。",
+  "highlights": [
+    "原生防火墙规则实现应用级一键断网",
+    "支持定时临时放行并到期自动恢复",
+    "内置 GitHub Release 最新版本代查"
+  ],
+  "latest_change": "正式版发布，支持一键断网与临时放行",
   "protocol": {
     "min": 1,
     "max": 1

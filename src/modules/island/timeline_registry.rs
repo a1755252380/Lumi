@@ -114,6 +114,7 @@ impl FacingPolicy {
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TimelineContext {
+    pub bubbles_enabled: bool,
     // 1.1 已有信号（保持兼容）
     pub companion_style: RobotCompanionStyle,
     pub video_playing: bool,
@@ -176,6 +177,7 @@ pub(crate) struct TimelineContext {
 impl Default for TimelineContext {
     fn default() -> Self {
         Self {
+            bubbles_enabled: false,
             companion_style: RobotCompanionStyle::Playful,
             video_playing: false,
             music_playing: false,
@@ -241,7 +243,7 @@ pub(crate) struct TimelineDirective {
     /// 朝向/镜像策略；由 `TimelineRegistry` 解析为最终 `mirror_x` 下发给渲染层。
     pub facing: FacingPolicy,
     /// 轻量气泡文案（`Cow<'static, str>` 同时支持零分配静态文案与运行时 JSON 文案）。
-    pub bubble: Option<Cow<'static, str>>,
+    pub bubble: Option<TimelineBubble>,
 }
 
 #[allow(dead_code)]
@@ -319,10 +321,28 @@ impl TimelineDirective {
         self
     }
 
-  pub(crate) fn with_bubble(mut self, bubble: impl Into<Cow<'static, str>>) -> Self {
-    self.bubble = Some(bubble.into());
-    self
+    pub(crate) fn with_intent(
+        mut self,
+        intent: lumi_island::BubbleIntent,
+        text: &'static str,
+    ) -> Self {
+        self.bubble = Some(TimelineBubble(Some(intent), Cow::Borrowed(text)));
+        self
+    }
+    pub(crate) fn with_bubble(mut self, bubble: impl Into<Cow<'static, str>>) -> Self {
+        self.bubble = Some(TimelineBubble(None, bubble.into()));
+        self
+    }
 }
+
+/// 显式传递语义。旧声明式扩展仍可只提供原文。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TimelineBubble(pub Option<lumi_island::BubbleIntent>, pub Cow<'static, str>);
+impl std::ops::Deref for TimelineBubble {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.1
+    }
 }
 
 /// 仲裁后的常驻心情输出。
@@ -344,7 +364,7 @@ pub(crate) struct ResolvedReaction {
     pub gesture: GestureOverride,
     pub fx: Option<RobotFx>,
     pub mirror_x: bool,
-    pub bubble: Option<Cow<'static, str>>,
+    pub bubble: Option<TimelineBubble>,
 }
 
 impl ResolvedReaction {
@@ -784,6 +804,7 @@ impl TimelineRegistry {
 
         let mut best_mood: Option<(ReactionPriority, ResolvedMood)> = None;
         let mut best_reaction: Option<ResolvedReaction> = None;
+        let mut best_reaction_sig: Option<ReactionSignature> = None;
 
         for c in candidates {
             if let Some(secs) = c.dir.duration_secs {
@@ -798,12 +819,12 @@ impl TimelineRegistry {
                 if self.last_reaction_sig.get(c.id) == Some(&sig) {
                     continue;
                 }
-                self.last_reaction_sig.insert(c.id, sig);
 
                 if best_reaction
                     .as_ref()
                     .is_none_or(|cur| c.dir.priority > cur.priority)
                 {
+                    best_reaction_sig = Some(sig);
                     best_reaction = Some(ResolvedReaction {
                         source_id: c.id,
                         expression: c.dir.expression,
@@ -826,6 +847,11 @@ impl TimelineRegistry {
                     },
                 ));
             }
+        }
+
+        // 仅记录最终胜出反应的去重签名，避免低优先级反应败选后在下一 tick 被误吞。
+        if let (Some(winner), Some(sig)) = (&best_reaction, best_reaction_sig) {
+            self.last_reaction_sig.insert(winner.source_id, sig);
         }
 
         (best_mood.map(|(_, mood)| mood), best_reaction)
@@ -885,6 +911,61 @@ mod tests {
         // 连续第二个 tick 相同反应签名应被去重，避免重触发果冻切换与重置气泡计时器。
         let (_, second) = reg.tick(500, &ctx);
         assert!(second.is_none());
+    }
+
+    #[test]
+    fn losing_reaction_is_not_suppressed_on_next_tick() {
+        struct ToggleTimeline {
+            id: &'static str,
+            domain: &'static str,
+            dir: Option<TimelineDirective>,
+            ticks: usize,
+            active_ticks: usize,
+        }
+        impl IslandTimeline for ToggleTimeline {
+            fn id(&self) -> &'static str {
+                self.id
+            }
+            fn trigger_domain(&self) -> &'static str {
+                self.domain
+            }
+            fn tick(&mut self, _dt_ms: u64, _ctx: &TimelineContext) -> Option<TimelineDirective> {
+                self.ticks += 1;
+                (self.ticks <= self.active_ticks).then(|| self.dir.clone()).flatten()
+            }
+        }
+
+        let mut reg = TimelineRegistry::default();
+        reg.register(Box::new(ToggleTimeline {
+            id: "low",
+            domain: "low_domain",
+            dir: Some(TimelineDirective::reaction(
+                Expression::Happy,
+                1.0,
+                ReactionPriority::Event,
+            )),
+            ticks: 0,
+            active_ticks: 2,
+        }));
+        reg.register(Box::new(ToggleTimeline {
+            id: "high",
+            domain: "high_domain",
+            dir: Some(TimelineDirective::reaction(
+                Expression::Shocked,
+                1.0,
+                ReactionPriority::Interactive,
+            )),
+            ticks: 0,
+            active_ticks: 1,
+        }));
+
+        let ctx = TimelineContext::default();
+        let (_, first) = reg.tick(500, &ctx);
+        assert_eq!(first.map(|r| r.source_id), Some("high"));
+
+        // 高优先级结束后，上一 tick 败选的低优先级反应应当仍可正常触发一次。
+        let (_, second) = reg.tick(500, &ctx);
+        assert_eq!(second.map(|r| r.source_id), Some("low"));
     }
 
     #[test]

@@ -871,6 +871,7 @@ impl Runtime {
         match &item.config {
             DockItemConfig::App { target, .. } if msg.message == OVERLAY_MOUSE_CLICK => {
                 let target = target.clone();
+                let identity = item.identity.clone();
                 let window = item.running(&self.windows).cloned();
                 let dpi = bar.window.dpi();
                 let interval = unsafe { GetDoubleClickTime() };
@@ -889,7 +890,7 @@ impl Runtime {
                     return Ok(());
                 }
                 self.bar_mut(hwnd).unwrap().animate_launch(screen, container, index);
-                shell::activate(&target, window.as_ref());
+                shell::activate(&target, identity.as_ref(), window.as_ref());
             }
             DockItemConfig::Widget {
                 kind: DockWidgetKind::MiniAudio,

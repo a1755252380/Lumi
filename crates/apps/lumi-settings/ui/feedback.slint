@@ -32,6 +32,11 @@ export component SettingsFeedback inherits Rectangle {
         heading: Settings.confirm-title;
         message: Settings.confirm-message;
         danger: true;
+        confirm-label: Settings.confirm-command == "delete-dock" ? "删除容器"
+            : Settings.confirm-command == "ext-uninstall" ? "卸载插件"
+            : Settings.confirm-command == "mail-remove" ? "解除关联"
+            : Settings.confirm-command == "quota-remove" ? "移除数据源"
+            : Settings.confirm-command == "clear-local-preferences" ? "清除并关闭" : "恢复默认";
         dismissed => { Settings.confirm-command = ""; }
         confirmed => { root.confirmed(); }
     }
@@ -42,7 +47,7 @@ export component SettingsFeedback inherits Rectangle {
         cancel-label: "继续编辑";
         secondary-label: "放弃修改";
         secondary-danger: true;
-        confirm-label: "保存并继续";
+        confirm-label: Settings.persona-open ? "保存并启用" : "保存并继续";
         dismissed => {
             Settings.unsaved-open = false;
             root.unsaved-cancelled();
@@ -57,33 +62,43 @@ export component SettingsFeedback inherits Rectangle {
         }
     }
     Modal {
+        enabled: Settings.appearance-open && !Settings.form-busy;
         opened: Settings.appearance-open;
         heading: "编辑外观方案";
         confirm-label: "保存";
         presented => {
             root.mode = Settings.theme-mode;
-            root.accent = Theme.accent-index;
+            root.accent = Settings.saved-accent;
+            Settings.form-error = "";
             mode-field.focus();
         }
-        dismissed => { Settings.appearance-open = false; }
+        confirm-enabled: !Settings.form-busy && (root.accent != Settings.saved-accent || root.mode != Settings.theme-mode);
+        dismissed => {
+            if !Settings.form-busy {
+                Settings.appearance-open = false;
+                Settings.preview-appearance(-1, -1);
+                Settings.form-error = "";
+            }
+        }
         confirmed => {
-            Settings.appearance-open = false;
             Settings.apply-appearance(root.mode, root.accent);
         }
         Text { text: "主题模式"; font-size: Theme.body-size; color: Theme.text-primary; }
         mode-field := StringSelect {
             label: "主题模式"; model: ["跟随系统", "浅色", "深色"];
             current-index: root.mode;
-            selected(index, value) => { root.mode = index; }
+            selected(index, value) => { root.mode = index; Settings.preview-appearance(root.mode, root.accent); }
         }
         Text { text: "主题强调色"; font-size: Theme.body-size; color: Theme.text-primary; }
         StringSelect {
             label: "主题强调色"; model: ["紫罗兰", "晴空蓝", "薄荷绿", "琥珀金"];
             swatches: Theme.accent-palette;
             current-index: root.accent;
-            selected(index, value) => { root.accent = index; }
+            selected(index, value) => { root.accent = index; Settings.preview-appearance(root.mode, root.accent); }
         }
+        Text { text: Settings.form-error != "" ? Settings.form-error : "更改仅供预览，保存后生效"; color: Theme.text-secondary; wrap: word-wrap; font-size: Theme.body-size; }
     }
+    LoadingOverlay { busy: Settings.form-busy; message: "正在保存…"; }
     LoadingOverlay {
         busy: root.loading && root.pending;
         progress: root.extension-pending && root.operation == "store_install" ? Extensions.update-progress : -1;

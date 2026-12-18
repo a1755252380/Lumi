@@ -61,7 +61,12 @@ impl LockScreenReunionTimeline {
             gesture: stage.gesture,
             fx: stage.fx,
             facing: FacingPolicy::None,
-            bubble: None,
+            bubble: self.queue.is_empty().then(|| {
+                super::timeline_registry::TimelineBubble(
+                    Some(lumi_island::BubbleIntent::LockScreenReunion),
+                    "欢迎回来".into(),
+                )
+            }),
         })
     }
 }

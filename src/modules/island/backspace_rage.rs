@@ -26,7 +26,7 @@ use super::timeline_registry::{
     TimelineContext, TimelineDirective,
 };
 
-const COOLDOWN_MS: u64 = 75_000;
+const COOLDOWN_MS: u64 = 30_000;
 
 #[derive(Debug, Clone, Copy)]
 struct Stage {
@@ -62,7 +62,12 @@ impl BackspaceRageTimeline {
             gesture: stage.gesture,
             fx: stage.fx,
             facing: FacingPolicy::None,
-            bubble: None,
+            bubble: self.queue.is_empty().then(|| {
+                super::timeline_registry::TimelineBubble(
+                    Some(lumi_island::BubbleIntent::BackspaceRage),
+                    "慢慢改".into(),
+                )
+            }),
         })
     }
 }

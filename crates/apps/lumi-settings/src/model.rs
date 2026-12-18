@@ -56,6 +56,12 @@ pub enum Change {
     RemoveQuotaSource(usize),
     Weather(lumi_core::config::Weather),
     BubbleAi(lumi_core::config::BubbleAi),
+    Companion(lumi_core::config::CompanionPreferences),
+    Personas(lumi_core::persona::Library),
+    SharePersonaBinding(bool),
+    ResetSection(usize, usize),
+    MailRules(Vec<String>, Vec<String>),
+    AiProfile(String, lumi_core::config::BubbleAiProviderProfile),
     Reset(usize),
     ResetTaskbarSection(usize),
     ResetAll,
@@ -77,7 +83,7 @@ impl Edit {
     }
 
     pub fn is_reset(&self) -> bool {
-        matches!(self.change, Change::Reset(_) | Change::ResetTaskbarSection(_) | Change::ResetAll)
+        matches!(self.change, Change::ResetSection(..) | Change::Reset(_) | Change::ResetTaskbarSection(_) | Change::ResetAll)
     }
 
     fn slider_key(&self) -> Option<(usize, usize, &Option<DockTarget>)> {
@@ -187,14 +193,51 @@ impl Edit {
                 }
             }
             Change::BubbleAi(ref bubble_ai) => {
+                // 渠道自动保存和人格编辑可并发，重放旧渠道编辑时保留最新人格。
+                let library = std::mem::take(config.personas_mut());
                 config.island.bubble_ai = bubble_ai.clone();
+                *config.personas_mut() = library;
+            }
+            Change::Companion(ref prefs) => config.island.companion_preferences = prefs.clone(),
+            Change::Personas(ref library) => {
+                config.island.companion_preferences.personal_minutes.retain(|id, _| {
+                    library.custom.contains_key(id) || lumi_core::persona::presets().contains_key(id)
+                });
+                *config.personas_mut() = library.clone();
+            }
+            Change::SharePersonaBinding(enabled) => {
+                config.plugins.share_persona_binding = enabled;
+            }
+            Change::ResetSection(tab, section) => crate::pages::reset_section(tab, section, config),
+            Change::MailRules(ref senders, ref keywords) => {
+                config.mail.ignored_senders.clone_from(senders);
+                config.mail.custom_otp_keywords.clone_from(keywords);
+            }
+            Change::AiProfile(ref id, ref profile) => {
+                let ai = &mut config.island.bubble_ai;
+                ai.ensure_migrated();
+                let entry = ai.profiles.entry(id.clone()).or_default();
+                if entry.base_url != profile.base_url || entry.api_key != profile.api_key {
+                    entry.cached_models.clear();
+                }
+                entry.model.clone_from(&profile.model);
+                entry.api_key.clone_from(&profile.api_key);
+                entry.base_url.clone_from(&profile.base_url);
             }
             Change::Reset(tab) => reset_tab(tab, config, dock),
             Change::ResetTaskbarSection(section) => reset_taskbar_section(section, config),
             Change::ResetAll => {
                 // 主配置复位仅覆盖界面列出的模块；账号、扩展和 Dock 有独立的管理入口。
                 let defaults = AppConfig::default();
+                let mut services = std::mem::take(&mut config.island.bubble_ai);
+                services.personas.active.clear();
+                services.skill_md_path.clear();
+                services.l2_enabled = false;
+                services.l3_enabled = false;
+                services.low_watermark = defaults.island.bubble_ai.low_watermark;
+                services.refill_cooldown_hours = defaults.island.bubble_ai.refill_cooldown_hours;
                 config.island = defaults.island;
+                config.island.bubble_ai = services;
                 config.visualizer = defaults.visualizer;
                 config.taskbar = defaults.taskbar;
                 config.general = defaults.general;
@@ -208,6 +251,7 @@ pub const THEMES: [&str; 3] = ["system", "light", "dark"];
 pub const SETTINGS_ACCENTS: [&str; 4] = ["violet", "blue", "green", "amber"];
 
 /// Keeps unsaved changes replayable when the resident app or another editor saves.
+#[derive(Clone)]
 pub struct ConfigFile {
     pub config: AppConfig,
     persisted: AppConfig,
@@ -217,6 +261,19 @@ pub struct ConfigFile {
 impl ConfigFile {
     pub fn new(config: AppConfig) -> Self {
         Self { persisted: config.clone(), config, edits: Vec::new() }
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.edits.len()
+    }
+
+    /// 后台提交期间到达的编辑仍按原顺序重放，不覆盖其他模块的后续修改。
+    pub fn finish_commit(&mut self, saved: Self, submitted: usize) {
+        let pending = self.edits.split_off(submitted.min(self.edits.len()));
+        *self = saved;
+        for edit in pending {
+            self.update(edit);
+        }
     }
 
     pub fn update(&mut self, edit: Edit) -> bool {
@@ -269,6 +326,31 @@ impl ConfigFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bubble_reset_preserves_other_visible_tabs() {
+        let mut config = AppConfig::default();
+        config.island.style = "pill".into();
+        config.island.expanded_slots.clear();
+        config.island.robot_companionship = !config.island.robot_companionship;
+        let expected = config.clone();
+        config.island.robot_bubbles = !config.island.robot_bubbles;
+        Edit::new(&config, 0, Change::ResetSection(1, 4)).apply(&mut config);
+        assert_eq!(config, expected);
+    }
+
+    #[test]
+    fn profile_edit_keeps_other_channels_and_routes() {
+        let mut config = AppConfig::default();
+        let id = config.island.bubble_ai.preset().id.to_owned();
+        let mut profile = config.island.bubble_ai.active_profile();
+        profile.model = "updated".into();
+        let edit = Edit::new(&config, 0, Change::AiProfile(id, profile));
+        config.island.bubble_ai.routes.live = "other".into();
+        edit.apply(&mut config);
+        assert_eq!(config.island.bubble_ai.active_profile().model, "updated");
+        assert_eq!(config.island.bubble_ai.routes.live, "other");
+    }
 
     #[test]
     fn taskbar_reset_hide_section_restores_hide_buttons_and_keeps_material_preferences() {
@@ -349,16 +431,53 @@ mod tests {
     #[test]
     fn reset_main_settings_preserves_configured_services_and_dock() {
         let mut config = AppConfig::default();
+        config.island.bubble_ai.routes.live = "gemini".into();
+        config.island.bubble_ai.l3_enabled = true;
         config.general.settings_theme = "dark".into();
         config.quota.enabled = true;
         config.mail.enabled = true;
         config.dock.bars[0].monitor = "DISPLAY2".into();
 
         Edit::new(&config, 0, Change::ResetAll).apply(&mut config);
+        assert_eq!(config.island.bubble_ai.routes.live, "gemini");
+        assert!(!config.island.bubble_ai.l3_enabled);
         assert_eq!(config.general.settings_theme, "system");
         assert!(config.quota.enabled);
         assert!(config.mail.enabled);
         assert_eq!(config.dock.bars[0].monitor, "DISPLAY2");
+    }
+
+    #[test]
+    fn persona_change_survives_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "lumi-persona-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let mut cfg = AppConfig::default();
+        let mut ai = cfg.island.bubble_ai.clone();
+        ai.personas.active = "custom-test".into();
+        ai.personas.custom.insert(
+            "custom-test".into(),
+            lumi_core::persona::presets()["pudding"].clone(),
+        );
+        let stale_channel = Edit::new(&cfg, 0, Change::BubbleAi(cfg.island.bubble_ai.clone()));
+        Edit::new(&cfg, 0, Change::Personas(ai.personas)).apply(&mut cfg);
+        stale_channel.apply(&mut cfg);
+        Edit::new(&cfg, 0, Change::SharePersonaBinding(true)).apply(&mut cfg);
+        cfg.save(&path).unwrap();
+        let restored = AppConfig::load(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(restored.plugins.share_persona_binding);
+        assert_eq!(
+            restored.personas().current().unwrap().name,
+            "布丁"
+        );
     }
 
     #[test]

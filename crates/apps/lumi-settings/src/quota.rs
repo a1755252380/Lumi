@@ -157,8 +157,7 @@ impl QuotaPreview {
         };
 
         if !verify_online && candidate.credential.is_none() {
-            self.connect_status = format!("已保存 {} 账号", candidate.account_label);
-            self.connect_generation += 1;
+            self.connect_status = "正在保存…".into();
             return Ok(Some(candidate));
         }
 
@@ -223,21 +222,23 @@ impl QuotaPreview {
         Ok(None)
     }
 
+    /// 只有配置落盘成功才通知抽屉清空输入并关闭。
+    pub(super) fn finish_save(&mut self, saved: bool) {
+        if saved {
+            self.connect_generation += 1;
+            self.connect_status = "额度账号已保存".into();
+        } else {
+            self.connect_status = "保存失败，已保留输入。请检查配置文件后重试。".into();
+        }
+    }
+
     pub(super) fn poll_connect(&mut self) -> Option<ConnectOutcome> {
         let rx = self.connecting.as_ref()?;
         match rx.try_recv() {
             Ok(outcome) => {
                 self.connecting = None;
                 match &outcome {
-                    ConnectOutcome::Connected(source, items) => {
-                        let action = if items.is_empty() {
-                            "已保存"
-                        } else {
-                            "已验证并连接"
-                        };
-                        self.connect_status = format!("{action}：{}", source.account_label);
-                        self.connect_generation += 1;
-                    }
+                    ConnectOutcome::Connected(..) => self.connect_status = "正在保存…".into(),
                     ConnectOutcome::Failed(reason) => {
                         self.connect_status = format!("连接失败：{reason}");
                     }
@@ -617,6 +618,10 @@ mod tests {
         assert_eq!(source.account_label, "本地 Codex");
         assert_eq!(source.endpoint.as_deref(), Some(r"C:\Tools\codex.exe"));
         assert!(source.credential.is_none());
+        assert_eq!(preview.connect_generation, 0);
+        preview.finish_save(false);
+        assert_eq!(preview.connect_generation, 0);
+        preview.finish_save(true);
         assert_eq!(preview.connect_generation, 1);
     }
 

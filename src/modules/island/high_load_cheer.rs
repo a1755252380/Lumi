@@ -121,14 +121,14 @@ impl IslandTimeline for HighLoadCheerController {
                 self.cooldown_left_ms = COOLDOWN_MS;
                 return Some(
                     TimelineDirective::from_stage("overloaded", "ambient", Some(4_000))
-                        .with_bubble("加油撑住…"),
+                        .with_intent(lumi_island::BubbleIntent::HighLoadWarm, "加油撑住…"),
                 );
             }
             if self.hot_ms >= STAGE1_MS && self.stage < 1 {
                 self.stage = 1;
                 return Some(
                     TimelineDirective::from_stage("hot", "ambient", Some(3_500))
-                        .with_bubble("好烫!"),
+                        .with_intent(lumi_island::BubbleIntent::HighLoadHot, "好烫!"),
                 );
             }
             None
@@ -142,7 +142,7 @@ impl IslandTimeline for HighLoadCheerController {
                 if reached && !ctx.foreground_fullscreen {
                     return Some(
                         TimelineDirective::from_stage("relieved", "ambient", Some(2_000))
-                            .with_bubble("终于凉快了"),
+                            .with_intent(lumi_island::BubbleIntent::HighLoadCool, "终于凉快了"),
                     );
                 }
             }

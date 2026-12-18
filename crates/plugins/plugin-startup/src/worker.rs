@@ -648,7 +648,8 @@ pub fn run(
             }
             apply(&mut q, req, &cfg)
         })();
-        let boot = init && result.is_ok() && std::env::args_os().any(|x| x == "--boot-splash");
+        // 即使开机早期保存/备份偶发失败，只要内存中已有已加载的接管队列，仍继续触发本次登录调度。
+        let boot = init && std::env::args_os().any(|x| x == "--boot-splash");
         let label = backup::load_latest_backup()
             .map(|s| format!("最近备份：{}", s.created_at))
             .unwrap_or_else(|e| {

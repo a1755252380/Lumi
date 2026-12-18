@@ -99,6 +99,7 @@ $ValidGestures = @('none', 'wave', 'peace', 'thumbs_up', 'thumbsup', 'heart', 'c
 $ValidFx = @('none', 'question', 'sweat', 'sparkle', 'spark', 'anger', 'sigh', 'zzz', 'steam', 'dot_green', 'dot_orange', 'dot_green_orange', 'alert_blue', 'scan_line', 'check_green', 'error_red')
 $ValidFacings = @('none', 'left', 'right', 'toward_obstacle', 'towardobstacle', 'away_from_obstacle', 'awayfromobstacle', 'toward_cursor', 'towardcursor')
 $ValidSignals = @(
+    'bubbles_enabled',
     'companion_style', 'video_playing', 'music_playing', 'in_work_hours',
     'avoidance_near', 'avoidance_shifted', 'avoidance_covered',
     'foreground_fullscreen', 'foreground_maximized', 'auth_status', 'camera_on', 'mic_on',
@@ -131,6 +132,42 @@ function Get-TimelineContextFields {
         foreach ($s in $ValidSignals) { [void]$set.Add($s) }
     }
     return $set
+}
+
+# 检测已定义在 TimelineContext 中、但在宿主 scene.rs / src/ 中疑似仍未接通采集器的信号，用于导入告警。
+function Get-UnhookedTimelineSignals {
+    $unhooked = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if (-not (Test-Path -LiteralPath $SceneRs)) { return $unhooked }
+    $sceneText = [System.IO.File]::ReadAllText($SceneRs, [System.Text.Encoding]::UTF8)
+    $ctxMatch = [regex]::Match($sceneText, 'fn\s+build_timeline_context[\s\S]*?\n    \}')
+    if ($ctxMatch.Success) {
+        foreach ($line in ($ctxMatch.Value -split "\r?\n")) {
+            if ($line -match '^\s*(auth_status|camera_on|mic_on)\s*:\s*(None|false)\s*,') {
+                [void]$unhooked.Add($Matches[1])
+            }
+        }
+    }
+    $setterMap = @{
+        'push_notify_pulse'      = @('notify_channel', 'notify_burst_5s')
+        'push_clipboard_pulse'   = @('clipboard_event', 'clipboard_text_burst_4s')
+        'push_volume_edge'       = @('volume_edge')
+        'push_fullscreen_exit'   = @('last_fullscreen_secs')
+        'set_dnd_enabled'        = @('dnd_enabled')
+        'set_network_online'     = @('network_online')
+        'set_cpu_load_pct'       = @('cpu_load_pct')
+    }
+    $srcDir = Join-Path $RepoRoot 'src'
+    $allSrc = (Get-ChildItem -LiteralPath $srcDir -Recurse -Filter '*.rs' | ForEach-Object {
+        [System.IO.File]::ReadAllText($_.FullName, [System.Text.Encoding]::UTF8)
+    }) -join "`n"
+    foreach ($setter in $setterMap.Keys) {
+        $callMatches = [regex]::Matches($allSrc, "\b$([regex]::Escape($setter))\s*\(")
+        # 仅命中 `fn <setter>(` 定义本身时视为全项目 0 调用
+        if ($callMatches.Count -le 1) {
+            foreach ($sig in $setterMap[$setter]) { [void]$unhooked.Add($sig) }
+        }
+    }
+    return $unhooked
 }
 
 function Test-RustTimelineContract([string]$rsContent, $spec, [string]$fileLabel) {
@@ -171,6 +208,16 @@ function Test-RustTimelineContract([string]$rsContent, $spec, [string]$fileLabel
     if ($unknownFields.Count -gt 0) {
         $list = ($unknownFields | Sort-Object) -join ', '
         $errors.Add("访问了 TimelineContext 中未定义的信号字段: $list（请先扩展 TimelineContext 与宿主采集器）")
+    }
+    $unhooked = Get-UnhookedTimelineSignals
+    $warnSignals = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($fm in [regex]::Matches($rsContent, '\bctx\.([a-zA-Z_][a-zA-Z0-9_]*)\b(?!\s*\()')) {
+        $field = $fm.Groups[1].Value
+        if ($unhooked.Contains($field)) { [void]$warnSignals.Add($field) }
+    }
+    if ($warnSignals.Count -gt 0) {
+        $wlist = ($warnSignals | Sort-Object) -join ', '
+        Write-Host "  [信号告警] $fileLabel 使用了当前尚未接通宿主采集器的信号: $wlist（运行时不会自动触发，请先在 scene.rs/app.rs 接入生产端）" -ForegroundColor Yellow
     }
 
     # 5. JSON 与 RS 配套一致性校验
@@ -258,11 +305,16 @@ function Test-TimelineSpecV1($spec, $knownExprs) {
     foreach ($fc in $facings) {
         if ($ValidFacings -notcontains $fc.ToLowerInvariant()) { $errors.Add("非法 facing '$fc'") }
     }
+    $ctxFields = Get-TimelineContextFields
     $sigs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     Collect-JsonFieldValues $spec 'signal' $sigs
     Collect-JsonFieldValues $spec 'trigger_signal' $sigs
+    $unhooked = Get-UnhookedTimelineSignals
     foreach ($sg in $sigs) {
-        if ($ValidSignals -notcontains $sg.ToLowerInvariant()) { $errors.Add("未知 TimelineContext 信号 '$sg'") }
+        if (-not $ctxFields.Contains($sg)) { $errors.Add("未知 TimelineContext 信号 '$sg'") }
+        elseif ($unhooked.Contains($sg)) {
+            Write-Host "  [信号告警] JSON 使用了当前尚未接通宿主采集器的信号 '$sg'（运行时不会自动触发）" -ForegroundColor Yellow
+        }
     }
 
     # 校验 event_pulse 禁止 duration_ms: null

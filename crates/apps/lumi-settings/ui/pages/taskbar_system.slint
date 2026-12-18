@@ -168,9 +168,42 @@ export component TaskbarSystemPage inherits VerticalLayout {
             selected: root.tab;
             changed(value) => { Settings.taskbar-tab = value; }
         }
-        QuietButton {
-            label: "恢复本分区默认";
-            activated => { Settings.reset-taskbar-section(root.tab); }
+        VerticalLayout {
+            alignment: center;
+            padding-bottom: Theme.item-gap / 2;
+            reset-button := QuietButton {
+                label: "恢复本分区默认";
+                ghost: true;
+                label-visible: false;
+                width: reset-content.preferred-width + Theme.row-inset;
+                reset-content := HorizontalLayout {
+                    alignment: center;
+                    spacing: Theme.item-gap / 2;
+                    VerticalLayout {
+                        alignment: center;
+                        Path {
+                            width: Theme.heading-size;
+                            height: Theme.heading-size;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: Theme.text-secondary;
+                            stroke-width: 2px;
+                            commands: "M 3 5 V 11 H 9 M 3 11 A 9 9 0 1 1 5 18";
+                        }
+                    }
+                    Text {
+                        text: reset-button.label;
+                        color: Theme.text-secondary;
+                        font-size: Theme.body-size;
+                        vertical-alignment: center;
+                    }
+                }
+                activated => {
+                    Settings.confirm("reset-taskbar-section", "恢复当前分区",
+                        root.tab == 0 ? "恢复外观设置并清除自定义应用规则，保留其他分区。"
+                            : "仅恢复当前分区的设置，保留其他分区。", root.tab);
+                }
+            }
         }
     }
     TaskbarLivePreview {}

@@ -146,10 +146,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         persisted: config.clone(),
         pending: None,
     };
+    let chat_open = unsafe { RegisterWindowMessageW(lumi_core::settings_ipc::CHAT_OPEN) };
     let preview_request_msg = unsafe { RegisterWindowMessageW(PREVIEW_REQUEST) };
     let preview_state_msg = unsafe { RegisterWindowMessageW(PREVIEW_STATE) };
     let mut preview_reply_to: Option<HWND> = None;
     let mut last_media_playing = false;
+    let mut last_volume_state: Option<(u8, bool)> = None;
     let mut startup_device_notified = false;
     autostart::apply_process_priority(
         config.general.autostart && config.general.autostart_high_priority,
@@ -564,7 +566,23 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         {
                             match &indicator {
                                 lumi_core::event::SystemIndicatorEvent::Volume { level, muted } => {
-                                    scene.state.on_volume_indicator((*level * 100.0).round() as u8, *muted);
+                                    let pct = (*level * 100.0).round() as u8;
+                                    scene.state.on_volume_indicator(pct, *muted);
+                                    let prev = last_volume_state.replace((pct, *muted));
+                                    if let Some((prev_pct, prev_muted)) = prev {
+                                        if *muted && !prev_muted {
+                                            scene.push_volume_edge(
+                                                crate::modules::island::VolumeEdge::Muted,
+                                            );
+                                        } else if !*muted
+                                            && pct >= 90
+                                            && (prev_muted || prev_pct < 90)
+                                        {
+                                            scene.push_volume_edge(
+                                                crate::modules::island::VolumeEdge::TooLoud,
+                                            );
+                                        }
+                                    }
                                 }
                                 lumi_core::event::SystemIndicatorEvent::Power { on_ac: true, .. } => {
                                     scene.state.robot.event_react(
@@ -1285,6 +1303,19 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 if changed {
                     scene.redraw(host.0, &config.island)?;
                 }
+                None
+            }
+            id if chat_open != 0 && id == chat_open && message.hwnd == host.0 => {
+                let mut ctx = RuntimeContext {
+                    host: host.0,
+                    config: &config,
+                    config_path: &path,
+                    events: &events,
+                };
+                registry.dispatch_action(
+                    &ModuleAction::Command { target: "chat", name: "open_panel".into() },
+                    &mut ctx,
+                );
                 None
             }
             OPEN_SETTINGS if message.hwnd == host.0 => {
