@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "wallpaper",
   "name": "光影随行",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "kind": "sidecar",
   "runtime": "Sidecar",
   "entry": "plugin-wallpaper.exe",

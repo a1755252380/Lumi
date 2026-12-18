@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "startup",
   "name": "序曲",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "kind": "sidecar",
   "runtime": "Sidecar",
   "entry": "plugin-startup.exe",

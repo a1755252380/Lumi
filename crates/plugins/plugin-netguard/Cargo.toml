@@ -1,7 +1,7 @@
 [package]
 name = "plugin-netguard"
-version = "1.0.0"
-metadata.lumi.package-source = "083e342557c31e2baca5ebed679a70201abb53b3421f527aa691a4bac816a933"
+version = "1.0.1"
+metadata.lumi.package-source = "a32e55511216047891399fbf3cc8e892bbf77510c2eee2b40a399cffc1454767"
 edition = "2021"
 description = "Lumi Sidecar 插件：应用一键断网、临时放行更新与 GitHub 版本代查（支持设置中心原生嵌入）"
 
