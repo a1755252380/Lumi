@@ -32,11 +32,15 @@ pub enum GuardEvent {
     Resumed,
 }
 
+/// 非紧急未知目标触发所需的最短持续时间，防止快速连检下 0.1s 抖动误切屏。
+const UNKNOWN_MIN_DURATION: Duration = Duration::from_millis(450);
+
 pub struct MoyuStateMachine {
     pub state: GuardState,
     pub hit_streak: u32,
     pub last_trigger_at: Option<Instant>,
     pub last_restore_at: Option<Instant>,
+    first_hit_at: Option<Instant>,
     clear_since: Option<Instant>,
 }
 
@@ -47,6 +51,7 @@ impl MoyuStateMachine {
             hit_streak: 0,
             last_trigger_at: None,
             last_restore_at: None,
+            first_hit_at: None,
             clear_since: None,
         }
     }
@@ -55,7 +60,9 @@ impl MoyuStateMachine {
     pub fn interrupted(&mut self) {
         self.clear_since = None;
         self.hit_streak = 0;
+        self.first_hit_at = None;
     }
+    #[cfg(test)]
     pub fn update(
         &mut self,
         threat_detected: bool,
@@ -63,8 +70,19 @@ impl MoyuStateMachine {
         cfg: &MoyuConfig,
         now: Instant,
     ) -> GuardEvent {
+        self.update_with_urgency(threat_detected, true, reason, cfg, now)
+    }
+    pub fn update_with_urgency(
+        &mut self,
+        threat_detected: bool,
+        urgent: bool,
+        reason: &str,
+        cfg: &MoyuConfig,
+        now: Instant,
+    ) -> GuardEvent {
         if !cfg.enabled || self.state == GuardState::Paused {
             self.hit_streak = 0;
+            self.first_hit_at = None;
             return GuardEvent::None;
         }
 
@@ -72,13 +90,16 @@ impl MoyuStateMachine {
             GuardState::Watching => {
                 if threat_detected {
                     self.hit_streak = self.hit_streak.saturating_add(1);
+                    let first_hit = *self.first_hit_at.get_or_insert(now);
+                    let duration_ok = urgent || now.duration_since(first_hit) >= UNKNOWN_MIN_DURATION;
                     let in_cooldown = self.last_trigger_at.is_some_and(|t| {
                         now.duration_since(t) < Duration::from_secs(cfg.cooldown_sec as u64)
                     });
-                    if self.hit_streak >= cfg.confirm_frames.max(1) && !in_cooldown {
+                    if self.hit_streak >= cfg.confirm_frames.max(1) && duration_ok && !in_cooldown {
                         self.state = GuardState::Triggered;
                         self.last_trigger_at = Some(now);
                         self.hit_streak = 0;
+                        self.first_hit_at = None;
                         self.clear_since = None;
                         return GuardEvent::Trigger {
                             reason: reason.to_owned(),
@@ -86,6 +107,7 @@ impl MoyuStateMachine {
                     }
                 } else {
                     self.hit_streak = 0;
+                    self.first_hit_at = None;
                 }
                 GuardEvent::None
             }
@@ -118,6 +140,7 @@ impl MoyuStateMachine {
         self.state = GuardState::Triggered;
         self.last_trigger_at = Some(now);
         self.hit_streak = 0;
+        self.first_hit_at = None;
         self.clear_since = None;
         GuardEvent::Trigger {
             reason: reason.to_owned(),
@@ -127,6 +150,7 @@ impl MoyuStateMachine {
     pub fn restore(&mut self, now: Instant) -> GuardEvent {
         self.state = GuardState::Watching;
         self.hit_streak = 0;
+        self.first_hit_at = None;
         self.clear_since = None;
         self.last_restore_at = Some(now);
         GuardEvent::Restored {
@@ -136,6 +160,7 @@ impl MoyuStateMachine {
 
     pub fn toggle_pause(&mut self) -> GuardEvent {
         self.hit_streak = 0;
+        self.first_hit_at = None;
         if self.state == GuardState::Paused {
             self.state = GuardState::Watching;
             GuardEvent::Resumed
@@ -234,5 +259,32 @@ mod tests {
             sm.resolve_reaction(&cfg, false, false, false, t2 + Duration::from_millis(300)),
             AmbientReaction::Relieved
         );
+    }
+
+    #[test]
+    fn unknown_threat_respects_min_duration() {
+        let mut sm = MoyuStateMachine::new();
+        let cfg = MoyuConfig {
+            confirm_frames: 2,
+            cooldown_sec: 4,
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        assert_eq!(
+            sm.update_with_urgency(true, false, "unknown", &cfg, t0),
+            GuardEvent::None
+        );
+        // 100ms 内连续 2 帧但未满 450ms 最短持续时间，不应误触切屏。
+        let t1 = t0 + Duration::from_millis(100);
+        assert_eq!(
+            sm.update_with_urgency(true, false, "unknown", &cfg, t1),
+            GuardEvent::None
+        );
+        // 持续超过 450ms 后应正常触发。
+        let t2 = t0 + Duration::from_millis(500);
+        assert!(matches!(
+            sm.update_with_urgency(true, false, "unknown", &cfg, t2),
+            GuardEvent::Trigger { .. }
+        ));
     }
 }

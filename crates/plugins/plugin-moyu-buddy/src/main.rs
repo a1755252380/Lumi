@@ -935,7 +935,9 @@ fn run_guard_worker(
                 sm.interrupted();
                 GuardEvent::None
             } else if analysis.fresh {
-                sm.update(effective_threat, &reason, &cfg, loop_start)
+                // 已确认高危人物或非身份模式沿用快触发；未知目标增加最短持续时间防抖。
+                let urgent = !identity_active || identity.danger;
+                sm.update_with_urgency(effective_threat, urgent, &reason, &cfg, loop_start)
             } else {
                 if analysis.infer_ms > 0. {
                     identity.reset();

@@ -42,10 +42,30 @@ pub struct Profiles {
 pub fn best(features: &[Vec<f32>], f: &[f32]) -> f32 {
     features.iter().map(|v| dot(v, f)).fold(0., f32::max)
 }
+/// 本人特征比对三级结果，用于区分“确认本人”“姿态灰区待保持”与“非本人”。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerMatch {
+    Confirmed,
+    Uncertain,
+    Mismatch,
+}
+
 impl Profiles {
-    pub fn owner(&self, f: &[f32]) -> bool {
+    /// 返回 `(匹配等级, 最高相似度分数)`。
+    pub fn owner_match(&self, f: &[f32]) -> (OwnerMatch, f32) {
         let anchor = best(&self.anchors, f);
-        anchor >= 0.49 || (anchor >= 0.42 && best(&self.pool, f) >= 0.58)
+        let pool = best(&self.pool, f);
+        let score = anchor.max(pool);
+        if anchor >= 0.46 || (anchor >= 0.40 && pool >= 0.56) {
+            (OwnerMatch::Confirmed, score)
+        } else if anchor >= 0.36 || pool >= 0.48 {
+            (OwnerMatch::Uncertain, score)
+        } else {
+            (OwnerMatch::Mismatch, score)
+        }
+    }
+    pub fn owner(&self, f: &[f32]) -> bool {
+        matches!(self.owner_match(f).0, OwnerMatch::Confirmed)
     }
     pub fn learn(&mut self, f: &[f32]) -> bool {
         // 动态池不能自我扩张，每次学习必须由固定锚点背书。

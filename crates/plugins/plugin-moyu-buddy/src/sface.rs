@@ -23,8 +23,81 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
 fn mean(points: &[[f32; 2]; 5]) -> [f32; 2] {
     std::array::from_fn(|i| points.iter().map(|p| p[i]).sum::<f32>() / 5.)
 }
+pub const ALL_POSE_BUCKETS: [PoseBucket; 5] = [
+    PoseBucket::Center,
+    PoseBucket::Left,
+    PoseBucket::Right,
+    PoseBucket::Up,
+    PoseBucket::Down,
+];
+
+/// 由 YuNet 五点关键点粗估人脸姿态桶，无需额外模型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PoseBucket {
+    Center,
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl PoseBucket {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Center => "正脸",
+            Self::Left => "左转",
+            Self::Right => "右转",
+            Self::Up => "抬头",
+            Self::Down => "低头",
+        }
+    }
+}
+
+/// 根据双眼中心、鼻尖与嘴角中心相对偏移估算姿态方向。
+pub fn estimate_pose_bucket(d: &Detection) -> PoseBucket {
+    let [r_eye, l_eye, nose, r_mouth, l_mouth] = d.points;
+    let eye_mid_x = (r_eye[0] + l_eye[0]) * 0.5;
+    let eye_mid_y = (r_eye[1] + l_eye[1]) * 0.5;
+    let mouth_mid_y = (r_mouth[1] + l_mouth[1]) * 0.5;
+    let eye_dist = (l_eye[0] - r_eye[0]).hypot(l_eye[1] - r_eye[1]).max(1.0);
+    let face_h = (mouth_mid_y - eye_mid_y).abs().max(1.0);
+
+    let yaw = (nose[0] - eye_mid_x) / eye_dist;
+    let pitch = (nose[1] - eye_mid_y) / face_h;
+
+    if yaw < -0.18 {
+        PoseBucket::Left
+    } else if yaw > 0.18 {
+        PoseBucket::Right
+    } else if pitch < 0.44 {
+        PoseBucket::Up
+    } else if pitch > 0.66 {
+        PoseBucket::Down
+    } else {
+        PoseBucket::Center
+    }
+}
+
 // 直接拟合从目标模板到原图的相似变换，避免正向映射的空洞。
+// 录入/归档使用严格质检门限；实时本人核验可调用 align_for_verify 放宽姿态容忍度。
 pub fn align(frame: &CapturedFrame, d: &Detection) -> Option<Vec<u8>> {
+    align_inner(frame, d, 0.72, 12., 9400, 1.5)
+}
+
+/// 实时核验专用宽松对齐：容忍更大的侧脸、俯仰、边缘裁切与轻微失焦。
+/// 返回的图像仅用于当帧比对，禁止写入本人锚点库或动态池。
+pub fn align_for_verify(frame: &CapturedFrame, d: &Detection) -> Option<Vec<u8>> {
+    align_inner(frame, d, 0.58, 18., 7600, 1.0)
+}
+
+fn align_inner(
+    frame: &CapturedFrame,
+    d: &Detection,
+    min_score: f32,
+    max_residual: f32,
+    min_valid: usize,
+    min_clarity: f32,
+) -> Option<Vec<u8>> {
     let [u, v] = mean(&TEMPLATE);
     let [cx, cy] = mean(&d.points);
     let (mut a, mut b, mut norm) = (0., 0., 0.);
@@ -37,7 +110,7 @@ pub fn align(frame: &CapturedFrame, d: &Detection) -> Option<Vec<u8>> {
     a /= norm;
     b /= norm;
     let scale = a.hypot(b);
-    if !scale.is_finite() || scale < 0.31 || a <= 0. || d.score < 0.72 {
+    if !scale.is_finite() || scale < 0.28 || a <= 0. || d.score < min_score {
         return None;
     }
     let map = |x: f32, y: f32| {
@@ -48,7 +121,7 @@ pub fn align(frame: &CapturedFrame, d: &Detection) -> Option<Vec<u8>> {
     };
     for ([x, y], [i, j]) in TEMPLATE.into_iter().zip(d.points) {
         let (sx, sy) = map(x, y);
-        if (sx - i).hypot(sy - j) > scale * 12. {
+        if (sx - i).hypot(sy - j) > scale * max_residual {
             return None;
         }
     }
@@ -73,7 +146,7 @@ pub fn align(frame: &CapturedFrame, d: &Detection) -> Option<Vec<u8>> {
             valid += 1;
         }
     }
-    (valid > 9400 && clarity(&image) > 1.5).then_some(image)
+    (valid > min_valid && clarity(&image) > min_clarity).then_some(image)
 }
 /// 在中心区域比较绿色通道梯度，忽略补边，避免保存失焦或纯色样本。
 pub fn clarity(image: &[u8]) -> f32 {
