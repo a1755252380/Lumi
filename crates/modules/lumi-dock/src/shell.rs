@@ -367,6 +367,10 @@ impl AppIdentity {
         self.aumid.is_some()
     }
 
+    fn is_explorer(&self) -> bool {
+        self.names.iter().any(|path| is_explorer_exe(path))
+    }
+
     pub fn matches(&self, window: &RunningWindow) -> bool {
         // 同一宿主可承载多个应用，两端都有明确标识时不能降级到进程路径。
         if let (Some(expected), Some(actual)) = (&self.aumid, &window.aumid) {
@@ -440,6 +444,35 @@ fn process_path(pid: u32) -> Option<String> {
     )))
 }
 
+fn is_explorer_exe(path: &str) -> bool {
+    // 路径与快捷方式目标进入 AppIdentity 和 RunningWindow 前均已由 normalized 统一格式。
+    path.rsplit('\\').next() == Some("explorer.exe")
+}
+
+fn is_folder_class(class: &str) -> bool {
+    class.eq_ignore_ascii_case("CabinetWClass") || class.eq_ignore_ascii_case("ExploreWClass")
+}
+
+fn is_folder_window(hwnd: HWND) -> bool {
+    let mut class = [0u16; 64];
+    // SAFETY: 缓冲区由当前栈帧持有。查不到类名时不猜测窗口用途。
+    let len = unsafe { GetClassNameW(hwnd, &mut class) };
+    len > 0
+        && is_folder_class(&String::from_utf16_lossy(&class[..len as usize]))
+        && has_client_area(hwnd)
+}
+
+fn has_client_area(hwnd: HWND) -> bool {
+    let mut rect = RECT::default();
+    // SAFETY: 仅查询窗口几何。最小化后的主窗口客户区可能为空，仍须允许正常还原。
+    unsafe {
+        IsIconic(hwnd).as_bool()
+            || (GetClientRect(hwnd, &mut rect).is_ok()
+                && rect.right > rect.left
+                && rect.bottom > rect.top)
+    }
+}
+
 fn app_id(properties: &IPropertyStore) -> Option<String> {
     unsafe {
         let id = properties.GetValue(&PKEY_AppUserModel_ID).ok()?;
@@ -482,6 +515,11 @@ unsafe extern "system" fn collect_window(
                 .entry(pid)
                 .or_insert_with(|| process_path(pid))
                 .clone();
+            // Explorer 还托管任务栏、桌面和系统通知窗口。只把文件夹窗口计入
+            // 运行指示、窗口菜单与点击切换，避免误操作已经显示的辅助窗。
+            if exe.as_deref().is_some_and(is_explorer_exe) && !is_folder_window(hwnd) {
+                return true.into();
+            }
             result.windows.push(RunningWindow {
                 hwnd: hwnd.0 as isize,
                 pid,
@@ -704,6 +742,11 @@ struct HiddenSearch<'a> {
 }
 
 fn hidden_main_window(identity: &AppIdentity) -> Option<RunningWindow> {
+    // 桌面外壳常驻 explorer.exe。没有文件夹窗口时应正常打开新的文件夹，
+    // 不能把带标题和窗口边框的系统后台窗口当作最小化到托盘的主窗。
+    if identity.is_explorer() {
+        return None;
+    }
     let mut state = HiddenSearch {
         identity,
         names: HashMap::new(),
@@ -787,7 +830,13 @@ pub(crate) fn activate(
     identity: Option<&AppIdentity>,
     window: Option<&RunningWindow>,
 ) {
-    if let Some(window) = window.filter(|w| w.current().is_some()) {
+    if let Some(window) = window.filter(|w| {
+        w.current().is_some_and(|hwnd| {
+            // 用户可能已关闭最后一个文件夹，但后台枚举快照尚未刷新。
+            !identity.is_some_and(AppIdentity::is_explorer)
+                || (unsafe { IsWindowVisible(hwnd).as_bool() } && is_folder_window(hwnd))
+        })
+    }) {
         window.focus(true);
     } else if let Some(hidden) = identity.and_then(hidden_main_window) {
         hidden.restore_hidden();
@@ -873,6 +922,94 @@ mod tests {
             exe: Some(normalized(&target)),
             aumid: None,
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn explorer_never_restores_hidden_shell_windows() {
+        for target in [
+            "explorer.exe",
+            r"C:\WINDOWS\Explorer.EXE",
+            "C:/Windows/explorer.exe",
+        ] {
+            let identity = AppIdentity::new(target);
+            assert!(identity.is_explorer(), "{target}");
+            assert!(hidden_main_window(&identity).is_none());
+        }
+        assert!(!AppIdentity::new("Weixin.exe").is_explorer());
+        assert!(!AppIdentity::new("MyExplorer.exe").is_explorer());
+        assert!(!AppIdentity::new("shell:MyComputerFolder").is_explorer());
+    }
+
+    #[test]
+    #[ignore = "需要交互式 Windows 桌面且未打开文件夹，会通过 Dock 启动路径打开资源管理器"]
+    fn explorer_launch_opens_a_real_folder_without_restoring_shell_helpers() {
+        let target = "explorer.exe";
+        let identity = AppIdentity::new(target);
+        let folder = || {
+            running_windows(false)
+                .into_iter()
+                .find(|window| identity.matches(window))
+        };
+        assert!(folder().is_none(), "请先关闭已有的文件夹窗口");
+        activate(target, Some(&identity), None);
+        for _ in 0..100 {
+            thread::sleep(std::time::Duration::from_millis(100));
+            if let Some(hwnd) = folder().and_then(|window| window.current()) {
+                let mut rect = RECT::default();
+                // SAFETY: 仅确认新窗口存在实际内容区，不读取目录或改动窗口布局。
+                if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok()
+                    && rect.right > 120
+                    && rect.bottom > 0
+                {
+                    println!("文件夹窗口客户区 {} × {}", rect.right, rect.bottom);
+                    return;
+                }
+            }
+        }
+        panic!("未检测到可见的文件夹窗口");
+    }
+
+    #[test]
+    fn explorer_only_tracks_folder_windows() {
+        assert!(is_folder_class("CabinetWClass"));
+        assert!(is_folder_class("ExploreWClass"));
+        for class in [
+            "MS_WebcheckMonitor",
+            "TabletPenServiceHelperClass",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Progman",
+        ] {
+            assert!(!is_folder_class(class));
+        }
+    }
+
+    #[test]
+    fn caption_only_window_is_not_an_app_window() -> Result<()> {
+        // 真实的隐藏 Win32 窗口，模拟只有标题栏的辅助窗，不显示也不激活。
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("Lumi Dock window test"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                136,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )?;
+            let caption_only = has_client_area(hwnd);
+            let resized = SetWindowPos(hwnd, None, 0, 0, 640, 480, SWP_NOACTIVATE | SWP_NOZORDER);
+            let normal = has_client_area(hwnd);
+            DestroyWindow(hwnd)?;
+            resized?;
+            assert!(!caption_only && normal);
+        }
         Ok(())
     }
 

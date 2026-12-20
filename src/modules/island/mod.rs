@@ -1,6 +1,8 @@
 mod avoidance;
 mod file_drop;
 mod companionship;
+mod companion_motion;
+mod encounters;
 pub mod scene;
 mod robot_activity;
 mod side_dodge;

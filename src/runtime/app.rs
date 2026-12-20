@@ -51,6 +51,32 @@ use crate::{
     },
     runtime::{ModuleAction, ModuleRegistry, RuntimeContext},
 };
+const FEATURE_TICK_TIMER: usize = 31;
+
+fn sync_feature_tick_timer(host: HWND, config: &AppConfig, current_ms: &mut Option<u32>) {
+    let desired = if config.aesthetics.ambient_particles != "off" {
+        Some(33)
+    } else if config.widgets.enabled && config.widgets.clock_enabled && config.widgets.clock_show_seconds {
+        Some(500)
+    } else if (config.widgets.enabled && config.widgets.switches().contains(&true)) || config.aesthetics.auto_day_night_theme {
+        Some(1000)
+    } else {
+        None
+    };
+    if *current_ms == desired {
+        return;
+    }
+    match desired {
+        Some(ms) => {
+            let _ = set_timer(host, FEATURE_TICK_TIMER, ms);
+        }
+        None => {
+            let _ = unsafe { KillTimer(host, FEATURE_TICK_TIMER) };
+        }
+    }
+    *current_ms = desired;
+}
+
 fn format_startup_connected_devices(devices: &[WirelessDevice]) -> Option<String> {
     let mut online = devices.iter().filter(|device| device.online);
     let first = online.next()?;
@@ -146,6 +172,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         persisted: config.clone(),
         pending: None,
     };
+    let chat_dock = unsafe { RegisterWindowMessageW(lumi_core::settings_ipc::CHAT_DOCK) };
+    let chat_face = unsafe { RegisterWindowMessageW(lumi_core::settings_ipc::CHAT_FACE) };
     let chat_open = unsafe { RegisterWindowMessageW(lumi_core::settings_ipc::CHAT_OPEN) };
     let preview_request_msg = unsafe { RegisterWindowMessageW(PREVIEW_REQUEST) };
     let preview_state_msg = unsafe { RegisterWindowMessageW(PREVIEW_STATE) };
@@ -212,7 +240,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut tray = tray::Tray::new(host.0, light_taskbar)?;
     let mut show_windows = true;
     let mut foreground = avoidance::foreground_window(unsafe { GetForegroundWindow() });
+    let _session_guard = lumi_core::diag_log::RuntimeSessionGuard::enter();
     let mut scene = Scene::new(host.0, &config.island, events.clone());
+    if _session_guard.unclean_previous {
+        taskbar.shell_changed();
+        scene.refresh_dock_work_areas();
+    }
     scene.state.sync_monitor_settings(
         &config.island, &config.quota, &config.devices, &config.weather,
     );
@@ -220,7 +253,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     services.reload_packs(&config, &path, events.thread);
     scene.state.set_light_mode(services.light_mode(&config), false);
     let mut hotkeys = Hotkeys::new(host.0);
-    hotkeys.register(&config.audio);
+    hotkeys.register(&config);
     let mut lyrics = Lyrics::default();
     if config.island.enabled {
         scene.refresh_endpoints(&config.audio);
@@ -232,6 +265,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     scene.flush_dock();
     services.sync_loopback(&scene, &config, &events);
     let mut registry = ModuleRegistry::build_default();
+    let mut feature_tick_ms: Option<u32> = None;
     {
         let mut ctx = RuntimeContext {
             host: host.0,
@@ -241,6 +275,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         };
         registry.on_config(&config, None, &mut ctx);
     }
+    sync_feature_tick_timer(host.0, &config, &mut feature_tick_ms);
 
     let mut available_update: Option<String> = None;
     let (update_tx, update_rx) = mpsc::channel::<String>();
@@ -251,12 +286,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             std::thread::sleep(Duration::from_secs(4));
             if let Ok(lumi_plugin_host::app_update::UpdateCheckResult::Available(info)) =
                 lumi_plugin_host::app_update::check_latest(env!("CARGO_PKG_VERSION"))
+                && update_tx.send(info.version).is_ok()
             {
-                if update_tx.send(info.version).is_ok() {
-                    let _ = unsafe {
-                        PostThreadMessageW(wake_thread, SERVICE_EVENTS, WPARAM(0), LPARAM(0))
-                    };
-                }
+                let _ = unsafe {
+                    PostThreadMessageW(wake_thread, SERVICE_EVENTS, WPARAM(0), LPARAM(0))
+                };
             }
         });
     }
@@ -755,11 +789,29 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             SPECTRUM_EVENT => {
                 match services.loopback.as_ref().and_then(SpectrumCapture::take) {
                     Some(LumiEvent::SpectrumReady(bars)) => {
+                        if config.widgets.enabled && config.widgets.lyric_card_enabled {
+                            let mut ctx = RuntimeContext {
+                                host: host.0,
+                                config: &config,
+                                config_path: &path,
+                                events: &events,
+                            };
+                            registry.dispatch_event(&LumiEvent::SpectrumReady(bars), &mut ctx);
+                        }
                         scene.state.audio_energy = bars[..8].iter().copied().fold(0.0, f32::max);
                         scene.dock.on_spectrum(Some(bars));
                         scene.update_spectrum(host.0, &config, bars)?;
                     }
                     Some(LumiEvent::SpectrumIdle) => {
+                        if config.widgets.enabled && config.widgets.lyric_card_enabled {
+                            let mut ctx = RuntimeContext {
+                                host: host.0,
+                                config: &config,
+                                config_path: &path,
+                                events: &events,
+                            };
+                            registry.dispatch_event(&LumiEvent::SpectrumIdle, &mut ctx);
+                        }
                         scene.state.audio_energy = 0.0;
                         scene.dock.on_spectrum(None);
                         scene.idle_spectrum(host.0, &config)?;
@@ -771,6 +823,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             WM_TIMER if message.hwnd == host.0 => match message.wParam.0 {
                 crate::modules::visualizer::SPECTRUM_IDLE_TIMER => {
                     scene.tick_spectrum_idle(host.0, &config);
+                    None
+                }
+                FEATURE_TICK_TIMER => {
+                    let mut ctx = RuntimeContext {
+                        host: host.0,
+                        config: &config,
+                        config_path: &path,
+                        events: &events,
+                    };
+                    let _ = registry.tick_features(Instant::now(), &mut ctx);
                     None
                 }
                 ROBOT_ACTIVITY_TIMER => {
@@ -876,13 +938,23 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 _ => None,
             },
             WM_HOTKEY if message.hwnd == host.0 => {
-                if let Some(flow) = hotkeys.flow(message.wParam, message.lParam) {
-                    cycle_audio(host.0, &mut scene, &config, flow)?;
+                match hotkeys.action(message.wParam, message.lParam) {
+                    Some(crate::host::hotkeys::HotkeyAction::Audio(flow)) => {
+                        cycle_audio(host.0, &mut scene, &config, flow)?;
+                    }
+                    Some(crate::host::hotkeys::HotkeyAction::OpenChat) => {
+                        crate::host::panels::open_panel(
+                            lumi_core::settings_ipc::CHAT_TITLE,
+                            "--chat",
+                        );
+                    }
+                    None => {}
                 }
                 None
             }
             CHECK_FOREGROUND | SETTINGS_CHANGED => {
                 if message.message == SETTINGS_CHANGED {
+                    scene.refresh_companion_motion(&config.island);
                     scene.refresh_dock_displays(&config);
                     scene.refresh_dock_work_areas();
                     if let Some(spectrum) = &mut scene.spectrum {
@@ -958,6 +1030,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 None
             }
             DISPLAY_CHANGED => {
+                lumi_core::diag_log::log_event("display", "topology_or_dpi_changed");
                 // 拓扑变化后 Explorer 可能保留句柄却重建背景，不能沿用材质缓存。
                 taskbar.shell_changed();
                 scene.display_changed(&config.island);
@@ -1035,9 +1108,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
                 None
             }
-            OVERLAY_DPI_CHANGED if scene.matches_window(message.wParam) => {
-                scene.island_bounds = None;
-                scene.redraw(host.0, &config.island)?;
+            OVERLAY_DPI_CHANGED
+                if scene.matches_window(message.wParam)
+                    || scene.matches_bubble_window(message.wParam) =>
+            {
+                scene.on_dpi_changed(host.0, &config.island)?;
                 None
             }
             OVERLAY_MOUSE_MOVE | OVERLAY_MOUSE_LEAVE
@@ -1092,9 +1167,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         }
                     }
                     Some(IslandHit::OpenSettings) => open_settings(),
+                    Some(IslandHit::OpenChat) => {
+                        crate::modules::chat::dock(&mut scene, host.0, &config.island, true)?;
+                    }
                     Some(IslandHit::OpenSalarySettings) => {
                         let title = lumi_core::settings_ipc::SETTINGS_TITLE;
-                        let argument = if lumi_settings::request_salary_page() { "--settings" } else { "--settings-salary" };
+                        let argument = if crate::host::panels::request_salary_page() {
+                            "--settings"
+                        } else {
+                            "--settings-salary"
+                        };
                         crate::host::panels::open_panel(title, argument);
                     }
                     Some(IslandHit::SalaryCoinRain) => {
@@ -1251,6 +1333,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             OVERLAY_CAPTURE_LOST if scene.matches_window(message.wParam) => {
                 let capture = unsafe { GetCapture() };
                 if !scene.matches_window(WPARAM(capture.0 as usize)) {
+                    scene.cancel_robot_press();
                     let lost_drag = scene.drag.take();
                     if let Some(drag) = &lost_drag
                         && drag.active
@@ -1303,6 +1386,20 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 if changed {
                     scene.redraw(host.0, &config.island)?;
                 }
+                None
+            }
+            id if chat_dock != 0 && id == chat_dock && message.hwnd == host.0 => {
+                if message.wParam.0 == lumi_core::settings_ipc::CHAT_DOCK_RELEASE {
+                    crate::modules::chat::undock(&mut scene, host.0, &config.island)?;
+                } else {
+                    crate::modules::chat::dock(&mut scene, host.0, &config.island, false)?;
+                }
+                None
+            }
+            id if chat_face != 0 && id == chat_face && message.hwnd == host.0 => {
+                crate::modules::chat::handle_strip_message(
+                    &mut scene, host.0, &config.island, message.wParam.0, message.lParam.0,
+                )?;
                 None
             }
             id if chat_open != 0 && id == chat_open && message.hwnd == host.0 => {
@@ -1486,8 +1583,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
                 if config.audio.hotkey_cycle_output != updated.audio.hotkey_cycle_output
                     || config.audio.hotkey_cycle_input != updated.audio.hotkey_cycle_input
+                    || config.general.hotkey_open_chat != updated.general.hotkey_open_chat
                 {
-                    hotkeys.register(&updated.audio);
+                    hotkeys.register(&updated);
                 }
                 if config.general.autostart != updated.general.autostart
                     || config.general.autostart_high_priority
@@ -1529,6 +1627,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     };
                     registry.on_config(&updated, Some(&config), &mut ctx);
                 }
+                sync_feature_tick_timer(host.0, &updated, &mut feature_tick_ms);
+                let island_skin_changed = config.island.material_skin != updated.island.material_skin
+                    || config.island.face_skin != updated.island.face_skin;
                 services.configure_mail_quota(&updated, Some(&config), events.thread);
                 services.configure_devices(&updated, Some(&config), &events, &path);
                 services.configure(host.0, &updated, Some(&config), &events)?;
@@ -1559,6 +1660,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     services.external_timeline(),
                 );
                 scene.set_visibility(host.0, &config, show_windows, foreground)?;
+                if island_skin_changed && config.island.enabled && scene.visible {
+                    scene.redraw(host.0, &config.island)?;
+                }
                 if !scene.settings_preview
                     && let Some(target) = preview_reply_to.take()
                     && preview_state_msg != 0

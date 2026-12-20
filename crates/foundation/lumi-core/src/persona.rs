@@ -9,6 +9,39 @@ pub struct Library {
     pub active: String,
     pub custom: BTreeMap<String, Persona>,
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[serde(default, deny_unknown_fields)]
+pub struct SoulProfile {
+    /// 你们的关系定位（如前女友、已故挚友、发小、家人等）
+    pub relationship: String,
+    /// TA 对自己的称呼（如“我”“姐”“哥”“本姑娘”）
+    pub self_title: String,
+    /// 共同背景、羁绊与人物底稿（TA 的生活习惯、认识经过、重要共同记忆）
+    pub backstory: String,
+    /// 说话微习惯（标点习惯、单句长短、语气词、是否爱连发短句）
+    pub style_notes: String,
+    /// 情感与话题边界（不触碰的话题、沟通分寸、底线约定）
+    pub boundaries: String,
+}
+
+impl SoulProfile {
+    pub fn is_empty(&self) -> bool {
+        self.relationship.trim().is_empty()
+            && self.self_title.trim().is_empty()
+            && self.backstory.trim().is_empty()
+            && self.style_notes.trim().is_empty()
+            && self.boundaries.trim().is_empty()
+    }
+
+    pub fn valid(&self) -> bool {
+        self.relationship.chars().count() <= 40
+            && self.self_title.chars().count() <= 24
+            && self.backstory.chars().count() <= 1200
+            && self.style_notes.chars().count() <= 600
+            && self.boundaries.chars().count() <= 400
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(deny_unknown_fields)]
 pub struct Persona {
@@ -23,6 +56,8 @@ pub struct Persona {
     pub catchphrase: String,
     pub forbidden: String,
     pub chat: String,
+    #[serde(default)]
+    pub soul: SoulProfile,
     pub events: BTreeMap<String, Rule>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Hash)]
@@ -237,6 +272,7 @@ pub fn presets() -> &'static BTreeMap<String, Persona> {
                             address: String::new(),
                             forbidden: "主人".into(),
                             chat: String::new(),
+                            soul: SoulProfile::default(),
                             events,
                         },
                     )
@@ -280,6 +316,7 @@ impl Persona {
             && self.address.len() <= 64
             && self.catchphrase.len() <= 64
             && self.forbidden.len() <= 256
+            && self.soul.valid()
             && self.events.iter().all(|(k, r)| {
                 EVENTS.contains(&k.as_str())
                     && r.probability.is_none_or(|v| v <= 100)
@@ -305,31 +342,97 @@ impl Persona {
             .any(|w| !w.is_empty() && text.contains(w))
     }
     /// 场景约束与身份分离，聊天不沿用短句限制。
+    /// 聊天通道采用“模型无关的自然语言人物灵魂档案”，消除不同模型对冷冰冰数值的理解偏差。
     pub fn prompt(&self, channel: Channel) -> String {
-        let extra = match channel {
-            Channel::Bubble => format!(
-                "短气泡不超过22字，Emoji概率{}%，示例 {:?}",
-                self.emoji,
-                self.events
-                    .iter()
-                    .filter_map(|(k, v)| v.lines.first().map(|l| (k, l)))
-                    .take(6)
-                    .collect::<Vec<_>>()
-            ),
-            Channel::Chat => self.chat.clone(),
-        };
-        format!(
-            "角色 {}，{}。称呼 {}，口头禅 {}，禁用 {}。话量 {}，主动 {}，表现力 {}。{}",
-            self.name,
-            self.identity,
-            self.address,
-            self.catchphrase,
-            self.forbidden,
-            self.speech,
-            self.initiative,
-            self.expression,
-            extra
-        )
+        match channel {
+            Channel::Bubble => {
+                let extra = format!(
+                    "短气泡不超过22字，Emoji概率{}%，示例 {:?}",
+                    self.emoji,
+                    self.events
+                        .iter()
+                        .filter_map(|(k, v)| v.lines.first().map(|l| (k, l)))
+                        .take(6)
+                        .collect::<Vec<_>>()
+                );
+                format!(
+                    "角色 {}，{}。称呼 {}，口头禅 {}，禁用 {}。话量 {}，主动 {}，表现力 {}。{}",
+                    self.name,
+                    self.identity,
+                    self.address,
+                    self.catchphrase,
+                    self.forbidden,
+                    self.speech,
+                    self.initiative,
+                    self.expression,
+                    extra
+                )
+            }
+            Channel::Chat => {
+                let speech_desc = match self.speech {
+                    0..=30 => "平时话少简短，能一句话说完绝不啰嗦",
+                    31..=65 => "话量适中自然，像微信日常聊天一样有来有回",
+                    _ => "爱分享日常细节，聊起来比较密，常连发两三条短消息",
+                };
+                let initiative_desc = match self.initiative {
+                    0..=30 => "回应偏克制沉稳，不过度追问",
+                    31..=65 => "会自然接话并在合适的时候轻声关心",
+                    _ => "会主动惦记对方近况、顺着话题延展聊天",
+                };
+                let expression_desc = match self.expression {
+                    0..=30 => "情绪含蓄克制，关心藏在平淡的字句里",
+                    31..=65 => "情绪真实自然，该温柔时温柔，该调侃时调侃",
+                    _ => "情绪鲜活直率，喜怒哀乐都带着熟悉的温度",
+                };
+                let emoji_desc = match self.emoji {
+                    0..=10 => "几乎不用表情符号，纯靠文字语气表达",
+                    11..=45 => "偶尔在句尾点缀极少量贴合语气的表情",
+                    _ => "习惯在合适的地方带一点熟悉的表情或颜文字",
+                };
+
+                let mut lines = Vec::new();
+                lines.push(format!("你就是「{}」，不是 AI 助手，也不是客服或心理咨询师。", self.name.trim()));
+                if !self.soul.relationship.trim().is_empty() {
+                    lines.push(format!("你与对方的关系：{}。", self.soul.relationship.trim()));
+                }
+                if !self.identity.trim().is_empty() {
+                    lines.push(format!("你的性格与人物底色：{}。", self.identity.trim()));
+                }
+                let mut titles = Vec::new();
+                if !self.soul.self_title.trim().is_empty() {
+                    titles.push(format!("你习惯自称「{}」", self.soul.self_title.trim()));
+                }
+                if !self.address.trim().is_empty() {
+                    titles.push(format!("你称呼对方「{}」", self.address.trim()));
+                }
+                if !titles.is_empty() {
+                    lines.push(format!("{}。", titles.join("，")));
+                }
+                if !self.soul.backstory.trim().is_empty() {
+                    lines.push(format!("你们的共同背景与底稿：{}", self.soul.backstory.trim()));
+                }
+                lines.push(format!(
+                    "你的自然表达节奏：{}；{}；{}；{}。",
+                    speech_desc, initiative_desc, expression_desc, emoji_desc
+                ));
+                if !self.soul.style_notes.trim().is_empty() {
+                    lines.push(format!("你的说话微习惯：{}", self.soul.style_notes.trim()));
+                }
+                if !self.chat.trim().is_empty() {
+                    lines.push(format!("聊天习惯与补充：{}", self.chat.trim()));
+                }
+                if !self.catchphrase.trim().is_empty() {
+                    lines.push(format!("偶尔自然带出的口头禅：{}（不必每句硬塞）。", self.catchphrase.trim()));
+                }
+                if !self.soul.boundaries.trim().is_empty() {
+                    lines.push(format!("情感分寸与边界：{}", self.soul.boundaries.trim()));
+                }
+                if !self.forbidden.trim().is_empty() {
+                    lines.push(format!("绝对禁止说出的词语：{}。", self.forbidden.trim()));
+                }
+                lines.join("\n")
+            }
+        }
     }
 }
 pub fn bubble_prompt(lib: &Library, base: &str) -> String {
@@ -393,6 +496,28 @@ mod tests {
         let mut value = serde_json::to_value(p).unwrap();
         value["api_key"] = "no".into();
         assert!(serde_json::from_value::<Persona>(value).is_err());
+    }
+
+    #[test]
+    fn soul_profile_roundtrip_and_chat_prompt() {
+        let mut p = presets()["lumi"].clone();
+        // 旧 JSON 缺少 soul 字段时仍可正常反序列化。
+        let mut old_json = serde_json::to_value(&p).unwrap();
+        old_json.as_object_mut().unwrap().remove("soul");
+        let parsed: Persona = serde_json::from_value(old_json).unwrap();
+        assert!(parsed.soul.is_empty());
+
+        p.soul.relationship = "前女友，和平分开但仍互相惦记".into();
+        p.soul.self_title = "我".into();
+        p.soul.backstory = "大学一起在操场夜跑，最爱学校南门的砂锅粥".into();
+        p.soul.style_notes = "句末很少用句号，喜欢连发两条短消息".into();
+        p.soul.boundaries = "绝不以AI身份说话，不替对方做人生说教".into();
+        assert!(p.valid());
+        let chat_prompt = p.prompt(Channel::Chat);
+        assert!(chat_prompt.contains("前女友"));
+        assert!(chat_prompt.contains("砂锅粥"));
+        assert!(chat_prompt.contains("句末很少用句号"));
+        assert!(!chat_prompt.contains("话量 70"));
     }
 }
 

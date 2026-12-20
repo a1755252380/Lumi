@@ -2,6 +2,125 @@
 use super::*;
 
 #[test]
+fn dock_hover_name_follows_pointer_without_moving_icons() {
+    let displays = topology();
+    let monitor = primary_monitor(&displays).unwrap();
+    let mut config = DockBarConfig::default();
+    config.containers[0].pin("first.exe".into());
+    config.containers[0].pin("second.exe".into());
+    let mut bar = DockBar::new(HWND::default(), &config, monitor, DropQueue::default()).unwrap();
+    bar.reveal.snap(1.0);
+    bar.reveal_requested = true;
+    for edge in [
+        DockEdge::Top,
+        DockEdge::Right,
+        DockEdge::Bottom,
+        DockEdge::Left,
+        DockEdge::Floating,
+    ] {
+        bar.config.edge = edge;
+        bar.rebuild();
+        bar.reposition().unwrap();
+        bar.config.show_hover_name = false;
+        let anchor = bar.layout_transform();
+        bar.config.show_hover_name = true;
+        let (origin, _) = bar.layout_transform();
+        for (old, new) in anchor.0.into_iter().zip(origin) {
+            assert!((old - new).abs() < 0.01);
+        }
+        for index in 0..2 {
+            let [x, y] = bar.layout.item_center(0, index);
+            bar.hover(Some((x, y)));
+            assert_eq!(bar.hover_name_target(), Some((0, index)));
+        }
+        bar.config.show_hover_name = false;
+        assert_eq!(bar.hover_name_target(), None);
+        bar.config.show_hover_name = true;
+        bar.hover(None);
+        assert_eq!(bar.hover_name_target(), None);
+    }
+}
+
+#[test]
+#[ignore = "需要 Direct3D 硬件设备，向隐藏窗口提交 DirectWrite 名称提示"]
+fn native_hover_name_render() {
+    let displays = topology();
+    let monitor = primary_monitor(&displays).unwrap();
+    let mut config = DockBarConfig::default();
+    config.containers[0].items.push(DockItemConfig::App {
+        target: "sample.exe".into(),
+        label: "编辑器 Editor — 长名称测试".repeat(3),
+    });
+    let device = Device::new().unwrap();
+    let mut bar = DockBar::new(HWND::default(), &config, monitor, DropQueue::default()).unwrap();
+    bar.reveal.snap(1.0);
+    bar.reveal_requested = true;
+    for edge in [
+        DockEdge::Top,
+        DockEdge::Right,
+        DockEdge::Bottom,
+        DockEdge::Left,
+        DockEdge::Floating,
+    ] {
+        bar.config.edge = edge;
+        bar.rebuild();
+        bar.reposition().unwrap();
+        let [x, y] = bar.layout.item_center(0, 0);
+        bar.hover(Some((x, y)));
+        let target = bar.hover_name_target().unwrap();
+        let [x, y] = bar.frame().origin;
+        let layout = &bar.layout;
+        bar.window
+            .draw(&device, |canvas, width, height| {
+                let view = crate::container::rect(-x, -y, width - x, height - y);
+                canvas.with_translation(x, y, || layout.draw_hover_name(canvas, target, view))
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn dock_native_gap_hit_test_preserves_drop_area() {
+    let displays = topology();
+    let monitor = primary_monitor(&displays).unwrap();
+    let mut config = DockBarConfig::default();
+    config.containers[0].slot_count = Some(5);
+    config.containers[0].pin("sample.exe".into());
+    let mut bar = DockBar::new(HWND::default(), &config, monitor, DropQueue::default()).unwrap();
+    bar.reveal.snap(1.0);
+    bar.update_window_bounds().unwrap();
+    let hwnd = bar.window.hwnd();
+    let hit = |mut point: POINT| {
+        // SAFETY: 仅向当前线程的隐藏测试窗口发送命中测试，不移动鼠标或触发点击。
+        unsafe {
+            assert!(ClientToScreen(hwnd, &mut point).as_bool());
+            SendMessageW(hwnd, WM_NCHITTEST, WPARAM(0), pack_point(point)).0
+        }
+    };
+    let dpi = bar.window.dpi();
+    bar.update_hit_regions(&bar.frame(), dpi);
+    let area = bar._subclass.state.drop_regions.borrow()[0];
+    let gap = POINT {
+        x: area.right - to_pixels(24.0, dpi),
+        y: (area.top + area.bottom) / 2,
+    };
+    let item = bar._subclass.state.hit_regions.borrow()[0];
+    let icon = POINT {
+        x: (item.left + item.right) / 2,
+        y: (item.top + item.bottom) / 2,
+    };
+    assert!(in_rect(area, gap));
+    assert_eq!(hit(icon), HTCLIENT as isize);
+    assert_eq!(hit(gap), HTTRANSPARENT as isize);
+    bar.config.click_through_gaps = false;
+    bar.update_hit_regions(&bar.frame(), dpi);
+    assert_eq!(hit(gap), HTCLIENT as isize);
+    bar.finish_exit();
+    assert_eq!(hit(icon), HTTRANSPARENT as isize);
+    assert!(bar._subclass.state.drop_regions.borrow().is_empty());
+}
+
+#[test]
 fn dock_replay() {
     let displays = topology();
     let monitor = primary_monitor(&displays).unwrap();
@@ -220,7 +339,7 @@ fn native_first_frame() {
         let start = Instant::now();
         bar.set_revealed(true);
         bar.step(frame);
-        bar.draw(&device, false, &mut None, &[], &widgets).unwrap();
+        bar.draw(&device, false, false, true, 62, &mut None, &[], &widgets).unwrap();
         samples.push(start.elapsed());
         assert!(bar.progress() > 0.0 && bar.window.hwnd() != HWND::default());
     }

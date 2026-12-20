@@ -72,6 +72,7 @@ Name: "{app}\config"
 
 [Files]
 Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\lumi-settings.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\lumi_taskbar_tap.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\assets\themes\*"; DestDir: "{app}\assets\themes"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
@@ -106,6 +107,14 @@ begin
   Exec(
     ExpandConstant('{sys}\taskkill.exe'),
     '/IM {#MyAppExeName} /F',
+    '',
+    SW_HIDE,
+    ewWaitUntilTerminated,
+    ResultCode
+  );
+  Exec(
+    ExpandConstant('{sys}\taskkill.exe'),
+    '/IM lumi-settings.exe /F',
     '',
     SW_HIDE,
     ewWaitUntilTerminated,

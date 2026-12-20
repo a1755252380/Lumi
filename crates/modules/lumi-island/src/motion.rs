@@ -98,9 +98,18 @@ impl Presentation {
             let time = if !config.robot_face_motion {
                 0.9
             } else {
-                self.squeeze
-                    .filter(|s| s.style == style && s.level == level)
-                    .map_or(0.0, |s| s.time)
+                match self.squeeze {
+                    Some(s) if s.style == style && s.level == level => s.time,
+                    // 从全挤压反向舒展到半挤压时保留已完成压缩态，避免先过冲再回弹的跳变。
+                    Some(s)
+                        if s.style == style
+                            && s.level == SqueezeLevel::Full
+                            && level == SqueezeLevel::Half =>
+                    {
+                        s.time.max(0.18)
+                    }
+                    _ => 0.0,
+                }
             };
             Squeeze {
                 level,
@@ -118,6 +127,9 @@ impl Presentation {
     }
 
     pub fn play_entrance(&mut self, config: &Island) {
+        if self.entrance.is_some() {
+            return;
+        }
         let style = match config.entrance_animation.as_str() {
             // 每次出场只抽取一次，后续帧沿用同一动画及其时长。
             "random" => {

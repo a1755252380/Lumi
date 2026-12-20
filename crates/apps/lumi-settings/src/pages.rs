@@ -96,6 +96,7 @@ fn set_dock_material(config: &mut AppConfig, dock: usize, material: DockMaterial
         DockMaterial::Transparent => {
             style.glass = 0.0;
             style.border = 0.0;
+            style.rows = 1;
         }
         DockMaterial::AppleGlass
         | DockMaterial::ModularPills
@@ -105,14 +106,19 @@ fn set_dock_material(config: &mut AppConfig, dock: usize, material: DockMaterial
             style.glass = 0.7;
             style.corner_radius = 22.0;
             style.border = 1.0;
-            if material == DockMaterial::MultiGrid && style.rows == 1 {
-                style.rows = 2;
-                style.columns.get_or_insert(style.slot_count.unwrap_or(6));
+            if material == DockMaterial::MultiGrid {
+                if style.rows == 1 {
+                    style.rows = 2;
+                    style.columns.get_or_insert(style.slot_count.unwrap_or(6));
+                }
+            } else {
+                style.rows = 1;
             }
         }
         DockMaterial::AmbientAura => {
             style.glass = 0.0;
             style.border = 0.0;
+            style.rows = 1;
         }
     }
 }
@@ -446,6 +452,14 @@ pub(super) fn reset_section(tab: usize, section: usize, config: &mut AppConfig) 
     if tab == ISLAND_LOOK_TAB && section == 1 {
         config.island.expanded_slots = IslandPanelSlot::DEFAULT_ORDER.to_vec();
     }
+    if tab == AESTHETICS_TAB && section == 1 {
+        let d = lumi_core::config::DesktopAesthetics::default();
+        config.aesthetics.ambient_color_sync = d.ambient_color_sync;
+        config.aesthetics.auto_day_night_theme = d.auto_day_night_theme;
+        config.aesthetics.hide_desktop_icons = d.hide_desktop_icons;
+        config.aesthetics.ambient_particles = d.ambient_particles;
+        return;
+    }
     if tab == PROGRAM_TAB && section == 0 {
         config.general.settings_theme = defaults.general.settings_theme;
         config.general.settings_accent = defaults.general.settings_accent;
@@ -470,6 +484,10 @@ pub(super) fn section_range(tab: usize, section: usize) -> Option<std::ops::Rang
 
 pub(super) fn reset_tab(tab: usize, config: &mut AppConfig, dock: usize) {
     TABS[tab].reset(config, dock);
+    if tab == 0 {
+        config.aesthetics.osd_takeover_volume_brightness =
+            lumi_core::config::DesktopAesthetics::default().osd_takeover_volume_brightness;
+    }
     if tab == ISLAND_LOOK_TAB {
         config.island.expanded_slots = IslandPanelSlot::DEFAULT_ORDER.to_vec();
         // 渠道和密钥由服务中心独立管理。上方字段重置已关闭自动联网。
@@ -481,7 +499,7 @@ pub(super) fn reset_tab(tab: usize, config: &mut AppConfig, dock: usize) {
     }
 }
 
-/// 按任务栏子分区独立恢复默认设置（0=外观 1=智能隐藏 2=鼠标手势 3=动画 4=信息组件）。
+/// 按任务栏子分区独立恢复默认设置（0=外观 1=智能隐藏与信息组件 2=鼠标手势）。
 pub(super) fn reset_taskbar_section(section: usize, config: &mut AppConfig) {
     let d = lumi_core::config::Taskbar::default();
     let t = &mut config.taskbar;
@@ -518,6 +536,10 @@ pub(super) fn reset_taskbar_section(section: usize, config: &mut AppConfig) {
             t.hide_widgets = d.hide_widgets;
             t.hide_search = d.hide_search;
             t.hide_task_view = d.hide_task_view;
+            t.info_widget_enabled = d.info_widget_enabled;
+            t.info_widget_mode = d.info_widget_mode;
+            t.info_widget_side = d.info_widget_side;
+            t.info_widget_refresh_ms = d.info_widget_refresh_ms;
         }
         2 => {
             t.middle_open = d.middle_open;
@@ -531,17 +553,6 @@ pub(super) fn reset_taskbar_section(section: usize, config: &mut AppConfig) {
             t.corner_bl_action = d.corner_bl_action;
             t.corner_br_action = d.corner_br_action;
         }
-        3 => {
-            t.motion = d.motion;
-            t.show_duration_ms = d.show_duration_ms;
-            t.hide_duration_ms = d.hide_duration_ms;
-        }
-        4 => {
-            t.info_widget_enabled = d.info_widget_enabled;
-            t.info_widget_mode = d.info_widget_mode;
-            t.info_widget_side = d.info_widget_side;
-            t.info_widget_refresh_ms = d.info_widget_refresh_ms;
-        }
         _ => {}
     }
 }
@@ -551,8 +562,9 @@ pub(super) const QUOTA_TAB: usize = 9;
 const PROGRAM_TAB: usize = 10;
 pub(super) const EXTENSIONS_TAB: usize = 11;
 pub(super) const PLUGIN_SETTINGS_TAB: usize = 12;
+pub(super) const AESTHETICS_TAB: usize = 17;
 
-pub(super) const TABS: [Tab; 14] = [
+pub(super) const TABS: [Tab; 18] = [
     Tab {
         nav: "灵动岛交互",
         title: "灵动岛 · 交互与动效",
@@ -733,6 +745,26 @@ pub(super) const TABS: [Tab; 14] = [
                 1,
                 " DIP",
                 false
+            ),
+            choices!(
+                "灵动岛材质皮肤",
+                "切换经典硬件黑、液态透明玻璃或极简流光条外观",
+                island.material_skin,
+                &[
+                    ("经典硬件黑", "default"),
+                    ("液态玻璃", "liquid_glass"),
+                    ("极简流光", "aurora_bar")
+                ]
+            ),
+            choices!(
+                "小生命表情皮肤",
+                "切换经典三点、像素微光或极简线稿表情风格",
+                island.face_skin,
+                &[
+                    ("经典三点", "dots"),
+                    ("像素微光", "pixel"),
+                    ("极简线稿", "minimal_line")
+                ]
             ),
             section("表情"),
             toggle!("状态表情", "", island.robot_expressions),
@@ -1022,9 +1054,6 @@ pub(super) const TABS: [Tab; 14] = [
             toggle!("空白区中键触发", "", taskbar.middle_open),
             toggle!("空白区双击触发", "", taskbar.double_desktop),
             toggle!("空白区滚轮调节音量", "", taskbar.wheel_volume),
-            choices!("过渡动画风格", "", taskbar.motion, &[
-                ("无", "off"), ("轻柔", "gentle"), ("流畅", "smooth"), ("弹性", "spring")
-            ]),
             toggle!("空白区 Ctrl + 滚轮切换虚拟桌面", "", taskbar.wheel_desktop),
             toggle!("空白区 Shift + 滚轮调节亮度（DDC/CI）", "", taskbar.wheel_brightness),
             Row {
@@ -1038,8 +1067,6 @@ pub(super) const TABS: [Tab; 14] = [
                 "隐藏时释放底部空间给窗口，唤醒或退出还原",
                 taskbar.release_workarea
             ),
-            slider!("显示动画时长", "", taskbar.show_duration_ms, 0, 1000, 20, " ms", false),
-            slider!("隐藏动画时长", "", taskbar.hide_duration_ms, 0, 1000, 20, " ms", false),
             choices!("中键动作", "", taskbar.middle_action, &[
                 ("打开微光设置", "open_lumi"), ("显示桌面", "show_desktop"),
                 ("任务管理器", "task_manager"), ("切换灵动岛", "toggle_island"),
@@ -1179,6 +1206,24 @@ pub(super) const TABS: [Tab; 14] = [
                 presets: false,
             },
             Row {
+                title: "智能点击穿透",
+                description: "空白处可点击桌面，按住 Alt 拖动 Dock",
+                control: Control::Toggle(Binding {
+                    read: |config, dock| &bar(config, dock).click_through_gaps,
+                    write: |config, dock| &mut bar_mut(config, dock).click_through_gaps,
+                }),
+                presets: false,
+            },
+            Row {
+                title: "桌面图标避让",
+                description: "仅将与 Dock 重叠的桌面图标移至空白网格，不影响窗口最大化与其他交互",
+                control: Control::Toggle(Binding {
+                    read: |config, dock| &bar(config, dock).reserve_work_area,
+                    write: |config, dock| &mut bar_mut(config, dock).reserve_work_area,
+                }),
+                presets: false,
+            },
+            Row {
                 title: "锁定布局",
                 description: "禁止拖动、缩放和编辑，仍可点击启动",
                 control: Control::Toggle(Binding {
@@ -1314,11 +1359,38 @@ pub(super) const TABS: [Tab; 14] = [
                 presets: false,
             },
             Row {
+                title: "悬浮显示软件名称",
+                description: "鼠标移到应用图标上时显示名称，移开后隐藏",
+                control: Control::Toggle(Binding {
+                    read: |config, dock| &bar(config, dock).show_hover_name,
+                    write: |config, dock| &mut bar_mut(config, dock).show_hover_name,
+                }),
+                presets: false,
+            },
+            Row {
                 title: "显示图标文件名",
                 description: "",
                 control: Control::Toggle(Binding {
                     read: |config, dock| &bar(config, dock).show_labels,
                     write: |config, dock| &mut bar_mut(config, dock).show_labels,
+                }),
+                presets: false,
+            },
+            Row {
+                title: "统一图标玻璃底板",
+                description: "为第三方应用图标自动包裹统一圆角玻璃底板，消除图标风格割裂",
+                control: Control::Toggle(Binding {
+                    read: |config, dock| &container(config, dock).icon_glass_badge,
+                    write: |config, dock| &mut container_mut(config, dock).icon_glass_badge,
+                }),
+                presets: false,
+            },
+            Row {
+                title: "实时背景毛玻璃",
+                description: "配合「桌面美学 → 真·实时背景毛玻璃」呈现物理级底层模糊效果",
+                control: Control::Toggle(Binding {
+                    read: |config, dock| &container(config, dock).real_backdrop_blur,
+                    write: |config, dock| &mut container_mut(config, dock).real_backdrop_blur,
                 }),
                 presets: false,
             },
@@ -1666,6 +1738,160 @@ pub(super) const TABS: [Tab; 14] = [
         description: "管理模型渠道和功能分配",
         rows: &[],
     },
+    Tab {
+        nav: "人格管理",
+        title: "人格管理",
+        description: "切换、创建和管理人格及插件共享权限",
+        rows: &[],
+    },
+    Tab {
+        nav: "快捷键",
+        title: "快捷键",
+        description: "配置全局快捷键，修改保存后立即生效",
+        rows: &[
+            Row {
+                title: "唤起陪伴聊天",
+                description: "在任意窗口按下组合键，快速打开或切回 1 对 1 陪伴聊天窗口（默认 Alt+L）",
+                control: Control::Hotkey(binding!(general.hotkey_open_chat)),
+                presets: false,
+            },
+            Row {
+                title: "切换播放设备",
+                description: "按下组合键循环切换默认输出设备（默认 Alt+1）",
+                control: Control::Hotkey(binding!(audio.hotkey_cycle_output)),
+                presets: false,
+            },
+            Row {
+                title: "切换录制设备",
+                description: "按下组合键循环切换默认输入设备（默认 Alt+2）",
+                control: Control::Hotkey(binding!(audio.hotkey_cycle_input)),
+                presets: false,
+            },
+        ],
+    },
+    Tab {
+        nav: "桌面小组件",
+        title: "桌面小组件 · 自由桌面画布",
+        description: "挂载在桌面壁纸层的零 WebView 原生小组件，关闭即释放资源，全屏游戏自动暂停",
+        rows: &[
+            section("基础设置"),
+            toggle!(
+                "开启桌面小组件",
+                "按需在桌面壁纸层渲染时钟、音乐唱片、硬件仪表盘与倒数日卡片",
+                widgets.enabled
+            ),
+            choices!(
+                "显示屏幕",
+                "",
+                widgets.monitor,
+                &[("主屏", "primary"), ("副屏", "secondary")]
+            ),
+            toggle!(
+                "全屏游戏时暂停渲染",
+                "检测到全屏窗口时自动隐藏并停止提交渲染帧",
+                widgets.fullscreen_pause
+            ),
+            section("艺术桌面时钟"),
+            toggle!("显示桌面时钟", "", widgets.clock_enabled),
+            choices!(
+                "时钟风格",
+                "",
+                widgets.clock_style,
+                &[
+                    ("极简大字", "minimal_typo"),
+                    ("翻页双卡", "flip_card"),
+                    ("玻璃胶囊", "glass_pill")
+                ]
+            ),
+            slider!("时钟水平位置", "", widgets.clock_x_pct, 8, 92, 2, "%", false),
+            slider!("时钟垂直位置", "", widgets.clock_y_pct, 8, 92, 2, "%", false),
+            slider!("时钟缩放比例", "", widgets.clock_scale, 70, 160, 5, "%", false),
+            toggle!("显示秒数", "", widgets.clock_show_seconds),
+            toggle!("显示日期与星期", "", widgets.clock_show_date),
+            section("桌面音乐唱片卡片"),
+            toggle!(
+                "显示音乐唱片卡片",
+                "实时同步正在播放的歌曲信息、专辑配色与音频律动",
+                widgets.lyric_card_enabled
+            ),
+            slider!("唱片卡水平位置", "", widgets.lyric_card_x_pct, 10, 90, 2, "%", false),
+            slider!("唱片卡垂直位置", "", widgets.lyric_card_y_pct, 10, 90, 2, "%", false),
+            section("玻璃硬件仪表盘"),
+            toggle!(
+                "显示 CPU 与内存仪表盘",
+                "原生接口低频采样，每 2 秒更新一次",
+                widgets.system_ring_enabled
+            ),
+            slider!("仪表盘水平位置", "", widgets.system_ring_x_pct, 10, 90, 2, "%", false),
+            slider!("仪表盘垂直位置", "", widgets.system_ring_y_pct, 10, 90, 2, "%", false),
+            section("极简倒数日与便签"),
+            toggle!("显示倒数日卡片", "", widgets.countdown_enabled),
+            slider!("倒数日水平位置", "", widgets.countdown_x_pct, 10, 90, 2, "%", false),
+            slider!("倒数日垂直位置", "", widgets.countdown_y_pct, 10, 90, 2, "%", false),
+        ],
+    },
+    Tab {
+        nav: "桌面美学",
+        title: "桌面美学 · 材质与环境联动",
+        description: "统一控制物理级真背景玻璃、Liquid Glass 折射高光、桌面图标收纳与微氛围粒子",
+        rows: &[
+            section("物理级玻璃材质"),
+            toggle!(
+                "真·实时背景毛玻璃",
+                "启用 Windows 合成器级实时背景模糊，让 Dock 等浮窗透出真实底层模糊",
+                aesthetics.real_backdrop_blur
+            ),
+            toggle!(
+                "Liquid Glass 边缘折射高光",
+                "为玻璃容器叠加顶边镜面高光与底边微色散折射描边",
+                aesthetics.glass_refraction
+            ),
+            slider!(
+                "背景毛玻璃强度",
+                "",
+                aesthetics.glass_blur_strength,
+                10,
+                100,
+                2,
+                "%",
+                false
+            ),
+            section("环境联动与系统收纳"),
+            toggle!(
+                "壁纸环境美学联动",
+                "联动任务栏壁纸取色与组件色彩基调，保持全桌面统一视觉",
+                aesthetics.ambient_color_sync
+            ),
+            toggle!(
+                "昼夜自动深浅切换",
+                "07:00–19:00 自动偏向浅色通透，夜间切换深色护眼氛围",
+                aesthetics.auto_day_night_theme
+            ),
+            toggle!(
+                "一键隐藏 Windows 原生桌面图标",
+                "保持桌面极致纯净；关闭开关或退出 Lumi 时自动 100% 恢复显示",
+                aesthetics.hide_desktop_icons
+            ),
+            toggle!(
+                "系统音量/状态灵动岛提示",
+                "音量、大小写与电源状态变化时由灵动岛统一视觉反馈",
+                aesthetics.osd_takeover_volume_brightness
+            ),
+            choices!(
+                "桌面微氛围粒子",
+                "低功耗原生绘制，全屏应用或游戏时自动暂停",
+                aesthetics.ambient_particles,
+                &[
+                    ("关闭", "off"),
+                    ("跟随天气", "auto_weather"),
+                    ("细雨", "rain"),
+                    ("飘雪", "snow"),
+                    ("樱花", "sakura"),
+                    ("萤火虫", "fireflies")
+                ]
+            ),
+        ],
+    },
 ];
 
 pub(super) const PRESETS: [(&str, u32); 4] = [
@@ -1918,7 +2144,13 @@ mod tests {
         opacity.write(&mut config, 1, 80);
         opacity.write(&mut config, 1, 0);
         reflection.write(&mut config, 1, false);
+        let Control::Toggle(hover_name) = control("悬浮显示软件名称") else {
+            panic!("missing hover name toggle")
+        };
+        assert!(bar(&config, 1).show_hover_name);
+        hover_name.write(&mut config, 1, false);
         show_labels.write(&mut config, 1, true);
+        assert!(!bar(&config, 1).show_hover_name);
         assert_eq!(container(&config, 1).opacity, 0.0);
         assert!(!container(&config, 1).reflection);
         assert!(bar(&config, 1).show_labels);
@@ -1929,7 +2161,12 @@ mod tests {
     fn dock_lock_and_fallback_are_per_bar() {
         let mut config = AppConfig::default();
         config.dock.bars.push(DockBarConfig { id: "other".into(), ..Default::default() });
-        for name in ["锁定布局", "断屏时临时移至主屏"] {
+        let row = TABS[DOCK_TAB].rows.iter().find(|row| row.title == "智能点击穿透").unwrap();
+        let Control::Toggle(binding) = &row.control else { panic!("missing toggle") };
+        *(binding.write)(&mut config, 1) = false;
+        assert!(*(binding.read)(&config, 0));
+        assert!(!*(binding.read)(&config, 1));
+        for name in ["锁定布局", "断屏时临时移至主屏", "桌面图标避让"] {
             let row = TABS[DOCK_TAB].rows.iter().find(|row| row.title == name).unwrap();
             let Control::Toggle(binding) = &row.control else { panic!("missing toggle") };
             *(binding.write)(&mut config, 1) = true;

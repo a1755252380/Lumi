@@ -183,6 +183,11 @@ impl RobotAnimator {
         self.drag_hover
     }
 
+    /// 仅在反应可参与展示时推进陪伴剧情，避免低优先级反应被吞后仍解锁。
+    pub fn accepts_reaction(&self, priority: ReactionPriority) -> bool {
+        self.expressions && self.reaction.is_none_or(|(_, _, _, active)| active <= priority)
+    }
+
     pub fn react_with_priority(&mut self, expression: Expression, seconds: f32, priority: ReactionPriority) {
         self.react_with_details(
             expression,
@@ -284,6 +289,28 @@ impl RobotAnimator {
             Some((RobotMood::AiThinking, _, _, _)) => Some(Expression::Thinking),
             Some((RobotMood::LowBatteryAlert, _, _, _)) => Some(Expression::LowAlert),
             _ => None,
+        }
+    }
+
+    /// 音乐暂停时立即收起低优先级律动表情，避免歌声已停但小机器人继续飙歌的割裂感。
+    pub fn clear_ambient_music_reaction(&mut self) {
+        if let Some((
+            RobotMood::Face(
+                Expression::Singing
+                | Expression::Rock
+                | Expression::DJ
+                | Expression::Bass
+                | Expression::Vibing,
+            ),
+            _,
+            _,
+            ReactionPriority::Ambient,
+        )) = self.reaction
+        {
+            self.reaction = None;
+            self.gesture_override = GestureOverride::Auto;
+            self.fx = None;
+            self.mirror_x = false;
         }
     }
 
@@ -409,6 +436,20 @@ impl RobotAnimator {
             return 0;
         }
         ((self.elapsed * 2.4) as usize) & 1
+    }
+
+    /// 返回当前实际展示的表情编号与微动画帧号，供陪伴聊天窗口实时同步。
+    pub fn sync_face(&self) -> lumi_core::settings_ipc::ChatFaceSync {
+        let expression = self.expression();
+        let frame = if expression.is_some_and(|e| e.face().has_alt_frame()) {
+            self.frame_index()
+        } else {
+            0
+        };
+        lumi_core::settings_ipc::ChatFaceSync {
+            expression: expression.map(|e| e as usize),
+            frame,
+        }
     }
 
     pub fn is_animating(&self) -> bool {

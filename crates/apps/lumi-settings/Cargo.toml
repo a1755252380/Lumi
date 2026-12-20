@@ -3,6 +3,10 @@ name = "lumi-settings"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "lumi-settings"
+path = "src/bin/lumi-settings.rs"
+
 [dependencies]
 lumi-sdk = { path = "../../foundation/lumi-sdk" }
 serde = { version = "1", features = ["derive"] }

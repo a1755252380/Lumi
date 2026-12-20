@@ -1321,13 +1321,11 @@ fn show() -> Result<(), slint::PlatformError> {
         });
     }
     {
-        let (ui, toast) = (ui.as_weak(), Rc::clone(&toast_timer));
-        ui.unwrap().on_open_settings(move || {
-            if let Ok(exe) = std::env::current_exe() {
-                let _ = std::process::Command::new(exe).arg("--settings").spawn();
-            } else {
-                show_toast(&ui.unwrap(), &toast, "无法启动设置中心");
-            }
+        ui.on_open_settings(move || {
+            crate::host::panels::open_panel(
+                lumi_core::settings_ipc::SETTINGS_TITLE,
+                "--settings",
+            );
         });
     }
 

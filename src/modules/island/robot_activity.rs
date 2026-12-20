@@ -58,6 +58,24 @@ pub(crate) struct ActivityFace {
 }
 
 impl RobotActivity {
+    /// 复用活动轮询的最后一次采样。只向动画提供岛外近距离的方向，岛内由实时悬停接管。
+    pub(super) fn nearby_gaze(&self, bounds: [i32; 4], dpi: u32) -> Option<[f32; 2]> {
+        let (_, (x, y)) = self.input?;
+        let [left, top, right, bottom] = bounds;
+        if left >= right || top >= bottom || dpi == 0 {
+            return None;
+        }
+        let dx = (x - x.clamp(left, right)) as f32;
+        let dy = (y - y.clamp(top, bottom)) as f32;
+        let distance = dx.hypot(dy);
+        let reach = 64. * dpi as f32 / 96.;
+        if distance == 0. || distance >= reach {
+            return None;
+        }
+        let scale = 0.32 * (1. - distance / reach) / distance;
+        Some([dx * scale, dy * scale])
+    }
+
     /// 返回 `(连续活动秒数, 纯键盘专注打字秒数)`，供统一 [`TimelineContext`] 消费。
     pub(crate) fn streak_metrics(&self) -> (u32, u32) {
         let now = Instant::now();
@@ -310,9 +328,11 @@ impl RobotActivity {
                 let step = self.daydream_step;
                 self.daydream_step = self.daydream_step.wrapping_add(1);
                 let is_afternoon_slump = (13 * 60 + 30..=14 * 60 + 30).contains(&local_minute);
-                let is_late = local_hour >= 23 || local_hour < 5;
-                let expr = if step % 5 == 4 && ambient_face.is_some() {
-                    ambient_face.unwrap()
+                let is_late = !(5..23).contains(&local_hour);
+                let expr = if step % 5 == 4
+                    && let Some(face) = ambient_face
+                {
+                    face
                 } else if in_work_hours && step % 5 == 3 {
                     Expression::Slacking
                 } else if (is_afternoon_slump || is_late) && step % 3 == 2 {
@@ -366,6 +386,23 @@ impl RobotActivity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearby_gaze_scales_on_negative_monitor_and_yields_inside() {
+        let mut activity = RobotActivity::default();
+        let bounds = [-700, -300, -600, -260];
+        for dpi in [96, 120, 144, 192] {
+            let offset = dpi as i32 / 3;
+            activity.input = Some((1, (-700 - offset, -280)));
+            assert_eq!(activity.nearby_gaze(bounds, dpi), Some([-0.16, 0.]));
+            activity.input = Some((2, (-640, -260 + offset)));
+            assert_eq!(activity.nearby_gaze(bounds, dpi), Some([0., 0.16]));
+            activity.input = Some((3, (-640, -280)));
+            assert_eq!(activity.nearby_gaze(bounds, dpi), None);
+            activity.input = Some((4, (100, 120)));
+            assert_eq!(activity.nearby_gaze(bounds, dpi), None);
+        }
+    }
 
     #[test]
     fn quiet_desk_peeks_yawns_sleeps_wakes_and_video_takes_priority() {

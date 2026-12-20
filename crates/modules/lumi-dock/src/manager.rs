@@ -44,6 +44,7 @@ use windows::{
 };
 
 use crate::{
+    appbar,
     container::{DockLayout, ItemPosition, DrawData, Insertion, ResizeEdges, SHADOW_PAD, is_vertical},
     edge_hint::{EdgeHint, HintParams, Placement},
     icons::{Icons, RETRY_DELAY},
@@ -70,6 +71,8 @@ const POINTER_UP: u32 = WM_APP + 123;
 const PERF_TIMER: usize = 41;
 const REVEAL_TIMER: usize = 42;
 const ICON_RETRY_TIMER: usize = 43;
+const ICON_AVOID_TIMER: usize = 44;
+const ICON_AVOID_MS: u32 = 2000;
 struct EdgeTiming {
     reveal: Duration,
     seam: Duration,
@@ -300,10 +303,14 @@ struct Runtime {
     volume: Option<VolumeMonitor>,
     tracked_foreground: HWND,
     light: bool,
+    real_backdrop_blur: bool,
+    glass_refraction: bool,
+    glass_blur_strength: u32,
     capture: bool,
     visible: bool,
     animation: Option<Animation>,
     perf_timer: bool,
+    icon_avoid_timer: bool,
     reveal_timer: Option<Instant>,
     suspend_fullscreen: bool,
     island_regions: [Option<RECT>; 2],
@@ -405,10 +412,14 @@ impl Runtime {
             volume: None,
             tracked_foreground: HWND::default(),
             light: theme::is_apps_light_theme(),
+            real_backdrop_blur: config.aesthetics.real_backdrop_blur,
+            glass_refraction: config.aesthetics.glass_refraction,
+            glass_blur_strength: config.aesthetics.glass_blur_strength,
             capture: false,
             visible: false,
             animation: None,
             perf_timer: false,
+            icon_avoid_timer: false,
             reveal_timer: None,
             suspend_fullscreen: false,
             island_regions: [None; 2],
@@ -523,17 +534,34 @@ impl Runtime {
         for bar in &mut self.bars {
             if self.capture != capture {
                 bar.window.capture_excluded(capture)?;
+                bar.capture_excluded = capture;
+                if let Some(layer) = &bar.backdrop {
+                    layer.window.capture_excluded(capture)?;
+                }
             }
             bar.dirty |= self.light != light;
             if !visible && changed {
+                bar.reserve_enabled = false;
+                bar.reservation.clear();
                 bar.cancel_drag()?;
                 bar.reset_edge_reveal();
                 bar.set_revealed(false);
             }
         }
+        self.sync_icon_avoid_timer();
         self.light = light;
         self.capture = capture;
         self.update_visibility()
+    }
+
+    fn sync_icon_avoid_timer(&mut self) {
+        let need = self.visible && self.bars.iter().any(|bar| bar.reserve_enabled);
+        if need && !self.icon_avoid_timer {
+            self.icon_avoid_timer = arm(self.host, ICON_AVOID_TIMER, ICON_AVOID_MS).is_ok();
+        } else if !need && self.icon_avoid_timer {
+            let _ = unsafe { KillTimer(self.host, ICON_AVOID_TIMER) };
+            self.icon_avoid_timer = false;
+        }
     }
 
     fn update_visibility(&mut self) -> Result<()> {
@@ -547,6 +575,11 @@ impl Runtime {
                 let offline = !bar.config.fallback_primary && bar.config.monitor_device_id.as_ref()
                     .is_some_and(|id| !self.displays.iter().any(|m| m.physical_displays.iter()
                         .any(|d| d.id.eq_ignore_ascii_case(id))));
+                let reserve = !offline && bar.config.reserve_work_area;
+                if reserve != bar.reserve_enabled {
+                    bar.reserve_enabled = reserve;
+                    bar.reposition()?;
+                }
                 let suspended = offline || (self.suspend_fullscreen
                     && foreground.fullscreen_on_dock_monitor(bar.monitor.handle, self.displays.len() == 1));
                 if suspended {
@@ -562,6 +595,7 @@ impl Runtime {
                 bar.suspended = suspended;
             }
         }
+        self.sync_icon_avoid_timer();
         self.update_sensors();
         Ok(())
     }
@@ -585,6 +619,15 @@ impl Runtime {
     fn handle(&mut self, msg: &MSG, config_path: &Path, config: &AppConfig) -> Result<bool> {
         let hwnd = HWND(msg.wParam.0 as *mut _);
         match msg.message {
+            appbar::REFRESH if self.bar(hwnd).is_some() => {
+                if let Some(bar) = self.bar_mut(hwnd).filter(|bar| bar.reserve_enabled) {
+                    if msg.lParam.0 != 0 {
+                        bar.reservation.clear();
+                    }
+                    bar.reposition()?;
+                }
+                self.update_visibility()?;
+            }
             edits::EDIT_READY => self.complete_edit()?,
             ICON_READY => {
                 if self.icons.as_mut().is_some_and(Icons::collect) {
@@ -604,6 +647,15 @@ impl Runtime {
                 let _ = unsafe { KillTimer(self.host, ICON_RETRY_TIMER) };
                 if let Some(icons) = &mut self.icons {
                     icons.retry_failed();
+                }
+            }
+            WM_TIMER if msg.wParam.0 == ICON_AVOID_TIMER => {
+                if self.visible {
+                    for bar in &mut self.bars {
+                        if bar.reserve_enabled && bar.drag.is_none() {
+                            bar.reservation.sync(bar.bounds, bar.monitor.work, bar.config.edge);
+                        }
+                    }
                 }
             }
             WINDOW_CHANGED => {
@@ -1075,6 +1127,9 @@ impl Runtime {
                 bar.draw(
                     device.as_ref().unwrap(),
                     self.light,
+                    self.real_backdrop_blur,
+                    self.glass_refraction,
+                    self.glass_blur_strength,
                     &mut self.icons,
                     &self.windows,
                     &self.widgets,
@@ -1123,6 +1178,7 @@ impl Drop for Runtime {
         let _ = unsafe { KillTimer(self.host, PERF_TIMER) };
         let _ = unsafe { KillTimer(self.host, REVEAL_TIMER) };
         let _ = unsafe { KillTimer(self.host, ICON_RETRY_TIMER) };
+        let _ = unsafe { KillTimer(self.host, ICON_AVOID_TIMER) };
     }
 }
 
@@ -1212,10 +1268,17 @@ struct Drag {
     active: bool,
 }
 
+#[path = "backdrop.rs"]
+mod backdrop;
+
 struct DockBar {
     // Drop registrations and subclass before destroying the HWND.
+    reservation: appbar::Reservation,
+    reserve_enabled: bool,
     _drop: DropRegistration,
     _subclass: Subclass,
+    backdrop: Option<backdrop::Backdrop>,
+    capture_excluded: bool,
     window: OverlayWindow,
     edge_hint: Option<EdgeHint>,
     config: DockBarConfig,
@@ -1250,10 +1313,14 @@ impl DockBar {
         window.set_visible(false);
         let hwnd = window.hwnd();
         let subclass = Subclass::new(hwnd, host, queue.clone())?;
-        let drop = DropRegistration::new(hwnd, host, queue, subclass.state.hit_regions.clone());
+        let drop = DropRegistration::new(hwnd, host, queue, subclass.state.drop_regions.clone());
         Ok(Self {
+            reservation: Default::default(),
+            reserve_enabled: false,
             _drop: drop,
             _subclass: subclass,
+            backdrop: None,
+            capture_excluded: false,
             window,
             edge_hint: None,
             config: config.clone(),
@@ -1284,6 +1351,9 @@ impl DockBar {
         if self.drag.is_some() {
             return Ok(());
         }
+        if !self.reserve_enabled {
+            self.reservation.clear();
+        }
         let monitor = self
             .monitor
             .current()
@@ -1299,6 +1369,9 @@ impl DockBar {
         if bounds != self.bounds {
             self.bounds = bounds;
             self.dirty = true;
+        }
+        if self.reserve_enabled {
+            self.reservation.sync(self.bounds, self.monitor.work, self.config.edge);
         }
         self.update_window_bounds()
     }
@@ -1500,8 +1573,10 @@ impl DockBar {
     }
 
     fn finish_exit(&mut self) {
+        self.backdrop = None;
         self.window.set_visible(false);
         self._subclass.state.hit_regions.borrow_mut().clear();
+        self._subclass.state.drop_regions.borrow_mut().clear();
         self.shown = false;
         self.reveal_requested = false;
         self.applied_layer = None;
@@ -1702,6 +1777,10 @@ impl DockBar {
                         .and_then(Monitor::current)
                         .unwrap_or_else(|| self.monitor.clone())
                 };
+                if monitor.handle != self.monitor.handle {
+                    // 换屏时不能把旧屏预留的物理坐标套用到新屏。
+                    self.reservation.clear();
+                }
                 let stay_docked = drag.config.edge != DockEdge::Floating
                     && drag.monitor.handle == monitor.handle
                     && {
@@ -1860,6 +1939,8 @@ impl DockBar {
             return Ok(false);
         }
         if self.config.edge == DockEdge::Floating {
+            // 计算悬浮坐标前释放原预留，否则会把旧的工作区偏移写入配置。
+            self.reservation.clear();
             if moved {
                 self.monitor = self
                     .monitor
@@ -1914,6 +1995,7 @@ impl DockBar {
     }
 
     fn hover(&mut self, cursor: Option<(f32, f32)>) {
+        let cursor=cursor.filter(|_| !lumi_core::desktop_layout::editing());
         self.pointer_over = cursor.is_some();
         self.hover_pending = false;
         let hover = cursor.and_then(|(x, y)| self.layout.hit(x, y));
@@ -2028,9 +2110,44 @@ impl DockBar {
         Ok(())
     }
 
+    /// 只扩展透明绘图表面。使用固定宽度，避免移过每个图标时重建交换链。
+    fn render_bounds(&self, mut desired: RECT) -> RECT {
+        if self.config.show_hover_name {
+            let space = to_pixels(crate::container::NAME_SPACE, self.monitor.dpi);
+            let extra = space - to_pixels(SHADOW_PAD, self.monitor.dpi);
+            let v_extra = (to_pixels(crate::container::NAME_VERTICAL_SPACE, self.monitor.dpi)
+                - to_pixels(SHADOW_PAD, self.monitor.dpi))
+            .max(0);
+            match self.config.edge {
+                DockEdge::Left => desired.right += extra,
+                DockEdge::Right => desired.left -= extra,
+                DockEdge::Top => {
+                    desired.bottom += v_extra;
+                    let missing = (space - (desired.right - desired.left)).max(0);
+                    desired.left -= missing / 2;
+                    desired.right += missing - missing / 2;
+                }
+                DockEdge::Bottom => {
+                    desired.top -= v_extra;
+                    let missing = (space - (desired.right - desired.left)).max(0);
+                    desired.left -= missing / 2;
+                    desired.right += missing - missing / 2;
+                }
+                DockEdge::Floating => {
+                    desired.top -= v_extra;
+                    desired.bottom += v_extra;
+                    let missing = (space - (desired.right - desired.left)).max(0);
+                    desired.left -= missing / 2;
+                    desired.right += missing - missing / 2;
+                }
+            }
+        }
+        overlay_bounds(desired, self.monitor.area)
+    }
+
     fn update_window_bounds(&mut self) -> Result<()> {
         let desired = self.animation_bounds();
-        self.window.set_bounds(overlay_bounds(desired, self.monitor.area))
+        self.window.set_bounds(self.render_bounds(desired))
     }
 
     fn animation_bounds(&self) -> RECT {
@@ -2049,7 +2166,7 @@ impl DockBar {
         let progress = self.progress();
         let scale = 0.94 + 0.06 * progress;
         let desired = self.animation_bounds();
-        let actual = overlay_bounds(desired, self.monitor.area);
+        let actual = self.render_bounds(desired);
         let dip = 96.0 / self.window.dpi() as f32;
         let pad = to_pixels(SHADOW_PAD, self.monitor.dpi);
         RevealFrame {
@@ -2079,7 +2196,7 @@ impl DockBar {
 
     fn layout_transform(&self) -> ([f32; 2], f32) {
         let frame = self.frame();
-        let window = overlay_bounds(self.animation_bounds(), self.monitor.area);
+        let window = self.render_bounds(self.animation_bounds());
         let pixels_per_dip = self.window.dpi() as f32 / 96.0;
         (
             [
@@ -2110,10 +2227,50 @@ impl DockBar {
         })
     }
 
+    fn hover_name_target(&self) -> Option<(usize, usize)> {
+        if !self.config.show_hover_name
+            || !self.reveal_requested
+            || self.reveal.is_active()
+            || self.drag.is_some()
+            || self._drop.hover().is_some()
+        {
+            return None;
+        }
+        let (group, index) = self.hover?;
+        Some((group, index?))
+    }
+
+    fn update_hit_regions(&self, frame: &RevealFrame, dpi: u32) {
+        let state = &self._subclass.state;
+        let mut drops = state.drop_regions.borrow_mut();
+        let mut hits = state.hit_regions.borrow_mut();
+        drops.clear();
+        hits.clear();
+        if frame.alpha <= 0.005 {
+            return;
+        }
+        drops.extend(
+            self.layout
+                .containers
+                .iter()
+                .filter_map(|c| frame.hit_rect(c.bounds, dpi)),
+        );
+        if self.config.click_through_gaps {
+            self.layout.pointer_rects(self.config.locked, |rect| {
+                hits.extend(frame.hit_rect(rect, dpi));
+            });
+        } else {
+            hits.extend_from_slice(&drops);
+        }
+    }
+
     fn draw(
         &mut self,
         device: &Device,
         light: bool,
+        real_backdrop_blur: bool,
+        glass_refraction: bool,
+        glass_blur_strength: u32,
         icons: &mut Option<Icons>,
         windows: &[RunningWindow],
         widgets: &Widgets,
@@ -2122,20 +2279,7 @@ impl DockBar {
         let frame = self.frame();
         let plugin_geometry = self.plugin_draw_geometry();
         let dpi = self.window.dpi();
-        {
-            let mut hits = self._subclass.state.hit_regions.borrow_mut();
-            hits.clear();
-            if frame.alpha > 0.005 {
-                hits.extend(
-                    self.layout
-                        .containers
-                        .iter()
-                        .filter_map(|container| {
-                            frame.hit_rect(container.bounds, dpi)
-                        }),
-                );
-            }
-        }
+        self.update_hit_regions(&frame, dpi);
         let layout = &self.layout;
         let resizing = self.drag.as_ref().and_then(|drag| match drag.kind {
             DragKind::Resize { container, .. } => Some(container),
@@ -2161,14 +2305,17 @@ impl DockBar {
             _ => None,
         });
         let hover = self.hover;
+        let name_target = self.hover_name_target();
         let plugin_widgets = &self.plugin_widgets;
-        self.window.draw(device, move |canvas, _, _| {
+        self.window.draw(device, move |canvas, width, height| {
             canvas.with_translation(frame.origin[0], frame.origin[1], || {
                 canvas.with_jelly_transform(0.0, 0.0, frame.scale, frame.scale, 0.0, 0.0, || {
                     layout.draw(
                         canvas,
                         &mut DrawData {
                             light,
+                            real_backdrop_blur,
+                            glass_refraction,
                             reveal_alpha: frame.alpha,
                             resizing,
                             hover,
@@ -2187,11 +2334,31 @@ impl DockBar {
                         &plugin_geometry,
                         light,
                         frame.alpha,
-                    )
+                    )?;
+                    if let Some(target) = name_target {
+                        let [x, y] = frame.origin;
+                        let view = crate::container::rect(-x, -y, width - x, height - y);
+                        layout.draw_hover_name(canvas, target, view)?;
+                    }
+                    Ok(())
                 })
             })
         })?;
+        // 只公布容器边界，排除悬停提示和阴影预留区。
+        lumi_core::desktop_layout::publish(self.window.hwnd(),self.bounds);
         self.show_at_layer()?;
+        let active = if real_backdrop_blur && frame.alpha > 0.0 {
+            backdrop::sync(self, &frame, light, glass_blur_strength)
+                .unwrap_or_else(|error| {
+                    eprintln!("Dock backdrop unavailable: {error}");
+                    false
+                })
+        } else {
+            false
+        };
+        if !active {
+            self.backdrop = None;
+        }
         self.dirty = false;
         Ok(())
     }
@@ -2499,9 +2666,11 @@ fn clamped_bounds(area: RECT, [width, height]: [i32; 2], left: i32, top: i32) ->
 }
 
 struct SubclassState {
+    taskbar_created: u32,
     host: HWND,
     drop_queue: DropQueue,
-    hit_regions: Rc<RefCell<Vec<RECT>>>,
+    drop_regions: Rc<RefCell<Vec<RECT>>>,
+    hit_regions: RefCell<Vec<RECT>>,
 }
 
 struct Subclass {
@@ -2512,9 +2681,11 @@ struct Subclass {
 impl Subclass {
     fn new(window: HWND, host: HWND, drop_queue: DropQueue) -> Result<Self> {
         let state = Box::new(SubclassState {
+            taskbar_created: unsafe { RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) },
             host,
             drop_queue,
-            hit_regions: Rc::new(RefCell::new(Vec::new())),
+            drop_regions: Rc::default(),
+            hit_regions: RefCell::default(),
         });
         let data = (&*state as *const SubclassState) as usize;
         if !unsafe { SetWindowSubclass(window, Some(window_proc), 1, data) }.as_bool() {
@@ -2539,10 +2710,28 @@ unsafe extern "system" fn window_proc(
     data: usize,
 ) -> LRESULT {
     let state = unsafe { &*(data as *const SubclassState) };
+    let restart = msg != 0 && msg == state.taskbar_created;
+    if restart {
+        // Explorer 重启后重新同步桌面图标避让。
+        let _ = unsafe {
+            PostMessageW(
+                state.host,
+                appbar::REFRESH,
+                WPARAM(hwnd.0 as usize),
+                LPARAM(1),
+            )
+        };
+        return LRESULT(0);
+    }
     if msg == WM_NCHITTEST {
         let hit = client_point(hwnd, overlay_point(lp)).is_some_and(|point| {
-            state
-                .hit_regions
+            // Alt 拖动与文件拖放仍可使用整个容器，普通点击只命中实际控件。
+            let regions = if unsafe { GetKeyState(VK_MENU.0 as i32) } < 0 {
+                &*state.drop_regions
+            } else {
+                &state.hit_regions
+            };
+            regions
                 .borrow()
                 .iter()
                 .any(|&bounds| in_rect(bounds, point))

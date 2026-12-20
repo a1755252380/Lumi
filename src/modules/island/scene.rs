@@ -1,5 +1,6 @@
 use super::{
     avoidance::{Avoidance, resolve_peek_avoidance, top_occupied_intervals},
+    companion_motion::{self, CompanionMotion},
     timeline_registry::{
         ClipboardKind, NotifyChannel, TimelineContext, TimelineRegistry, VolumeEdge,
     },
@@ -92,7 +93,7 @@ struct TimelineSignals {
     dnd_enabled: bool,
     network_online: bool,
     cpu_load_pct: u8,
-    poke_hold_start: Option<Instant>,
+    touch: super::petting_and_hold::RobotTouch,
     poke_pulse: bool,
     last_cursor: Option<(POINT, Instant)>,
     cursor_rel: Option<(f32, f32)>,
@@ -131,7 +132,7 @@ impl Default for TimelineSignals {
             dnd_enabled: false,
             network_online: true,
             cpu_load_pct: 0,
-            poke_hold_start: None,
+            touch: Default::default(),
             poke_pulse: false,
             last_cursor: None,
             cursor_rel: None,
@@ -166,6 +167,7 @@ impl Default for TimelineSignals {
 impl TimelineSignals {
     fn drain_pulses(&mut self) {
         self.poke_pulse = false;
+        self.cursor_speed_px_s = 0.0;
         self.notify_channel = None;
         self.clipboard_event = None;
         self.volume_edge = None;
@@ -312,6 +314,7 @@ pub struct Scene {
     pub(crate) bubble_state: BubbleState,
     bubble_copy: BubbleCopyEngine,
     companion: super::companionship::Companion,
+    companion_motion: Option<CompanionMotion>,
     pending_ambient: Option<BubbleIntent>,
     bubble_ai: BubbleAiService,
     bubble_tail: BubbleTail,
@@ -366,6 +369,11 @@ pub struct Scene {
     avoidance: Avoidance,
     pub(crate) running_frames: Option<FrameTimer>,
     pub(crate) visible: bool,
+    /// 陪伴聊天正融合停靠在岛内时置为 true，保留原生缩略内容并暂停展开命中。
+    pub(crate) chat_docked: bool,
+    /// 仅在聊天面板已到位后切换透明背景，按聊天主题选择前景色。
+    pub(crate) chat_strip_light: Option<bool>,
+    pub(crate) chat_strip_progress: f32,
     pub(crate) tick: Instant,
 }
 
@@ -382,6 +390,7 @@ impl Scene {
             bubble_state: BubbleState::default(),
             bubble_copy,
             companion: Default::default(),
+            companion_motion: Self::motion_allowed(config).then(CompanionMotion::default),
             pending_ambient: None,
             bubble_ai: BubbleAiService::default(),
             bubble_tail: BubbleTail::TopLeft,
@@ -436,6 +445,9 @@ impl Scene {
             avoidance: Avoidance::Clear,
             running_frames: None,
             visible: false,
+            chat_docked: false,
+            chat_strip_light: None,
+            chat_strip_progress: 0.,
             tick: Instant::now(),
         }
     }
@@ -592,7 +604,44 @@ impl Scene {
         }
     }
 
+    fn motion_allowed(config: &Island) -> bool {
+        if !companion_motion::enabled(config) {
+            return false;
+        }
+        // 仅在初始化、配置变更或系统通知时读取 Windows 动效偏好，逐帧不调用系统接口。
+        let mut enabled = windows::Win32::Foundation::BOOL(1);
+        let result = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some(std::ptr::from_mut(&mut enabled).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        result.is_err() || enabled.as_bool()
+    }
+
+    pub(crate) fn refresh_companion_motion(&mut self, config: &Island) {
+        if Self::motion_allowed(config) {
+            self.companion_motion.get_or_insert_default();
+        } else if self.companion_motion.take().is_some() {
+            self.state.gaze = self.timeline_signals.cursor_rel.map_or([0.; 2], |(x, y)| [x, y]);
+        }
+    }
+
     pub(crate) fn apply_config(&mut self, previous: &AppConfig, config: &AppConfig) {
+        if previous.island.bubble_ai.personas.active != config.island.bubble_ai.personas.active
+            || previous.island.companion_preferences.enabled != config.island.companion_preferences.enabled
+            || previous.island.robot_companionship != config.island.robot_companionship
+        {
+            // 切换人格时丢弃上一位尚未处理的触摸，长按也不降级为一次轻戳。
+            self.cancel_robot_press();
+            self.timeline_signals.touch = Default::default();
+            if let Some(motion) = &mut self.companion_motion {
+                *motion = CompanionMotion::default();
+            }
+        }
+        self.refresh_companion_motion(&config.island);
         self.companion.configure(&config.island);
         self.bubble_copy.set_min_ambient_interval(
             if config.island.companion_preferences.enabled {
@@ -613,7 +662,7 @@ impl Scene {
         self.state.sync_monitor_settings(
             &config.island, &config.quota, &config.devices, &config.weather,
         );
-        if previous.dock != config.dock {
+        if previous.dock != config.dock || previous.aesthetics != config.aesthetics {
             self.configure_dock(config);
         }
         self.state.apply_timing(&config.island);
@@ -670,15 +719,36 @@ impl Scene {
         }
     }
 
+    pub(crate) fn on_dpi_changed(&mut self, host: HWND, config: &Island) -> WinResult<()> {
+        self.island_bounds = None;
+        self.bubble_island_hit = None;
+        self.sidecar_anchor = None;
+        self.redraw(host, config)?;
+        if self.bubble_state.is_visible() {
+            self.draw_bubble_overlay(host, config)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn display_changed(&mut self, config: &Island) {
         self.stop_frames();
         self.island_bounds = None;
+        self.bubble_island_hit = None;
+        self.sidecar_anchor = None;
+        self.top_windows = None;
+        self.avoidance = Avoidance::Clear;
+        // 显示器插拔或 DPI 缩放变化后立即隐藏旧坐标气泡，避免残留在失效屏幕区域。
+        self.hide_bubble(None, false);
         self.reset_spectrum_window();
         if self.drag.take().is_some() {
             self.state.cancel_drag();
         }
         self.cancel_content_drag();
-        if !self.docked_by_drag || monitor_rect(self.monitor).is_none() {
+        let monitor_missing = monitor_rect(self.monitor).is_none();
+        if !self.docked_by_drag || monitor_missing {
+            if monitor_missing {
+                self.docked_by_drag = false;
+            }
             self.monitor = configured_monitor(&config.monitor);
         }
     }
@@ -764,12 +834,24 @@ impl Scene {
             }
         }
         if !config.island.robot_bubbles || !config.island.enabled {
+            self.bubble_ai.cancel_pending();
+            self.pending_ambient = None;
             self.hide_bubble(Some(host), true);
+        } else if !self.island_allowed || fullscreen {
+            // 全屏或游戏模式下立即撤下气泡并取消在途 L3 问候，保证零意外遮挡。
+            self.bubble_ai.cancel_pending();
+            self.pending_ambient = None;
+            self.hide_bubble(Some(host), false);
         }
 
         if config.visualizer.enabled {
             self.spectrum.get_or_insert_with(DesktopSpectrum::default);
             self.sync_spectrum_accent(&config.visualizer);
+        } else if self.spectrum.take().is_some()
+            && let Some(device) = &self.device
+        {
+            // 关闭桌面频谱后立即释放窗口与显存资源。
+            device.trim();
         }
         if !self.spectrum_allowed
             && let Some(window) = self.spectrum.as_mut().and_then(|s| s.window.as_mut())
@@ -817,6 +899,7 @@ impl Scene {
 
     fn sync_avoidance(&mut self, config: &Island) -> bool {
         let active = self.island_allowed
+            && !self.chat_docked
             && !self.settings_preview
             && self.foreground.state != ForegroundState::Fullscreen
             && self.state.mode() != IslandMode::Hidden;
@@ -922,6 +1005,7 @@ impl Scene {
 
     fn island_layout_monitor(&self) -> RECT {
         let monitor = self.monitor_bounds();
+        if self.chat_docked { return monitor; }
         let edge = self.state.edge();
         let dpi = self.dpi();
         let current = self.state.compute_bounds(monitor, dpi);
@@ -941,6 +1025,10 @@ impl Scene {
         self.stop_frames();
         if self.visible {
             self.visible = false;
+            self.timeline_signals.cursor_rel = None;
+            if let Some(motion) = &mut self.companion_motion {
+                *motion = CompanionMotion::default();
+            }
             self.state.hovered_hit = None;
             self.state.gaze = [0.0; 2];
             self.state.audio_energy = 0.0;
@@ -1020,7 +1108,7 @@ impl Scene {
                 bottom: mid_y + half_span,
             },
         };
-        let trigger = (self.hover_expand && !self.state.is_click_expanded()).then_some(trigger);
+        let trigger = (self.hover_expand && !self.chat_docked && !self.state.is_click_expanded()).then_some(trigger);
         self.dock.set_island_regions(self.island_topmost.then_some(island).flatten(), trigger);
         set_hover_region(self.mouse_hook.is_some().then_some(HoverRegion {
             host,
@@ -1032,6 +1120,13 @@ impl Scene {
 
     pub(crate) fn check_hover(&mut self, host: HWND, config: &AppConfig) -> WinResult<()> {
         let _ = unsafe { KillTimer(host, HOVER_TIMER) };
+        if lumi_core::desktop_layout::editing() {
+            if self.state.mode() == IslandMode::Expanded && !self.chat_docked {
+                self.state.collapse();
+                self.redraw(host, &config.island)?;
+            }
+            return Ok(());
+        }
         if self.settings_preview || self.drag.as_ref().is_some_and(|drag| drag.active) {
             return Ok(());
         }
@@ -1180,6 +1275,9 @@ impl Scene {
     #[allow(dead_code)]
     pub(crate) fn set_network_online(&mut self, online: bool) {
         self.timeline_signals.network_online = online;
+        if !online {
+            self.companion.story.disconnected();
+        }
     }
 
     #[allow(dead_code)]
@@ -1191,7 +1289,9 @@ impl Scene {
         // 规范 1.3.2：Quiet 模式不断链，仅关闭伴随轮询，仍保持 TimelineRegistry 驱动 Alert 与 Interactive 交互。
         // 开启气泡时即使关闭了小表情，也保持轮询以驱动时间线气泡与 L3 AI 气泡回传。
         let enabled = (config.robot_expressions || config.robot_bubbles)
+            && self.island_allowed
             && self.visible
+            && !self.foreground.fullscreen_on(self.monitor)
             && (!self.avoidance.is_squeezed() || config.robot_bubbles)
             && !self.state.standby_bar()
             && self.state.mode() != IslandMode::Hidden;
@@ -1203,6 +1303,8 @@ impl Scene {
         } else {
             let _ = unsafe { KillTimer(host, ROBOT_ACTIVITY_TIMER) };
             self.robot_activity = RobotActivity::default();
+            self.timeline_signals.touch = Default::default();
+            self.timeline_signals.last_cursor = None;
             self.side_dodge = SideDodge::default();
             self.state.set_companion_mood(None);
             self.state
@@ -1250,10 +1352,8 @@ impl Scene {
 
         let (active_streak_secs, typing_streak_secs) = self.robot_activity.streak_metrics();
         let avoidance_side = SideDodge::detect_avoidance_side(self.island_bounds);
-        let pointer_held_on_robot_ms = self
-            .timeline_signals
-            .poke_hold_start
-            .map_or(0, |t| now.saturating_duration_since(t).as_millis() as u32);
+        let pointer_held_on_robot_ms = self.timeline_signals.touch.held_ms(now);
+        let (robot_hold_released, robot_petted) = self.timeline_signals.touch.take_gestures(now);
 
         let weather_expression = self
             .state
@@ -1288,6 +1388,8 @@ impl Scene {
             cursor_rel: self.timeline_signals.cursor_rel,
             cursor_speed_px_s: self.timeline_signals.cursor_speed_px_s,
             pointer_held_on_robot_ms,
+            robot_hold_released,
+            robot_petted,
             poke_triggered: self.timeline_signals.poke_pulse,
             drag_hovering: self.state.robot.is_drag_hover(),
             audio_energy: self.state.audio_energy,
@@ -1347,10 +1449,49 @@ impl Scene {
         }
     }
 
+    /// 只有空闲时才衔接动作。这里不发布事件，预备动作和余韵都不推进共同经历。
+    fn poll_companion_motion(
+        &mut self,
+        ctx: &TimelineContext,
+        idle: bool,
+        busy: bool,
+        reaction: Option<&str>,
+    ) -> bool {
+        let Some(motion) = &mut self.companion_motion else {
+            return false;
+        };
+        if ctx.dnd_enabled || ctx.foreground_fullscreen || ctx.avoidance_covered || self.settings_preview {
+            let changed = motion.gaze.approach(None);
+            *motion = CompanionMotion::default();
+            return changed;
+        }
+        let available = idle && !ctx.music_playing && !ctx.video_playing
+            && !ctx.island_dragging && !ctx.drag_hovering;
+        // 连续忙碌期间暂停岛外靠近偷看，避免光标路过频繁分散注意力。
+        let nearby = self.sidecar_anchor.as_ref()
+            .filter(|_| !busy && available && ctx.cursor_rel.is_none() && self.state.mode() != IslandMode::Expanded)
+            .and_then(|a| self.robot_activity.nearby_gaze(a.bounds, a.dpi));
+        let changed = motion.gaze.approach(nearby);
+        if !available || reaction.is_some_and(|id| id != "petting_and_hold") {
+            motion.interrupt();
+        } else if reaction.is_none() {
+            let now = Instant::now();
+            let rubbing = self.timeline_signals.touch.petting_in_progress(now);
+            motion.notice(&mut self.state.robot, rubbing, now);
+            motion.settle_with_busy(&mut self.state.robot, now, busy);
+        }
+        changed
+    }
+
     pub(crate) fn poll_robot_activity(&mut self, host: HWND, config: &Island) -> WinResult<()> {
         if self.robot_activity_timer {
             let timeline_ctx = self.build_timeline_context(config);
             let (reg_mood, reg_reaction) = self.timeline_registry.tick(500, &timeline_ctx);
+            // 用户已开始新互动，即使只显示表情，也不补发上一个场景的云端问候。
+            if timeline_ctx.robot_hold_released || timeline_ctx.robot_petted {
+                self.bubble_ai.cancel_pending();
+                self.pending_ambient = None;
+            }
             // 规范 1.3.1：本轮 tick 结束后立即清空所有单 tick 脉冲。
             self.timeline_signals.drain_pulses();
 
@@ -1376,6 +1517,20 @@ impl Scene {
             } else {
                 Default::default()
             };
+
+            let busy = config.companion_preferences.adaptive
+                && super::companionship::BusyLevel::from_streaks(
+                    timeline_ctx.active_streak_secs,
+                    timeline_ctx.typing_streak_secs,
+                )
+                .is_busy();
+            let gaze_changed = self.poll_companion_motion(
+                &timeline_ctx,
+                reg_mood.is_none() && dodge.mood.is_none() && sample.mood.is_none()
+                    && dodge.reaction.is_none() && sample.reaction.is_none(),
+                busy,
+                reg_reaction.as_ref().map(|r| r.source_id),
+            );
 
             self.state
                 .set_companion_mood(reg_mood.map(|m| m.mood).or(dodge.mood).or(sample.mood));
@@ -1433,8 +1588,19 @@ impl Scene {
                 use super::companionship::Mood;
                 let mut mood = Mood::Neutral;
                 let quiet = timeline_ctx.dnd_enabled || timeline_ctx.foreground_fullscreen;
-                if !quiet && let Some(intent) = r.bubble.as_ref().and_then(|b| b.0.as_ref()) {
-                    mood = self.companion.observe(config, intent, Instant::now());
+                let can_observe = !quiet
+                    && self.visible
+                    && !self.avoidance.is_squeezed()
+                    && self.state.mode() != IslandMode::Hidden;
+                if can_observe && let Some(intent) = r.bubble.as_ref().and_then(|b| b.0.as_ref()) {
+                    let style = if config.companion_preferences.lively {
+                        super::encounters::Story::style(config)
+                    } else {
+                        1
+                    };
+                    mood = self
+                        .companion
+                        .observe_with_style(config, intent, style, Instant::now());
                     if mood != Mood::Neutral && persona.is_none_or(|p| {
                         p.expression >= 30 && p.events.get(intent.event_key()).is_none_or(|e| e.face.is_none())
                     }) {
@@ -1450,6 +1616,55 @@ impl Scene {
                         }
                     }
                 }
+                let story_event = r.bubble.as_ref().and_then(|b| b.0.clone()).filter(|_| {
+                    let p = &config.companion_preferences;
+                    can_observe
+                        && allow_companion
+                        && p.enabled
+                        && (p.lively || p.encounters || p.bonds)
+                });
+                let now_story = Instant::now();
+                let local_day = story_event.as_ref().map(|_| {
+                    let local = unsafe { GetLocalTime() };
+                    u32::from(local.wYear) * 10000
+                        + u32::from(local.wMonth) * 100
+                        + u32::from(local.wDay)
+                });
+                let beat = story_event
+                    .as_ref()
+                    .map(|event| {
+                        let story_ctx = super::encounters::StoryContext {
+                            minute: timeline_ctx.local_minute,
+                            day: local_day.unwrap_or(0),
+                            away_secs: timeline_ctx.last_lock_away_secs,
+                            resumed_from_sleep: timeline_ctx.session_resumed_from_sleep,
+                            preferred_touch: self.companion.preferred_touch(config),
+                        };
+                        self.companion
+                            .story
+                            .plan_with_context(config, event, mood, story_ctx, now_story)
+                    })
+                    .unwrap_or_default();
+                let can_replace = story_event.as_ref().is_some_and(|e| {
+                    persona.is_none_or(|p| {
+                        p.expression >= 30
+                            && p.events
+                                .get(e.event_key())
+                                .is_none_or(|v| v.face.is_none() && !v.suppress_gesture)
+                    })
+                });
+                if can_replace && let Some(face) = beat.face {
+                    r.expression = face;
+                }
+                let face_shown =
+                    self.state.robot.accepts_reaction(r.priority) && (beat.face.is_none() || can_replace);
+                if face_shown && can_replace && !self.settings_preview
+                    && matches!(story_event, Some(BubbleIntent::Petting | BubbleIntent::Hold))
+                    && let Some(motion) = &mut self.companion_motion
+                {
+                    motion.touched(r.expression, mood, now_story);
+                }
+                let mut story_bubble = false;
                 let bubble_plan = config
                     .robot_bubbles
                     .then(|| r.to_bubble_request())
@@ -1473,7 +1688,22 @@ impl Scene {
                                 .unwrap_or_else(|| {
                                     BubbleIntent::from_timeline_source(r.source_id, &req.text)
                                 });
-                        if ambient && self.companion.muted(config, &intent, Instant::now()) {
+                        if ambient
+                            && self.companion.muted_with_activity(
+                                config,
+                                &intent,
+                                timeline_ctx.active_streak_secs,
+                                timeline_ctx.typing_streak_secs,
+                                Instant::now(),
+                            )
+                        {
+                            return None;
+                        }
+                        if beat.resting_quietly
+                            && persona
+                                .and_then(|p| p.events.get(intent.event_key()))
+                                .is_none_or(|rule| rule.lines.is_empty())
+                        {
                             return None;
                         }
                         if let Some(pack_tone) = self.bubble_copy.pack_tone_for(&intent) {
@@ -1485,7 +1715,7 @@ impl Scene {
                             .map(|p| p as &mut dyn lumi_island::BubblePoolSource);
                         req.text = self
                             .bubble_copy
-                            .decide_with_mood(&intent, &slots, pool_ref, persona, ambient, mood.line())?;
+                            .decide_with_mood(&intent, &slots, pool_ref, persona, ambient, beat.line.or(mood.line()))?;
                         if config.bubble_ai.l2_enabled {
                             self.bubble_ai.maybe_schedule_refill(
                                 &config.bubble_ai,
@@ -1507,22 +1737,47 @@ impl Scene {
                 if let Some((intent, slots, req)) = bubble_plan {
                     self.bubble_ai.cancel_pending();
                     self.pending_ambient = None;
-                    let deferred_to_l3 = config.bubble_ai.l3_enabled
+                    let deferred_to_l3 = beat.line.is_none()
+                        && config.bubble_ai.l3_enabled
                         && persona.is_none_or(|p| {
                             p.events
                                 .get(intent.event_key())
                                 .is_none_or(|r| r.lines.is_empty())
                         })
                         && BubbleAiService::is_l3_whitelisted(&intent, &slots)
-                        && self.bubble_ai.request_l3(&config.bubble_ai, &intent, &slots, req.clone());
+                        && self
+                            .bubble_ai
+                            .request_l3(&config.bubble_ai, &intent, &slots, req.clone());
                     self.pending_ambient = (ambient && deferred_to_l3).then(|| intent.clone());
-                    if !deferred_to_l3 && self.emit_bubble(host, config, req)? && ambient {
-                        self.companion.shown(config, Some(&intent), Instant::now());
+                    let matches_story = beat.line.is_none_or(|line| req.text.contains(line));
+                    if !deferred_to_l3 && self.emit_bubble(host, config, req)? {
+                        story_bubble = matches_story;
+                        if ambient {
+                            self.companion.shown(config, Some(&intent), Instant::now());
+                        }
                     }
+                }
+                if (face_shown || story_bubble)
+                    && let Some(event) = story_event
+                {
+                    let day = local_day.unwrap_or_else(|| {
+                        let local = unsafe { GetLocalTime() };
+                        u32::from(local.wYear) * 10000
+                            + u32::from(local.wMonth) * 100
+                            + u32::from(local.wDay)
+                    });
+                    self.companion.story.shown(&event, &beat, day, now_story);
                 }
             } else if let Some((expression, seconds)) = dodge.reaction {
                 self.state.robot.event_react(expression, seconds);
             } else if let Some((expression, seconds)) = sample.reaction {
+                let expression = if timeline_ctx.foreground_fullscreen {
+                    expression
+                } else {
+                    self.companion
+                        .story
+                        .idle_with_busy(config, expression, busy, Instant::now())
+                };
                 self.state.robot.react_with_priority(
                     expression,
                     seconds,
@@ -1530,7 +1785,7 @@ impl Scene {
                 );
             }
             let salary_reacted = self.state.poll_salary_reactions();
-            if self.state.advance_robot(Duration::ZERO) || salary_reacted {
+            if self.state.advance_robot(Duration::ZERO) || salary_reacted || gaze_changed {
                 self.redraw(host, config)?;
             }
         }
@@ -1556,14 +1811,33 @@ impl Scene {
         Ok(())
     }
 
+    fn advance_gaze(&mut self, dt: Duration) {
+        let Some(motion) = &mut self.companion_motion else { return };
+        let pointer = self.timeline_signals.cursor_rel.map(|(x, y)| [x, y]);
+        if self.timeline_signals.dnd_enabled || self.foreground.state == ForegroundState::Fullscreen
+            || self.avoidance.is_squeezed() || self.settings_preview
+        {
+            *motion = CompanionMotion::default();
+            self.state.gaze = pointer.unwrap_or_default();
+            return;
+        }
+        let velocity = self.drag.as_ref().filter(|d| d.active)
+            .map(|d| [d.velocity_dips.0, d.velocity_dips.1]);
+        self.state.gaze = motion.gaze.advance(
+            dt, pointer, self.bubble_state.active_gaze(self.bubble_tail), velocity,
+            motion.tired(Instant::now()),
+        );
+    }
+
     pub(crate) fn redraw(&mut self, host: HWND, config: &Island) -> WinResult<()> {
         self.sync_avoidance(config);
+        self.advance_gaze(Duration::ZERO);
         self.state.advance_robot(Duration::ZERO);
         self.state.sync_lyric_transition(config);
         if self.state.mode() != IslandMode::Expanded {
             self.cancel_content_drag();
         }
-        if self.hover_expand || self.state.is_click_expanded() {
+        if !self.chat_docked && (self.hover_expand || self.state.is_click_expanded()) {
             if self.mouse_hook.is_none() {
                 self.mouse_hook = Some(MouseHook::new()?);
             }
@@ -1574,6 +1848,26 @@ impl Scene {
         }
         self.sync_panel_timer(host)?;
         self.sync_lyric_timer(host, config)?;
+        if self.chat_docked {
+            // 子进程异常退出时恢复缩略岛交互。
+            let chat_alive = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::FindWindowW(
+                    None,
+                    lumi_core::settings_ipc::CHAT_TITLE,
+                )
+            }
+            .is_ok();
+            if chat_alive {
+                self.state.robot.set_avoidance_face(None);
+                if matches!(self.state.mode(), IslandMode::Expanded | IslandMode::Hidden) {
+                    self.state.prepare_chat_strip();
+                }
+            } else {
+                self.chat_docked = false;
+                self.chat_strip_light = None;
+                self.state.collapse();
+            }
+        }
         if !self.island_allowed {
             self.hide_island();
             self.update_hover_region(host, None);
@@ -1592,7 +1886,7 @@ impl Scene {
         if !self.visible && !self.avoidance.is_squeezed() {
             self.state.play_entrance(config);
         }
-        let topmost = self.island_base_topmost || self.state.is_click_expanded()
+        let topmost = self.chat_docked || self.island_base_topmost || self.state.is_click_expanded()
             || self.avoidance.is_squeezed();
         if topmost != self.island_topmost {
             if let Some(window) = &self.window {
@@ -1643,6 +1937,7 @@ impl Scene {
         let presentation_changed = self.state.advance_presentation(dt);
         let bubble_was_visible = self.bubble_state.is_visible();
         let bubble_changed = self.bubble_state.advance(dt);
+        self.advance_gaze(dt);
         let changed = self.state.advance(dt) || lyric_changed || presentation_changed;
         let settled = was_animating && !self.state.is_animating();
         let (content_changed, released) = self.poll_content_drag(host, services)?;
@@ -1684,6 +1979,7 @@ impl Scene {
         self.visible
             && (self.state.presentation_is_animating()
                 || self.state.is_animating()
+                || self.companion_motion.as_ref().is_some_and(|m| m.gaze.moving())
                 || self.bubble_state.is_animating()
                 || self.bubble_ai.has_pending_l3()
                 || self.drag.is_some()
@@ -1741,9 +2037,26 @@ impl Scene {
                 bounds
             }
         };
-        let mut bounds = compute_bounds(dpi, &self.state);
+        let strip_light = self.chat_strip_light;
+        let progress = self.chat_strip_progress;
+        // 展开期间固定交换链大小，按实际屏幕坐标对齐聊天面板，兼容负坐标副屏。
+        let geometry = |dpi, state: &IslandState| {
+            let mut bounds = compute_bounds(dpi, state);
+            let mut frame = IslandFrame::new(monitor, dpi, state);
+            if strip_light.is_some() {
+                let compact = state.target_bounds(monitor, dpi);
+                let width = to_pixels(392., dpi);
+                let left = ((compact.left + compact.right - width) / 2)
+                    .clamp(monitor.left, (monitor.right - width).max(monitor.left));
+                let x = frame.x + (bounds.left - left) as f32 * 96. / dpi as f32;
+                frame.spread_chat_strip(x, 392., progress);
+                bounds.left = left;
+                bounds.right = left + width;
+            }
+            (bounds, frame)
+        };
         let mut actual_dpi = dpi;
-        let mut frame = IslandFrame::new(monitor, actual_dpi, &self.state);
+        let (mut bounds, mut frame) = geometry(dpi, &self.state);
         let device = self.device.as_mut().unwrap();
         let draw_frame = |window: &mut OverlayWindow,
                           device: &Device,
@@ -1752,7 +2065,11 @@ impl Scene {
                           frame: &IslandFrame,
                           state: &IslandState| {
             window.draw_in_bounds(bounds, dpi, device, |canvas, _, _| {
-                draw_island(canvas, frame, state, config)
+                if let Some(light) = strip_light {
+                    frame.draw_chat_strip(canvas, state, config, light)
+                } else {
+                    draw_island(canvas, frame, state, config)
+                }
             })
         };
         if let Err(error) = draw_frame(window, device, bounds, actual_dpi, &frame, &self.state) {
@@ -1774,8 +2091,7 @@ impl Scene {
         if next_dpi != actual_dpi {
             actual_dpi = next_dpi;
             self.state.fit_expanded_to_monitor(monitor, actual_dpi);
-            bounds = compute_bounds(actual_dpi, &self.state);
-            frame = IslandFrame::new(monitor, actual_dpi, &self.state);
+            (bounds, frame) = geometry(actual_dpi, &self.state);
             draw_frame(window, device, bounds, actual_dpi, &frame, &self.state)?;
         }
         self.island_bounds = Some(bounds);
@@ -1803,19 +2119,24 @@ impl Scene {
                 right: bounds.left + to_pixels(right, actual_dpi),
                 bottom: bounds.top + to_pixels(bottom, actual_dpi),
             }));
-        window.set_screen_hit_regions(regions.collect());
+        // 临时展开时保留收起轮廓，桌面卡片不跟随气泡或展开动画跳动。
+        if self.state.mode() != IslandMode::Expanded {
+            lumi_core::desktop_layout::publish(window.hwnd(), hit_bounds);
+        }
+        window.set_screen_hit_regions(regions.filter(|_| !self.chat_docked).collect());
         window.set_visible(true);
         if !self.visible && !self.island_topmost {
             window.set_topmost(false)?;
         }
         self.visible = true;
         self.bubble_island_hit = Some(hit_bounds);
-        self.update_hover_region(host, Some(hit_bounds));
+        self.update_hover_region(host, (!self.chat_docked).then_some(hit_bounds));
         if config.robot_bubbles && self.bubble_state.is_visible() {
             self.draw_bubble_overlay(host, config)?;
         } else if self.bubble_window.is_some() {
             self.hide_bubble(Some(host), !config.robot_bubbles);
         }
+        crate::modules::chat::sync_face(self.state.robot.sync_face(), false);
         Ok(())
     }
 
@@ -2064,11 +2385,9 @@ impl Scene {
         self.suppress_click = false;
         let hit = self.hit(point);
         // 规范 4.4：仅在按下命中 PokeRobot 区域时启动长按抚摸计时，不与拖岛逻辑冲突。
-        self.timeline_signals.poke_hold_start = if hit == Some(IslandHit::PokeRobot) {
-            Some(Instant::now())
-        } else {
-            None
-        };
+        self.timeline_signals
+            .touch
+            .press(hit == Some(IslandHit::PokeRobot), Instant::now());
         self.pressed_slot = match hit {
             Some(IslandHit::PluginSlot(key)) => Some(key),
             _ => None,
@@ -2412,6 +2731,9 @@ impl Scene {
             };
             if wall != 0 && drag.hit_wall != wall && v_tan.abs() > 140.0 {
                 self.state.bounce_edge_wall(wall as f32, v_tan.abs());
+                if let Some(motion) = &mut self.companion_motion {
+                    motion.gaze.impact(matches!(edge, DockEdge::Left | DockEdge::Right), v_tan);
+                }
                 self.timeline_signals.island_drag_wall_hit = true;
             }
             drag.hit_wall = wall;
@@ -2482,6 +2804,10 @@ impl Scene {
             DockEdge::Top | DockEdge::Bottom => drag.velocity_dips.0,
             DockEdge::Left | DockEdge::Right => drag.velocity_dips.1,
         };
+        if let Some(motion) = &mut self.companion_motion {
+            motion.gaze.impact(matches!(edge, DockEdge::Left | DockEdge::Right), v_tan);
+            self.timeline_signals.cursor_rel = None;
+        }
         self.state.end_drag(
             edge,
             &config.style,
@@ -2489,6 +2815,12 @@ impl Scene {
             v_tan,
             span_px * px_to_dip,
         );
+    }
+
+    pub(crate) fn cancel_robot_press(&mut self) {
+        if self.timeline_signals.touch.cancel_press() {
+            self.suppress_click = true;
+        }
     }
 
     pub(crate) fn click(
@@ -2500,9 +2832,7 @@ impl Scene {
     ) -> WinResult<Option<IslandHit>> {
         let pressed_slot = self.pressed_slot.take();
         // 规范 4.4：触发长按抚摸阈值（>= 450ms）后松手置位 suppress_click，避免误触发单击戳一戳。
-        if let Some(hold_start) = self.timeline_signals.poke_hold_start.take()
-            && hold_start.elapsed() >= Duration::from_millis(450)
-        {
+        if self.timeline_signals.touch.release(Instant::now()) {
             self.suppress_click = true;
         }
         if self.finish_content_drag(host, point, services)? {
@@ -2667,10 +2997,22 @@ impl Scene {
             self.timeline_signals.cursor_speed_px_s = 0.0;
         }
         self.timeline_signals.cursor_rel = gaze_opt.map(|g| (g[0], g[1]));
-        let gaze = gaze_opt.unwrap_or([0.0; 2]);
-        let changed = self.state.hovered_hit != hit || self.state.gaze != gaze;
+        if self.robot_activity_timer {
+            let in_zone = gaze_opt.is_some_and(|[x, y]| x.abs() <= 1.2 && (-1.2..=0.8).contains(&y));
+            let moving = point.filter(|_| in_zone && self.drag.is_none());
+            self.timeline_signals
+                .touch
+                .track(moving.map(|p| (p.x, p.y)), now);
+        }
+        let previous_gaze = self.state.gaze;
+        if self.companion_motion.is_some() {
+            self.advance_gaze(Duration::ZERO);
+        } else {
+            self.state.gaze = gaze_opt.unwrap_or_default();
+        }
+        let changed = self.state.hovered_hit != hit || self.state.gaze != previous_gaze
+            || self.companion_motion.as_ref().is_some_and(|m| m.gaze.moving());
         self.state.hovered_hit = hit;
-        self.state.gaze = gaze;
         changed
     }
 
@@ -2696,236 +3038,8 @@ impl Scene {
         }
         Ok(())
     }
-
-    /// 统一气泡发射入口（供表情时间线、轻量系统反馈及后续新导入事件线直接调用）。
-    /// 当 `config.robot_bubbles == false` 时静默返回 `Ok(false)`，零窗口与渲染开销。
-    pub(crate) fn emit_bubble(
-        &mut self,
-        host: HWND,
-        config: &Island,
-        request: BubbleRequest,
-    ) -> WinResult<bool> {
-        if !config.robot_bubbles
-            || !config.enabled
-            || !self.island_allowed
-            || !self.visible
-            || self.state.mode() == IslandMode::Hidden
-        {
-            return Ok(false);
-        }
-        if !self.bubble_state.show(request) {
-            return Ok(false);
-        }
-        // 系统反馈或主动互动替换气泡后，右键不应算作拒绝陪伴。
-        self.companion.shown(config, None, Instant::now());
-        self.arm_bubble_timer(host)?;
-        self.draw_bubble_overlay(host, config)?;
-        self.sync_frames()?;
-        Ok(true)
-    }
-
-    /// 轻量系统反馈双轨路由：开启气泡时走无缝话泡（不打断岛内歌词与媒体），关闭时回退至原有岛内 Toast。
-    pub(crate) fn show_system_feedback(
-        &mut self,
-        host: HWND,
-        config: &Island,
-        title: &str,
-        detail: String,
-        tone: BubbleTone,
-    ) -> WinResult<()> {
-        if config.robot_bubbles && self.island_allowed && self.visible {
-            let text = if detail.is_empty() {
-                title.to_owned()
-            } else {
-                format!("{title} · {detail}")
-            };
-            let req = BubbleRequest::system(text)
-                .with_tone(tone)
-                .with_priority(lumi_island::ReactionPriority::Event);
-            if self.emit_bubble(host, config, req)? {
-                return Ok(());
-            }
-        }
-        self.show_toast(host, config, title, detail)
-    }
-
-    pub(crate) fn on_bubble_hover(
-        &mut self,
-        host: HWND,
-        config: &Island,
-        hovered: bool,
-    ) -> WinResult<()> {
-        if self.bubble_state.set_hovered(hovered) {
-            if hovered {
-                let _ = unsafe { KillTimer(host, BUBBLE_TIMER) };
-            } else {
-                self.arm_bubble_timer(host)?;
-            }
-            self.draw_bubble_overlay(host, config)?;
-            self.sync_frames()?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn on_bubble_click(
-        &mut self,
-        host: HWND,
-        config: &Island,
-    ) -> WinResult<Option<String>> {
-        let copied = self.bubble_state.active_copy_text().map(str::to_owned);
-        if self.bubble_state.dismiss(false) {
-            let _ = unsafe { KillTimer(host, BUBBLE_TIMER) };
-            self.draw_bubble_overlay(host, config)?;
-            self.sync_frames()?;
-        }
-        Ok(copied)
-    }
-
-    pub(crate) fn on_bubble_rclick(&mut self, host: HWND, config: &Island) -> WinResult<()> {
-        if self.bubble_state.dismiss(false) {
-            self.companion.dismiss(Instant::now());
-            let _ = unsafe { KillTimer(host, BUBBLE_TIMER) };
-            self.draw_bubble_overlay(host, config)?;
-            self.sync_frames()?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn on_bubble_timer(&mut self, host: HWND, config: &Island) -> WinResult<()> {
-        let _ = unsafe { KillTimer(host, BUBBLE_TIMER) };
-        if self.bubble_state.expire_if_due() {
-            self.draw_bubble_overlay(host, config)?;
-            self.sync_frames()?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn hide_bubble(&mut self, host: Option<HWND>, drop_window: bool) {
-        self.bubble_state.dismiss(true);
-        if let Some(host) = host {
-            let _ = unsafe { KillTimer(host, BUBBLE_TIMER) };
-        }
-        if drop_window {
-            self.bubble_window = None;
-        } else if let Some(window) = &mut self.bubble_window {
-            window.set_visible(false);
-        }
-    }
-
-    fn arm_bubble_timer(&self, host: HWND) -> WinResult<()> {
-        if let Some(ms) = self.bubble_state.pending_timeout_ms() {
-            set_timer(host, BUBBLE_TIMER, ms)?;
-        } else {
-            let _ = unsafe { KillTimer(host, BUBBLE_TIMER) };
-        }
-        Ok(())
-    }
-
-    fn draw_bubble_overlay(&mut self, host: HWND, config: &Island) -> WinResult<()> {
-        if !config.robot_bubbles || !self.bubble_state.is_visible() || !self.visible {
-            self.hide_bubble(Some(host), !config.robot_bubbles);
-            return Ok(());
-        }
-        let Some(island_hit) = self.bubble_island_hit.or(self.island_bounds) else {
-            return Ok(());
-        };
-        let Some(text) = self.bubble_state.active_text().map(str::to_owned) else {
-            self.hide_bubble(Some(host), false);
-            return Ok(());
-        };
-        let dpi = self.dpi();
-        let font_size = (config.compact_font_size_f32() + 0.5).clamp(11.5, 14.0);
-        let anchor_mode = BubbleAnchorMode::parse(&config.robot_bubble_position);
-        let style_mode = BubbleStyleMode::parse(&config.robot_bubble_style);
-        let quiet_or_focus = self.timeline_signals.dnd_enabled
-            || config.companion_style() == lumi_core::config::RobotCompanionStyle::Quiet;
-        let active_style = self.bubble_state.resolve_style(style_mode, quiet_or_focus);
-        let plan = plan_bubble_window(
-            island_hit,
-            self.monitor_bounds(),
-            self.state.edge(),
-            config.style == "notch" && self.state.edge() == DockEdge::Top,
-            active_style,
-            anchor_mode,
-            dpi,
-            &text,
-            font_size,
-        );
-        self.bubble_tail = plan.tail;
-
-        // 眼神轻微看向话泡方向，不覆盖用户当前光标追踪。
-        if self.state.hovered_hit.is_none()
-            && let Some(gaze) = self.bubble_state.active_gaze(plan.tail)
-        {
-            self.state.gaze = gaze;
-        }
-
-        if self.device.is_none() {
-            self.device = Some(Device::new()?);
-        }
-        if self.bubble_window.is_none() {
-            let window = OverlayWindow::new_interactive(host, plan.bounds)?;
-            window.capture_excluded(self.exclude_from_capture)?;
-            self.bubble_window = Some(window);
-        }
-
-        let font_family = (!config.font_family.eq_ignore_ascii_case("auto"))
-            .then_some(config.font_family.as_str());
-        let light_mode = self.state.light_mode;
-        let bubble_state = &self.bubble_state;
-        let device = self.device.as_mut().unwrap();
-        let window = self.bubble_window.as_mut().unwrap();
-        let mut body_dips = None;
-
-        let draw_once = |window: &mut OverlayWindow,
-                         device: &Device,
-                         body_out: &mut Option<windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F>| {
-            window.draw_in_bounds(plan.bounds, dpi, device, |canvas, w, h| {
-                *body_out = draw_bubble(
-                    canvas,
-                    w,
-                    h,
-                    bubble_state,
-                    plan.style,
-                    plan.tail,
-                    light_mode,
-                    font_size,
-                    font_family,
-                )?;
-                Ok(())
-            })
-        };
-
-        if let Err(error) = draw_once(window, device, &mut body_dips) {
-            if !Device::is_loss(error.code()) {
-                return Err(error);
-            }
-            window.release_surface();
-            device.recreate_if_lost(error.code())?;
-            draw_once(window, device, &mut body_dips)?;
-        }
-
-        // 方案 4（空气感隐形弹幕）保持 100% OS 级鼠标点击穿透；其余方案仅在气泡实心区域拦截交互。
-        if plan.style == BubbleStyle::AirMist {
-            let _ = window.set_mouse_passthrough(true);
-            window.set_screen_hit_regions(Vec::new());
-        } else {
-            let _ = window.set_mouse_passthrough(false);
-            if let Some(body) = body_dips {
-                let hit = RECT {
-                    left: plan.bounds.left + to_pixels(body.left, dpi),
-                    top: plan.bounds.top + to_pixels(body.top, dpi),
-                    right: plan.bounds.left + to_pixels(body.right, dpi),
-                    bottom: plan.bounds.top + to_pixels(body.bottom, dpi),
-                };
-                window.set_screen_hit_bounds(hit);
-            }
-        }
-        window.set_visible(true);
-        if !self.island_topmost {
-            window.set_topmost(false)?;
-        }
-        Ok(())
-    }
 }
+
+#[path = "scene_bubble.rs"]
+mod scene_bubble;
 

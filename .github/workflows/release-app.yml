@@ -58,9 +58,9 @@ jobs:
       - name: Build release binaries
         shell: pwsh
         run: |
-          cargo build --release -p lumi -p lumi-taskbar-tap
+          cargo build --release -p lumi -p lumi-settings -p lumi-taskbar-tap
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($artifact in @(".\target\release\lumi.exe", ".\target\release\lumi_taskbar_tap.dll")) {
+          foreach ($artifact in @(".\target\release\lumi.exe", ".\target\release\lumi-settings.exe", ".\target\release\lumi_taskbar_tap.dll")) {
             if (-not (Test-Path -LiteralPath $artifact)) {
               throw "Missing build artifact: $artifact"
             }

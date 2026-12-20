@@ -3,6 +3,8 @@ use std::sync::mpsc::{self, TryRecvError};
 
 #[derive(Clone, Copy)]
 pub(super) enum Form {
+    Desktop,
+    WidgetSwitch,
     Appearance,
     Channel,
     Mail,
@@ -163,10 +165,21 @@ impl Controller {
                         s.set_form_error(Default::default());
                     }
                     s.set_save_failed(submitted != 0);
+                    if matches!(form, Form::Desktop | Form::WidgetSwitch) {
+                        s.set_form_error(Default::default());
+                        if matches!(form, Form::Desktop) {
+                            ctl.end_desktop(&ui, false);
+                        } else {
+                            ctl.render(&ui);
+                            ctl.status(&ui, "组件开关保存失败，请重试。");
+                        }
+                        return;
+                    }
                     ui.invoke_form_finished(false);
                     return;
                 };
                 match form {
+                    Form::Desktop | Form::WidgetSwitch => {}
                     Form::Channel => restore_channel(&s),
                     Form::Quota => ctl.quota.borrow_mut().finish_save(true),
                     Form::Appearance => s.set_appearance_open(false),
@@ -190,6 +203,13 @@ impl Controller {
                 s.set_save_failed(false);
                 ctl.render(&ui);
                 ctl.status(&ui, "已保存");
+                if matches!(form, Form::Desktop) {
+                    ctl.end_desktop(&ui, true);
+                    return;
+                }
+                if matches!(form, Form::WidgetSwitch) {
+                    return;
+                }
                 ui.invoke_form_finished(true);
             });
     }
@@ -233,7 +253,7 @@ fn isolated_channel_draft_round_trip_and_window_sizes() {
     ctl.bind_bubble_ai(&ui);
     let s = ui.global::<Settings>();
     ui.show().unwrap();
-    for page in [4, 3, 10, 13] {
+    for page in [4, 3, 10, 14, 13] {
         ctl.state.borrow_mut().page = page;
         ctl.render(&ui);
         ui.global::<Theme>().set_anim_duration(0);

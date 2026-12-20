@@ -14,18 +14,18 @@ use host::Instance;
 
 fn main() {
     host::crash::install();
-    if std::env::args().any(|arg| arg == "--update-dialog") {
-        lumi_settings::run_update_dialog();
-        return;
-    }
     if std::env::args().any(|arg| {
-        matches!(arg.as_str(), "--settings" | "--settings-salary" | "--settings-update")
+        matches!(
+            arg.as_str(),
+            "--update-dialog"
+                | "--settings"
+                | "--settings-salary"
+                | "--settings-update"
+                | "--chat"
+                | "--chat-island"
+        )
     }) {
-        lumi_settings::run_settings();
-        return;
-    }
-    if std::env::args().any(|arg| arg == "--chat") {
-        modules::chat::run();
+        host::panels::forward_to_settings_exe();
         return;
     }
     if std::env::args().any(|arg| arg == "--mail") {

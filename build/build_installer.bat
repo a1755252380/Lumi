@@ -76,9 +76,9 @@ if not "!NEW_VERSION!"=="%APP_VERSION%" (
 )
 echo.
 
-:: 2. 检测并关闭正在运行的 lumi.exe / 旧版 aetherbar.exe，避免编译或打包时文件被占用
+:: 2. 检测并关闭正在运行的 lumi.exe / lumi-settings.exe / 旧版 aetherbar.exe，避免编译或打包时文件被占用
 set "STOPPED_ANY=0"
-for %%P in (lumi.exe aetherbar.exe) do (
+for %%P in (lumi.exe lumi-settings.exe aetherbar.exe) do (
     tasklist /FI "IMAGENAME eq %%P" 2>nul | find /I "%%P" >nul
     if !errorlevel! equ 0 (
         set "STOPPED_ANY=1"
@@ -111,9 +111,9 @@ if "%SKIP_BUILD%"=="1" (
             echo [完成] 已清理 target\debug。
         )
     )
-    echo [2/4] 正在编译主程序与任务栏组件...
+    echo [2/4] 正在编译主程序、设置中心与任务栏组件...
     echo.
-    cargo build --release -p lumi -p lumi-taskbar-tap
+    cargo build --release -p lumi -p lumi-settings -p lumi-taskbar-tap
     if !errorlevel! neq 0 (
         echo.
         echo [失败] Release 编译出错，请检查上方错误信息。
@@ -124,6 +124,11 @@ if "%SKIP_BUILD%"=="1" (
 
 if not exist "%ROOT_DIR%\target\release\lumi.exe" (
     echo [错误] 未找到编译产物: %ROOT_DIR%\target\release\lumi.exe
+    pause
+    exit /b 1
+)
+if not exist "%ROOT_DIR%\target\release\lumi-settings.exe" (
+    echo [错误] 未找到编译产物: %ROOT_DIR%\target\release\lumi-settings.exe
     pause
     exit /b 1
 )

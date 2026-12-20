@@ -5,7 +5,7 @@ use std::{
         ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -115,6 +115,23 @@ pub fn management_name() -> io::Result<String> {
     Ok(format!(r"\\.\pipe\lumi-extensions-{sid}"))
 }
 
+// 只比较已解析的真实路径，避免同名程序或指向安装目录外的链接通过校验。
+fn management_images_match(local: &Path, peer: &Path) -> bool {
+    if local == peer {
+        return true;
+    }
+    if local.parent() != peer.parent() {
+        return false;
+    }
+    let name = |path: &Path, expected: &str| {
+        path.file_name()
+            .is_some_and(|value| value.eq_ignore_ascii_case(expected))
+    };
+    (name(local, "lumi.exe") && name(peer, "lumi-settings.exe"))
+        || (name(local, "lumi-settings.exe") && name(peer, "lumi.exe"))
+}
+
+/// 管理管道两端都校验登录会话和程序路径，兼容原来的单程序启动方式。
 pub fn verify_management_peer(pid: u32) -> io::Result<()> {
     let process = owned(
         unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
@@ -125,7 +142,6 @@ pub fn verify_management_peer(pid: u32) -> io::Result<()> {
     {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    // Both the settings process and the resident process run the same installed executable.
     let mut path = vec![0; 32_768];
     let mut length = path.len() as u32;
     unsafe {
@@ -138,10 +154,30 @@ pub fn verify_management_peer(pid: u32) -> io::Result<()> {
     }
     .map_err(io::Error::other)?;
     let peer = PathBuf::from(std::ffi::OsString::from_wide(&path[..length as usize]));
-    if peer.canonicalize()? != std::env::current_exe()?.canonicalize()? {
+    if !management_images_match(
+        &std::env::current_exe()?.canonicalize()?,
+        &peer.canonicalize()?,
+    ) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(())
+}
+
+#[test]
+fn management_images_require_matching_installation_and_roles() {
+    let host = Path::new(r"C:\Lumi\Lumi.exe");
+    let settings = Path::new(r"C:\Lumi\lumi-settings.exe");
+    assert!(management_images_match(host, settings));
+    assert!(management_images_match(settings, host));
+    assert!(management_images_match(host, host));
+    for other in [
+        Path::new(r"C:\Other\lumi-settings.exe"),
+        Path::new(r"C:\Other\Lumi.exe"),
+        Path::new(r"C:\Lumi\plugin.exe"),
+    ] {
+        assert!(!management_images_match(host, other));
+        assert!(!management_images_match(other, settings));
+    }
 }
 
 impl Pipe {

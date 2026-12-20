@@ -1,0 +1,1147 @@
+import { Theme } from "@aether-ui";
+
+export struct ArchivePersonItem {
+    id: int,
+    name: string,
+    risk-key: string,
+    risk-label: string,
+    subtitle: string,
+    has-photo: bool,
+    photo: image,
+}
+
+export struct FaceOverlay {
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    label: string,
+    kind: int,
+}
+
+component ActionPill inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 32px;
+    border-radius: 9px;
+    border-width: primary ? 0px : 1px;
+    border-color: danger ? #ef444455 : Theme.border-strong;
+    background: primary ? (ta.pressed ? Theme.accent-primary.darker(0.15) : ta.has-hover ? Theme.accent-hover : Theme.accent-primary)
+        : danger ? (ta.pressed ? #ef444444 : ta.has-hover ? #ef444430 : #ef44441a)
+        : (ta.pressed ? Theme.bg-card-hover : ta.has-hover ? Theme.bg-card-hover : Theme.bg-card);
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        Text {
+            text: root.text;
+            font-family: "MiSans";
+            font-size: 12px;
+            font-weight: primary ? 600 : 500;
+            color: primary ? #ffffff : danger ? Theme.danger : Theme.text-primary;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MoyuPreviewWindow inherits Window {
+    in property <bool> embedded: false;
+    in property <bool> dark-mode: true;
+    in property <int> accent-index: 0;
+    changed dark-mode => { Theme.dark-mode = root.dark-mode; }
+    changed accent-index => { Theme.accent-index = root.accent-index; }
+    init => {
+        Theme.dark-mode = root.dark-mode;
+        Theme.accent-index = root.accent-index;
+    }
+    title: "摸鱼搭子 · 警戒区与联动预览";
+    preferred-width: 960px;
+    preferred-height: 670px;
+    min-width: 640px;
+    min-height: 460px;
+    background: Theme.bg-canvas;
+
+    in property <image> preview-frame;
+    in property <bool> has-frame: false;
+    in property <string> status-title: "放哨中";
+    in property <string> status-detail: "等待摄像头画面...";
+    in property <string> face-key: "Watching";
+    in property <string> face-desc: "盯梢望风中";
+    in property <color> face-accent: #38bdf8;
+    in property <bool> is-paused: false;
+    in property <bool> is-triggered: false;
+    in property <string> toast-text: "";
+    in property <bool> toast-visible: false;
+
+    // 拖拽框选 ROI 状态（由 Slint 本地交互绘制预览，松手回传归一化坐标）
+    private property <bool> dragging: false;
+    private property <length> drag-start-x: 0px;
+    private property <length> drag-start-y: 0px;
+    private property <length> drag-curr-x: 0px;
+    private property <length> drag-curr-y: 0px;
+
+    public function close-archive() {
+        root.managing=false; root.deleting=0;
+        root.confirming=false;
+    }
+    callback identity-action(string,int);
+    in property <bool> identity-enabled;
+    in property <bool> archive-enabled: false;
+    in property <string> identity-info;
+    in property <int> person-id;
+    in property <image> person-image;
+    in property <string> person-text;
+    in property <bool> owner-enrolled: false;
+    in property <int> owner-anchor-count: 0;
+    in property <int> owner-pool-count: 0;
+    in property <bool> owner-has-photo: false;
+    in property <image> owner-photo;
+    in property <[ArchivePersonItem]> archive-people: [];
+    in property <string> hud-title: "";
+    in property <string> hud-detail: "";
+    in property <[FaceOverlay]> face-overlays: [];
+    in-out property <bool> managing;
+    private property <bool> confirming;
+    private property <int> deleting;
+    in property <bool> live-preview-open: false;
+    callback toggle-live-preview();
+    callback roi-selected(float, float, float, float);
+    callback reset-roi();
+    callback toggle-pause();
+    callback test-boss();
+    callback restore-scene();
+    callback hide-preview();
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        // 顶部状态与模拟 Lumi 小表情栏
+        Rectangle {
+            height: 68px;
+            border-radius: 14px;
+            background: is-triggered ? (Theme.dark-mode ? #3b141a : #fee2e2) : Theme.bg-card;
+            border-width: 1px;
+            border-color: is-triggered ? #f8717166 : Theme.border-subtle;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 12px;
+                alignment: space-between;
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    spacing: 4px;
+                    Text {
+                        text: "摸鱼搭子 · " + root.status-title;
+                        font-family: "MiSans";
+                        font-size: 16px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.status-detail;
+                        font-family: "MiSans";
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                        overflow: elide;
+                    }
+                }
+
+                // 右侧 Lumi 灵动岛小表情联动状态胶囊
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 224px;
+                        height: 46px;
+                        border-radius: 12px;
+                        background: Theme.bg-control;
+                        border-width: 1.5px;
+                        border-color: root.face-accent;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 10px;
+                            alignment: start;
+
+                            // 小微光状态指示点
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 12px;
+                                    height: 12px;
+                                    border-radius: 6px;
+                                    background: root.face-accent;
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: "Lumi 表情 · " + root.face-key;
+                                    font-family: "MiSans";
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: root.face-accent;
+                                }
+                                Text {
+                                    text: root.face-desc;
+                                    font-family: "MiSans";
+                                    font-size: 12px;
+                                    color: Theme.text-primary;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            Text { text: root.identity-info; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            if root.identity-enabled && root.has-frame && !root.is-paused && !root.owner-enrolled: ActionPill { width: 88px; primary: true; text: "录入本人"; clicked => { root.identity-action("enroll", 0); } }
+            ActionPill {
+                width: 108px;
+                text: (root.owner-enrolled || root.archive-people.length > 0)
+                    ? "档案中心 (" + ((root.owner-enrolled ? 1 : 0) + root.archive-people.length) + ")"
+                    : "档案中心";
+                clicked => {
+                    root.confirming = false;
+                    root.deleting = 0;
+                    root.managing = true;
+                    root.identity-action("refresh", 0);
+                }
+            }
+        }
+
+        // 中央摄像头画布（支持鼠标左键拖拽画 ROI 警戒区）
+        canvas := Rectangle {
+            vertical-stretch: 1;
+            border-radius: 14px;
+            background: #0d1017;
+            border-width: 1px;
+            border-color: #ffffff14;
+            clip: true;
+
+            if root.has-frame : Image {
+                width: 100%;
+                height: 100%;
+                source: root.preview-frame;
+                image-fit: fill;
+            }
+
+            // 实时人脸识别标签叠加（按检测框归一化位置精准跟随，按内容自适应宽度）
+            if root.has-frame: Rectangle {
+                width: 100%;
+                height: 100%;
+                background: transparent;
+                for tag in root.face-overlays: Rectangle {
+                    width: tag-row.preferred-width;
+                    height: 22px;
+                    x: Math.clamp(tag.x * parent.width, 4px, Math.max(4px, parent.width - self.width - 4px));
+                    y: Math.max(4px, tag.y * parent.height - 24px);
+                    border-radius: 6px;
+                    background: tag.kind == 1 ? #16a34ae0
+                        : tag.kind == 2 ? #d97706e0
+                        : tag.kind == 3 ? #dc2626e0
+                        : #0284c7e0;
+                    tag-row := HorizontalLayout {
+                        padding-left: 7px;
+                        padding-right: 7px;
+                        Text {
+                            text: tag.label;
+                            font-family: "MiSans";
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: #ffffff;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // 画面左上角实时识别 HUD 浮层
+            if root.has-frame && root.hud-title != "": Rectangle {
+                x: 12px;
+                y: 12px;
+                width: Math.min(parent.width - 24px, hud-row.preferred-width);
+                height: 44px;
+                border-radius: 10px;
+                background: #0f172acc;
+                border-width: 1px;
+                border-color: #ffffff22;
+
+                hud-row := HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 12px;
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: root.face-accent;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        Text {
+                            text: root.hud-title;
+                            font-family: "MiSans";
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: #f8fafc;
+                        }
+                        if root.hud-detail != "": Text {
+                            text: root.hud-detail;
+                            font-family: "MiSans";
+                            font-size: 10.5px;
+                            color: #cbd5e1;
+                        }
+                    }
+                }
+            }
+
+            if !root.has-frame : VerticalLayout {
+                alignment: center;
+                spacing: 8px;
+                Text {
+                    text: root.is-paused ? "已暂停望风" : "等待本地摄像头画面…";
+                    horizontal-alignment: center;
+                    font-family: "MiSans";
+                    font-size: 15px;
+                    color: #94a3b8;
+                }
+                Text {
+                    text: "画面仅在本机处理，身份特征按需加密保存；若被会议软件占用将自动避让。";
+                    horizontal-alignment: center;
+                    font-family: "MiSans";
+                    font-size: 12px;
+                    color: #64748b;
+                }
+            }
+
+            // 鼠标拖拽过程中的临时选框
+            if root.dragging : Rectangle {
+                x: Math.min(root.drag-start-x, root.drag-curr-x);
+                y: Math.min(root.drag-start-y, root.drag-curr-y);
+                width: Math.abs(root.drag-curr-x - root.drag-start-x);
+                height: Math.abs(root.drag-curr-y - root.drag-start-y);
+                border-width: 2px;
+                border-color: #fde047;
+                background: #fde04720;
+            }
+
+            roi-touch := TouchArea {
+                mouse-cursor: crosshair;
+                pointer-event(ev) => {
+                    if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                        root.dragging = true;
+                        root.drag-start-x = Math.clamp(self.mouse-x, 0px, self.width);
+                        root.drag-start-y = Math.clamp(self.mouse-y, 0px, self.height);
+                        root.drag-curr-x = root.drag-start-x;
+                        root.drag-curr-y = root.drag-start-y;
+                    } else if (ev.kind == PointerEventKind.move && root.dragging) {
+                        root.drag-curr-x = Math.clamp(self.mouse-x, 0px, self.width);
+                        root.drag-curr-y = Math.clamp(self.mouse-y, 0px, self.height);
+                    } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up && root.dragging) {
+                        root.dragging = false;
+                        root.drag-curr-x = Math.clamp(self.mouse-x, 0px, self.width);
+                        root.drag-curr-y = Math.clamp(self.mouse-y, 0px, self.height);
+                        if (self.width > 10px && self.height > 10px
+                            && Math.abs(root.drag-curr-x - root.drag-start-x) >= 24px
+                            && Math.abs(root.drag-curr-y - root.drag-start-y) >= 24px) {
+                            root.roi-selected(
+                                Math.min(root.drag-start-x, root.drag-curr-x) / self.width,
+                                Math.min(root.drag-start-y, root.drag-curr-y) / self.height,
+                                Math.max(root.drag-start-x, root.drag-curr-x) / self.width,
+                                Math.max(root.drag-start-y, root.drag-curr-y) / self.height,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 底部快捷操作栏
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 8px;
+                ActionPill {
+                    text: "全屏警戒";
+                    clicked => { root.reset-roi(); }
+                }
+                ActionPill {
+                    text: root.is-paused ? "继续放哨" : "暂停放哨";
+                    clicked => { root.toggle-pause(); }
+                }
+                ActionPill {
+                    text: "测试切屏";
+                    danger: true;
+                    clicked => { root.test-boss(); }
+                }
+                ActionPill {
+                    text: "恢复原样";
+                    primary: true;
+                    clicked => { root.restore-scene(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+                Text {
+                    text: "鼠标拖拽画警戒区 · 全局热键 Ctrl+Shift+B 切屏 / R 恢复 / P 暂停";
+                    font-family: "MiSans";
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                ActionPill {
+                    text: root.live-preview-open ? "关闭预览窗" : "实时预览窗";
+                    primary: !root.live-preview-open;
+                    clicked => { root.toggle-live-preview(); }
+                }
+                if !root.embedded: ActionPill {
+                    text: "隐藏窗口";
+                    clicked => { root.hide-preview(); }
+                }
+            }
+        }
+    }
+
+    // 档案中心居中 Modal 弹窗（管理本人特征与全部识别人物数据）
+    if root.managing: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.dialog-scrim;
+
+        TouchArea {
+            clicked => { root.close-archive(); }
+        }
+
+        Rectangle {
+            width: Math.min(parent.width - 40px, 660px);
+            height: Math.min(parent.height - 40px, 490px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.dialog-radius;
+            background: Theme.bg-card;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-color: Theme.panel-shadow;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-blur: 24px;
+            clip: true;
+
+            // 拦截弹窗内部点击，避免误触遮罩关闭
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                // 顶栏标题与关闭
+                HorizontalLayout {
+                    height: 36px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: "档案中心";
+                            font-family: "MiSans";
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                        }
+                        Text {
+                            text: "特征仅在本机 DPAPI 加密保存，人物缩略图仅驻留本次会话内存";
+                            font-family: "MiSans";
+                            font-size: 11px;
+                            color: Theme.text-secondary;
+                            overflow: elide;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        ActionPill {
+                            width: 64px;
+                            height: 28px;
+                            text: "关闭";
+                            clicked => { root.close-archive(); }
+                        }
+                    }
+                }
+
+                // 本人档案卡片
+                Rectangle {
+                    height: 76px;
+                    border-radius: 12px;
+                    background: Theme.bg-control;
+                    border-width: 1px;
+                    border-color: root.owner-enrolled ? #4ade8055 : Theme.border-subtle;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 52px;
+                                height: 52px;
+                                border-radius: 10px;
+                                background: root.owner-enrolled ? #16a34a26 : Theme.bg-card;
+                                border-width: 1px;
+                                border-color: root.owner-enrolled ? #4ade8066 : Theme.border-subtle;
+                                clip: true;
+
+                                if root.owner-has-photo: Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: root.owner-photo;
+                                    image-fit: cover;
+                                }
+                                if !root.owner-has-photo: Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: root.owner-enrolled ? "本人" : "未录";
+                                    font-family: "MiSans";
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    color: root.owner-enrolled ? #4ade80 : Theme.text-muted;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Text {
+                                    text: "本人档案";
+                                    font-family: "MiSans";
+                                    font-size: 14px;
+                                    font-weight: 650;
+                                    color: Theme.text-primary;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    height: 20px;
+                                    border-radius: 6px;
+                                    background: root.owner-enrolled ? #16a34a26 : Theme.bg-card;
+                                    border-width: 1px;
+                                    border-color: root.owner-enrolled ? #4ade8066 : Theme.border-subtle;
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+                                        Text {
+                                            text: root.owner-enrolled ? "已录入" : "未录入";
+                                            font-family: "MiSans";
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            color: root.owner-enrolled ? #22c55e : Theme.text-muted;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                            Text {
+                                text: root.owner-enrolled
+                                    ? "已存本人特征 " + root.owner-anchor-count + "/24 组 · 自动适应 " + root.owner-pool-count + "/12"
+                                    : "尚未录入本人特征，录入后可识别本人放行并区分他人";
+                                font-family: "MiSans";
+                                font-size: 12px;
+                                color: Theme.text-secondary;
+                                overflow: elide;
+                            }
+                        }
+
+                        if !root.owner-enrolled && root.identity-enabled && root.has-frame && !root.is-paused: VerticalLayout {
+                            alignment: center;
+                            ActionPill {
+                                width: 84px;
+                                height: 30px;
+                                primary: true;
+                                text: "录入本人";
+                                clicked => {
+                                    root.close-archive();
+                                    root.identity-action("enroll", 0);
+                                }
+                            }
+                        }
+                        if root.owner-enrolled && root.identity-enabled && root.has-frame && !root.is-paused && root.owner-anchor-count < 24: VerticalLayout {
+                            alignment: center;
+                            ActionPill {
+                                width: 82px;
+                                height: 30px;
+                                primary: true;
+                                text: "补充姿态";
+                                clicked => {
+                                    root.close-archive();
+                                    root.identity-action("append-owner", 0);
+                                }
+                            }
+                        }
+                        if root.owner-enrolled && root.owner-pool-count > 0: VerticalLayout {
+                            alignment: center;
+                            ActionPill {
+                                width: 82px;
+                                height: 30px;
+                                text: "回退学习";
+                                clicked => { root.identity-action("rollback", 0); }
+                            }
+                        }
+                        if root.owner-enrolled && root.identity-enabled && root.has-frame && !root.is-paused: VerticalLayout {
+                            alignment: center;
+                            ActionPill {
+                                width: 82px;
+                                height: 30px;
+                                text: "重新录入";
+                                clicked => {
+                                    root.close-archive();
+                                    root.identity-action("re-enroll", 0);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 已识别人物分区标题
+                HorizontalLayout {
+                    height: 22px;
+                    spacing: 8px;
+                    Text {
+                        text: "已识别人物 (" + root.archive-people.length + ")";
+                        font-family: "MiSans";
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: !root.identity-enabled
+                            ? "身份守护未开启"
+                            : !root.archive-enabled
+                                ? "未开启「人物归档」，可在参数配置中开启自动收录陌生人"
+                                : "异常/陌生人脸自动收入待标记，标记为安全后下次不再切屏";
+                        font-family: "MiSans";
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // 人物数据可滚动列表
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 12px;
+                    background: Theme.bg-control;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+
+                    if root.archive-people.length == 0: VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Text {
+                            text: root.owner-enrolled ? "暂无其他人物记录" : "暂无人物数据";
+                            horizontal-alignment: center;
+                            font-family: "MiSans";
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.text-secondary;
+                        }
+                        Text {
+                            text: "开启「人物归档」后，镜头中出现的非本人人脸会自动收录于此，方便分级管理";
+                            horizontal-alignment: center;
+                            font-family: "MiSans";
+                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                        }
+                    }
+
+                    if root.archive-people.length > 0: Flickable {
+                        width: 100%;
+                        height: 100%;
+                        content-width: self.width;
+                        content-height: people-list.preferred-height;
+
+                        people-list := VerticalLayout {
+                            width: parent.width;
+                            padding: 10px;
+                            spacing: 8px;
+
+                            for item in root.archive-people: Rectangle {
+                                height: 64px;
+                                border-radius: 10px;
+                                background: Theme.bg-card;
+                                border-width: 1px;
+                                border-color: Theme.border-subtle;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 44px;
+                                            height: 44px;
+                                            border-radius: 8px;
+                                            background: Theme.bg-control;
+                                            border-width: 1px;
+                                            border-color: Theme.border-subtle;
+                                            clip: true;
+                                            if item.has-photo: Image {
+                                                width: 100%;
+                                                height: 100%;
+                                                source: item.photo;
+                                                image-fit: cover;
+                                            }
+                                            if !item.has-photo: Text {
+                                                width: 100%;
+                                                height: 100%;
+                                                text: "#" + item.id;
+                                                font-family: "MiSans";
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                color: Theme.text-muted;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: start;
+                                            Text {
+                                                text: item.name;
+                                                font-family: "MiSans";
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                                color: Theme.text-primary;
+                                                vertical-alignment: center;
+                                            }
+                                            Rectangle {
+                                                height: 18px;
+                                                border-radius: 5px;
+                                                background: item.risk-key == "danger" ? #ef444424
+                                                    : item.risk-key == "alert" ? #f59e0b24
+                                                    : item.risk-key == "safe" ? #22c55e24
+                                                    : Theme.bg-control;
+                                                HorizontalLayout {
+                                                    padding-left: 6px;
+                                                    padding-right: 6px;
+                                                    Text {
+                                                        text: item.risk-label;
+                                                        font-family: "MiSans";
+                                                        font-size: 10.5px;
+                                                        font-weight: 600;
+                                                        color: item.risk-key == "danger" ? #ef4444
+                                                            : item.risk-key == "alert" ? #f59e0b
+                                                            : item.risk-key == "safe" ? #22c55e
+                                                            : Theme.text-secondary;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            text: item.subtitle;
+                                            font-family: "MiSans";
+                                            font-size: 11px;
+                                            color: Theme.text-muted;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        if root.owner-enrolled: VerticalLayout {
+                                            alignment: center;
+                                            ActionPill {
+                                                width: 68px;
+                                                height: 28px;
+                                                text: "归为本人";
+                                                clicked => {
+                                                    root.deleting = 0;
+                                                    root.identity-action("merge-owner", item.id);
+                                                }
+                                            }
+                                        }
+                                        for op in [
+                                            { label: "高危", key: "danger" },
+                                            { label: "观察", key: "alert" },
+                                            { label: "安全", key: "safe" },
+                                        ]: VerticalLayout {
+                                            alignment: center;
+                                            ActionPill {
+                                                width: 50px;
+                                                height: 28px;
+                                                text: op.label;
+                                                primary: item.risk-key == op.key;
+                                                clicked => {
+                                                    root.deleting = 0;
+                                                    root.identity-action(op.key, item.id);
+                                                }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            ActionPill {
+                                                width: 54px;
+                                                height: 28px;
+                                                text: root.deleting == item.id ? "确认" : "删除";
+                                                danger: true;
+                                                clicked => {
+                                                    if root.deleting != item.id {
+                                                        root.deleting = item.id;
+                                                    } else {
+                                                        root.deleting = 0;
+                                                        root.identity-action("delete", item.id);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 底部操作栏（含二次确认清空）
+                HorizontalLayout {
+                    height: 34px;
+                    spacing: 8px;
+
+                    if root.confirming: Text {
+                        text: "将删除本人、学习样本与全部人物特征，确定清空？";
+                        font-family: "MiSans";
+                        font-size: 12px;
+                        color: Theme.danger;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    if root.confirming: VerticalLayout {
+                        alignment: center;
+                        ActionPill {
+                            width: 68px;
+                            height: 30px;
+                            text: "取消";
+                            clicked => { root.confirming = false; }
+                        }
+                    }
+                    if !root.confirming: Rectangle { horizontal-stretch: 1; }
+
+                    VerticalLayout {
+                        alignment: center;
+                        ActionPill {
+                            width: 86px;
+                            height: 30px;
+                            danger: true;
+                            text: root.confirming ? "确认清空" : "清空全部";
+                            clicked => {
+                                if root.confirming {
+                                    root.confirming = false;
+                                    root.identity-action("clear", 0);
+                                } else {
+                                    root.confirming = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 自动消失轻量 Toast 提示（位于最顶层，停靠在底部按钮栏上方，不遮挡操作按钮且在 Modal 打开时同样可见）
+    if root.toast-visible : Rectangle {
+        width: Math.min(parent.width - 48px, toast-row.preferred-width);
+        height: 34px;
+        x: parent.width - self.width - 24px;
+        y: parent.height - self.height - 68px;
+        border-radius: 10px;
+        background: #0f172ae6;
+        border-width: 1px;
+        border-color: #38bdf866;
+        drop-shadow-color: Theme.panel-shadow;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-blur: 12px;
+        clip: true;
+
+        toast-row := HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            Text {
+                text: root.toast-text;
+                font-family: "MiSans";
+                font-size: 12px;
+                color: #e0f2fe;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+/// 独立实时预览悬浮窗：离开设置中心后仍可随时查看摄像头画面与识别框，支持窗口置顶。
+export component LivePreviewWindow inherits Window {
+    in property <bool> dark-mode: true;
+    in property <int> accent-index: 0;
+    changed dark-mode => { Theme.dark-mode = root.dark-mode; }
+    changed accent-index => { Theme.accent-index = root.accent-index; }
+    init => {
+        Theme.dark-mode = root.dark-mode;
+        Theme.accent-index = root.accent-index;
+    }
+
+    title: "摸鱼搭子 · 实时预览";
+    preferred-width: 480px;
+    preferred-height: 320px;
+    min-width: 320px;
+    min-height: 220px;
+    background: Theme.bg-canvas;
+
+    in property <image> preview-frame;
+    in property <bool> has-frame: false;
+    in property <string> status-title: "放哨中";
+    in property <string> status-detail: "等待摄像头画面…";
+    in property <string> hud-title: "";
+    in property <string> hud-detail: "";
+    in property <[FaceOverlay]> face-overlays: [];
+    in property <color> face-accent: #38bdf8;
+    in property <bool> is-paused: false;
+    in property <bool> is-triggered: false;
+    in-out property <bool> pinned: true;
+
+    callback toggle-pin(bool);
+    callback toggle-pause();
+    callback restore-scene();
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        // 顶部精简状态与控制条
+        Rectangle {
+            height: 40px;
+            border-radius: 10px;
+            background: root.is-triggered ? (Theme.dark-mode ? #3b141a : #fee2e2) : Theme.bg-card;
+            border-width: 1px;
+            border-color: root.is-triggered ? #f8717166 : Theme.border-subtle;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 8px;
+                spacing: 8px;
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: root.face-accent;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: root.status-title;
+                        font-family: "MiSans";
+                        font-size: 12px;
+                        font-weight: 650;
+                        color: Theme.text-primary;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.status-detail;
+                        font-family: "MiSans";
+                        font-size: 10.5px;
+                        color: Theme.text-secondary;
+                        overflow: elide;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    ActionPill {
+                        height: 26px;
+                        text: root.pinned ? "已置顶" : "置顶";
+                        primary: root.pinned;
+                        clicked => {
+                            root.pinned = !root.pinned;
+                            root.toggle-pin(root.pinned);
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ActionPill {
+                        height: 26px;
+                        text: root.is-paused ? "继续" : "暂停";
+                        clicked => { root.toggle-pause(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ActionPill {
+                        height: 26px;
+                        text: "恢复";
+                        clicked => { root.restore-scene(); }
+                    }
+                }
+            }
+        }
+
+        // 实时摄像头画面
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 12px;
+            background: #0d1017;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            clip: true;
+
+            if root.has-frame : Image {
+                width: 100%;
+                height: 100%;
+                source: root.preview-frame;
+                image-fit: fill;
+            }
+
+            if root.has-frame: Rectangle {
+                width: 100%;
+                height: 100%;
+                background: transparent;
+                for tag in root.face-overlays: Rectangle {
+                    width: live-tag-row.preferred-width;
+                    height: 20px;
+                    x: Math.clamp(tag.x * parent.width, 4px, Math.max(4px, parent.width - self.width - 4px));
+                    y: Math.max(4px, tag.y * parent.height - 22px);
+                    border-radius: 5px;
+                    background: tag.kind == 1 ? #16a34ae0
+                        : tag.kind == 2 ? #d97706e0
+                        : tag.kind == 3 ? #dc2626e0
+                        : #0284c7e0;
+                    live-tag-row := HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        Text {
+                            text: tag.label;
+                            font-family: "MiSans";
+                            font-size: 10px;
+                            font-weight: 600;
+                            color: #ffffff;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            if root.has-frame && root.hud-title != "": Rectangle {
+                x: 8px;
+                y: 8px;
+                width: Math.min(parent.width - 16px, live-hud-row.preferred-width);
+                height: 36px;
+                border-radius: 8px;
+                background: #0f172acc;
+                border-width: 1px;
+                border-color: #ffffff22;
+                live-hud-row := HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 10px;
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 3.5px;
+                            background: root.face-accent;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Text {
+                            text: root.hud-title;
+                            font-family: "MiSans";
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: #f8fafc;
+                        }
+                        if root.hud-detail != "": Text {
+                            text: root.hud-detail;
+                            font-family: "MiSans";
+                            font-size: 9.5px;
+                            color: #cbd5e1;
+                        }
+                    }
+                }
+            }
+
+            if !root.has-frame : VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                Text {
+                    text: root.is-paused ? "已暂停望风" : "等待本地摄像头画面…";
+                    horizontal-alignment: center;
+                    font-family: "MiSans";
+                    font-size: 13px;
+                    color: #94a3b8;
+                }
+                Text {
+                    text: "画面仅本地实时处理，不落盘";
+                    horizontal-alignment: center;
+                    font-family: "MiSans";
+                    font-size: 11px;
+                    color: #64748b;
+                }
+            }
+        }
+    }
+}

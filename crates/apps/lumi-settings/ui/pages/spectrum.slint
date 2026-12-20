@@ -1,5 +1,5 @@
-import { SettingCard, LiveStage, MockDesktopWindow, MiniTaskbar, QuietButton, JellySegment, SettingInput } from "../components.slint";
-import { FieldCard, FieldList } from "../fields.slint";
+import { SettingCard, LiveStage, MockDesktopWindow, MiniTaskbar, QuietButton, JellyToggle, SettingInput } from "../components.slint";
+import { FieldCard, FieldList, FieldRow } from "../fields.slint";
 import { Settings } from "../settings.slint";
 import { Theme } from "../theme.slint";
 
@@ -48,110 +48,135 @@ export component SpectrumPage inherits VerticalLayout {
         triggered => { root.resetting = false; }
     }
 
-    stage := LiveStage {
-        height: 140px;
-        if Settings.spectrum-mount != 0: WorkWindow {}
-        if !root.embedded: Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: 10px;
-            width: 118px;
-            height: 24px;
-            border-radius: 12px;
-            background: Theme.island-bg;
-            Rectangle { x: 9px; y: 8px; width: 8px; height: 8px; border-radius: 4px; background: Theme.coral; }
+    FieldCard {
+        HorizontalLayout {
+            height: 44px;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 12px;
             Text {
-                x: 24px;
-                height: parent.height;
-                text: "Lumi";
-                color: Theme.island-fg;
-                font-size: 10px;
+                text: "桌面频谱模拟画布";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: Settings.spectrum-status + (root.embedded ? " · 灵动岛" : Settings.spectrum-unlocked ? " · 可拖动缩放" : " · 已固定");
+                color: Theme.text-muted;
+                font-size: 11.5px;
                 vertical-alignment: center;
             }
         }
-        spectrum-box := Rectangle {
-            x: (parent.width - self.width) / 2 + (root.is-expanded ? 0px : root.shift-x);
-            y: root.embedded ? 10px :
-                (Settings.spectrum-alignment == 0 ? (parent.height - self.height) / 2 : parent.height - self.height - (Settings.spectrum-alignment == 1 ? 26px : 0px)) + root.shift-y;
-            width: root.embedded ? 168px : root.is-expanded ?
-                (Settings.spectrum-coverage == 2 ? parent.width : parent.width / 2) : min(320px, parent.width * 0.40);
-            height: root.embedded ? 28px : 78px;
-            border-radius: root.embedded ? 14px : 10px;
-            background: root.embedded ? Theme.island-bg : transparent;
-            border-width: Settings.spectrum-unlocked ? 1px : 0px;
-            border-color: Theme.accent-primary.transparentize(root.dragging ? 0.12 : 0.52);
-            Image {
-                x: 8px;
-                y: 3px;
-                width: parent.width - 16px;
-                height: parent.height - 6px;
-                source: Settings.spectrum-image;
-                image-fit: fill;
-            }
-        }
-        if Settings.spectrum-mount == 0: WorkWindow {}
-        MiniTaskbar { y: parent.height - self.height; width: parent.width; }
-
-        if !root.embedded && Settings.spectrum-unlocked: Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: 10px;
-            width: unlock-pill.preferred-width + 20px;
-            height: 24px;
-            border-radius: 12px;
-            background: Theme.accent-primary;
-            unlock-pill := Text {
-                width: parent.width;
-                height: parent.height;
-                text: Settings.spectrum-status + " · 可拖动缩放";
-                color: Theme.accent-ink;
-                font-size: 11px;
-                font-weight: 500;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
-        if root.embedded || !Settings.spectrum-unlocked: Rectangle {
-            x: 12px;
-            y: 10px;
-            width: mode-pill.preferred-width + 18px;
-            height: 24px;
-            border-radius: 12px;
-            background: #090A13A0;
-            mode-pill := Text {
-                width: parent.width;
-                height: parent.height;
-                text: Settings.spectrum-status + (root.embedded ? " · 灵动岛" : " · 已固定");
-                color: #F3F4F6;
-                font-size: 11px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
-
-        TouchArea {
-            enabled: Settings.spectrum-unlocked;
-            property <bool> over-spectrum: self.mouse-x >= spectrum-box.x && self.mouse-x <= spectrum-box.x + spectrum-box.width &&
-                self.mouse-y >= spectrum-box.y && self.mouse-y <= spectrum-box.y + spectrum-box.height;
-            mouse-cursor: root.dragging || over-spectrum ? MouseCursor.move : MouseCursor.default;
-            pointer-event(event) => {
-                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && self.over-spectrum {
-                    root.resetting = false;
-                    root.origin-x = root.shift-x;
-                    root.origin-y = root.shift-y;
-                    root.dragging = true;
+        stage := LiveStage {
+            height: 152px;
+            border-radius: 0px;
+            if Settings.spectrum-mount != 0: WorkWindow {}
+            if !root.embedded: Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: 10px;
+                width: 118px;
+                height: 24px;
+                border-radius: 12px;
+                background: Theme.island-bg;
+                Rectangle { x: 9px; y: 8px; width: 8px; height: 8px; border-radius: 4px; background: Theme.coral; }
+                Text {
+                    x: 24px;
+                    height: parent.height;
+                    text: "Lumi";
+                    color: Theme.island-fg;
+                    font-size: 10px;
+                    vertical-alignment: center;
                 }
             }
-            changed pressed => { if !self.pressed { root.dragging = false; } }
-            moved => {
-                if root.dragging && self.pressed {
-                    let horizontal-limit = max(0px, (stage.width - spectrum-box.width) / 2 - 4px);
-                    root.shift-x = max(-horizontal-limit, min(horizontal-limit, root.origin-x + self.mouse-x - self.pressed-x));
-                    root.shift-y = max(root.embedded ? -6px : -48px,
-                        min(root.embedded ? 144px : 28px, root.origin-y + self.mouse-y - self.pressed-y));
+            spectrum-box := Rectangle {
+                x: (parent.width - self.width) / 2 + (root.is-expanded ? 0px : root.shift-x);
+                y: root.embedded ? 10px :
+                    (Settings.spectrum-alignment == 0 ? (parent.height - self.height) / 2 : parent.height - self.height - (Settings.spectrum-alignment == 1 ? 26px : 0px)) + root.shift-y;
+                width: root.embedded ? 168px : root.is-expanded ?
+                    (Settings.spectrum-coverage == 2 ? parent.width : parent.width / 2) : min(320px, parent.width * 0.40);
+                height: root.embedded ? 28px : 78px;
+                border-radius: root.embedded ? 14px : 10px;
+                background: root.embedded ? Theme.island-bg : transparent;
+                border-width: Settings.spectrum-unlocked ? 1px : 0px;
+                border-color: Theme.accent-primary.transparentize(root.dragging ? 0.12 : 0.52);
+                Image {
+                    x: 8px;
+                    y: 3px;
+                    width: parent.width - 16px;
+                    height: parent.height - 6px;
+                    source: Settings.spectrum-image;
+                    image-fit: fill;
                 }
+            }
+            if Settings.spectrum-mount == 0: WorkWindow {}
+            MiniTaskbar { y: parent.height - self.height; width: parent.width; }
+
+            TouchArea {
+                enabled: Settings.spectrum-unlocked;
+                property <bool> over-spectrum: self.mouse-x >= spectrum-box.x && self.mouse-x <= spectrum-box.x + spectrum-box.width &&
+                    self.mouse-y >= spectrum-box.y && self.mouse-y <= spectrum-box.y + spectrum-box.height;
+                mouse-cursor: root.dragging || over-spectrum ? MouseCursor.move : MouseCursor.default;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && self.over-spectrum {
+                        root.resetting = false;
+                        root.origin-x = root.shift-x;
+                        root.origin-y = root.shift-y;
+                        root.dragging = true;
+                    }
+                }
+                changed pressed => { if !self.pressed { root.dragging = false; } }
+                moved => {
+                    if root.dragging && self.pressed {
+                        let horizontal-limit = max(0px, (stage.width - spectrum-box.width) / 2 - 4px);
+                        root.shift-x = max(-horizontal-limit, min(horizontal-limit, root.origin-x + self.mouse-x - self.pressed-x));
+                        root.shift-y = max(root.embedded ? -6px : -48px,
+                            min(root.embedded ? 144px : 28px, root.origin-y + self.mouse-y - self.pressed-y));
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+        }
+        HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 10px;
+            Text {
+                text: (Settings.fields.length > 4 && Settings.fields[4].value >= 0 && Settings.fields[4].value < Settings.fields[4].options.length
+                    ? Settings.fields[4].options[Settings.fields[4].value].label : "波形样式")
+                    + " · "
+                    + (root.embedded ? "灵动岛"
+                        : Settings.fields.length > 18 && Settings.fields[18].value >= 0 && Settings.fields[18].value < Settings.fields[18].options.length
+                            ? Settings.fields[18].options[Settings.fields[18].value].label : "自由悬浮");
+                color: Theme.text-secondary;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: Settings.fields.length > 3 && Settings.fields[3].on ? "实时预览" : "预览已暂停";
+                color: Theme.text-secondary;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            JellyToggle {
+                label: "实时预览";
+                checked: Settings.fields.length > 3 && Settings.fields[3].on;
+                changed(on) => { Settings.edit(3, on ? 1 : 0); }
             }
         }
     }
-    FieldList { end: Settings.spectrum-position-section; }
+    FieldCard {
+        for offset in 3: FieldRow { index: offset; divided: offset > 0; }
+        for offset in max(0, Settings.spectrum-position-section - 4): FieldRow {
+            index: 4 + offset;
+        }
+    }
     FieldList { start: Settings.spectrum-position-section + 1; end: Settings.spectrum-color-section; }
     FieldList { start: Settings.spectrum-color-section + 1; }
     FieldCard {

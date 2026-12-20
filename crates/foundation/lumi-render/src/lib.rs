@@ -4,3 +4,4 @@ pub mod device;
 pub mod layout;
 pub mod offscreen;
 pub mod window;
+pub mod widgets;

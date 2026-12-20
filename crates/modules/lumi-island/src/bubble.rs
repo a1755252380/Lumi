@@ -45,6 +45,18 @@ pub enum BubbleChannel {
     Ambient,
 }
 
+impl BubbleChannel {
+    /// 同优先级下的信息价值权重：系统反馈 > 插件通知 > 陪伴互动 > 氛围轻语。
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::System => 3,
+            Self::Plugin => 2,
+            Self::Companion => 1,
+            Self::Ambient => 0,
+        }
+    }
+}
+
 /// 4 种气泡视觉形态（与 Demo 实验室保持一致，无边框纯阴影体系）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BubbleStyle {
@@ -300,6 +312,7 @@ struct ActiveBubble {
     tag: Option<String>,
     style_override: Option<BubbleStyle>,
     remaining_secs: f32,
+    elapsed_secs: f32,
 }
 
 /// 无缝话泡状态机：管理优先级仲裁、弹簧入场、悬停冻结、自动消失与干脆退场。
@@ -328,22 +341,51 @@ impl Default for BubbleState {
 }
 
 impl BubbleState {
-    /// 提交气泡请求：遵循优先级仲裁（高优可打断低优，同级重置计时，低优不覆盖活跃高优）。
+    /// 提交气泡请求：遵循优先级与信息价值仲裁，支持悬停保护、同内容平滑续期及退场打断无缝反向回弹。
     pub fn show(&mut self, request: BubbleRequest) -> bool {
         let trimmed = request.text.trim();
         if trimmed.is_empty() {
-            return false;
-        }
-        if !self.exiting
-            && let Some(current) = &self.active
-            && current.priority > request.priority
-        {
             return false;
         }
         let duration = request
             .duration_secs
             .unwrap_or(DEFAULT_BUBBLE_DURATION_SECS)
             .clamp(MIN_BUBBLE_DURATION_SECS, MAX_BUBBLE_DURATION_SECS);
+        if !self.exiting
+            && let Some(current) = &mut self.active
+        {
+            if current.priority > request.priority {
+                return false;
+            }
+            // 用户正在悬停阅读时，仅严格更高优先级消息可打断，避免同级消息抢走视线。
+            if self.hovered && request.priority <= current.priority {
+                return false;
+            }
+            // 同优先级下，刚展示不足 1 秒的高价值消息（如系统/插件）不被低价值通道覆写。
+            if request.priority == current.priority
+                && current.channel.rank() > request.channel.rank()
+                && current.elapsed_secs < 1.0
+            {
+                return false;
+            }
+            // 相同内容重复到达时仅平滑续期，不重新弹跳闪烁。
+            if current.text == trimmed && current.channel == request.channel {
+                current.remaining_secs = duration;
+                current.tone = request.tone;
+                current.priority = request.priority;
+                return true;
+            }
+        }
+        // 若正在退场或替换活跃气泡，从当前可见比例无缝反向回弹，避免归零跳闪。
+        let start_scale = if self.active.is_some() {
+            if self.exiting {
+                (1.0 - self.exit_progress).clamp(0.15, 1.0)
+            } else {
+                self.appear.position().clamp(0.2, 1.0)
+            }
+        } else {
+            0.0
+        };
         self.active = Some(ActiveBubble {
             text: trimmed.to_owned(),
             channel: request.channel,
@@ -353,14 +395,15 @@ impl BubbleState {
             tag: request.tag,
             style_override: request.style_override,
             remaining_secs: duration,
+            elapsed_secs: 0.0,
         });
         self.exiting = false;
         self.exit_progress = 0.0;
         self.hovered = false;
         self.pause_alpha = 0.0;
-        self.appear = JellySpring::new(0.0, 22.0, 0.72, 0.002);
+        self.appear = JellySpring::new(start_scale, 22.0, 0.72, 0.002);
         self.appear.target(1.0);
-        self.appear.impulse(2.8);
+        self.appear.impulse(if start_scale > 0.0 { 1.4 } else { 2.8 });
         self.emit_pulse = 1.0;
         true
     }
@@ -445,6 +488,7 @@ impl BubbleState {
         }
 
         if !self.hovered {
+            active.elapsed_secs += dt_secs;
             active.remaining_secs = (active.remaining_secs - dt_secs).max(0.0);
             if active.remaining_secs <= 0.0 {
                 self.exiting = true;
@@ -1145,5 +1189,36 @@ mod tests {
             state.advance(Duration::from_millis(30));
         }
         assert!(!state.is_visible());
+    }
+
+    #[test]
+    fn arbitration_protects_hovered_and_higher_value_channel_and_reverses_exit_smoothly() {
+        let mut state = BubbleState::default();
+        // 1. 同优先级下，刚展示的 System 消息不被 Companion 顶掉
+        assert!(state.show(BubbleRequest::system("蓝牙已连接")));
+        assert!(!state.show(BubbleRequest::companion("喝口水吧")));
+        assert_eq!(state.active_text(), Some("蓝牙已连接"));
+
+        // 超过 1 秒阅读保护期后允许同级更新
+        for _ in 0..22 {
+            state.advance(Duration::from_millis(50));
+        }
+        assert!(state.show(BubbleRequest::companion("喝口水吧")));
+        assert_eq!(state.active_text(), Some("喝口水吧"));
+
+        // 2. 悬停阅读期间，同级不打断，严格更高优先级可打断
+        assert!(state.set_hovered(true));
+        assert!(!state.show(BubbleRequest::system("同级不抢焦点")));
+        assert_eq!(state.active_text(), Some("喝口水吧"));
+        assert!(state.show(
+            BubbleRequest::system("电量不足").with_priority(ReactionPriority::Alert)
+        ));
+        assert_eq!(state.active_text(), Some("电量不足"));
+
+        // 3. 退场中途被打断时从当前可见度无缝反向回弹，不归零跳闪
+        assert!(state.dismiss(false));
+        state.advance(Duration::from_millis(80)); // 退场约 50%
+        assert!(state.show(BubbleRequest::system("已恢复充电")));
+        assert!(state.appear.position() >= 0.35);
     }
 }

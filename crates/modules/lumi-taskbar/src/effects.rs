@@ -8,7 +8,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{BOOL, HWND, LPARAM, POINT, RECT, WPARAM},
+        Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
         Graphics::Gdi::*,
         System::Com::*,
         UI::{Accessibility::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
@@ -474,16 +474,6 @@ impl Region {
     }
 }
 
-fn ease(motion: &str, t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    match motion {
-        "gentle" => 1. - (1. - t).powi(2),
-        "smooth" => t * t * (3. - 2. * t),
-        "spring" => 1. - (1. - t).powi(2) * (t * 5.).cos().abs(),
-        _ => t,
-    }
-}
-
 fn set_workarea(rect: RECT) -> bool {
     let mut area = rect;
     // SAFETY: SPI_SETWORKAREA 仅恢复或扩展本屏底部任务栏区域，不触碰其他显示器。
@@ -507,7 +497,6 @@ struct Surface {
     want_hidden: bool,
     since: Option<Instant>,
     progress: f32,
-    tick: Option<Instant>,
     released_workarea: Option<RECT>,
 }
 impl Surface {
@@ -522,16 +511,12 @@ impl Surface {
         bar: &Bar,
         c: &Taskbar,
         p: POINT,
-        animate: bool,
         info_text: Option<&str>,
         light: bool,
     ) -> bool {
         let r = bar.rect;
         let h = r.bottom - r.top;
         let now = Instant::now();
-        let allow_anim = animate
-            && c.motion != "off"
-            && bar.scene != TaskbarContext::Fullscreen;
         let inside_bar = inside(r, p)
             && (self.progress < 1.
                 || p.y >= r.bottom - (c.wake_edge as f32 * bar.scale).round() as i32);
@@ -549,40 +534,16 @@ impl Surface {
             self.want_hidden = hide;
             self.since = Some(now);
         }
-        let elapsed = self
-            .tick
-            .replace(now)
-            .map_or(0., |t| now.duration_since(t).as_secs_f32());
         let delay = if hide { c.hide_delay } else { c.show_delay };
         if self
             .since
             .is_some_and(|t| t.elapsed().as_millis() >= delay as u128)
             || bar.scene == TaskbarContext::StartSearch
         {
-            let duration_ms = if hide {
-                c.hide_duration_ms
-            } else {
-                c.show_duration_ms
-            };
-            let duration = if duration_ms == 0 {
-                match c.motion.as_str() {
-                    "gentle" => 0.18,
-                    "smooth" => 0.26,
-                    "spring" => 0.35,
-                    _ => 0.,
-                }
-            } else {
-                duration_ms as f32 / 1000.
-            };
-            let step = if allow_anim && duration > 0. {
-                elapsed / duration
-            } else {
-                1.
-            };
-            self.progress = (self.progress + if hide { step } else { -step }).clamp(0., 1.);
+            // 已取消任务栏动画效果，达到延迟后直接切换显示/隐藏状态。
+            self.progress = if hide { 1. } else { 0. };
         }
-        let motion = ease(&c.motion, self.progress);
-        let next = shape(bar, ((h - 1) as f32 * motion).round() as i32);
+        let next = shape(bar, if self.progress >= 1. { h - 1 } else { 0 });
         if next != self.applied {
             self.set(HWND(bar.hwnd as *mut _), next);
         }
@@ -805,7 +766,6 @@ pub(super) struct Effects {
     hovered_any: bool,
     last: Instant,
     pending: bool,
-    animate: bool,
 }
 
 impl Effects {
@@ -870,7 +830,6 @@ impl Effects {
             })
             .map_err(|e| eprintln!("任务栏增强线程启动失败：{e}"))
             .ok()?;
-        let mut animate = BOOL(0);
         let mut pending = false;
         let need_timer = geometry
             || hot_corners
@@ -881,14 +840,8 @@ impl Effects {
             let fast_timer = !matches!(c.hide_mode.as_str(), "system" | "always")
                 || hot_corners
                 || c.hover_mode != "inherit";
-            // SAFETY: 该定时器随增强实例清理，查询失败时禁用动效。
+            // SAFETY: 该定时器随增强实例清理。
             unsafe {
-                let _ = SystemParametersInfoW(
-                    SPI_GETCLIENTAREAANIMATION,
-                    0,
-                    Some((&raw mut animate).cast()),
-                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-                );
                 if SetTimer(
                     host,
                     EFFECT_TIMER,
@@ -921,7 +874,6 @@ impl Effects {
             hovered_any: false,
             last: Instant::now(),
             pending,
-            animate: animate.as_bool(),
         })
     }
     pub fn handle(&mut self, message: &MSG) -> bool {
@@ -983,7 +935,6 @@ impl Effects {
                     b,
                     &self.config,
                     p,
-                    self.animate,
                     info_text,
                     self.light,
                 );

@@ -230,8 +230,23 @@ fn show_shelf(state: &IslandState) -> bool {
         && slot_surfaces::recent_notices(state).next().is_none()
 }
 
+pub(super) fn chat_pill_rect(area: D2D_RECT_F) -> D2D_RECT_F {
+    rect(
+        area.left + 8.0,
+        area.bottom - 26.0,
+        area.right - 8.0,
+        area.bottom - 2.0,
+    )
+}
+
 pub(super) fn hit(layout: &Layout, state: &IslandState, x: f32, y: f32) -> Option<IslandHit> {
     let board = Board::new(layout, state.salary.is_some());
+    if state.island_icon_nav
+        && state.expanded_size_dips().1 >= 280.0
+        && contains(chat_pill_rect(board.robot), x, y)
+    {
+        return Some(IslandHit::OpenChat);
+    }
     if contains(board.robot, x, y) {
         return Some(IslandHit::PokeRobot);
     }
@@ -419,7 +434,7 @@ fn draw_robot_card(
     let modern = state.island_icon_nav && state.expanded_size_dips().1 >= 280.0;
     let face = || {
         let x = (area.left + area.right) / 2.0;
-        let y = (area.top + area.bottom) / 2.0 - if modern { 0.0 } else { 6.0 };
+        let y = (area.top + area.bottom) / 2.0 - if modern { 12.0 } else { 6.0 };
         let bounce = (state.robot.pose.body_stretch_y - 1.0) * 21.0;
         let stretch = state.robot.pose.body_stretch_y.clamp(0.78, 1.26);
         let tilt = state.robot.pose.eye_offset_x * 0.022;
@@ -452,6 +467,25 @@ fn draw_robot_card(
         )?;
         stars(canvas, x, y, state)?;
         if modern {
+            let pill = chat_pill_rect(area);
+            let hover = state.hovered_hit == Some(IslandHit::OpenChat);
+            canvas.solid_round_rect(rounded(pill, 12.0), palette.chip_fill(hover))?;
+            // 左侧微光状态点
+            let dot_x = pill.left + 12.0;
+            let dot_y = (pill.top + pill.bottom) / 2.0;
+            canvas.fill_circle(D2D_POINT_2F { x: dot_x, y: dot_y }, 2.8, palette.accent)?;
+            canvas.label_left_regular(
+                "跟 Lumi 说点什么…",
+                rect(pill.left + 21.0, pill.top, pill.right - 22.0, pill.bottom),
+                10.5,
+                if hover { palette.ink } else { palette.muted },
+            )?;
+            canvas.label(
+                "↗",
+                rect(pill.right - 21.0, pill.top, pill.right - 6.0, pill.bottom),
+                10.0,
+                if hover { palette.accent } else { palette.muted },
+            )?;
             return Ok(());
         }
         canvas.label(

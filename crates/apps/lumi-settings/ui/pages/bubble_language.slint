@@ -1,4 +1,4 @@
-import { PersonaCard } from "persona.slint";
+import { PersonaSelector } from "persona.slint";
 import { Theme } from "../theme.slint";
 import { JellyToggle, QuietButton, SettingInput, TactileSlider } from "../components.slint";
 import { StringSelect } from "../setting-select.slint";
@@ -191,7 +191,12 @@ export component BubbleLanguagePage inherits VerticalLayout {
         }
     }
 
-    PersonaCard { }
+    FieldCard {
+        PersonaSelector {
+            padding: Theme.row-inset;
+            QuietButton { label: "人格管理"; activated => { Settings.navigate(14); } }
+        }
+    }
     FieldCard {
         VerticalLayout {
             padding: Theme.row-inset;
@@ -201,7 +206,29 @@ export component BubbleLanguagePage inherits VerticalLayout {
                 JellyToggle { label: "本地互动记忆与情绪"; checked: Settings.local-memory;
                     changed(on) => { Settings.local-change("enabled", on ? 1 : 0); } }
             }
-            Text { text: "需开启桌面陪伴。互动记录按人格隔离，关闭或退出即清空。仅保存你选择的偏好，不上传。"; color: Theme.text-secondary; font-size: Theme.body-size; wrap: word-wrap; }
+            Text { text: "需开启桌面陪伴。临时情绪按人格隔离，关闭或退出即清空。共同经历另行开启，不上传。"; color: Theme.text-secondary; font-size: Theme.body-size; wrap: word-wrap; }
+            if Settings.local-memory: VerticalLayout {
+                spacing: Theme.item-gap;
+                for title[idx] in ["人格行为", "桌面奇遇", "共同经历（本机加密保存）"]: HorizontalLayout {
+                    Text { text: title; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; horizontal-stretch: 1; }
+                    JellyToggle { label: title; checked: idx == 0 ? Settings.lively : idx == 1 ? Settings.encounters : Settings.bonds;
+                        changed(on) => { Settings.local-change(idx == 0 ? "lively" : idx == 1 ? "encounters" : "bonds", on ? 1 : 0); } }
+                }
+                if Settings.lively || Settings.encounters: StringSelect { label: "当前人格行为"; model: ["跟随人设","温柔","害羞","活泼","克制","调皮"]; current-index: Settings.temperament;
+                    selected(i, _) => { Settings.local-change("temperament",i); } }
+                Text { text: "共同经历按人格记录互动天数和首次事件日期。关闭后暂停，清除偏好仍保留经历。"; color: Theme.text-secondary; font-size: Theme.body-size; wrap: word-wrap; }
+                if Settings.bonds: VerticalLayout {
+                    spacing: Theme.item-gap;
+                    QuietButton { label: "查看或刷新当前人格的共同经历"; enabled: !Settings.bond-busy; activated => { Settings.local-change("review",0); } }
+                    if Settings.bond-review != "": Text { text: Settings.bond-review; color: Theme.text-primary; font-size: Theme.body-size; wrap: word-wrap; }
+                    if Settings.bond-review != "": VerticalLayout {
+                        for title[idx] in ["第一次打招呼","第一次一起专注","第一次等到网络恢复","第一次收到夸奖","第一次一起收工","当前人格全部经历","所有人格全部经历"]: QuietButton {
+                            label: "忘记 · " + title; enabled: !Settings.bond-busy;
+                            activated => { Settings.confirm("forget-bond", "忘记共同经历", "确定忘记「" + title + "」？此操作无法撤销。", idx < 5 ? idx : 4 - idx); }
+                        }
+                    }
+                }
+            }
             if Settings.local-memory: VerticalLayout {
                 spacing: Theme.item-gap;
                 VerticalLayout {

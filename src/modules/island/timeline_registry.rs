@@ -142,6 +142,8 @@ pub(crate) struct TimelineContext {
     pub cursor_rel: Option<(f32, f32)>,
     pub cursor_speed_px_s: f32,
     pub pointer_held_on_robot_ms: u32,
+    pub robot_hold_released: bool,
+    pub robot_petted: bool,
     pub poke_triggered: bool,
     pub drag_hovering: bool,
     // 1.2 扩展信号 — 媒体与系统状态（持续状态）
@@ -200,6 +202,8 @@ impl Default for TimelineContext {
             cursor_rel: None,
             cursor_speed_px_s: 0.0,
             pointer_held_on_robot_ms: 0,
+            robot_hold_released: false,
+            robot_petted: false,
             poke_triggered: false,
             drag_hovering: false,
             audio_energy: 0.0,
@@ -745,6 +749,11 @@ impl TimelineRegistry {
         let mut candidates = Vec::new();
         let mut has_alert = false;
 
+        // 两次独立松手可能落在相邻帧，表情相同也各自只响应一次。
+        if ctx.robot_hold_released {
+            self.last_reaction_sig.remove("petting_and_hold");
+        }
+
         for timeline in &mut self.timelines {
             let id = timeline.id();
             let Some(dir) = timeline.tick(dt_ms, ctx) else {
@@ -997,8 +1006,10 @@ mod tests {
 
     #[test]
     fn facing_policy_resolves_obstacle_and_cursor_correctly() {
-        let mut ctx = TimelineContext::default();
-        ctx.avoidance_side = AvoidanceSide::Left;
+        let mut ctx = TimelineContext {
+            avoidance_side: AvoidanceSide::Left,
+            ..Default::default()
+        };
         assert!(FacingPolicy::TowardObstacle.resolve_mirror_x(&ctx));
         assert!(!FacingPolicy::AwayFromObstacle.resolve_mirror_x(&ctx));
 

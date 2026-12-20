@@ -38,12 +38,10 @@ const REFRESH_TIMER: usize = 42;
 const REFRESH_DELAY_MS: u32 = 80;
 const RECOVERY_TIMER: usize = 43;
 const RECOVERY_DELAY_MS: u32 = 750;
-const FADE_TIMER: usize = 45;
 const STARTUP_TIMER: usize = 46;
 // 登录时 Explorer 先创建窗口，稍后才挂载 XAML，期间还可能重置材质。
 // 相邻检查的间隔逐渐增大，累计约 3、8、18、38、68 秒，此后回到事件驱动。
 const STARTUP_DELAYS_MS: &[u32] = &[3_000, 5_000, 10_000, 20_000, 30_000];
-const FADE_TICK_MS: u32 = 16;
 const RECOVERY_LIMIT: u8 = 8;
 const REAPPLY_INTERVAL: Duration = Duration::from_secs(3);
 
@@ -234,21 +232,10 @@ impl TaskbarController {
                     }
                 }
             }
-            WM_TIMER if message.wParam.0 == FADE_TIMER => {
-                runtime.step_fades();
-            }
             _ => return false,
         }
         true
     }
-}
-
-struct TintFade {
-    from: u32,
-    to: u32,
-    target: Style,
-    started: Instant,
-    duration_ms: u32,
 }
 
 struct Runtime {
@@ -260,8 +247,6 @@ struct Runtime {
     policy: Policy,
     light: bool,
     styles: HashMap<TaskbarWindow, Style>,
-    fades: HashMap<TaskbarWindow, TintFade>,
-    fade_timer: bool,
     timer: bool,
     recovery_force: Option<bool>,
     startup_step: Option<usize>,
@@ -298,8 +283,6 @@ impl Runtime {
             policy,
             light,
             styles: HashMap::new(),
-            fades: HashMap::new(),
-            fade_timer: false,
             timer: false,
             recovery_force: None,
             startup_step: None,
@@ -307,69 +290,6 @@ impl Runtime {
             last_reapply: Instant::now(),
             force: false,
             trace: start_trace(),
-        }
-    }
-
-    fn stop_fade_timer(&mut self) {
-        if std::mem::take(&mut self.fade_timer) {
-            let _ = unsafe { KillTimer(self.host, FADE_TIMER) };
-        }
-    }
-
-    fn effective_tint(style: Style) -> Option<u32> {
-        match style.mode {
-            TaskbarMode::Clear => Some(style.tint.unwrap_or(0)),
-            TaskbarMode::Acrylic => Some(
-                style
-                    .tint
-                    .unwrap_or(if style.light { 0x80f4f6fa } else { 0x66181818 }),
-            ),
-            TaskbarMode::Mica => Some(
-                style
-                    .tint
-                    .unwrap_or(if style.light { 0xb8f3f5f9 } else { 0xb8202020 }),
-            ),
-            TaskbarMode::Solid => Some(
-                style
-                    .tint
-                    .map(|c| c | 0xff00_0000)
-                    .unwrap_or(if style.light { 0xfff3f5f9 } else { 0xff202020 }),
-            ),
-            _ => None,
-        }
-    }
-
-    fn lerp_argb(a: u32, b: u32, t: f32) -> u32 {
-        let ch = |shift: u32| {
-            let ca = ((a >> shift) & 0xff) as f32;
-            let cb = ((b >> shift) & 0xff) as f32;
-            ((ca + (cb - ca) * t).round().clamp(0., 255.) as u32) << shift
-        };
-        ch(24) | ch(16) | ch(8) | ch(0)
-    }
-
-    fn step_fades(&mut self) {
-        let now = Instant::now();
-        let mut finished = Vec::new();
-        for (&win, fade) in &self.fades {
-            let t = (now.duration_since(fade.started).as_secs_f32()
-                / (fade.duration_ms.max(1) as f32 / 1000.))
-                .clamp(0., 1.);
-            let eased = t * t * (3. - 2. * t);
-            let mut step_style = fade.target;
-            step_style.tint = Some(Self::lerp_argb(fade.from, fade.to, eased));
-            let _ = self.backend.apply(win, step_style);
-            if t >= 1. {
-                finished.push((win, fade.target));
-            }
-        }
-        for (win, final_style) in finished {
-            self.fades.remove(&win);
-            let _ = self.backend.apply(win, final_style);
-            self.styles.insert(win, final_style);
-        }
-        if self.fades.is_empty() {
-            self.stop_fade_timer();
         }
     }
 
@@ -485,40 +405,6 @@ impl Runtime {
             }
             let update = needs_update(prev, style, force);
             verified &= !update;
-            let can_fade = update
-                && !force
-                && self.policy.motion != "off"
-                && self.policy.fade_duration_ms > 0
-                && context != TaskbarContext::Fullscreen
-                && prev.is_some_and(|p| {
-                    p.mode == style.mode
-                        && Self::effective_tint(p).is_some()
-                        && Self::effective_tint(style).is_some()
-                        && Self::effective_tint(p) != Self::effective_tint(style)
-                });
-            if can_fade
-                && let (Some(from), Some(to)) = (
-                    prev.and_then(Self::effective_tint),
-                    Self::effective_tint(style),
-                )
-            {
-                self.fades.insert(
-                    window,
-                    TintFade {
-                        from,
-                        to,
-                        target: style,
-                        started: Instant::now(),
-                        duration_ms: self.policy.fade_duration_ms,
-                    },
-                );
-                if !self.fade_timer {
-                    self.fade_timer =
-                        unsafe { SetTimer(self.host, FADE_TIMER, FADE_TICK_MS, None) } != 0;
-                }
-                continue;
-            }
-            self.fades.remove(&window);
             let result = update.then(|| self.backend.apply(window, style));
             if let Some(trace) = &self.trace {
                 let _ = trace.try_send(format!(
@@ -561,7 +447,6 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         let _ = self.stop_startup_check();
         self.stop_timer();
-        self.stop_fade_timer();
         let _ = self.stop_recovery_timer();
         self.tap.reset();
         for window in self.styles.keys().copied() {

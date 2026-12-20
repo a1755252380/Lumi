@@ -38,7 +38,8 @@ members = [
     "crates/plugins/plugin-wallpaper",
     "crates/plugins/plugin-notify",
     "crates/plugins/plugin-startup",
-    "crates/plugins/plugin-netguard"
+    "crates/plugins/plugin-netguard",
+    "crates/plugins/plugin-moyu-buddy"
 ]
 resolver = "3"
 
@@ -63,8 +64,6 @@ lumi-island = { path = "crates/modules/lumi-island" }
 lumi-visualizer = { path = "crates/modules/lumi-visualizer" }
 lumi-dock = { path = "crates/modules/lumi-dock" }
 lumi-taskbar = { path = "crates/modules/lumi-taskbar" }
-# Apps
-lumi-settings = { path = "crates/apps/lumi-settings" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
@@ -84,10 +83,26 @@ debug = false
 [profile.release.package.lumi-taskbar-tap]
 opt-level = "z"
 
+# [profile.release] 说明：
+# ThinLTO 本身依赖多 CGU 并行，保留默认 codegen-units = 16 以吃满多核 CPU
 [profile.release]
-# 轻量级链接时优化，兼顾编译速度与运行性能（比 lto = true 快很多）
-lto = "thin" #fat
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 panic = "abort"
 # 发布版自动剥离调试符号，减小最终 .exe 体积
 strip = true
+
+# 设置中心为低频 UI 且 Slint 生成代码体量极大，使用 opt-level = 1 显著降低 LLVM 后端耗时
+[profile.release.package.lumi-settings]
+opt-level = 1
+
+# 本地日常快速发布/自测配置：关闭跨包 LTO、开启增量编译，产物位于 target/release-fast/
+[profile.release-fast]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+incremental = true
+
+[profile.release-fast.package.lumi-settings]
+opt-level = 1

@@ -1,0 +1,153 @@
+/*
+ * Aether UI 0.1.0 Design Tokens
+ * 1:1 对应 crates/foundation/aether-ui/ui/theme.slint
+ * 支持浅色/深色模式、4 组强调色（accent-index: 0..3）与减弱动效（anim-duration: 0ms）。
+ */
+
+:root {
+  color-scheme: light;
+
+  /* 动效时长 */
+  --standard-motion: 260ms;
+  --cycle-motion: 1200ms;
+  --anim-duration: var(--standard-motion);
+  --drawer-motion: 340ms;
+  --toast-time: 2400ms;
+  --ease-jelly: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-sidebar: cubic-bezier(0.34, 1.45, 0.64, 1);
+  --ease-drawer: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* 字号 */
+  --title-size: 22px;
+  --heading-size: 15px;
+  --body-size: 13px;
+
+  /* 间距与尺寸 */
+  --item-gap: 12px;
+  --section-gap: 20px;
+  --motion-offset: 12px;
+  --shell-inset: 12px;
+  --body-inset: 24px;
+  --overlay-padding: 20px;
+  --row-height: 48px;
+  --row-inset: 16px;
+  --content-width: 780px;
+  --sidebar-width: 210px;
+  --drawer-width: 400px;
+  --dialog-width: 380px;
+  --titlebar-height: 46px;
+  --island-stage-height: 168px;
+
+  /* 圆角 */
+  --window-radius: 20px;
+  --panel-radius: 18px;
+  --dialog-radius: 16px;
+  --card-radius: 15px;
+  --control-radius: 9px;
+
+  /* 表面色（浅色默认） */
+  --bg-canvas: #eef0f5;
+  --bg-sidebar: #f5f6fa;
+  --bg-card: #f8f9fc;
+  --bg-card-hover: #e6e9f0;
+  --bg-control: #e3e6ee;
+  --visual-card-bg: #ffffff;
+  --visual-card-hover: #f1f3f9;
+  --switch-off: var(--bg-card-hover);
+  --island-bg: var(--bg-card);
+
+  /* 边框色 */
+  --border-subtle: #80809420;
+  --border-strong: #80809436;
+
+  /* 文字色 */
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #676d77;
+  --island-fg: var(--text-primary);
+
+  /* 强调色（默认 accent-index = 0 紫罗兰） */
+  --accent-0: #9380ed;
+  --accent-1: #5b9bf8;
+  --accent-2: #4cc38a;
+  --accent-3: #e5a055;
+  --accent-primary: var(--accent-0);
+  --accent-hover: color-mix(in srgb, var(--accent-primary) 92%, white);
+  --accent-soft: color-mix(in srgb, var(--accent-primary) 16%, transparent);
+  --accent-glow: color-mix(in srgb, var(--accent-primary) 24%, transparent);
+  --accent-text: color-mix(in srgb, var(--accent-primary) 63%, black);
+  --accent-ink: #17112c;
+
+  /* 语义色 */
+  --danger: #ef5350;
+  --danger-bg: color-mix(in srgb, var(--danger) 14%, transparent);
+  --danger-bg-hover: color-mix(in srgb, var(--danger) 22%, transparent);
+  --coral: #ef5350;
+  --mint: #4cc38a;
+  --violet: #9380ed;
+  --mascot-warm: #ff6b57;
+
+  /* 阴影与遮罩 */
+  --card-shadow: #0f172a16;
+  --groove-shadow: #0f172a22;
+  --panel-shadow: #0f172a25;
+  --drawer-scrim: #0000006b;
+  --dialog-scrim: #00000085;
+  --scoped-scrim: #f8f9fcc4;
+
+  /* 预览舞台与装饰 */
+  --stage-wall-start: #d9e8ff;
+  --stage-wall-mid: #e7e0ff;
+  --stage-wall-end: #ffe5de;
+  --mock-win-bg: #ffffff;
+  --mock-win-bar: #f1f5f9;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #141519;
+  --bg-sidebar: #1a1b22;
+  --bg-card: #202128;
+  --bg-card-hover: #282a34;
+  --bg-control: #16171d;
+  --visual-card-bg: #24262f;
+  --visual-card-hover: #2b2d38;
+
+  --text-primary: #f3f4f6;
+  --text-secondary: #a1a1ae;
+  --text-muted: #858694;
+
+  --accent-text: color-mix(in srgb, var(--accent-primary) 82%, white);
+  --mascot-warm: #ff8270;
+
+  --card-shadow: #00000054;
+  --groove-shadow: #00000065;
+  --panel-shadow: #00000080;
+  --scoped-scrim: #141519a8;
+
+  --stage-wall-start: #1b2845;
+  --stage-wall-mid: #261f42;
+  --stage-wall-end: #35212e;
+  --mock-win-bg: #1b202c;
+  --mock-win-bar: #232a3a;
+}
+
+:root[data-accent="0"] {
+  --accent-primary: var(--accent-0);
+}
+:root[data-accent="1"] {
+  --accent-primary: var(--accent-1);
+}
+:root[data-accent="2"] {
+  --accent-primary: var(--accent-2);
+}
+:root[data-accent="3"] {
+  --accent-primary: var(--accent-3);
+}
+
+:root[data-reduced-motion="true"] {
+  --anim-duration: 0ms;
+  --drawer-motion: 0ms;
+  --cycle-motion: 0ms;
+}

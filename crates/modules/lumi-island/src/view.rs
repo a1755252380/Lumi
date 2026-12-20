@@ -31,6 +31,7 @@ pub enum IslandHit {
     ToggleExpand,
     DragHandle,
     OpenSettings,
+    OpenChat,
     OpenSalarySettings,
     SalaryCoinRain,
     DashboardRing { index: usize, opens_quota: bool },
@@ -558,6 +559,7 @@ pub struct IslandFrame {
     pub width: f32,
     pub height: f32,
     surface_width: f32,
+    strip_progress: f32,
 }
 
 impl IslandFrame {
@@ -569,8 +571,30 @@ impl IslandFrame {
             y: (content.top - surface.top) as f32 * scale,
             width: (content.right - content.left) as f32 * scale,
             height: (content.bottom - content.top) as f32 * scale,
+            strip_progress: 0.,
             surface_width: (surface.right.min(monitor.right) - surface.left) as f32 * scale,
         }
+    }
+
+    /// 在固定宽度的透明画布内展开布局。只改变布局边界，不缩放图标、字形或表情。
+    pub fn spread_chat_strip(&mut self, original_x: f32, panel_width: f32, progress: f32) {
+        let k = progress.clamp(0., 1.);
+        self.strip_progress = k;
+        self.x = original_x * (1. - k);
+        self.width += (panel_width - self.width) * k;
+        self.surface_width = panel_width;
+    }
+
+    /// 聊天面板提供背景和圆角。这里仅绘制原生缩略内容，避免再出现一层独立岛体。
+    pub fn draw_chat_strip(&self, canvas: &Canvas, state: &IslandState, config: &Island, light: bool) -> Result<()> {
+        canvas.with_font_family(Some(config.font_family.as_str()), || {
+            canvas.with_translation(self.x, self.y, || {
+                canvas.with_clip(rect(0., 0., self.width, self.height), || {
+                    draw_compact_content(canvas, self.width, self.height, state, config, &Palette::new(light), self.strip_progress)
+                })
+            })?;
+            slot_surfaces::draw_side_badges(canvas, self, state)
+        })
     }
 
     pub fn hit_test(&self, x: f32, y: f32, state: &IslandState) -> Option<IslandHit> {
@@ -807,8 +831,14 @@ fn draw_content(
         canvas.solid_round_rect(rounded(shadow, radius + spread * 0.35), shadow_color)?;
     }
     let draw_shell = |fill: D2D1_COLOR_F| -> Result<()> {
+        let skin = config.material_skin.as_str();
+        let effective_fill = match skin {
+            "liquid_glass" => with_alpha(fill, if state.light_mode { 0.80 } else { 0.72 }),
+            "aurora_bar" => with_alpha(fill, if state.light_mode { 0.88 } else { 0.86 }),
+            _ => fill,
+        };
         if ear > 0.0 {
-            canvas.fill_notch_with_ears(width, height, ear, radius, fill)
+            canvas.fill_notch_with_ears(width, height, ear, radius, effective_fill)?;
         } else {
             let mut bounds = rect(0.0, 0.0, width, height);
             if config.style == "notch" {
@@ -819,8 +849,43 @@ fn draw_content(
                     DockEdge::Right => bounds.right = width + radius,
                 }
             }
-            canvas.solid_round_rect(rounded(bounds, radius), fill)
+            canvas.solid_round_rect(rounded(bounds, radius), effective_fill)?;
         }
+        if skin == "liquid_glass" {
+            let rim_bounds = rect(ear + 0.75, 0.75, (width - ear - 0.75).max(ear + 1.0), (height - 0.75).max(1.0));
+            let rim_dir = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F { x: rim_bounds.left, y: rim_bounds.top },
+                endPoint: D2D_POINT_2F { x: rim_bounds.right, y: rim_bounds.bottom },
+            };
+            let rim = if state.light_mode {
+                [
+                    D2D1_GRADIENT_STOP { position: 0.0, color: rgba(1.0, 1.0, 1.0, 0.78) },
+                    D2D1_GRADIENT_STOP { position: 0.5, color: rgba(0.85, 0.90, 0.96, 0.25) },
+                    D2D1_GRADIENT_STOP { position: 1.0, color: rgba(0.49, 0.83, 0.99, 0.42) },
+                ]
+            } else {
+                [
+                    D2D1_GRADIENT_STOP { position: 0.0, color: rgba(1.0, 1.0, 1.0, 0.42) },
+                    D2D1_GRADIENT_STOP { position: 0.5, color: rgba(1.0, 1.0, 1.0, 0.08) },
+                    D2D1_GRADIENT_STOP { position: 1.0, color: rgba(0.22, 0.74, 0.97, 0.34) },
+                ]
+            };
+            canvas.stroke_linear_round_rect(rounded(rim_bounds, (radius - 0.75).max(2.0)), rim_dir, &rim, 1.0)?;
+        } else if skin == "aurora_bar" {
+            let strip = rect(ear + 10.0, (height - 2.6).max(0.0), (width - ear - 10.0).max(ear + 12.0), height);
+            let dir = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F { x: strip.left, y: strip.top },
+                endPoint: D2D_POINT_2F { x: strip.right, y: strip.top },
+            };
+            let stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: rgba(0.22, 0.74, 0.97, 0.0) },
+                D2D1_GRADIENT_STOP { position: 0.28, color: rgba(0.22, 0.74, 0.97, 0.85) },
+                D2D1_GRADIENT_STOP { position: 0.72, color: rgba(0.66, 0.55, 0.98, 0.85) },
+                D2D1_GRADIENT_STOP { position: 1.0, color: rgba(0.66, 0.55, 0.98, 0.0) },
+            ];
+            canvas.linear_round_rect(rounded(strip, 1.3), dir, &stops)?;
+        }
+        Ok(())
     };
     if let Some((from_palette, ease)) = &sweep {
         let new_fill = Palette::new(state.light_mode).fill;
@@ -885,23 +950,8 @@ fn draw_content(
     let (compact_alpha, expanded_alpha) = content_alphas(height, state);
     if compact_alpha > 0.0 && !state.standby_bar() {
         canvas.with_clip(bounds, || {
-            canvas.with_opacity(bounds, compact_alpha, || match state.compact_source {
-                IslandMode::Idle => draw_standby(
-                    canvas,
-                    rect(ear, 0.0, width - ear, height.min(IDLE_SIZE.1)),
-                    state,
-                    config,
-                    &palette,
-                ),
-                IslandMode::Peek if width - 2.0 * ear >= 100.0 => draw_peek(
-                    canvas,
-                    rect(ear, 0.0, width - ear, height.min(if state.otp.is_some() || state.toast.is_some() { 40.0 } else { 36.0 })),
-                    state,
-                    config,
-                    &palette,
-                ),
-                IslandMode::Peek => draw_robot(canvas, width / 2.0, height / 2.0, state, &palette),
-                _ => Ok(()),
+            canvas.with_opacity(bounds, compact_alpha, || {
+                draw_compact_content(canvas, width, height, state, config, &palette, 0.)
             })
         })?;
     } else if expanded_alpha > 0.0 {
@@ -916,6 +966,33 @@ fn draw_content(
     }
     draw_salary_particles(canvas, state)?;
     Ok(())
+}
+
+// 缩略态和岛内聊天共用同一绘制路径，保留实时状态图标、音乐、插件及机器人表情。
+fn draw_compact_content(
+    canvas: &Canvas, width: f32, height: f32, state: &IslandState, config: &Island, palette: &Palette,
+    strip_progress: f32,
+) -> Result<()> {
+    let ear = notch_ear(width, height, state);
+    match state.compact_source {
+        IslandMode::Idle => draw_standby(
+            canvas,
+            rect(ear, 0.0, width - ear, height.min(IDLE_SIZE.1)),
+            state,
+            config,
+            palette,
+            strip_progress,
+        ),
+        IslandMode::Peek if width - 2.0 * ear >= 100.0 => draw_peek(
+            canvas,
+            rect(ear, 0.0, width - ear, height.min(if state.otp.is_some() || state.toast.is_some() { 40.0 } else { 36.0 })),
+            state,
+            config,
+            palette,
+        ),
+        IslandMode::Peek => draw_robot(canvas, width / 2.0, height / 2.0, state, palette),
+        _ => Ok(()),
+    }
 }
 
 fn gold_color(light: bool) -> D2D1_COLOR_F {
@@ -1191,6 +1268,7 @@ fn draw_standby(
     state: &IslandState,
     config: &Island,
     palette: &Palette,
+    strip_progress: f32,
 ) -> Result<()> {
     if state.compact_salary_active() {
         return draw_compact_salary(canvas, body, state, config, palette);
@@ -1210,7 +1288,14 @@ fn draw_standby(
             (side(l) - side(r)) / 2.0
         }
     } + pad_shift;
-    draw_robot(canvas, center + offset, y, state, palette)?;
+    // 单侧有状态时让表情移到另一端。两侧都有图标或只有表情时保留中间位置。
+    let initial = center + offset;
+    let target = match (left.is_empty(), right.is_empty()) {
+        (true, false) => body.left + 25.,
+        (false, true) => body.right - 25.,
+        _ => center,
+    };
+    draw_robot(canvas, initial + (target - initial) * strip_progress, y, state, palette)?;
     let draw_icon = |x: f32, icon: StandbyStatus<'_>| -> Result<()> {
         match icon {
             StandbyStatus::Empty => draw_empty_slot(canvas, x, y, 7.0, 5.0),
@@ -1405,9 +1490,14 @@ fn draw_robot(canvas: &Canvas, x: f32, y: f32, state: &IslandState, palette: &Pa
                 canvas.solid_round_rect(rounded(rect(eye_x - 1.4, eyes_y - 1.4, eye_x + 1.4, eyes_y + 1.4), 1.4), ink)?;
             } else {
                 let half_height = (4.25 * pose.eye_height).max(0.7);
-                let half_width = 3.2;
+                let half_width: f32 = 3.2;
+                let (ew, eh, er) = match state.face_skin.as_str() {
+                    "pixel" => (half_width * 0.95, half_height.max(1.2), 0.6),
+                    "minimal_line" => (half_width * 1.25, (half_height * 0.36).max(0.95), 0.95),
+                    _ => (half_width, half_height, half_width.min(half_height)),
+                };
                 canvas.solid_round_rect(
-                    rounded(rect(eye_x - half_width, eyes_y - half_height, eye_x + half_width, eyes_y + half_height), half_width.min(half_height)),
+                    rounded(rect(eye_x - ew, eyes_y - eh, eye_x + ew, eyes_y + eh), er),
                     ink,
                 )?;
             }
@@ -1593,9 +1683,7 @@ fn album_cover(
         }
     }
     let color = state
-        .media
-        .as_ref()
-        .and_then(|media| media.accent_rgb)
+        .media_accent_rgb()
         .map_or(rgb(0xe0, 0x52, 0xb8), |[r, g, b]| rgb(r, g, b));
     let glyph_size = (bounds.bottom - bounds.top) * 0.53;
     canvas.solid_round_rect(rounded(bounds, radius), color)?;
@@ -1626,7 +1714,7 @@ fn peek_wave_heights(state: &IslandState) -> [f32; 5] {
 }
 
 fn peek_wave_color(state: &IslandState, palette: &Palette) -> D2D1_COLOR_F {
-    let Some([r, g, b]) = state.media.as_ref().and_then(|media| media.accent_rgb) else {
+    let Some([r, g, b]) = state.media_accent_rgb() else {
         return palette.ink;
     };
     let (mut r, mut g, mut b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);

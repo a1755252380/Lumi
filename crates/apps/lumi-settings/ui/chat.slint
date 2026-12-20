@@ -4,24 +4,231 @@ import { Theme } from "theme.slint";
 
 export struct MemoryRow { body: string, source: string }
 
-export struct ChatLine { mine: bool, body: string }
+export struct ChatLine {
+    id: int,
+    kind: string,
+    mine: bool,
+    body: string,
+    quote-id: int,
+    quote-sender: string,
+    quote-text: string,
+    reedit-text: string,
+    highlighted: bool,
+    search-match: bool,
+}
 
 component Note inherits Text {
-    font-size: Theme.body-size;
-    color: Theme.text-secondary;
+    font-size: 12.5px;
+    color: Theme.dark-mode ? #9CA0AA : #5E626E;
     wrap: word-wrap;
+}
+
+/// Lumi 标志性三点机器人吉祥物（idle 眨眼 / typing 跳跃呼吸 / happy 害羞眯眼；同步灵动岛表情时显示对应表情）
+component LumiMascot inherits Rectangle {
+    in property <string> state: "idle";
+    in property <bool> small: false;
+    in property <image> synced-face;
+    in property <bool> has-synced-face: false;
+    in property <color> dot-color: Theme.dark-mode ? #FFFFFF : #141417;
+    in property <color> glow-color: Theme.dark-mode ? #60A5FA : #3B82F6;
+    in property <color> blush-color: #FB7185;
+    callback patted;
+
+    width: small ? 26px : 36px;
+    height: small ? 18px : 22px;
+
+    private property <bool> blinking: false;
+    private property <int> phase: 0;
+    private property <bool> is-typing: root.state == "typing";
+    private property <bool> is-happy: root.state == "happy";
+    private property <bool> show-synced: root.has-synced-face && !root.is-typing && !root.is-happy;
+
+    Timer {
+        interval: 4600ms;
+        running: root.state == "idle" && !root.show-synced && Theme.anim-duration > 0ms;
+        triggered => {
+            root.blinking = true;
+            unblink.running = true;
+        }
+    }
+    unblink := Timer {
+        interval: 150ms;
+        running: false;
+        triggered => {
+            root.blinking = false;
+            self.running = false;
+        }
+    }
+    Timer {
+        interval: 240ms;
+        running: root.is-typing && Theme.anim-duration > 0ms;
+        triggered => {
+            root.phase = Math.mod(root.phase + 1, 3);
+        }
+    }
+
+    private property <length> eye-w: root.is-happy ? (root.small ? 4.8px : 5.5px) : (root.small ? 3.8px : 4.5px);
+    private property <length> eye-h: root.is-happy ? (root.small ? 2.4px : 2.8px) : (root.blinking ? 1px : (root.small ? 3.8px : 4.5px));
+    private property <length> eye-gap: root.small ? 4.5px : 5.5px;
+    private property <length> mouth-w: root.is-happy ? (root.small ? 6px : 7px) : (root.is-typing ? (root.phase == 1 ? 8px : 6px) : (root.small ? 3.8px : 4.5px));
+    private property <length> mouth-h: root.is-happy ? (root.small ? 2.8px : 3.4px) : (root.small ? 2px : 2.5px);
+
+    if root.show-synced: Image {
+        width: parent.width;
+        height: root.small ? 13px : 18px;
+        y: (parent.height - self.height) / 2;
+        source: root.synced-face;
+        image-fit: contain;
+    }
+
+    // 左眼
+    if !root.show-synced: Rectangle {
+        width: root.eye-w;
+        height: root.eye-h;
+        border-radius: self.height / 2;
+        background: root.dot-color;
+        x: (root.width - root.eye-gap) / 2 - self.width / 2 - (root.small ? 1px : 1.5px);
+        y: (root.height - self.height) / 2 - (root.small ? 2.2px : 2.8px)
+            - (root.is-typing && root.phase == 0 ? 2px : 0px)
+            - (root.is-happy ? 0.8px : 0px);
+        animate y, height, width { duration: 150ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    }
+    // 右眼
+    if !root.show-synced: Rectangle {
+        width: root.eye-w;
+        height: root.eye-h;
+        border-radius: self.height / 2;
+        background: root.dot-color;
+        x: (root.width + root.eye-gap) / 2 - self.width / 2 + (root.small ? 1px : 1.5px);
+        y: (root.height - self.height) / 2 - (root.small ? 2.2px : 2.8px)
+            - (root.is-typing && root.phase == 1 ? 2px : 0px)
+            - (root.is-happy ? 0.8px : 0px);
+        animate y, height, width { duration: 150ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    }
+    // 发光小嘴
+    if !root.show-synced: Rectangle {
+        width: root.mouth-w;
+        height: root.mouth-h;
+        border-radius: self.height / 2;
+        background: root.is-happy ? root.blush-color : root.glow-color;
+        drop-shadow-color: root.is-happy ? root.blush-color : root.glow-color;
+        drop-shadow-blur: root.is-typing || root.is-happy ? 6px : 0px;
+        x: (root.width - self.width) / 2;
+        y: root.height / 2 + (root.small ? 2.5px : 3px);
+        animate width, height { duration: 180ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        double-clicked => { root.patted(); }
+    }
+}
+
+component IconBtn inherits Rectangle {
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    in property <color> hover-bg: Theme.dark-mode ? #FFFFFF12 : #0F172A0E;
+    in property <color> active-bg: Theme.dark-mode ? #60A5FA29 : #3B82F61F;
+    in property <color> active-fg: Theme.dark-mode ? #60A5FA : #3B82F6;
+    in property <color> fg: Theme.dark-mode ? #9CA0AA : #5E626E;
+    in property <color> fg-hover: Theme.dark-mode ? #F3F4F6 : #141417;
+    in property <string> label;
+    callback clicked;
+
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    opacity: root.enabled ? 1.0 : 0.42;
+    background: root.active ? root.active-bg : (touch.has-hover && root.enabled ? (root.danger ? #F8717122 : root.hover-bg) : transparent);
+    accessible-role: button;
+    accessible-label: root.label;
+    animate background { duration: 140ms; }
+
+    @children
+
+    touch := TouchArea {
+        width: parent.width; height: parent.height;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ActionPill inherits Rectangle {
+    in property <string> text;
+    in property <bool> danger: false;
+    in property <color> fg: Theme.dark-mode ? #606470 : #8E93A0;
+    in property <color> fg-hover: Theme.dark-mode ? #F3F4F6 : #141417;
+    in property <color> hover-bg: Theme.dark-mode ? #FFFFFF12 : #0F172A0E;
+    callback clicked;
+
+    width: lbl.preferred-width + 12px;
+    height: 20px;
+    border-radius: 6px;
+    background: touch.has-hover ? root.hover-bg : transparent;
+
+    lbl := Text {
+        text: root.text;
+        font-size: 11px;
+        color: touch.has-hover ? (root.danger ? #F87171 : root.fg-hover) : root.fg;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
 }
 
 export component CompanionChat inherits Window {
     title: "Lumi 陪伴聊天";
+    in property <bool> docked;
+    in property <float> chat-reveal: 1;
+    in property <int> strip-edge;
+    in-out property <bool> close-after-save;
+    callback dock-chat(bool);
+    callback fold-chat;
     icon: @image-url("../../../../assets/Lumi_Glass_Icons/03_settings_center/lumi_settings_64x64.png");
     default-font-family: "MiSans";
-    min-width: Theme.drawer-width;
-    min-height: Theme.row-height * 10;
-    preferred-width: Theme.drawer-width + Theme.row-height * 3;
-    preferred-height: Theme.row-height * 15;
-    background: Theme.bg-canvas;
-    in property <string> persona: "陪伴聊天";
+    no-frame: true;
+    min-width: 340px;
+    min-height: 460px;
+    preferred-width: 426px;
+    preferred-height: 636px;
+
+    // =========================================================================
+    // Pure Black & Pure White Borderless Shadow Palette (Matches lumi_1_1.html)
+    // =========================================================================
+    private property <bool> dk: Theme.dark-mode;
+    private property <color> win-bg: dk ? (root.docked ? #000000 : #0D0D0F) : #FFFFFF;
+    private property <color> canvas-bg: dk ? (root.docked ? #000000 : #09090B) : #F6F7F9;
+    private property <color> composer-bg: dk ? (root.docked ? #000000 : #0D0D0F) : #FFFFFF;
+    private property <color> surface-bg: dk ? #17171B : #EFEFF3;
+    private property <color> hover-bg: dk ? #FFFFFF12 : #0F172A0E;
+    private property <color> divider-bg: dk ? #FFFFFF0D : #0F172A0D;
+    private property <color> bubble-ai-bg: dk ? #1A1A1E : #FFFFFF;
+    private property <color> bubble-ai-fg: dk ? #F3F4F6 : #141417;
+    private property <color> bubble-user-bg: dk ? #26262B : #141417;
+    private property <color> bubble-user-fg: #FFFFFF;
+    private property <color> quote-ai-bg: dk ? #FFFFFF0F : #0F172A0E;
+    private property <color> quote-user-bg: dk ? #FFFFFF17 : #FFFFFF1F;
+    private property <color> fg-primary: dk ? #F3F4F6 : #141417;
+    private property <color> fg-secondary: dk ? #9CA0AA : #5E626E;
+    private property <color> fg-muted: dk ? #606470 : #8E93A0;
+    private property <color> accent-c: dk ? #60A5FA : #3B82F6;
+    private property <color> accent-soft-c: dk ? #60A5FA29 : #3B82F61F;
+    private property <color> bubble-shadow: dk ? #00000052 : #0F172A12;
+    private property <color> popover-shadow: dk ? #0000009E : #0F172A29;
+    private property <color> send-bg: dk ? #F3F4F6 : #141417;
+    private property <color> send-fg: dk ? #0D0D0F : #FFFFFF;
+
+    background: root.win-bg;
+
+    // =========================================================================
+    // Public Properties (Preserves all existing Rust bindings)
+    // =========================================================================
+    in property <string> persona: "Lumi · 微光";
     in property <string> channel: "正在加载已保存的人格和渠道…";
     in property <string> usage;
     in property <string> problem;
@@ -39,6 +246,21 @@ export component CompanionChat inherits Window {
     in property <[MemoryRow]> memories;
     in property <[string]> archives;
     in property <string> archive-body;
+    callback arm-plan(int);
+    in property <[string]> plans;
+    in property <bool> plans-paused;
+    in property <bool> plans-suggest;
+    in-out property <string> plan-topic;
+    in-out property <string> plan-event;
+    in-out property <string> plan-cheer;
+    in-out property <string> plan-follow;
+    in-out property <int> plan-index: -1;
+    in-out property <string> plan-notice;
+    in-out property <string> plan-hint;
+    private property <bool> plan-dirty: plan-topic != "" || plan-event != "" || plan-follow != "" || plan-cheer != "" || plan-index >= 0;
+    public function reset-plan() {
+        root.plan-topic = ""; root.plan-event = ""; root.plan-follow = ""; root.plan-cheer = ""; root.plan-index = -1;
+    }
     in-out property <string> memory-input;
     in-out property <int> editing: -1;
     in-out property <string> preview;
@@ -48,268 +270,1462 @@ export component CompanionChat inherits Window {
     in property <string> summary-info;
     in property <string> summary-body;
     in property <bool> suggest-on;
+    in property <bool> ooc-retry-on: true;
+    in property <int> voice-sample-count: 0;
     in property <[string]> suggestions;
     in property <string> usage-report;
     in property <string> budget-label;
-    callback memory-action(string,int);
+
+    // New 1-on-1 Companion Interaction Properties
+    in property <string> mascot-state: "idle"; // idle | typing | happy
+    in property <image> island-face;
+    in property <bool> has-island-face: false;
+    in property <string> status-text: "随时在呢";
+    in-out property <bool> pinned: false;
+    in-out property <bool> search-open: false;
+    in-out property <string> search-query;
+    in property <string> search-count;
+    in property <int> quote-id: -1;
+    in property <string> quote-sender;
+    in property <string> quote-text;
+    in-out property <string> toast-text;
+    in property <int> toast-seq: 0;
+    in property <bool> has-unread: false;
+    in property <int> jump-index: -1;
+    in property <int> jump-seq: 0;
+
+    // Callbacks
+    callback action(string);
+    callback memory-action(string, int);
+    callback msg-action(string, int);
+    callback search-changed(string);
+    callback search-step(int);
+    callback drag-window;
+    callback minimize-window;
+    callback close-window;
+    callback toggle-pin;
+
+    // Internal UI state
     private property <string> confirm-op;
     private property <int> confirm-index;
     private property <bool> confirming;
-    function confirm-memory(op:string, i:int) {
+    private property <length> composer-height: 142px;
+    private property <length> resize-start-h: 142px;
+    private property <length> resize-start-y: 0px;
+    private property <bool> ctx-open: false;
+    private property <int> ctx-msg-id: -1;
+    private property <bool> ctx-is-user: false;
+    private property <length> ctx-x: 0px;
+    private property <length> ctx-y: 0px;
+    private property <bool> toast-visible: false;
+    private property <bool> near-bottom: true;
+
+    function confirm-memory(op: string, i: int) {
         root.confirm-op = op;
         root.confirm-index = i;
     }
-    changed draft => { root.preview = ""; }
-
-    callback action(string);
-    forward-focus: input;
-    changed managing => { if !root.managing { input.focus(); } }
     function submit() {
-        if !root.managing && !root.saving && root.ready && !root.pending && root.draft != "" && !root.confirming { root.action("send"); }
+        if !root.managing && !root.saving && root.ready && !root.pending && root.draft != "" && !root.confirming {
+            root.action("send");
+        }
+    }
+    function close-ctx() {
+        root.ctx-open = false;
+    }
+    function show-ctx(id: int, is-user: bool, px: length, py: length) {
+        root.ctx-msg-id = id;
+        root.ctx-is-user = is-user;
+        root.ctx-x = max(8px, min(root.width - 146px, px));
+        root.ctx-y = max(8px, min(root.height - (is-user ? 124px : 88px), py));
+        root.ctx-open = true;
+    }
+
+    changed draft => { root.preview = ""; }
+    changed managing => {
+        root.close-ctx();
+        if !root.managing { input.focus(); }
+    }
+    changed search-open => {
+        if !root.search-open {
+            root.search-query = "";
+            root.search-changed("");
+        }
+    }
+    changed toast-seq => {
+        if root.toast-text != "" {
+            root.toast-visible = true;
+            toast-timer.running = false;
+            toast-timer.running = true;
+        }
+    }
+    toast-timer := Timer {
+        interval: 1800ms;
+        running: false;
+        triggered => {
+            root.toast-visible = false;
+            self.running = false;
+        }
+    }
+
+    forward-focus: input;
+
+    // Global shortcut host (Ctrl+F search, Esc close menu/search)
+    FocusScope {
+        width: root.width;
+        height: root.height;
+        key-pressed(event) => {
+            if event.modifiers.control && (event.text == "f" || event.text == "F") && !root.managing {
+                root.search-open = true;
+                return accept;
+            }
+            if event.text == Key.Escape {
+                if root.ctx-open {
+                    root.close-ctx();
+                    return accept;
+                }
+                if root.search-open {
+                    root.search-open = false;
+                    return accept;
+                }
+                if root.managing {
+                    root.managing = false;
+                    return accept;
+                }
+                if root.docked {
+                    root.fold-chat();
+                    return accept;
+                }
+                root.close-window();
+                return accept;
+            }
+            return reject;
+        }
     }
 
     VerticalLayout {
-        padding: Theme.row-inset;
-        spacing: Theme.item-gap;
-        HorizontalLayout {
-            spacing: Theme.item-gap;
-            VerticalLayout {
-                spacing: Theme.item-gap / 3;
-                Text { text: root.persona; font-size: Theme.title-size; font-weight: 600; color: Theme.text-primary; overflow: elide; }
-                Note { text: root.channel; overflow: elide; wrap: no-wrap; }
+        // 保留原生缩略内容所在的区域，不在过渡层重复绘制表情。
+        padding-top: root.docked && root.strip-edge == 0 ? 40px : 0px;
+        padding-bottom: root.docked && root.strip-edge == 1 ? 40px : 0px;
+        opacity: root.chat-reveal;
+        spacing: 0px;
+
+        // =====================================================================
+        // 1. Draggable Title Bar (win-header, 54px)
+        // =====================================================================
+        header := Rectangle {
+            height: 54px;
+            background: root.win-bg;
+
+            // Subtle bottom hairline
+            Rectangle {
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: root.divider-bg;
             }
-            QuietButton {
-                width: Theme.row-height * 1.4; height: Theme.row-height * 0.75;
-                label: root.managing ? "返回" : "记忆";
-                enabled: !root.pending && !root.saving && !root.confirming && root.ready && root.confirm-op == "";
-                activated => {
-                    if root.managing && root.memory-input != "" { root.confirm-memory("discard",-1); }
-                    else { root.managing = !root.managing; root.action("close-archive"); root.editing = -1; }
+
+            // Drag handle area behind buttons & mascot
+            TouchArea {
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                        if !root.docked { root.drag-window(); }
+                    }
                 }
             }
-            if !root.managing: QuietButton { width: Theme.row-height * 1.75; height: Theme.row-height * 0.75; label: "新会话"; enabled: !root.confirming && !root.saving && !root.pending && (root.lines.length > 0 || root.draft != ""); activated => { root.confirming = true; } }
-        }
-        if root.confirming: HorizontalLayout {
-            spacing: Theme.item-gap;
-            Note { text: root.history-on && !root.temporary ? "归档当前已保存的会话并清空输入？" : "清空当前记录和输入？"; }
-            QuietButton { width: Theme.row-height * 1.4; label: "取消"; activated => { root.confirming = false; } }
-            QuietButton { width: Theme.row-height * 1.4; label: "清空"; danger: true; activated => { root.confirming = false; root.action("reset"); } }
-        }
-        if root.managing && root.confirm-op != "": VerticalLayout {
-            spacing: Theme.item-gap;
-            Note { text: root.confirm-op == "history" ? (root.history-on ? "关闭保存并删除本人格所有已保存的会话？长期记忆保留。" : "结束当前临时会话？旧对话将清空，从下轮开始保存。")
-                : root.confirm-op == "wipe-history" ? "删除本人格的当前会话和全部归档？长期记忆保留。"
-                : root.confirm-op == "remove-thread" ? "永久删除这份归档？"
-                : root.confirm-op == "discard" ? "放弃未提交的记忆编辑并返回？"
-                : root.confirm-op == "private" ? (root.temporary ? "结束当前临时聊天并恢复已保存的会话？未保存内容会清空。" : "开始临时聊天？未保存的对话和输入将清空，已保存的会话保留。")
-                : root.confirm-op == "wipe-facts" ? "忘记全部记忆？聊天原文仍保留，已发送内容无法撤回。"
-                : "忘记所选记忆？聊天原文仍保留，已发送内容无法撤回。"; }
+
             HorizontalLayout {
-                spacing: Theme.item-gap;
-                QuietButton { label: "取消"; activated => { root.confirm-op = ""; } }
-                QuietButton { label: "确认"; danger: true; activated => {
-                    if root.confirm-op == "discard" { root.memory-input = ""; root.editing = -1; root.managing = false; root.action("close-archive"); }
-                    else { root.memory-action(root.confirm-op,root.confirm-index); }
-                    root.confirm-op = "";
-                } }
+                padding-left: 16px;
+                padding-right: 10px;
+                spacing: 8px;
+                alignment: space-between;
+
+                // Left Identity (Mascot + Name + Status)
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    horizontal-stretch: 1;
+
+                    if !root.docked || root.strip-edge >= 2: LumiMascot {
+                        y: (header.height - self.height) / 2;
+                        state: root.pending ? "typing" : root.mascot-state;
+                        synced-face: root.island-face;
+                        has-synced-face: root.has-island-face;
+                        patted => { root.action("pat"); }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        horizontal-stretch: 1;
+
+                        Text {
+                            text: root.persona;
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: root.fg-primary;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.pending && !root.ready ? "正在加载…" : root.pending ? "正在输入..." : root.managing ? "记忆与本地资料" : root.status-text;
+                            font-size: 11px;
+                            color: root.pending || root.status-text == "正在输入..." ? root.accent-c : root.fg-secondary;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                // Right Actions
+                HorizontalLayout {
+                    spacing: 3px;
+                    alignment: end;
+
+                    // Inline Search Toggle
+                    if !root.managing && !root.docked: IconBtn {
+                        y: (header.height - self.height) / 2;
+                        active: root.search-open;
+                        label: "搜索聊天记录 (Ctrl+F)";
+                        clicked => { root.search-open = !root.search-open; }
+                        Path {
+                            x: 8px; y: 8px; width: 14px; height: 14px;
+                            viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                            stroke: parent.active ? root.accent-c : root.fg-secondary;
+                            stroke-width: 2px;
+                            commands: "M 18 11 A 7 7 0 1 1 4 11 A 7 7 0 1 1 18 11 M 20 20 L 16.5 16.5";
+                        }
+                    }
+
+                    if !root.managing: IconBtn {
+                        y: (header.height - self.height) / 2;
+                        label: root.docked ? "弹出独立单聊窗" : "收回岛内";
+                        clicked => { root.dock-chat(!root.docked); }
+                        Path {
+                            x: 8px; y: 8px; width: 14px; height: 14px;
+                            viewbox-width: 24; viewbox-height: 24;
+                            stroke: root.fg-secondary; stroke-width: 2px;
+                            commands: root.docked ? "M15 3H21V9 M10 14L21 3 M18 13V21H3V6H11" : "M3 15V21H9 M3 21L14 10 M6 11V3H21V18H13";
+                        }
+                    }
+
+                    // Pin Window Toggle
+                    if !root.docked: IconBtn {
+                        y: (header.height - self.height) / 2;
+                        active: root.pinned;
+                        label: "窗口置顶";
+                        clicked => { root.toggle-pin(); }
+                        Path {
+                            x: 8px; y: 8px; width: 14px; height: 14px;
+                            viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                            stroke: root.pinned ? root.accent-c : root.fg-secondary;
+                            stroke-width: 2px;
+                            commands: "M 12 17 L 12 22 M 5 17 L 19 17 L 19 15.2 L 15 10.8 L 15 6 L 16 6 L 16 3 L 8 3 L 8 6 L 9 6 L 9 10.8 L 5 15.2 Z";
+                        }
+                    }
+
+                    // Memory / Return Pill Button
+                    if !root.docked || root.managing: Rectangle {
+                        y: (header.height - self.height) / 2;
+                        width: mem-lbl.preferred-width + 18px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: mem-touch.has-hover ? root.hover-bg : root.surface-bg;
+                        opacity: !root.pending && !root.saving && !root.confirming && root.ready && root.confirm-op == "" ? 1.0 : 0.45;
+                        mem-lbl := Text {
+                            text: root.managing ? "↙ 返回" : "记忆";
+                            font-size: 11.5px;
+                            font-weight: 500;
+                            color: root.fg-primary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        mem-touch := TouchArea {
+                            enabled: !root.pending && !root.saving && !root.confirming && root.ready && root.confirm-op == "";
+                            mouse-cursor: self.enabled ? pointer : default;
+                            clicked => {
+                                if root.managing && (root.memory-input != "" || root.plan-dirty) { root.confirm-memory("discard", -1); }
+                                else { root.managing = !root.managing; root.action("close-archive"); root.editing = -1; }
+                            }
+                        }
+                    }
+
+                    if root.docked: IconBtn {
+                        y: (header.height - self.height) / 2;
+                        label: "收起灵动岛 (Esc)";
+                        clicked => { root.fold-chat(); }
+                        Path {
+                            x: 8px; y: 8px; width: 14px; height: 14px;
+                            viewbox-width: 24; viewbox-height: 24;
+                            stroke: root.fg-secondary; stroke-width: 2px;
+                            commands: "M5 15L12 8L19 15";
+                        }
+                    }
+                    // Minimize
+                    if !root.docked: IconBtn {
+                        y: (header.height - self.height) / 2;
+                        width: 30px; height: 30px;
+                        label: "最小化";
+                        clicked => { root.minimize-window(); }
+                        Rectangle {
+                            x: 10px; y: 15px; width: 10px; height: 1.5px;
+                            border-radius: 1px;
+                            background: root.fg-secondary;
+                        }
+                    }
+
+                    // Close
+                    if !root.docked: IconBtn {
+                        y: (header.height - self.height) / 2;
+                        width: 30px; height: 30px;
+                        danger: true;
+                        label: "关闭";
+                        clicked => { root.close-window(); }
+                        Path {
+                            x: 10px; y: 10px; width: 10px; height: 10px;
+                            viewbox-x: 0; viewbox-y: 0; viewbox-width: 12; viewbox-height: 12;
+                            stroke: root.fg-secondary;
+                            stroke-width: 1.6px;
+                            commands: "M 2 2 L 10 10 M 10 2 L 2 10";
+                        }
+                    }
+                }
             }
         }
-        if root.managing: mem-scroll := ScrollView {
-            vertical-stretch: 1;
-            content-width: self.visible-width;
-            content-height: management.preferred-height;
-            management := VerticalLayout {
-                width: parent.visible-width;
-                height: self.preferred-height;
-                spacing: Theme.item-gap;
-                padding-right: Theme.item-gap;
-                if root.storage-error: Note { text: "本地资料无法读取，已切换为临时聊天。原文件未覆盖，请检查 Windows 账户或从备份恢复。"; color: Theme.danger; }
-                if !root.storage-error: controls := VerticalLayout {
-                    spacing: Theme.item-gap;
-                    property <bool> unlocked: !root.saving && root.confirm-op == "" && root.memory-input == "" && root.editing < 0;
-                    Note { text: "本地历史 · 当前 Windows 账户加密"; font-weight: 600; color: Theme.text-primary; }
-                    Note { text: "启用后从下一条回复起保存，重开恢复最近 100 轮。新会话会保留最近 12 份归档。"; }
-                    HorizontalLayout {
-                        spacing: Theme.item-gap;
-                        QuietButton { width: root.history-on ? (parent.width - Theme.item-gap) / 2 : parent.width; label: root.history-on ? "关闭并删除历史" : "开启历史保存"; enabled: controls.unlocked && !root.temporary; activated => {
-                            if root.history-on || root.lines.length > 0 {root.confirm-memory("history",-1);} else {root.memory-action("history",-1);}
-                        } }
-                        if root.history-on: QuietButton { width: (parent.width - Theme.item-gap) / 2; label: "清空历史"; enabled: controls.unlocked && !root.temporary; activated => {root.confirm-memory("wipe-history",-1);} }
+
+        // =====================================================================
+        // 2. Inline Timeline Search Bar (Collapsible Dropdown)
+        // =====================================================================
+        if !root.managing && root.search-open: Rectangle {
+            height: 44px;
+            background: root.win-bg;
+            Rectangle {
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: root.divider-bg;
+            }
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 10px;
+                spacing: 6px;
+                Path {
+                    y: (parent.height - self.height) / 2;
+                    width: 13px; height: 13px;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                    stroke: root.fg-muted;
+                    stroke-width: 2px;
+                    commands: "M 18 11 A 7 7 0 1 1 4 11 A 7 7 0 1 1 18 11 M 20 20 L 16.5 16.5";
+                }
+                search-input := TextInput {
+                    init => { self.focus(); }
+                    horizontal-stretch: 1;
+                    font-size: 12.5px;
+                    color: root.fg-primary;
+                    single-line: true;
+                    vertical-alignment: center;
+                    text <=> root.search-query;
+                    edited => { root.search-changed(self.text); }
+                    accepted => { root.search-step(1); }
+                    if self.text == "": Text {
+                        text: "搜索与 " + root.persona + " 的聊天记录...";
+                        font-size: 12.5px;
+                        color: root.fg-muted;
+                        vertical-alignment: center;
                     }
-                    if root.history-on || root.memory-on: QuietButton { label: root.temporary ? "退出临时聊天" : "进入临时聊天 · 不读写历史和记忆"; enabled: controls.unlocked; activated => {
-                        if root.temporary || root.draft != "" || (!root.history-on && root.lines.length > 0) {root.confirm-memory("private",-1);} else {root.memory-action("private",-1);}
-                    } }
-                    if !root.temporary: VerticalLayout {
-                        spacing: Theme.item-gap;
-                        Note { text: "长期记忆 · 仅手动记录"; font-weight: 600; color: Theme.text-primary; }
-                        Note { text: "开启后可在本机添加记忆。允许发送后，每次匹配到相关记忆都会先显示预览。修改、忘记或切换授权后，较早的问答仅供本地查看。"; }
-                        HorizontalLayout {
-                            spacing: Theme.item-gap;
-                            QuietButton { width: root.memory-on ? (parent.width - Theme.item-gap) / 2 : parent.width; label: root.memory-on ? "暂停记忆" : "开启记忆"; enabled: controls.unlocked; activated => {root.memory-action("enable",-1);} }
-                            if root.memory-on: QuietButton { width: (parent.width - Theme.item-gap) / 2; label: root.share-on ? "停止发送记忆" : "允许发送相关记忆"; enabled: controls.unlocked; activated => {root.memory-action("share",-1);} }
+                }
+                if root.search-count != "": Text {
+                    text: root.search-count;
+                    font-size: 11px;
+                    color: root.fg-muted;
+                    vertical-alignment: center;
+                }
+                IconBtn {
+                    y: (parent.height - self.height) / 2;
+                    width: 24px; height: 24px;
+                    label: "上一条";
+                    clicked => { root.search-step(-1); }
+                    Text { text: "↑"; font-size: 12px; color: root.fg-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                IconBtn {
+                    y: (parent.height - self.height) / 2;
+                    width: 24px; height: 24px;
+                    label: "下一条";
+                    clicked => { root.search-step(1); }
+                    Text { text: "↓"; font-size: 12px; color: root.fg-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                IconBtn {
+                    y: (parent.height - self.height) / 2;
+                    width: 24px; height: 24px;
+                    label: "关闭搜索";
+                    clicked => { root.search-open = false; }
+                    Text { text: "✕"; font-size: 11px; color: root.fg-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+        }
+
+        // =====================================================================
+        // 3. Inline Confirmation Strips
+        // =====================================================================
+        if root.confirming: Rectangle {
+            background: root.surface-bg;
+            HorizontalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Note {
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    text: root.history-on && !root.temporary ? "归档当前已保存的会话并清空输入？" : "清空当前记录和输入？";
+                }
+                QuietButton { width: 58px; height: 28px; label: "取消"; activated => { root.confirming = false; } }
+                QuietButton { width: 58px; height: 28px; label: "清空"; danger: true; activated => { root.confirming = false; root.action("reset"); } }
+            }
+        }
+
+        if root.managing && root.confirm-op != "": Rectangle {
+            background: root.surface-bg;
+            VerticalLayout {
+                padding: 14px;
+                spacing: 8px;
+                Note {
+                    text: root.confirm-op == "history" ? (root.history-on ? "关闭保存并删除本人格所有已保存的会话？长期记忆与约定保留。" : "结束当前临时会话？旧对话将清空，从下轮开始保存。")
+                        : root.confirm-op == "plan-clear" ? "清空当前人格的全部约定？聊天记录和长期记忆仍保留。"
+                        : root.confirm-op == "plan-delete" ? "删除这条约定？聊天原文仍保留。"
+                        : root.confirm-op == "wipe-history" ? "删除本人格的当前会话和全部归档？长期记忆与约定保留。"
+                        : root.confirm-op == "remove-thread" ? "永久删除这份归档？"
+                        : root.confirm-op == "discard" ? "放弃未提交的编辑并返回？"
+                        : root.confirm-op == "private" ? (root.temporary ? "结束当前临时聊天并恢复已保存的会话？未保存内容会清空。" : "开始临时聊天？未保存的对话和输入将清空，已保存的会话保留。")
+                        : root.confirm-op == "wipe-facts" ? "忘记全部记忆？约定和聊天原文仍保留，已发送内容无法撤回。"
+                        : "忘记所选记忆？聊天原文仍保留，已发送内容无法撤回。";
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    QuietButton { width: 64px; height: 28px; label: "取消"; activated => { root.confirm-op = ""; } }
+                    QuietButton {
+                        width: 64px; height: 28px; label: "确认"; danger: true;
+                        activated => {
+                            if root.confirm-op == "discard" { root.reset-plan(); root.memory-input = ""; root.editing = -1; root.managing = false; root.action("close-archive"); }
+                            else { root.memory-action(root.confirm-op, root.confirm-index); }
+                            root.confirm-op = "";
                         }
-                        if root.memory-on: VerticalLayout {
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // 4A. Memory Management View (Restyled Borderless Shadow Cards)
+        // =====================================================================
+        if root.managing: Rectangle {
+            vertical-stretch: 1;
+            background: root.canvas-bg;
+
+            mem-scroll := ScrollView {
+                width: parent.width;
+                height: parent.height;
+                content-width: self.visible-width;
+                content-height: management.preferred-height;
+                management := VerticalLayout {
+                    width: parent.visible-width;
+                    height: self.preferred-height;
+                    padding: 16px;
+                    spacing: 12px;
+
+                    if root.storage-error: Rectangle {
+                        border-radius: 14px;
+                        background: root.bubble-ai-bg;
+                        drop-shadow-color: root.bubble-shadow;
+                        drop-shadow-blur: 8px;
+                        drop-shadow-offset-y: 2px;
+                        VerticalLayout {
+                            padding: 14px;
+                            Note { text: "本地资料无法读取，已切换为临时聊天。原文件未覆盖，请检查 Windows 账户或从备份恢复。"; color: #F87171; }
+                        }
+                    }
+
+                    if !root.storage-error: controls := VerticalLayout {
+                        spacing: 12px;
+                        property <bool> unlocked: !root.plan-dirty && !root.saving && root.confirm-op == "" && root.memory-input == "" && root.editing < 0;
+
+                        if !root.temporary: VerticalLayout {
                             spacing: Theme.item-gap;
+                            Text { text: "私人约定 · " + root.persona; overflow: elide; color: Theme.text-primary; font-size: Theme.body-size; }
+                            Note { text: "仅在聊天窗口关心你。按本机时间填写，例如 2027-01-15 18:00。约定单独加密保存，不自动发送。回访后点「稍后」可延后 1 小时。"; }
                             HorizontalLayout {
                                 spacing: Theme.item-gap;
-                                Note { text: "可选记忆建议 · 仅本地提取，需手动确认"; horizontal-stretch: 1; vertical-alignment: center; }
-                                QuietButton { width: Theme.row-height * 2.2; label: root.suggest-on ? "关闭建议" : "开启建议"; enabled: controls.unlocked; activated => { root.memory-action("suggest-toggle",-1); } }
+                                QuietButton { horizontal-stretch: 1; label: root.plans-paused ? "恢复回访" : "暂停回访"; enabled: controls.unlocked; activated => { root.memory-action("plan-pause", -1); } }
+                                QuietButton { horizontal-stretch: 1; label: root.plans-suggest ? "关闭日期建议" : "开启日期建议"; enabled: controls.unlocked; activated => { root.memory-action("plan-suggest", -1); } }
+                                if root.plans.length > 0: QuietButton { horizontal-stretch: 1; label: "清空约定"; enabled: controls.unlocked; activated => { root.confirm-memory("plan-clear", -1); } }
                             }
-                            for sug[i] in root.suggestions: HorizontalLayout {
-                                spacing: Theme.item-gap / 2;
-                                Note { text: sug; color: Theme.text-primary; horizontal-stretch: 1; vertical-alignment: center; }
-                                QuietButton { width: Theme.row-height * 1.4; label: "记住"; primary: true; enabled: controls.unlocked; activated => { root.memory-action("accept-suggestion",i); } }
-                                QuietButton { width: Theme.row-height * 1.4; label: "忽略"; enabled: controls.unlocked; activated => { root.memory-action("dismiss-suggestion",i); } }
-                            }
-                            Note { text: root.editing < 0 ? "新记忆" : "编辑记忆"; }
-                            SettingInput { input-label: "记忆内容"; placeholder-text: "例如，桌宠原型叫栗子 #桌宠"; enabled: !root.saving && root.confirm-op == ""; text <=> root.memory-input; }
+                            if root.plan-hint != "": QuietButton { label: "从最近的消息填写约定"; enabled: controls.unlocked; activated => { root.memory-action("plan-hint",-1); } }
                             HorizontalLayout {
                                 spacing: Theme.item-gap;
-                                QuietButton { width: (parent.width - 2 * Theme.item-gap) / 3; label: root.editing < 0 ? "记住" : "保存修改"; primary: true; enabled: root.memory-input != "" && !root.saving && root.confirm-op == "" && (root.editing < 0 || root.memory-input != root.memories[root.editing].body); activated => {root.memory-action(root.editing < 0 ? "add" : "edit",root.editing);} }
-                                QuietButton { width: (parent.width - 2 * Theme.item-gap) / 3; label: "取消"; enabled: !root.saving && root.confirm-op == ""; activated => { root.memory-input = ""; root.editing = -1; } }
-                                if root.memories.length > 0: QuietButton { width: (parent.width - 2 * Theme.item-gap) / 3; label: "全部忘记"; enabled: controls.unlocked; danger: true; activated => {root.confirm-memory("wipe-facts",-1);} }
+                                Note { width: Theme.row-height * 2; text: "事项"; vertical-alignment: center; }
+                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "事项"; placeholder-text: "例如，面试"; enabled: !root.saving && root.memory-input == ""; text <=> root.plan-topic; }
                             }
-                            for item[i] in root.memories: VerticalLayout {
-                                spacing: Theme.item-gap / 2;
-                                Note { text: item.body; color: Theme.text-primary; }
+                            HorizontalLayout {
+                                spacing: Theme.item-gap;
+                                Note { width: Theme.row-height * 2; text: "事项时间"; vertical-alignment: center; }
+                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "事项时间"; placeholder-text: "年-月-日 时:分"; enabled: !root.saving && root.memory-input == ""; text <=> root.plan-event; }
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.item-gap;
+                                Note { width: Theme.row-height * 2; text: "提前鼓劲"; vertical-alignment: center; }
+                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "提前鼓劲"; placeholder-text: "可选，留空不提醒"; enabled: !root.saving && root.memory-input == ""; text <=> root.plan-cheer; }
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.item-gap;
+                                Note { width: Theme.row-height * 2; text: "回访时间"; vertical-alignment: center; }
+                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "回访时间"; placeholder-text: "年-月-日 时:分"; enabled: !root.saving && root.memory-input == ""; text <=> root.plan-follow; }
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.item-gap;
+                                QuietButton { horizontal-stretch: 1; label: root.plan-index < 0 ? "确认约定" : "确认改期"; primary: true; enabled: root.plan-dirty && !root.saving && root.confirm-op == ""; activated => { root.memory-action("plan-save",root.plan-index); } }
+                                QuietButton { horizontal-stretch: 1; label: "取消"; enabled: !root.saving; activated => { root.reset-plan(); } }
+                            }
+                            for row[i] in root.plans: VerticalLayout {
+                                spacing: Theme.item-gap;
+                                Note { text: row; }
                                 HorizontalLayout {
-                                    spacing: Theme.item-gap / 2;
-                                    Note { text: item.source; horizontal-stretch: 1; }
-                                    QuietButton { width: Theme.row-height * 1.4; label: "编辑"; enabled: !root.saving && root.confirm-op == "" && root.memory-input == "" && root.editing < 0; activated => {root.editing = i; root.memory-input = item.body; mem-scroll.content-y = 0px;} }
-                                    QuietButton { width: Theme.row-height * 1.4; label: "忘记"; enabled: !root.saving && root.confirm-op == "" && root.memory-input == "" && root.editing < 0; activated => {root.confirm-memory("forget",i);} }
+                                    spacing: Theme.item-gap;
+                                    QuietButton { horizontal-stretch: 1; label: "聊聊"; enabled: controls.unlocked; activated => { root.memory-action("plan-talk",i); } }
+                                    QuietButton { horizontal-stretch: 1; label: "稍后"; enabled: controls.unlocked; activated => { root.memory-action("plan-later",i); } }
+                                    QuietButton { horizontal-stretch: 1; label: "改期"; enabled: controls.unlocked; activated => { root.memory-action("plan-edit",i); } }
+                                    QuietButton { horizontal-stretch: 1; label: "结束"; enabled: controls.unlocked; activated => { root.memory-action("plan-end",i); } }
+                                    QuietButton { horizontal-stretch: 1; label: "删除"; enabled: controls.unlocked; activated => { root.confirm-memory("plan-delete",i); } }
                                 }
                             }
                         }
-                        if root.archives.length > 0: Note { text: "会话归档 · 仅本地查看"; font-weight: 600; color: Theme.text-primary; }
-                        for title[i] in root.archives: HorizontalLayout {
-                            spacing: Theme.item-gap;
-                            QuietButton { width: parent.width - Theme.item-gap - Theme.row-height * 1.4; label: title; activated => { root.memory-action("view",i); } }
-                            QuietButton { label: "删除"; width: Theme.row-height * 1.4; enabled: !root.saving && root.confirm-op == "" && root.memory-input == "" && root.editing < 0; activated => {root.confirm-memory("remove-thread",i);} }
+                        // Channel & Persona info card
+                        Rectangle {
+                            border-radius: 14px;
+                            background: root.bubble-ai-bg;
+                            drop-shadow-color: root.bubble-shadow;
+                            drop-shadow-blur: 8px;
+                            drop-shadow-offset-y: 2px;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 4px;
+                                Text { text: "当前人格与渠道"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
+                                Note { text: root.channel; }
+                            }
                         }
-                        if root.archive-body != "": Note { text: root.archive-body; color: Theme.text-primary; }
-                        Note { text: "长对话压缩 · 优先本地提取"; font-weight: 600; color: Theme.text-primary; }
-                        Note { text: "仅处理未归纳的较早对话片段，保留来源范围与版本。摘要失败时继续发送最近几轮，绝不默默重发全部历史。"; }
-                        HorizontalLayout {
-                            spacing: Theme.item-gap;
-                            QuietButton { width: root.summary-on ? (parent.width - Theme.item-gap) / 2 : parent.width; label: root.summary-on ? "关闭长对话压缩" : "开启长对话压缩"; enabled: controls.unlocked; activated => { root.memory-action("summary-toggle",-1); } }
-                            if root.summary-on: QuietButton { width: (parent.width - Theme.item-gap) / 2; label: root.model-summary-on ? "改用本地提取" : "授权模型滚动摘要"; enabled: controls.unlocked; activated => { root.memory-action("summary-model-toggle",-1); } }
+
+                        // History card
+                        Rectangle {
+                            border-radius: 14px;
+                            background: root.bubble-ai-bg;
+                            drop-shadow-color: root.bubble-shadow;
+                            drop-shadow-blur: 8px;
+                            drop-shadow-offset-y: 2px;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                Text { text: "本地历史 · 当前 Windows 账户加密"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
+                                Note { text: "启用后从下一条回复起保存，重开恢复最近 100 轮。新会话会保留最近 12 份归档。"; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    QuietButton {
+                                        horizontal-stretch: 1;
+                                        label: root.history-on ? "关闭并删除历史" : "开启历史保存";
+                                        enabled: controls.unlocked && !root.temporary;
+                                        activated => {
+                                            if root.history-on || root.lines.length > 0 { root.confirm-memory("history", -1); }
+                                            else { root.memory-action("history", -1); }
+                                        }
+                                    }
+                                    if root.history-on: QuietButton {
+                                        horizontal-stretch: 1;
+                                        label: "清空历史";
+                                        enabled: controls.unlocked && !root.temporary;
+                                        activated => { root.confirm-memory("wipe-history", -1); }
+                                    }
+                                }
+                                if root.history-on || root.memory-on || root.plans.length > 0 || root.plans-suggest: QuietButton {
+                                    label: root.temporary ? "退出临时聊天" : "进入临时聊天 · 不读写历史和记忆";
+                                    enabled: controls.unlocked;
+                                    activated => {
+                                        if root.temporary || root.draft != "" || (!root.history-on && root.lines.length > 0) { root.confirm-memory("private", -1); }
+                                        else { root.memory-action("private", -1); }
+                                    }
+                                }
+                            }
                         }
-                        if root.summary-on: HorizontalLayout {
-                            spacing: Theme.item-gap;
-                            QuietButton { width: root.summary-body != "" ? (parent.width - Theme.item-gap) / 2 : parent.width; label: root.model-summary-on ? "整理未归纳对话（模型）" : "整理未归纳对话（本地）"; enabled: controls.unlocked; activated => { root.memory-action("summarize",-1); } }
-                            if root.summary-body != "": QuietButton { width: (parent.width - Theme.item-gap) / 2; label: "清除摘要"; enabled: controls.unlocked; activated => { root.memory-action("summary-clear",-1); } }
+
+                        if !root.temporary: VerticalLayout {
+                            spacing: 12px;
+
+                            // Long-term memory card
+                            Rectangle {
+                                border-radius: 14px;
+                                background: root.bubble-ai-bg;
+                                drop-shadow-color: root.bubble-shadow;
+                                drop-shadow-blur: 8px;
+                                drop-shadow-offset-y: 2px;
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 10px;
+                                    Text { text: "长期记忆 · 仅手动记录"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
+                                    Note { text: "开启后可在本机添加记忆。允许发送后，每次匹配到相关记忆都会先显示预览。修改、忘记或切换授权后，较早的问答仅供本地查看。"; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        QuietButton {
+                                            horizontal-stretch: 1;
+                                            label: root.memory-on ? "暂停记忆" : "开启记忆";
+                                            enabled: controls.unlocked;
+                                            activated => { root.memory-action("enable", -1); }
+                                        }
+                                        if root.memory-on: QuietButton {
+                                            horizontal-stretch: 1;
+                                            label: root.share-on ? "停止发送记忆" : "允许发送相关记忆";
+                                            enabled: controls.unlocked;
+                                            activated => { root.memory-action("share", -1); }
+                                        }
+                                    }
+                                    if root.memory-on: VerticalLayout {
+                                        spacing: 8px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Note { text: "可选记忆建议 · 仅本地提取，需手动确认"; horizontal-stretch: 1; vertical-alignment: center; }
+                                            QuietButton { width: 84px; label: root.suggest-on ? "关闭建议" : "开启建议"; enabled: controls.unlocked; activated => { root.memory-action("suggest-toggle", -1); } }
+                                        }
+                                        for sug[i] in root.suggestions: HorizontalLayout {
+                                            spacing: 6px;
+                                            Note { text: sug; color: root.fg-primary; horizontal-stretch: 1; vertical-alignment: center; }
+                                            QuietButton { width: 52px; label: "记住"; primary: true; enabled: controls.unlocked; activated => { root.memory-action("accept-suggestion", i); } }
+                                            QuietButton { width: 52px; label: "忽略"; enabled: controls.unlocked; activated => { root.memory-action("dismiss-suggestion", i); } }
+                                        }
+                                        Note { text: root.editing < 0 ? "新记忆" : "编辑记忆"; }
+                                        SettingInput { input-label: "记忆内容"; placeholder-text: "例如，桌宠原型叫栗子 #桌宠"; enabled: !root.plan-dirty && !root.saving && root.confirm-op == ""; text <=> root.memory-input; }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            QuietButton {
+                                                horizontal-stretch: 1;
+                                                label: root.editing < 0 ? "记住" : "保存修改";
+                                                primary: true;
+                                                enabled: root.memory-input != "" && !root.saving && root.confirm-op == "" && (root.editing < 0 || root.memory-input != root.memories[root.editing].body);
+                                                activated => { root.memory-action(root.editing < 0 ? "add" : "edit", root.editing); }
+                                            }
+                                            QuietButton { horizontal-stretch: 1; label: "取消"; enabled: !root.saving && root.confirm-op == ""; activated => { root.memory-input = ""; root.editing = -1; } }
+                                            if root.memories.length > 0: QuietButton { horizontal-stretch: 1; label: "全部忘记"; enabled: controls.unlocked; danger: true; activated => { root.confirm-memory("wipe-facts", -1); } }
+                                        }
+                                        for item[i] in root.memories: Rectangle {
+                                            border-radius: 10px;
+                                            background: root.surface-bg;
+                                            VerticalLayout {
+                                                padding: 10px;
+                                                spacing: 4px;
+                                                Note { text: item.body; color: root.fg-primary; }
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    Note { text: item.source; font-size: 11px; horizontal-stretch: 1; vertical-alignment: center; }
+                                                    QuietButton { width: 52px; height: 26px; label: "编辑"; enabled: controls.unlocked; activated => { root.editing = i; root.memory-input = item.body; mem-scroll.content-y = 0px; } }
+                                                    QuietButton { width: 52px; height: 26px; label: "忘记"; enabled: controls.unlocked; activated => { root.confirm-memory("forget", i); } }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Archives card
+                            if root.archives.length > 0: Rectangle {
+                                border-radius: 14px;
+                                background: root.bubble-ai-bg;
+                                drop-shadow-color: root.bubble-shadow;
+                                drop-shadow-blur: 8px;
+                                drop-shadow-offset-y: 2px;
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 8px;
+                                    Text { text: "会话归档 · 仅本地查看"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
+                                    for title[i] in root.archives: HorizontalLayout {
+                                        spacing: 8px;
+                                        QuietButton { horizontal-stretch: 1; label: title; activated => { root.memory-action("view", i); } }
+                                        QuietButton { width: 58px; label: "删除"; enabled: controls.unlocked; activated => { root.confirm-memory("remove-thread", i); } }
+                                    }
+                                    if root.archive-body != "": Note { text: root.archive-body; color: root.fg-primary; }
+                                }
+                            }
+
+                            // Rolling summary card
+                            Rectangle {
+                                border-radius: 14px;
+                                background: root.bubble-ai-bg;
+                                drop-shadow-color: root.bubble-shadow;
+                                drop-shadow-blur: 8px;
+                                drop-shadow-offset-y: 2px;
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 8px;
+                                    Text { text: "长对话压缩 · 优先本地提取"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
+                                    Note { text: "仅处理未归纳的较早对话片段，保留来源范围与版本。摘要失败时继续发送最近几轮，绝不默默重发全部历史。"; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        QuietButton { horizontal-stretch: 1; label: root.summary-on ? "关闭长对话压缩" : "开启长对话压缩"; enabled: controls.unlocked; activated => { root.memory-action("summary-toggle", -1); } }
+                                        if root.summary-on: QuietButton { horizontal-stretch: 1; label: root.model-summary-on ? "改用本地提取" : "授权模型滚动摘要"; enabled: controls.unlocked; activated => { root.memory-action("summary-model-toggle", -1); } }
+                                    }
+                                    if root.summary-on: HorizontalLayout {
+                                        spacing: 8px;
+                                        QuietButton { horizontal-stretch: 1; label: root.model-summary-on ? "整理未归纳对话（模型）" : "整理未归纳对话（本地）"; enabled: controls.unlocked; activated => { root.memory-action("summarize", -1); } }
+                                        if root.summary-body != "": QuietButton { horizontal-stretch: 1; label: "清除摘要"; enabled: controls.unlocked; activated => { root.memory-action("summary-clear", -1); } }
+                                    }
+                                    if root.summary-info != "": Note { text: root.summary-info; }
+                                    if root.summary-body != "": Note { text: root.summary-body; color: root.fg-primary; }
+                                }
+                            }
+
+                            // Cross-model voice consistency & Anti-OOC guard card
+                            Rectangle {
+                                border-radius: 14px;
+                                background: root.bubble-ai-bg;
+                                drop-shadow-color: root.bubble-shadow;
+                                drop-shadow-blur: 8px;
+                                drop-shadow-offset-y: 2px;
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 8px;
+                                    Text { text: "跨模型语感与防出戏"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
+                                    Note { text: root.voice-sample-count > 0
+                                        ? "已收录 " + root.voice-sample-count + " 条真实语感锚点。切换任意模型时都会自动无感热切，并带入这些原话锁住 TA 的语气。"
+                                        : "在任意回复上点击「像 TA」，或从聊天记录导入人格，即可沉淀真实语感锚点；换模型也能保持同一个人。"; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        QuietButton { horizontal-stretch: 1; label: root.ooc-retry-on ? "防出戏纠偏：开启" : "防出戏纠偏：关闭"; enabled: controls.unlocked; activated => { root.memory-action("ooc-retry-toggle", -1); } }
+                                        if root.voice-sample-count > 0: QuietButton { horizontal-stretch: 1; label: "清空语感样本"; enabled: controls.unlocked; activated => { root.memory-action("voice-clear", -1); } }
+                                    }
+                                    Note { text: "开启防出戏纠偏后，若新模型偶发吐出 AI 客服腔、分点说教或禁语，会自动静默重生成一次再展示。"; }
+                                }
+                            }
+
+                            // Usage & budget card
+                            Rectangle {
+                                border-radius: 14px;
+                                background: root.bubble-ai-bg;
+                                drop-shadow-color: root.bubble-shadow;
+                                drop-shadow-blur: 8px;
+                                drop-shadow-offset-y: 2px;
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 8px;
+                                    Text { text: "用量与预算 · 仅当前进程"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
+                                    if root.usage-report != "": Note { text: root.usage-report; }
+                                    QuietButton { label: root.budget-label; enabled: controls.unlocked; activated => { root.memory-action("budget-cycle", -1); } }
+                                }
+                            }
                         }
-                        if root.summary-info != "": Note { text: root.summary-info; }
-                        if root.summary-body != "": Note { text: root.summary-body; color: Theme.text-primary; }
-                        Note { text: "用量与预算 · 仅当前进程"; font-weight: 600; color: Theme.text-primary; }
-                        if root.usage-report != "": Note { text: root.usage-report; }
-                        QuietButton { label: root.budget-label; enabled: controls.unlocked; activated => { root.memory-action("budget-cycle",-1); } }
                     }
                 }
             }
         }
-        if !root.managing: Rectangle {
+
+        // =====================================================================
+        // 4B. 1-on-1 Continuous Timeline (Matches lumi_1_1.html)
+        // =====================================================================
+        if !root.managing: timeline-wrap := Rectangle {
             vertical-stretch: 1;
-            min-height: Theme.row-height * 2;
-            background: Theme.bg-sidebar;
-            border-radius: Theme.panel-radius;
-            if root.lines.length == 0 && !root.pending && root.ready: VerticalLayout {
-                padding: Theme.section-gap;
-                alignment: center;
-                spacing: Theme.item-gap;
-                Text { text: "想聊点什么？"; horizontal-alignment: center; color: Theme.text-primary; font-size: Theme.heading-size; font-weight: 600; }
-                Note { horizontal-alignment: center; text: "使用已保存的人格和 AI 渠道。\n确认发送后，当前人设、本次输入和最近的对话将发送给上方渠道。"; }
+            min-height: 120px;
+            background: root.canvas-bg;
+
+            // Background click closes context menu
+            TouchArea {
+                clicked => { root.close-ctx(); }
             }
+
+            if root.lines.length == 0 && !root.pending && root.ready: VerticalLayout {
+                padding: 28px;
+                alignment: center;
+                spacing: 10px;
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 48px;
+                        height: 48px;
+                        border-radius: 16px;
+                        background: root.bubble-ai-bg;
+                        drop-shadow-color: root.bubble-shadow;
+                        drop-shadow-blur: 14px;
+                        drop-shadow-offset-y: 4px;
+                        LumiMascot {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            state: root.mascot-state;
+                            synced-face: root.island-face;
+                            has-synced-face: root.has-island-face;
+                            patted => { root.action("pat"); }
+                        }
+                    }
+                }
+                Text {
+                    text: "想聊点什么？";
+                    horizontal-alignment: center;
+                    color: root.fg-primary;
+                    font-size: 15px;
+                    font-weight: 600;
+                }
+                Note {
+                    horizontal-alignment: center;
+                    text: "使用已保存的人格和 AI 渠道\n确认发送后，当前人设、本次输入和近期对话将发送给渠道";
+                }
+            }
+
             area := ScrollView {
-                x: Theme.shell-inset;
-                y: Theme.shell-inset;
-                width: parent.width - 2 * self.x;
-                height: parent.height - 2 * self.y;
+                width: parent.width;
+                height: parent.height;
                 content-width: self.visible-width;
                 content-height: stack.preferred-height;
+                changed content-y => {
+                    root.near-bottom = (stack.height + self.content-y - self.visible-height) < 64px;
+                    if root.near-bottom { root.action("clear-unread"); }
+                }
+
                 stack := VerticalLayout {
                     width: area.visible-width;
                     height: self.preferred-height;
-                    spacing: Theme.item-gap;
-                    changed height => { area.content-y = min(0px, area.visible-height - self.height); }
-                    for line in root.lines: Rectangle {
-                        height: bubble.height;
-                        bubble := Rectangle {
-                            x: line.mine ? parent.width - self.width - Theme.item-gap : 0px;
-                            width: min(parent.width - Theme.item-gap * 3, measure.preferred-width + 2 * Theme.item-gap);
-                            height: wrapped.preferred-height + 2 * Theme.item-gap;
-                            background: line.mine ? Theme.accent-soft : Theme.bg-card;
-                            border-radius: Theme.card-radius;
-                            measure := Text { visible: false; text: line.body; font-size: Theme.body-size; }
-                            wrapped := Text {
-                                visible: false; width: parent.width - 2 * Theme.item-gap;
-                                text: line.body; font-size: Theme.body-size; wrap: word-wrap;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 14px;
+                    padding-bottom: 18px;
+                    spacing: 11px;
+
+                    changed height => {
+                        if root.near-bottom {
+                            area.content-y = min(0px, area.visible-height - self.height);
+                        }
+                    }
+
+                    for line[i] in root.lines: VerticalLayout {
+                        spacing: 0px;
+
+                        // Time Pill
+                        if line.kind == "time": Rectangle {
+                            height: time-pill.height + 6px;
+                            time-pill := Rectangle {
+                                x: (parent.width - self.width) / 2;
+                                y: 4px;
+                                width: time-txt.preferred-width + 20px;
+                                height: 20px;
+                                border-radius: 10px;
+                                background: root.hover-bg;
+                                time-txt := Text {
+                                    text: line.body;
+                                    font-size: 11px;
+                                    color: root.fg-muted;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
                             }
-                            TextInput {
-                                x: Theme.item-gap; y: Theme.item-gap;
-                                width: wrapped.width;
-                                height: wrapped.preferred-height;
-                                font-size: Theme.body-size;
-                                color: Theme.text-primary;
-                                read-only: true;
-                                horizontal-alignment: left;
-                                vertical-alignment: top;
-                                wrap: word-wrap;
-                                text: line.body;
+                        }
+
+                        // System Notice (e.g. pat / recall + re-edit link)
+                        if line.kind == "system": Rectangle {
+                            height: sys-row.preferred-height + 4px;
+                            sys-row := HorizontalLayout {
+                                alignment: center;
+                                spacing: 6px;
+                                y: 2px;
+                                Text {
+                                    text: line.body;
+                                    font-size: 11.5px;
+                                    color: root.fg-muted;
+                                    vertical-alignment: center;
+                                }
+                                if line.reedit-text != "": Rectangle {
+                                    width: re-lbl.preferred-width + 6px;
+                                    height: 18px;
+                                    re-lbl := Text {
+                                        text: "重新编辑";
+                                        font-size: 11.5px;
+                                        font-weight: 500;
+                                        color: root.accent-c;
+                                        vertical-alignment: center;
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.msg-action("reedit", line.id); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Message Row (Avatar + Bubble + Hover Actions)
+                        if line.kind == "msg" || line.kind == "": msg-row := HorizontalLayout {
+                            spacing: 9px;
+                            alignment: line.mine ? end : start;
+
+                            // Lumi Avatar (left)
+                            if !root.docked && !line.mine: Rectangle {
+                                y: 0px;
+                                width: 32px;
+                                height: 32px;
+                                border-radius: 11px;
+                                background: root.win-bg;
+                                drop-shadow-color: root.bubble-shadow;
+                                drop-shadow-blur: 10px;
+                                drop-shadow-offset-y: 2px;
+                                LumiMascot {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    small: true;
+                                    state: root.mascot-state == "happy" ? "happy" : "idle";
+                                    synced-face: root.island-face;
+                                    has-synced-face: root.has-island-face;
+                                    patted => { root.action("pat"); }
+                                }
+                            }
+
+                            // Body + Hover Bar
+                            body-col := VerticalLayout {
+                                spacing: 3px;
+                                alignment: start;
+
+                                private property <length> max-bw: max(120px, (timeline-wrap.width - 80px) * 0.80);
+
+                                bubble := Rectangle {
+                                    width: min(body-col.max-bw, max(measure-txt.preferred-width, line.quote-text != "" ? 156px : 0px) + 26px);
+                                    height: bubble-inner.preferred-height;
+                                    background: line.mine ? root.bubble-user-bg : root.bubble-ai-bg;
+                                    border-radius: 17px;
+                                    border-top-left-radius: line.mine ? 17px : 5px;
+                                    border-top-right-radius: line.mine ? 5px : 17px;
+                                    border-width: line.highlighted ? 2px : (line.search-match ? 1px : 0px);
+                                    border-color: root.accent-c;
+                                    drop-shadow-color: root.bubble-shadow;
+                                    drop-shadow-blur: 10px;
+                                    drop-shadow-offset-y: 2px;
+                                    animate border-width { duration: 180ms; }
+
+                                    measure-txt := Text {
+                                        visible: false;
+                                        text: line.body;
+                                        font-size: 13.5px;
+                                    }
+
+                                    // Context menu trigger
+                                    bubble-touch := TouchArea {
+                                        pointer-event(event) => {
+                                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                                                root.show-ctx(line.id, line.mine, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                            } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                                root.close-ctx();
+                                            }
+                                        }
+                                    }
+
+                                    bubble-inner := VerticalLayout {
+                                        padding-left: 13px;
+                                        padding-right: 13px;
+                                        padding-top: 9px;
+                                        padding-bottom: 9px;
+                                        spacing: 6px;
+
+                                        // Embedded Quote Card
+                                        if line.quote-text != "": Rectangle {
+                                            border-radius: 9px;
+                                            background: line.mine ? root.quote-user-bg : root.quote-ai-bg;
+                                            VerticalLayout {
+                                                padding-left: 9px;
+                                                padding-right: 9px;
+                                                padding-top: 5px;
+                                                padding-bottom: 5px;
+                                                spacing: 1px;
+                                                Text {
+                                                    text: line.quote-sender;
+                                                    font-size: 10.5px;
+                                                    font-weight: 600;
+                                                    color: root.accent-c;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: line.quote-text;
+                                                    font-size: 11.5px;
+                                                    color: line.mine ? #FFFFFFD0 : root.fg-secondary;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.msg-action("jump", line.quote-id); }
+                                            }
+                                        }
+
+                                        // Message Text (selectable/copyable via read-only TextInput)
+                                        TextInput {
+                                            font-size: 13.5px;
+                                            color: line.mine ? root.bubble-user-fg : root.bubble-ai-fg;
+                                            read-only: true;
+                                            wrap: word-wrap;
+                                            text: line.body;
+                                        }
+                                    }
+                                }
+
+                                // Subtle Hover Action Bar
+                                HorizontalLayout {
+                                    spacing: 2px;
+                                    alignment: line.mine ? end : start;
+                                    opacity: bubble-touch.has-hover ? 1.0 : 0.0;
+                                    animate opacity { duration: 140ms; }
+                                    ActionPill { text: "引用"; clicked => { root.msg-action("quote", line.id); } }
+                                    ActionPill { text: "复制"; clicked => { root.msg-action("copy", line.id); } }
+                                    if !line.mine: ActionPill { text: "像 TA"; clicked => { root.msg-action("like-voice", line.id); } }
+                                    if line.mine: ActionPill { text: "撤回"; danger: true; clicked => { root.msg-action("recall", line.id); } }
+                                }
+                            }
+
+                            // User Avatar (right)
+                            if !root.docked && line.mine: Rectangle {
+                                y: 0px;
+                                width: 32px;
+                                height: 32px;
+                                border-radius: 11px;
+                                background: root.surface-bg;
+                                Text {
+                                    text: "我";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: root.fg-secondary;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
                     }
-                    if root.pending && root.ready: Note { text: root.persona + " 正在回复…"; }
-                }
-            }
-        }
-        if root.problem != "": HorizontalLayout {
-            spacing: Theme.item-gap;
-            Note { text: root.problem; color: Theme.danger; }
-            if !root.ready: QuietButton { width: Theme.row-height * 2; label: "重新加载"; activated => { root.action("reload"); } }
-        }
-        if root.saving: Note { text: "正在加密保存…"; }
-        if !root.managing && root.usage != "" && root.preview == "": Note { text: root.usage; }
-        if !root.managing && root.preview != "": ScrollView {
-            height: Theme.row-height * 2;
-            content-width: self.visible-width;
-            content-height: details.preferred-height;
-            details := Note { width: parent.visible-width; text: root.preview; color: Theme.accent-text; }
-        }
-        Rectangle {
-            visible: !root.managing;
-            background: Theme.bg-card;
-            border-radius: Theme.card-radius;
-            height: root.managing ? 0px : Theme.row-height * 2;
-            VerticalLayout {
-                padding: Theme.item-gap;
-                spacing: Theme.item-gap / 2;
-                input := TextInput {
-                    text <=> root.draft;
-                    font-size: Theme.body-size;
-                    color: Theme.text-primary;
-                    single-line: true;
-                    horizontal-alignment: left;
-                    min-width: 0px;
-                    horizontal-stretch: 1;
-                    enabled: !root.managing && !root.pending && !root.confirming;
-                    accepted => { root.submit(); }
-                    accessible-label: "输入消息";
-                    if self.text == "": Note { x: 0px; width: parent.width; horizontal-alignment: left; text: "输入消息"; color: Theme.text-muted; vertical-alignment: center; }
-                }
-                HorizontalLayout {
-                    spacing: Theme.item-gap;
-                    Note { text: "AI 模拟 · " + (root.temporary ? "临时聊天" : root.history-on ? "本地保存" : "不保存历史") + (!root.temporary && root.share-on ? " · 记忆预览" : ""); vertical-alignment: center; }
-                    QuietButton {
-                        width: Theme.row-height * 2;
-                        height: Theme.row-height * 0.75;
-                        label: root.pending && root.ready ? "停止等待" : root.preview != "" ? "确认发送" : root.restored || (root.share-on && !root.temporary) ? "核对并发送" : root.lines.length == 0 ? "确认并发送" : "发送";
-                        primary: !root.pending;
-                        enabled: !root.saving && !root.confirming && root.ready && (root.pending || root.draft != "");
-                        activated => { if root.pending { root.action("stop"); } else { root.submit(); } }
+
+                    // Live Typing Bubble
+                    if root.pending && root.ready: HorizontalLayout {
+                        spacing: 9px;
+                        alignment: start;
+                        Rectangle {
+                            width: 32px; height: 32px; border-radius: 11px;
+                            background: root.win-bg;
+                            drop-shadow-color: root.bubble-shadow;
+                            drop-shadow-blur: 10px;
+                            drop-shadow-offset-y: 2px;
+                            LumiMascot {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                small: true;
+                                state: "typing";
+                            }
+                        }
+                        Rectangle {
+                            border-radius: 17px;
+                            border-top-left-radius: 5px;
+                            background: root.bubble-ai-bg;
+                            drop-shadow-color: root.bubble-shadow;
+                            drop-shadow-blur: 10px;
+                            drop-shadow-offset-y: 2px;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                padding-top: 10px;
+                                padding-bottom: 10px;
+                                spacing: 6px;
+                                Text {
+                                    text: root.persona + " 正在输入…";
+                                    font-size: 12.5px;
+                                    color: root.accent-c;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
                     }
                 }
             }
+
+            // Unread Floating Pill
+            if root.has-unread && !root.near-bottom: Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height - 12px;
+                width: unread-lbl.preferred-width + 26px;
+                height: 28px;
+                border-radius: 14px;
+                background: root.win-bg;
+                drop-shadow-color: root.popover-shadow;
+                drop-shadow-blur: 16px;
+                drop-shadow-offset-y: 4px;
+                unread-lbl := Text {
+                    text: "↓ 有新消息";
+                    font-size: 11.5px;
+                    font-weight: 500;
+                    color: root.accent-c;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.near-bottom = true;
+                        area.content-y = min(0px, area.visible-height - stack.height);
+                        root.action("clear-unread");
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // 5. Status Banners (Problem / Saving / Usage / Send Preview)
+        // =====================================================================
+        if !root.managing && !root.temporary && root.ready && !root.pending && !root.saving && !root.storage-error && (root.plan-notice != "" || root.plan-hint != "") && !root.docked: HorizontalLayout {
+            spacing: Theme.item-gap;
+            padding: Theme.item-gap;
+            Note { text: root.plan-notice != "" ? root.plan-notice : "这条消息提到了日期，要一起定个回访时间吗？"; horizontal-stretch: 1; }
+            QuietButton { width: Theme.row-height * 2.5; label: "查看约定"; activated => { root.managing = true; root.action("close-archive"); } }
+            QuietButton { width: Theme.row-height * 1.6; label: "收起"; activated => { root.plan-notice = ""; root.plan-hint = ""; } }
+        }
+        if root.problem != "": Rectangle {
+            background: root.surface-bg;
+            HorizontalLayout {
+                padding-left: 14px; padding-right: 14px; padding-top: 7px; padding-bottom: 7px;
+                spacing: 8px;
+                Text { text: root.problem; font-size: 11.5px; color: #F87171; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                if !root.ready: QuietButton { width: 72px; height: 26px; label: "重新加载"; activated => { root.action("reload"); } }
+            }
+        }
+
+        if root.saving: Rectangle {
+            background: root.surface-bg;
+            HorizontalLayout {
+                padding-left: 14px; padding-right: 14px; padding-top: 5px; padding-bottom: 5px;
+                Text { text: root.close-after-save ? "保存完成后将自动关闭…" : "正在加密保存…"; font-size: 11px; color: root.fg-secondary; }
+            }
+        }
+
+        if !root.managing && root.preview != "": Rectangle {
+            background: root.accent-soft-c;
+            ScrollView {
+                height: min(84px, details.preferred-height + 16px);
+                content-width: self.visible-width;
+                content-height: details.preferred-height + 16px;
+                details := Text {
+                    x: 14px; y: 8px;
+                    width: parent.visible-width - 28px;
+                    text: root.preview;
+                    font-size: 11.5px;
+                    color: root.accent-c;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // =====================================================================
+        // 6. Resizable Standalone Bottom Composer (Matches lumi_1_1.html)
+        // =====================================================================
+        composer := Rectangle {
+            visible: !root.managing;
+            height: root.managing ? 0px : root.docked ? 112px : root.composer-height;
+            background: root.composer-bg;
+
+            // Subtle top divider
+            Rectangle {
+                y: 0px;
+                width: parent.width;
+                height: 1px;
+                background: root.divider-bg;
+            }
+
+            // Draggable top resize handle (112px .. 270px)
+            resize-handle := Rectangle {
+                visible: !root.docked;
+                y: -2px;
+                height: 7px;
+                width: parent.width;
+                Rectangle {
+                    visible: resize-touch.has-hover || resize-touch.pressed;
+                    x: (parent.width - self.width) / 2;
+                    y: 2px;
+                    width: 34px;
+                    height: 3px;
+                    border-radius: 2px;
+                    background: root.accent-c;
+                    opacity: 0.55;
+                }
+                resize-touch := TouchArea {
+                    mouse-cursor: ns-resize;
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                            root.resize-start-h = root.composer-height;
+                            root.resize-start-y = self.absolute-position.y + self.mouse-y;
+                        }
+                    }
+                    moved => {
+                        if self.pressed {
+                            let cur-y = self.absolute-position.y + self.mouse-y;
+                            root.composer-height = max(112px, min(270px, root.resize-start-h + (root.resize-start-y - cur-y)));
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                padding-top: 6px;
+                padding-bottom: 10px;
+                spacing: 2px;
+
+                // Compact Toolbar
+                if !root.docked: HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 14px;
+                    height: 28px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 3px;
+                        alignment: start;
+                        IconBtn {
+                            width: 28px; height: 26px;
+                            label: "拍一拍 Lumi";
+                            enabled: !root.confirming;
+                            clicked => { root.action("pat"); }
+                            Text { text: "👋"; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        if root.lines.length > 0 || root.draft != "": IconBtn {
+                            width: 28px; height: 26px;
+                            label: "新会话";
+                            enabled: !root.confirming && !root.saving && !root.pending;
+                            clicked => { root.confirming = true; }
+                            Path {
+                                x: 7px; y: 6px; width: 14px; height: 14px;
+                                viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                                stroke: root.fg-secondary;
+                                stroke-width: 1.9px;
+                                commands: "M 12 5 L 12 19 M 5 12 L 19 12";
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.usage != "" && root.preview == "" ? root.usage : "右键消息可引用 / 撤回";
+                        font-size: 11px;
+                        color: root.fg-muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                // Dismissible Quote Preview Strip
+                if root.quote-text != "": HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Rectangle {
+                        height: 26px;
+                        border-radius: 9px;
+                        background: root.surface-bg;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 8px;
+                            spacing: 6px;
+                            Text { text: "引用:"; font-size: 11.5px; font-weight: 500; color: root.accent-c; vertical-alignment: center; }
+                            Text {
+                                text: root.quote-sender + ": " + root.quote-text;
+                                font-size: 11.5px;
+                                color: root.fg-secondary;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: "✕";
+                                font-size: 11px;
+                                color: root.fg-muted;
+                                vertical-alignment: center;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.action("clear-quote"); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Multi-line Input Area
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 36px;
+                    input := TextInput {
+                        changed has-focus => { if self.has-focus && root.plans.length > 0 { root.memory-action("plan-check",-1); } }
+                        x: 14px;
+                        y: 4px;
+                        width: parent.width - 28px;
+                        height: parent.height - 8px;
+                        text <=> root.draft;
+                        font-size: 13.5px;
+                        color: root.fg-primary;
+                        wrap: word-wrap;
+                        single-line: false;
+                        horizontal-alignment: left;
+                        vertical-alignment: top;
+                        enabled: !root.managing && !root.pending && !root.confirming;
+                        accessible-label: "输入消息";
+                        key-pressed(event) => {
+                            if event.text == Key.Escape {
+                                if root.ctx-open { root.close-ctx(); }
+                                else if root.search-open { root.search-open = false; }
+                                else if root.docked { root.fold-chat(); }
+                                else { root.close-window(); }
+                                return accept;
+                            }
+                            if event.text == Key.Return && !event.modifiers.shift {
+                                root.submit();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        if self.text == "": Text {
+                            x: 0px; y: 0px;
+                            text: "发消息给 " + root.persona + "... Enter 发送，Shift+Enter 换行";
+                            font-size: 13px;
+                            color: root.fg-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Composer Footer
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 12px;
+                    height: 32px;
+                    alignment: space-between;
+
+                    Text {
+                        text: "1 对 1 · " + (root.temporary ? "临时聊天" : root.history-on ? "本地加密保存" : "不保存历史") + (!root.temporary && root.share-on ? " · 记忆预览" : "");
+                        font-size: 11px;
+                        color: root.fg-muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    Rectangle {
+                        width: send-lbl.preferred-width + 26px;
+                        height: 30px;
+                        border-radius: 10px;
+                        background: root.pending ? root.surface-bg : root.send-bg;
+                        opacity: !root.saving && !root.confirming && root.ready && (root.pending || root.draft != "") ? (send-touch.has-hover ? 0.88 : 1.0) : 0.38;
+                        send-lbl := Text {
+                            text: root.pending && root.ready ? "停止等待" : root.preview != "" ? "确认发送" : root.restored || (root.share-on && !root.temporary) ? "核对并发送" : root.lines.length == 0 ? "确认并发送" : "发送";
+                            font-size: 12.5px;
+                            font-weight: 500;
+                            color: root.pending ? root.fg-primary : root.send-fg;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        send-touch := TouchArea {
+                            enabled: !root.saving && !root.confirming && root.ready && (root.pending || root.draft != "");
+                            mouse-cursor: self.enabled ? pointer : default;
+                            clicked => {
+                                if root.pending { root.action("stop"); }
+                                else { root.submit(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // 7. Right-Click Context Menu Popover
+    // =========================================================================
+    if root.ctx-open && root.chat-reveal == 1: Rectangle {
+        x: root.ctx-x;
+        y: root.ctx-y;
+        width: 136px;
+        height: ctx-col.preferred-height + 10px;
+        border-radius: 13px;
+        background: root.win-bg;
+        drop-shadow-color: root.popover-shadow;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+
+        ctx-col := VerticalLayout {
+            x: 5px; y: 5px;
+            width: parent.width - 10px;
+            spacing: 2px;
+
+            for item in [
+                { label: "引用回复", cmd: "quote", danger: false },
+                { label: "复制", cmd: "copy", danger: false },
+            ]: Rectangle {
+                height: 30px;
+                border-radius: 9px;
+                background: ctx-item-t.has-hover ? root.hover-bg : transparent;
+                Text {
+                    x: 11px;
+                    text: item.label;
+                    font-size: 12.5px;
+                    color: root.fg-primary;
+                    vertical-alignment: center;
+                }
+                ctx-item-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.msg-action(item.cmd, root.ctx-msg-id);
+                        root.close-ctx();
+                    }
+                }
+            }
+
+            if !root.ctx-is-user: Rectangle {
+                height: 30px;
+                border-radius: 9px;
+                background: ctx-voice-t.has-hover ? root.hover-bg : transparent;
+                Text {
+                    x: 11px;
+                    text: "像 TA（记入语感）";
+                    font-size: 12.5px;
+                    color: root.fg-primary;
+                    vertical-alignment: center;
+                }
+                ctx-voice-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.msg-action("like-voice", root.ctx-msg-id);
+                        root.close-ctx();
+                    }
+                }
+            }
+
+            if root.ctx-is-user: Rectangle {
+                height: 30px;
+                border-radius: 9px;
+                background: ctx-recall-t.has-hover ? root.hover-bg : transparent;
+                Text {
+                    x: 11px;
+                    text: "撤回";
+                    font-size: 12.5px;
+                    color: #F87171;
+                    vertical-alignment: center;
+                }
+                ctx-recall-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.msg-action("recall", root.ctx-msg-id);
+                        root.close-ctx();
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // 8. Transient Auto-Dismiss Toast (AGENTS.md §8)
+    // =========================================================================
+    if root.toast-visible && root.toast-text != "" && root.chat-reveal == 1: Rectangle {
+        x: parent.width - self.width - 18px;
+        y: parent.height - (root.managing ? 56px : root.composer-height + 46px);
+        width: toast-lbl.preferred-width + 26px;
+        height: 32px;
+        border-radius: 12px;
+        background: root.dk ? #000000 : #FFFFFF;
+        drop-shadow-color: root.popover-shadow;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 6px;
+        toast-lbl := Text {
+            text: root.toast-text;
+            font-size: 12px;
+            color: root.fg-primary;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }

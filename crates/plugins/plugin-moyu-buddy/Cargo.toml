@@ -1,0 +1,35 @@
+[package]
+name = "plugin-moyu-buddy"
+version = "1.0.5"
+metadata.lumi.package-source = "55c04e98f6a324e02fe68a4a3c007daf5516b47e4913f5d18f46668fa55d7478"
+edition = "2024"
+description = "Lumi Sidecar 插件：摸鱼搭子（本地摄像头防偷窥望风、无痕隐身/最小化/关闭、精准静音、兜底工作软件与灵动岛小表情联动）"
+
+[[bin]]
+name = "plugin-moyu-buddy"
+path = "src/main.rs"
+
+[dependencies]
+lumi-core = { path = "../../foundation/lumi-core" }
+lumi-sdk = { path = "../../foundation/lumi-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+slint = { version = "1.9", features = ["raw-window-handle-06"] }
+raw-window-handle = "0.6"
+nokhwa = { version = "0.10.11", features = ["input-msmf"] }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "api-31"] }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+aether-ui = { path = "../../foundation/aether-ui", version = "=0.1.0" }
+slint-build = "1.9"

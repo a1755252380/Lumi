@@ -180,6 +180,9 @@ pub struct IslandState {
     pub(crate) wave_bars: [f32; 5],
     wave_phase: f32,
     wave_peak: f32,
+    prev_media_accent: Option<[u8; 3]>,
+    media_accent_blend: f32,
+    last_music_paused_at: Option<Instant>,
     pub light_mode: bool,
     theme_sweep: Option<(bool, f32)>,
     pub show_peek_lyrics: bool,
@@ -227,6 +230,7 @@ pub struct IslandState {
     salary_reactions: bool,
     pub(crate) salary_title: String,
     pub(crate) companion_device_limit: usize,
+    pub face_skin: String,
     fullscreen_since: Option<Instant>,
     last_clipboard_top: Option<String>,
     last_volume_pct: Option<u8>,
@@ -330,6 +334,9 @@ impl IslandState {
             wave_bars: [0.0; 5],
             wave_phase: 0.0,
             wave_peak: 0.28,
+            prev_media_accent: None,
+            media_accent_blend: 1.0,
+            last_music_paused_at: None,
             light_mode: false,
             theme_sweep: None,
             show_peek_lyrics: true,
@@ -377,6 +384,7 @@ impl IslandState {
             salary_reactions: config.salary_reactions,
             salary_title: String::new(),
             companion_device_limit: config.companion_device_limit.clamp(1, 4) as usize,
+            face_skin: config.face_skin.clone(),
             fullscreen_since: None,
             last_clipboard_top: None,
             last_volume_pct: None,
@@ -399,6 +407,7 @@ impl IslandState {
             }
         }
         self.companion_device_limit = config.companion_device_limit.clamp(1, 4) as usize;
+        self.face_skin = config.face_skin.clone();
         if self.salary_reactions != config.salary_reactions || self.companion_style != config.companion_style() {
             self.salary_milestone = None;
             self.salary_offwork_pending = false;
@@ -822,12 +831,20 @@ impl IslandState {
         let changed = self.slots.replace(items, now);
         if changed {
             self.update_plugin_tabs();
+            let reaction = self.slots.ambient_reaction();
             let next = self.current_slot_expression();
             if let Some(expr) = next
                 && self.last_slot_reaction != next
                 && self.companion_style != RobotCompanionStyle::Quiet
             {
-                self.robot.react_with_priority(expr, 2.8, ReactionPriority::Ambient);
+                let (duration, priority) = match reaction {
+                    Some(lumi_sdk::slots::AmbientReaction::Boss) => (1.8, ReactionPriority::Alert),
+                    Some(lumi_sdk::slots::AmbientReaction::Wary) => (2.4, ReactionPriority::Event),
+                    Some(lumi_sdk::slots::AmbientReaction::Working) => (4.5, ReactionPriority::Event),
+                    Some(lumi_sdk::slots::AmbientReaction::Relieved) => (2.6, ReactionPriority::Event),
+                    _ => (2.8, ReactionPriority::Ambient),
+                };
+                self.robot.react_with_priority(expr, duration, priority);
             }
             self.last_slot_reaction = next;
             self.update_ambient_mode();
@@ -837,10 +854,11 @@ impl IslandState {
 
     pub fn current_slot_expression(&self) -> Option<Expression> {
         use lumi_sdk::slots::AmbientReaction;
-        if self.mode != IslandMode::Expanded {
+        let reaction = self.slots.ambient_reaction()?;
+        if self.mode != IslandMode::Expanded && !reaction.allows_compact_reaction() {
             return None;
         }
-        Some(match self.slots.ambient_reaction()? {
+        Some(match reaction {
             AmbientReaction::Thunder => Expression::Thunder,
             AmbientReaction::Snow => Expression::Snow,
             AmbientReaction::Hot => Expression::Hot,
@@ -848,6 +866,13 @@ impl IslandState {
             AmbientReaction::Rainy => Expression::Rainy,
             AmbientReaction::Night => Expression::Night,
             AmbientReaction::Sunny => Expression::Sunny,
+            AmbientReaction::Watching => Expression::Watching,
+            AmbientReaction::Slacking => Expression::Slacking,
+            AmbientReaction::Wary => Expression::Wary,
+            AmbientReaction::Boss => Expression::Boss,
+            AmbientReaction::Working => Expression::Working,
+            AmbientReaction::Relieved => Expression::Relieved,
+            AmbientReaction::Sleepy => Expression::Sleepy,
         })
     }
 
@@ -1606,6 +1631,17 @@ impl IslandState {
         self.set_mode(self.ambient_mode());
     }
 
+    /// 聊天面板自行伸缩。宿主仅保留当前缩略内容，避免仪表盘的收缩弹簧与面板同时播放。
+    pub fn prepare_chat_strip(&mut self) {
+        self.collapse();
+        if self.mode == IslandMode::Hidden {
+            self.set_mode(IslandMode::Idle);
+        }
+        let (width, height) = self.target_size_dips();
+        self.width.snap(width);
+        self.height.snap(height);
+    }
+
     pub fn track_key(&self) -> Option<TrackKey> {
         track_of(self.media.as_ref()).map(|(title, artist)| TrackKey {
             title: title.into(),
@@ -1896,7 +1932,19 @@ impl IslandState {
         if self.media == media {
             return false;
         }
+        // 多音源防抢占：本地音乐刚暂停不久（15 秒内）时，不被后台静止的视频/网页音轨顶掉。
+        if let (Some(current), Some(incoming)) = (self.media.as_ref(), media.as_ref())
+            && !current.is_video
+            && incoming.is_video
+            && !incoming.is_playing
+            && self
+                .last_music_paused_at
+                .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(15))
+        {
+            return false;
+        }
         let was_playing = self.playing();
+        let prev_accent = self.media_accent_rgb();
         let track_changed = track_of(self.media.as_ref()) != track_of(media.as_ref());
         match self.media.as_ref().zip(media.as_ref()) {
             Some((old, new))
@@ -1916,11 +1964,22 @@ impl IslandState {
             _ => self.previous_lyric = None,
         }
         self.media = media;
+        let next_accent = self.media.as_ref().and_then(|m| m.accent_rgb);
+        if track_changed && prev_accent != next_accent && prev_accent.is_some() && next_accent.is_some() {
+            self.prev_media_accent = prev_accent;
+            self.media_accent_blend = 0.0;
+        } else if next_accent.is_none() {
+            self.prev_media_accent = None;
+            self.media_accent_blend = 1.0;
+        }
         if track_changed {
             self.reset_lyric_offset();
             self.clear_lyrics();
             self.clear_media_progress();
             self.chorus_energy_secs = 0.0;
+            self.music_cadence_secs = 0.0;
+            // 切歌时重置频谱自适应峰值，避免上一首高响度曲目压低新歌的频谱与律动响应。
+            self.wave_peak = 0.32;
             if self.playing() && !self.video_playing() && self.companion_style == RobotCompanionStyle::Playful {
                 while self.track_skip_times.front().is_some_and(|at| now.saturating_duration_since(*at) > Duration::from_secs(6)) {
                     self.track_skip_times.pop_front();
@@ -1943,6 +2002,7 @@ impl IslandState {
             }
         }
         if self.playing() {
+            self.last_music_paused_at = None;
             self.local_started_at.get_or_insert(now);
             // 后台恢复播放不应打断已展开的页面（包括插件页），主动展开仍可直达音乐。
             if !was_playing
@@ -1956,6 +2016,14 @@ impl IslandState {
             }
         } else {
             self.audio_energy = 0.0;
+            self.chorus_energy_secs = 0.0;
+            self.music_cadence_secs = 0.0;
+            if was_playing {
+                if self.media.as_ref().is_some_and(|m| !m.is_video) {
+                    self.last_music_paused_at = Some(now);
+                }
+                self.robot.clear_ambient_music_reaction();
+            }
             if let Some(start) = self.local_started_at.take() {
                 self.local_elapsed += now.saturating_duration_since(start);
             }
@@ -2088,11 +2156,21 @@ impl IslandState {
         } else {
             false
         };
+        let accent_changed = if self.media_accent_blend < 1.0 {
+            self.media_accent_blend = (self.media_accent_blend + dt.as_secs_f32() / 0.22).min(1.0);
+            if self.media_accent_blend >= 1.0 {
+                self.prev_media_accent = None;
+            }
+            true
+        } else {
+            false
+        };
         let (hc, hr, hm) = self.hovered_dashboard_targets();
         let fx_changed = self.salary_fx.advance(dt.as_secs_f32(), hc, hr, hm);
         robot_changed
             || badge_changed
             || theme_changed
+            || accent_changed
             || fx_changed
             || before
             != (
@@ -2124,6 +2202,27 @@ impl IslandState {
 
     pub(crate) fn theme_sweep(&self) -> Option<(bool, f32)> {
         self.theme_sweep
+    }
+
+    /// 切歌时在 220ms 内平滑插值主题色，避免封面/频谱颜色生硬跳切。
+    pub(crate) fn media_accent_rgb(&self) -> Option<[u8; 3]> {
+        let target = self.media.as_ref().and_then(|media| media.accent_rgb)?;
+        let Some(from) = self.prev_media_accent else {
+            return Some(target);
+        };
+        if self.media_accent_blend >= 1.0 {
+            return Some(target);
+        }
+        let t = self.media_accent_blend.clamp(0.0, 1.0);
+        let ease = t * t * (3.0 - 2.0 * t);
+        let lerp = |a: u8, b: u8| -> u8 {
+            (a as f32 + (b as f32 - a as f32) * ease).round().clamp(0.0, 255.0) as u8
+        };
+        Some([
+            lerp(from[0], target[0]),
+            lerp(from[1], target[1]),
+            lerp(from[2], target[2]),
+        ])
     }
 
     pub fn set_companion_mood(&mut self, mood: Option<RobotMood>) {
@@ -2272,15 +2371,27 @@ impl IslandState {
                 self.music_cadence_secs += seconds;
                 if self.music_cadence_secs >= 11.0 {
                     self.music_cadence_secs = 0.0;
-                    const MUSIC_POOL: [Expression; 6] = [
-                        Expression::Singing,
-                        Expression::Chill,
-                        Expression::Rock,
-                        Expression::DJ,
-                        Expression::Bass,
-                        Expression::Wink,
-                    ];
-                    let expr = MUSIC_POOL[self.music_cadence_step % MUSIC_POOL.len()];
+                    // 根据实时频谱能量与当前歌词状态协调表情，避免抒情段落突然切出摇滚/重低音。
+                    let has_lyric = self.active_lyric.is_some()
+                        || self
+                            .media
+                            .as_ref()
+                            .and_then(|m| m.lyric.as_deref())
+                            .is_some_and(|l| !l.trim().is_empty());
+                    let pool: &[Expression] = if self.audio_energy >= 0.45 {
+                        if has_lyric {
+                            &[Expression::Singing, Expression::Rock, Expression::DJ]
+                        } else {
+                            &[Expression::DJ, Expression::Bass, Expression::Rock]
+                        }
+                    } else if self.audio_energy < 0.28 {
+                        &[Expression::Chill, Expression::Vibing, Expression::Wink]
+                    } else if has_lyric {
+                        &[Expression::Singing, Expression::Chill, Expression::Wink]
+                    } else {
+                        &[Expression::Vibing, Expression::Chill, Expression::DJ]
+                    };
+                    let expr = pool[self.music_cadence_step % pool.len()];
                     self.music_cadence_step = self.music_cadence_step.wrapping_add(1);
                     self.robot.react_with_priority(expr, 3.2, ReactionPriority::Ambient);
                 }
@@ -2404,6 +2515,7 @@ impl IslandState {
             || self.is_jelly_active()
             || self.lyric_anim.is_active()
             || self.theme_sweep.is_some()
+            || self.media_accent_blend < 1.0
             || self.salary_fx.is_animating(hc, hr, hm)
             || (self.mode == IslandMode::Idle && !self.standby_bar() && self.low_battery())
             || (self.mode != IslandMode::Hidden && self.robot.is_animating())
@@ -3504,5 +3616,91 @@ mod tests {
 
         state.advance(Duration::from_secs(1));
         assert_eq!(state.lyric_transition(), (1.0, None, None));
+    }
+
+    #[test]
+    fn music_pause_clears_ambient_singing_and_soft_audio_stays_chill() {
+        let config = Island::default();
+        let mut state = IslandState::new(&config);
+        let mut media = MediaSessionInfo {
+            title: "Soft Piano".into(),
+            artist: "Composer".into(),
+            is_playing: true,
+            source_app: "Player".into(),
+            ..Default::default()
+        };
+        state.update_media(Some(media.clone()));
+        state.robot.react_with_priority(
+            Expression::Singing,
+            3.5,
+            ReactionPriority::Ambient,
+        );
+        assert_eq!(
+            state.robot.current_reaction_expression(),
+            Some(Expression::Singing)
+        );
+
+        // 暂停播放后立即收起低优先级歌唱表情
+        media.is_playing = false;
+        state.update_media(Some(media.clone()));
+        assert_eq!(state.robot.current_reaction_expression(), None);
+
+        // 恢复播放且为低能量轻音乐，不应切出 Rock/Bass 违和表情
+        media.is_playing = true;
+        state.update_media(Some(media));
+        state.audio_energy = 0.15;
+        state.music_cadence_secs = 11.0;
+        state.advance_robot(Duration::from_millis(16));
+        assert!(matches!(
+            state.robot.current_reaction_expression(),
+            Some(Expression::Chill | Expression::Vibing | Expression::Wink)
+        ));
+    }
+
+    #[test]
+    fn track_change_blends_accent_and_paused_music_resists_idle_video_hijack() {
+        let config = Island::default();
+        let mut state = IslandState::new(&config);
+        let t = Instant::now();
+        let song_a = MediaSessionInfo {
+            title: "Song A".into(),
+            artist: "Artist".into(),
+            is_playing: true,
+            accent_rgb: Some([20, 40, 220]),
+            source_app: "NetEase".into(),
+            ..Default::default()
+        };
+        assert!(state.update_media_at(Some(song_a.clone()), t));
+        assert_eq!(state.media_accent_rgb(), Some([20, 40, 220]));
+
+        // 切歌后色调从 A 平滑过渡到 B
+        let song_b = MediaSessionInfo {
+            title: "Song B".into(),
+            artist: "Artist".into(),
+            is_playing: true,
+            accent_rgb: Some([220, 40, 20]),
+            source_app: "NetEase".into(),
+            ..Default::default()
+        };
+        assert!(state.update_media_at(Some(song_b.clone()), t + Duration::from_secs(1)));
+        state.advance(Duration::from_millis(110));
+        let mid = state.media_accent_rgb().unwrap();
+        assert!(mid[0] > 40 && mid[0] < 200);
+        state.advance(Duration::from_millis(200));
+        assert_eq!(state.media_accent_rgb(), Some([220, 40, 20]));
+
+        // 刚暂停本地音乐不久，后台静止网页视频不应抢占当前音乐上下文
+        let mut paused_b = song_b.clone();
+        paused_b.is_playing = false;
+        assert!(state.update_media_at(Some(paused_b), t + Duration::from_secs(2)));
+        let idle_web_video = MediaSessionInfo {
+            title: "Ad Video".into(),
+            is_video: true,
+            is_playing: false,
+            source_app: "Edge".into(),
+            ..Default::default()
+        };
+        assert!(!state.update_media_at(Some(idle_web_video), t + Duration::from_secs(5)));
+        assert_eq!(state.media.as_ref().map(|m| m.title.as_str()), Some("Song B"));
     }
 }

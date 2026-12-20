@@ -1,0 +1,144 @@
+{
+  "manifest_version": 1,
+  "id": "moyu-buddy",
+  "name": "摸鱼搭子",
+  "version": "1.0.5",
+  "kind": "sidecar",
+  "runtime": "Sidecar",
+  "entry": "plugin-moyu-buddy.exe",
+  "icon": {
+    "key": "eye",
+    "file": "assets/icon.png",
+    "accent": "#38BDF8"
+  },
+  "summary": "本地摄像头智能望风、无痕切屏静音、兜底工作软件与灵动岛小表情联动。",
+  "description": "本地视觉望风（画面不落盘，身份特征按需加密保存）：发现身后有人靠近时瞬间精准静音、无痕隐身/最小化/关闭摸鱼软件，并切换或自动启动兜底工作软件；支持全局快捷键一键恢复原样，并与 Lumi 灵动岛小表情深度联动。",
+  "highlights": [
+    "L1 运动门控 + 本地 ONNX 人脸识别，支持可选的本人排除与人物标记",
+    "支持无痕隐身 / 最小化 / 强制关闭进程、Core Audio 精准静音与兜底工作软件启动",
+    "内置现场快照与全局快捷键 Ctrl+Shift+R 一键恢复原样，联动 Lumi 放哨/预警/装乖表情"
+  ],
+  "latest_change": "新增离线身份守护和人物分级 · 本地摄像头识别、无痕隐身与快照恢复、兜底软件拉起及灵动岛小表情联动",
+  "protocol": {
+    "min": 1,
+    "max": 1
+  },
+  "capabilities": [
+    "ambient-reaction",
+    "sidecar-anchor",
+    "settings-sidebar"
+  ],
+  "sidebar_icon": "M 2 12 C 5 6.5 8.5 4.5 12 4.5 C 15.5 4.5 19 6.5 22 12 C 19 17.5 15.5 19.5 12 19.5 C 8.5 19.5 5 17.5 2 12 Z M 12 9 A 3 3 0 1 0 12 15 A 3 3 0 1 0 12 9 Z",
+  "slots": [
+    {
+      "id": "mood",
+      "mode": "exclusive",
+      "group": "moyu-buddy-mood",
+      "priority": 65,
+      "template": "status",
+      "action": "open_panel"
+    },
+    {
+      "id": "panel",
+      "mode": "grid",
+      "group": "moyu-buddy",
+      "priority": 30,
+      "template": "status",
+      "action": "open_panel",
+      "extra_actions": [
+        {
+          "id": "toggle_live_preview",
+          "label": "实时预览"
+        },
+        {
+          "id": "restore_scene",
+          "label": "恢复原样"
+        }
+      ]
+    },
+    {
+      "id": "alert",
+      "mode": "preemptive",
+      "group": "moyu-buddy-alert",
+      "priority": 85,
+      "surface": "notch_popup",
+      "template": "notice",
+      "ttl_ms": 2600,
+      "action": "restore_scene"
+    }
+  ],
+  "settings_schema": [
+    {
+      "key": "enabled",
+      "label": "启用望风守护",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "identity_enabled",
+      "label": "身份守护（录入本人后仅陌生人触发）",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "key": "archive_enabled",
+      "label": "人物归档（异常/陌生人脸自动收入待标记档案）",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "key": "dry_run",
+      "label": "演习模式（仅表情与提示，不实际切屏静音）",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "key": "only_when_moyu_running",
+      "label": "仅在摸鱼软件运行时触发",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "key": "camera_index",
+      "label": "摄像头设备编号",
+      "type": "integer",
+      "min": 0,
+      "max": 8,
+      "default": 0
+    },
+    {
+      "key": "moyu_action",
+      "label": "摸鱼窗口处置方式（hide 隐身 / minimize 最小化 / close 关闭）",
+      "type": "enum",
+      "default": "hide",
+      "options": ["hide", "minimize", "close"]
+    },
+    {
+      "key": "mute_system_audio",
+      "label": "触发切屏时自动静音系统音频",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "moyu_keywords",
+      "label": "摸鱼软件关键词（进程名或标题，逗号分隔）",
+      "type": "text",
+      "max_length": 512,
+      "default": "douyin.exe, 抖音, bilibili, 哔哩哔哩, Steam"
+    },
+    {
+      "key": "work_keywords",
+      "label": "优先切换的工作软件（逗号分隔）",
+      "type": "text",
+      "max_length": 512,
+      "default": "chrome.exe, Google Chrome, Code.exe, WPS, EXCEL.EXE, WINWORD.EXE"
+    },
+    {
+      "key": "fallback_app_path",
+      "label": "兜底软件路径（工作软件未打开时自动启动）",
+      "type": "text",
+      "max_length": 512,
+      "default": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+    }
+  ]
+}

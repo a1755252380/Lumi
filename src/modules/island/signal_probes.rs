@@ -113,7 +113,7 @@ impl SignalProbes {
                 w!(
                     r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam"
                 ),
-                &[],
+                IGNORED_CAMERA_PROCESSES,
             );
             self.mic_on = is_capability_active(
                 w!(
@@ -253,6 +253,9 @@ fn sample_clipboard_event(last_seq: &mut Option<u32>) -> Option<ClipboardKind> {
 /// 常驻后台、并非用户主动语音/录音的外设音频引擎进程（仅用于麦克风监听态过滤）。
 /// 匹配时按 ConsentStore 键名的最后一段文件名做大小写不敏感比较。
 const IGNORED_MIC_PROCESSES: &[&str] = &["hxn-srv-audio-engine.exe"];
+
+/// Lumi 自有放哨插件进程（仅用于摄像头隐私提示过滤，避免开启放哨时自身把小表情锁死在隐私保护态）。
+const IGNORED_CAMERA_PROCESSES: &[&str] = &["plugin-moyu-buddy.exe"];
 
 fn is_capability_active(base_subkey: PCWSTR, ignored_executables: &[&str]) -> bool {
     is_capability_active_in_key(HKEY_CURRENT_USER, base_subkey, true, ignored_executables)
@@ -405,6 +408,22 @@ mod tests {
         assert!(!is_ignored_capability_entry(
             "C:#hxn-srv-audio-engine.exe#other.exe",
             IGNORED_MIC_PROCESSES,
+        ));
+    }
+
+    #[test]
+    fn ignores_lumi_moyu_buddy_camera_only() {
+        assert!(is_ignored_capability_entry(
+            "F:#AiProject#AetherBar#target#release#plugin-moyu-buddy.exe",
+            IGNORED_CAMERA_PROCESSES,
+        ));
+        assert!(is_ignored_capability_entry(
+            "C:\\Users\\demo\\Lumi\\plugins\\moyu-buddy\\PLUGIN-MOYU-BUDDY.EXE",
+            IGNORED_CAMERA_PROCESSES,
+        ));
+        assert!(!is_ignored_capability_entry(
+            "C:#Program Files#Tencent#WeChat#WeChat.exe",
+            IGNORED_CAMERA_PROCESSES,
         ));
     }
 }

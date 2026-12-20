@@ -356,6 +356,7 @@ fn analyze(
         expression: percent("expression", "表现力")?,
         emoji: percent("emoji", "表情频率")?,
         forbidden: String::new(),
+        soul: lumi_core::persona::SoulProfile::default(),
         events: Default::default(),
     };
     if p.address.is_empty() {
@@ -371,6 +372,66 @@ fn analyze(
 }
 
 const BATCH: usize = 8;
+
+/// 从已审核的聊天记录抽样文本中提取连续的真实问答对（上下文 -> 目标），
+/// 供保存人格后写入加密 `Vault::voice_samples`，用于跨模型 Few-shot 语感锚定。
+pub(crate) fn extract_voice_samples(sample: &str, limit: usize) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    let mut pending_ctx: Vec<String> = Vec::new();
+    let mut pending_target: Vec<String> = Vec::new();
+
+    let flush = |ctx: &mut Vec<String>,
+                 tgt: &mut Vec<String>,
+                 out: &mut Vec<(String, String)>| {
+        if !ctx.is_empty() && !tgt.is_empty() {
+            let u: String = ctx.join(" ").chars().take(100).collect();
+            let p: String = tgt.join("|||").chars().take(120).collect();
+            if u.chars().count() >= 2 && p.chars().count() >= 2 {
+                out.push((u, p));
+            }
+        }
+        ctx.clear();
+        tgt.clear();
+    };
+
+    for line in sample.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            flush(&mut pending_ctx, &mut pending_target, &mut pairs);
+            continue;
+        }
+        if let Some(body) = trimmed.strip_prefix("上下文：") {
+            let body = body.trim();
+            if body.is_empty() {
+                continue;
+            }
+            if !pending_target.is_empty() {
+                flush(&mut pending_ctx, &mut pending_target, &mut pairs);
+            }
+            if pending_ctx.len() < 2 {
+                pending_ctx.push(body.to_string());
+            }
+        } else if let Some(body) = trimmed.strip_prefix("目标：") {
+            let body = body.trim();
+            if body.is_empty() || pending_ctx.is_empty() {
+                continue;
+            }
+            if pending_target.len() < 3 {
+                pending_target.push(body.to_string());
+            }
+        }
+    }
+    flush(&mut pending_ctx, &mut pending_target, &mut pairs);
+
+    // 均匀抽样到 limit 条，覆盖不同时间段与情绪场景。
+    if pairs.len() <= limit || limit == 0 {
+        return pairs;
+    }
+    let step = pairs.len() as f64 / limit as f64;
+    (0..limit)
+        .map(|i| pairs[(i as f64 * step).floor() as usize].clone())
+        .collect()
+}
 
 // 每批校验成功后才更新界面中的草稿，失败时保留前面所有批次，不再次发送聊天记录。
 fn next_batch(
@@ -511,8 +572,15 @@ pub(super) fn bind(ui: &SettingsCenter, ctl: &Rc<Controller>) {
                     return;
                 };
                 let reference = s.get_history_reference();
+                let voice_pairs = extract_voice_samples(&s.get_history_sample(), 24);
+                let pending_json = if voice_pairs.is_empty() {
+                    String::new()
+                } else {
+                    serde_json::to_string(&voice_pairs).unwrap_or_default()
+                };
                 clear(&s);
                 show(&s, &p, "");
+                s.set_pending_voice_samples(pending_json.into());
                 s.set_trial_reference(reference);
                 let old = history.take();
                 std::thread::spawn(move || drop(old));
@@ -714,7 +782,7 @@ impl Request {
                     .for_task(lumi_core::config::AiTask::Persona)?;
                 let (url, model, key) = crate::bubble_ai_tools::validate_credentials(&ai)?;
                 let data = serde_json::json!({"关系":relation,"描述":description,"统计":stats,"样本":sample});
-                let p = analyze(&name, &data.to_string(), |system, data| {
+                let mut p = analyze(&name, &data.to_string(), |system, data| {
                     request_structured(
                         lumi_core::ai_usage::UsageKind::ImportAnalysis,
                         &url,
@@ -724,6 +792,15 @@ impl Request {
                         data,
                     )
                 })?;
+                if !relation.trim().is_empty() {
+                    p.soul.relationship = relation.trim().chars().take(40).collect();
+                }
+                if !description.trim().is_empty() {
+                    p.soul.backstory = description.trim().chars().take(1200).collect();
+                }
+                if !stats.trim().is_empty() {
+                    p.soul.style_notes = stats.trim().chars().take(600).collect();
+                }
                 Ok(Output::Draft(Box::new(p)))
             }
             _ => Err("无效操作".into()),

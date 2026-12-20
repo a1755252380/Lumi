@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-accent="0" data-reduced-motion="false">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"
+    />
+    <title>Aether UI 0.1.0 · 组件原型工作台</title>
+    <link rel="stylesheet" href="tokens.css" />
+    <link rel="stylesheet" href="components.css" />
+  </head>
+  <body>
+    <div class="workbench" id="workbench">
+      <aside class="workbench-sidebar" id="workbench-sidebar" aria-label="组件分类导航"></aside>
+      <main class="workbench-main">
+        <header class="workbench-topbar" id="workbench-topbar"></header>
+        <div class="workbench-scroll" id="workbench-scroll">
+          <div class="workbench-content" id="workbench-content"></div>
+        </div>
+      </main>
+      <div class="event-bar" id="event-bar" aria-live="polite">
+        <span class="event-bar-badge">回调日志</span>
+        <span class="event-bar-text" id="event-log-text">点击任意组件查看回调与状态变化…</span>
+      </div>
+    </div>
+
+    <!-- 窗口根层浮层挂载点（与 Aether UI 面板根层规范一致） -->
+    <div class="ae-drawer-root" id="ae-drawer-root" aria-hidden="true"></div>
+    <div class="ae-loading-overlay" id="ae-loading-root" aria-hidden="true"></div>
+    <div class="ae-modal-root" id="ae-modal-root" aria-hidden="true"></div>
+    <div class="ae-toast" id="ae-toast" role="status" aria-live="polite"></div>
+    <div class="ae-tooltip-overlay" id="ae-tooltip" role="tooltip"></div>
+
+    <script src="components.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

@@ -59,14 +59,19 @@ component HistoryForm inherits VerticalLayout {
 
 }
 
+export component PersonaSelector inherits HorizontalLayout {
+    spacing: Theme.item-gap;
+    Text { text: "当前人格"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+    StringSelect { horizontal-stretch: 1; label: "人格"; model: Settings.persona-names; current-index: Settings.persona-index;
+        selected(index, _) => { Settings.persona-action("select",index); } }
+    @children
+}
+
 export component PersonaCard inherits FieldCard {
     VerticalLayout {
         padding: Theme.row-inset;
         spacing: Theme.item-gap;
-        HorizontalLayout { spacing: Theme.item-gap;
-            Text { text: "当前人格"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
-            StringSelect { horizontal-stretch: 1; label: "人格"; model: Settings.persona-names; current-index: Settings.persona-index;
-                selected(index, _) => { Settings.persona-action("select",index); } }
+        PersonaSelector {
             QuietButton { label: "新建";  activated => { Settings.persona-action("new",0); } }
             QuietButton { label: Settings.persona-index > 5 ? "编辑" : "编辑副本";  activated => { Settings.persona-action("edit",0); } }
             QuietButton { label: "复制"; enabled: Settings.persona-index > 5;  activated => { Settings.persona-action("copy",0); } }
@@ -133,8 +138,37 @@ component EditorForm inherits VerticalLayout {
             SettingInput { input-label: "如何称呼你"; placeholder-text: "如何称呼你"; text <=> Settings.persona-address; }
         }
         HorizontalLayout { spacing: Theme.item-gap;
+            Text { text: "关系"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            SettingInput { input-label: "与你的关系（如前女友、已故挚友、家人）"; placeholder-text: "如前女友、已故挚友、发小、家人"; text <=> Settings.persona-relationship; }
+            Text { text: "自称"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            SettingInput { input-label: "TA 如何自称"; placeholder-text: "如我、姐、哥"; text <=> Settings.persona-self-title; }
+        }
+        HorizontalLayout { spacing: Theme.item-gap;
+            Hint { text: "快捷关系"; }
+            QuietButton { label: "前任 / 恋人"; activated => {
+                Settings.persona-relationship = "曾经深爱或仍在牵挂的恋人";
+                if Settings.persona-boundaries == "" { Settings.persona-boundaries = "绝不以AI身份说话，不讲大道理说教，保持自然熟悉的亲近分寸"; }
+            } }
+            QuietButton { label: "思念的人"; activated => {
+                Settings.persona-relationship = "心里一直惦记着的已故亲友";
+                if Settings.persona-boundaries == "" { Settings.persona-boundaries = "绝不以AI身份说话，温柔回应思念，不刻意刺痛伤疤，也不虚构未发生的往事"; }
+            } }
+            QuietButton { label: "挚友 / 死党"; activated => {
+                Settings.persona-relationship = "认识很多年、无话不谈的好朋友";
+                if Settings.persona-boundaries == "" { Settings.persona-boundaries = "像真正的朋友一样随意自然，不客套不端着，绝不说AI客服套话"; }
+            } }
+            QuietButton { label: "家人"; activated => {
+                Settings.persona-relationship = "一直在身边惦记着你的家人";
+                if Settings.persona-boundaries == "" { Settings.persona-boundaries = "朴实自然地关心冷暖和作息，绝不以AI或陌生人口吻说话"; }
+            } }
+        }
+        HorizontalLayout { spacing: Theme.item-gap;
             Text { text: "人设"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
             SettingInput { input-label: "身份、性格与说话风格"; placeholder-text: "身份、性格与说话风格"; text <=> Settings.persona-identity; }
+        }
+        HorizontalLayout { spacing: Theme.item-gap;
+            Text { text: "共同背景"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            SettingInput { input-label: "你们的认识经过、共同回忆与生活习惯（可选）"; placeholder-text: "如一起吃过的店、TA 的作息爱好、只属于你们的小事"; text <=> Settings.persona-backstory; }
         }
         PercentRow { caption: "话量"; amount <=> Settings.persona-speech; }
         PercentRow { caption: "主动性"; amount <=> Settings.persona-initiative; }
@@ -146,6 +180,14 @@ component EditorForm inherits VerticalLayout {
         HorizontalLayout { spacing: Theme.item-gap;
             Text { text: "对话"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
             SettingInput { input-label: "对话习惯"; placeholder-text: "对话习惯"; text <=> Settings.persona-chat; }
+        }
+        HorizontalLayout { spacing: Theme.item-gap;
+            Text { text: "微习惯"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            SettingInput { input-label: "标点、断句与连发习惯（跨模型保持一致的关键）"; placeholder-text: "如句末不用句号、爱连发两三条短句、常用波浪号或哈哈"; text <=> Settings.persona-style-notes; }
+        }
+        HorizontalLayout { spacing: Theme.item-gap;
+            Text { text: "情感边界"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
+            SettingInput { input-label: "沟通分寸与不触碰的话题（可选）"; placeholder-text: "如绝不以AI自居、不说教、不主动提某些伤心事"; text <=> Settings.persona-boundaries; }
         }
         HorizontalLayout { spacing: Theme.item-gap;
             Text { text: "口头禅"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }

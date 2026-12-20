@@ -293,6 +293,8 @@ pub struct Controller {
     preview: RefCell<Option<SpectrumCanvas>>,
     island_preview: RefCell<Option<crate::island_preview::IslandPreview>>,
     start: Instant,
+    desktop: RefCell<Option<widget_editor::Session>>,
+    desktop_start: Timer,
     form_timer: Timer,
     save_timer: Timer,
     reload_timer: Timer,
@@ -307,6 +309,7 @@ pub struct Controller {
     device_results: Arc<std::sync::Mutex<Option<Vec<WirelessDevice>>>>,
     quota: RefCell<QuotaPreview>,
     weather: crate::weather::WeatherSettings,
+    theme_undo: RefCell<Option<lumi_core::theme_bundle::ThemeUndoSnapshot>>,
     closed: Cell<bool>,
 }
 
@@ -347,6 +350,8 @@ impl Controller {
             }),
             path, ipc, preview: RefCell::default(), start: Instant::now(),
             island_preview: RefCell::default(),
+            desktop: RefCell::default(),
+            desktop_start:Timer::default(),
             form_timer: Timer::default(),
             save_timer: Timer::default(), reload_timer: Timer::default(),
             audio_timer: Timer::default(), frame_timer: Timer::default(),
@@ -359,6 +364,7 @@ impl Controller {
             device_results: Arc::new(std::sync::Mutex::new(None)),
             quota: RefCell::default(),
             weather: crate::weather::WeatherSettings::default(),
+            theme_undo: RefCell::new(None),
             closed: Cell::new(false),
         })
     }
@@ -626,6 +632,163 @@ impl Controller {
             {
                 // 同一份草稿一次提交，避免两次渲染和中间配置落盘。
                 ctl.submit_form(&ui, Change::Appearance(mode as usize, accent as usize), forms::Form::Appearance);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_apply_theme_scoped(move |preset_id, scope_app, scope_island, scope_dock, scope_widget| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let id = preset_id.to_string();
+                let scope = lumi_core::theme_bundle::ThemeApplyScope {
+                    app: scope_app,
+                    island: scope_island,
+                    dock: scope_dock,
+                    widget: scope_widget,
+                };
+                if !(scope.app || scope.island || scope.dock || scope.widget) {
+                    ctl.status(&ui, "请至少勾选一项应用范围");
+                    return;
+                }
+                let snapshot = {
+                    let state = ctl.state.borrow();
+                    lumi_core::theme_bundle::capture_theme_snapshot(&state.file.config)
+                };
+                let preset_name = if id == lumi_core::theme_bundle::CUSTOM_THEME_ID {
+                    "自定义主题".to_owned()
+                } else {
+                    lumi_core::theme_bundle::builtin_presets()
+                        .into_iter()
+                        .find(|p| p.id == id)
+                        .map(|p| p.name)
+                        .unwrap_or_else(|| id.clone())
+                };
+                *ctl.theme_undo.borrow_mut() = Some(snapshot);
+                ctl.apply(&ui, Change::ApplyThemeScoped { preset_id: id, scope });
+                ctl.sync_frame_timer(&ui);
+                ctl.status(&ui, &format!("已应用「{preset_name}」"));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_undo_theme_apply(move || {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                && let Some(snapshot) = ctl.theme_undo.borrow_mut().take()
+            {
+                ctl.apply(&ui, Change::RestoreThemeSnapshot(Box::new(snapshot)));
+                ctl.sync_frame_timer(&ui);
+                ctl.status(&ui, "已撤销上次主题应用");
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_save_custom_theme(move || {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.apply(&ui, Change::SaveCustomTheme);
+                ctl.sync_frame_timer(&ui);
+                ctl.status(&ui, "已将当前样式保存为「自定义主题」");
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_reset_active_theme(move || {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let (id, snapshot) = {
+                    let state = ctl.state.borrow();
+                    (
+                        state.file.config.aesthetics.active_theme_preset.clone(),
+                        lumi_core::theme_bundle::capture_theme_snapshot(&state.file.config),
+                    )
+                };
+                if id.is_empty() || id == lumi_core::theme_bundle::CUSTOM_THEME_ID {
+                    return;
+                }
+                let Some(preset) = lumi_core::theme_bundle::builtin_presets()
+                    .into_iter()
+                    .find(|p| p.id == id)
+                else {
+                    return;
+                };
+                *ctl.theme_undo.borrow_mut() = Some(snapshot);
+                ctl.apply(
+                    &ui,
+                    Change::ApplyThemeScoped {
+                        preset_id: id,
+                        scope: lumi_core::theme_bundle::ThemeApplyScope {
+                            app: true,
+                            island: true,
+                            dock: true,
+                            widget: false,
+                        },
+                    },
+                );
+                ctl.sync_frame_timer(&ui);
+                ctl.status(&ui, &format!("已恢复「{}」默认配置", preset.name));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        self.bind_desktop(ui);
+        settings.on_toggle_quick_widget(move |kind, on| {
+            if let (Some(ctl), Some(ui), Ok(kind)) =
+                (ctl.upgrade(), weak.upgrade(), usize::try_from(kind))
+            {
+                ctl.submit_form(
+                    &ui,
+                    Change::ToggleQuickWidget { kind, on },
+                    forms::Form::WidgetSwitch,
+                );
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_toggle_osd_takeover(move |on| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.apply(&ui, Change::ToggleOsdTakeover(on));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_export_theme_bundle(move || {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                && let Some(path) = native::save_theme_bundle_file()
+            {
+                let bundle = {
+                    let state = ctl.state.borrow();
+                    lumi_core::theme_bundle::export_bundle(
+                        &state.file.config,
+                        "我的 Lumi 桌面方案",
+                        "由 Lumi 设置中心导出",
+                    )
+                };
+                match lumi_core::theme_bundle::save_bundle_file(&path, &bundle) {
+                    Ok(()) => ctl.status(&ui, "桌面方案已导出"),
+                    Err(err) => ctl.status(&ui, &format!("导出失败：{err}")),
+                }
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_import_theme_bundle(move || {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                && let Some(path) = native::pick_theme_bundle_file()
+            {
+                match lumi_core::theme_bundle::load_bundle_file(&path) {
+                    Ok(bundle) => {
+                        let name = bundle.name.clone();
+                        ctl.apply(&ui, Change::ApplyThemeBundle(Box::new(bundle)));
+                        ctl.sync_frame_timer(&ui);
+                        ctl.status(&ui, &format!("已导入桌面方案「{name}」"));
+                    }
+                    Err(err) => ctl.status(&ui, &format!("导入失败：{err}")),
+                }
             }
         });
 
@@ -908,21 +1071,32 @@ impl Controller {
 
     fn record_hotkey(self: &Rc<Self>, ui: &SettingsCenter, row: usize, value: &str) {
         let tab = self.state.borrow().page;
-        if !matches!(TABS[tab].rows.get(row).map(|r| &r.control), Some(Control::Hotkey(_))) {
+        let Some(title) = TABS[tab]
+            .rows
+            .get(row)
+            .filter(|r| matches!(r.control, Control::Hotkey(_)))
+            .map(|r| r.title)
+        else {
             return;
-        }
+        };
         let Some((modifiers, key)) = parse_hotkey(value) else {
             self.status(ui, "请选择带 Alt、Ctrl、Shift 或 Win 的字母、数字或 F1–F12 组合键。");
             return;
         };
         let duplicate = {
             let state = self.state.borrow();
-            let config = &state.file.config.audio;
-            let other = if row == 0 { &config.hotkey_cycle_input } else { &config.hotkey_cycle_output };
-            parse_hotkey(other) == Some((modifiers, key))
+            let cfg = &state.file.config;
+            let entries = [
+                ("唤起陪伴聊天", cfg.general.hotkey_open_chat.as_str()),
+                ("切换播放设备", cfg.audio.hotkey_cycle_output.as_str()),
+                ("切换录制设备", cfg.audio.hotkey_cycle_input.as_str()),
+            ];
+            entries.iter().any(|(label, other)| {
+                *label != title && parse_hotkey(other) == Some((modifiers, key))
+            })
         };
         if duplicate {
-            self.status(ui, "播放和录制设备需要使用不同的快捷键。");
+            self.status(ui, "该组合键已被其他功能占用，请换一个快捷键。");
             return;
         }
         let (prefix, key) = value.rsplit_once('+').expect("validated shortcut");
@@ -953,6 +1127,9 @@ impl Controller {
                 fields.set_row_data(row, field);
             }
             self.sync_previews(ui, &state.file.config);
+            settings.set_active_theme_modified(
+                lumi_core::theme_bundle::is_active_preset_modified(&state.file.config),
+            );
             drop(state);
             self.sync_quota(ui, false);
         } else {
@@ -1074,6 +1251,7 @@ impl Controller {
             }
             Err(error) => {
                 eprintln!("Unable to save Lumi settings: {error}");
+                lumi_core::diag_log::log_event("settings", &format!("save_failed: {error}"));
                 self.status(ui, "无法保存设置，请检查配置文件。");
                 false
             }
@@ -1219,7 +1397,11 @@ impl Controller {
             }
             "minimize" => ui.window().set_minimized(true),
             "maximize" => ui.window().set_maximized(!ui.window().is_maximized()),
-            "retry-save" => { self.flush(ui); }
+            "retry-save" => {
+                if self.flush(ui) {
+                    self.status(ui, "已保存");
+                }
+            }
             "close" => {
                 if !self.flush(ui) { return; }
                 self.shutdown(ui);
@@ -1377,10 +1559,6 @@ impl Controller {
         }
         settings.set_dock(dock as i32);
         if state.page == DOCK_TAB {
-            let index = |title| tab.rows.iter().position(|row| row.title == title).unwrap() as i32;
-            settings.set_dock_response_row(index("自动隐藏响应速度"));
-            settings.set_dock_appearance_start(index("图标大小"));
-            settings.set_dock_hint_style_row(index("边缘提示样式"));
             sync_dock_display_controls(&settings, config, dock);
         }
         if settings.get_docks().row_count() != config.dock.bars.len() {
@@ -1867,7 +2045,24 @@ impl Controller {
         let state = self.state.borrow();
         let mode = THEMES.iter().position(|mode| *mode == state.file.config.general.settings_theme)
             .unwrap_or(0);
-        ui.global::<Settings>().set_theme_mode(mode as i32);
+        let settings = ui.global::<Settings>();
+        settings.set_theme_mode(mode as i32);
+        let active_preset = if state.file.config.aesthetics.active_theme_preset.is_empty() {
+            lumi_core::theme_bundle::CUSTOM_THEME_ID
+        } else {
+            state.file.config.aesthetics.active_theme_preset.as_str()
+        };
+        settings.set_active_theme_preset(active_preset.into());
+        settings.set_active_theme_modified(
+            lumi_core::theme_bundle::is_active_preset_modified(&state.file.config),
+        );
+        settings.set_theme_can_undo(self.theme_undo.borrow().is_some());
+        let w = &state.file.config.widgets;
+        settings.set_widgets_enabled(w.enabled);
+        settings.set_widget_switches(slint::ModelRc::from(w.switches().as_slice()));
+        let names = lumi_core::desktop_layout::NAMES.map(slint::SharedString::from);
+        settings.set_widget_names(slint::ModelRc::from(names.as_slice()));
+        settings.set_osd_takeover_enabled(state.file.config.aesthetics.osd_takeover_volume_brightness);
         let slint_theme = ui.global::<Theme>();
 
         let general = &state.file.config.general;
@@ -2273,8 +2468,7 @@ pub(crate) mod tests {
         let window = test_settings_window();
         let ui = SettingsCenter::new().unwrap();
         let s = ui.global::<Settings>();
-        s.set_page(1);
-        s.set_jump_section(4);
+        s.set_page(14);
         s.set_history_open(true);
         s.set_history_template(include_str!("../../../../docs/persona-chat-template.txt").into());
         s.set_history_info("已读取 3 条".into());
@@ -2302,8 +2496,7 @@ pub(crate) mod tests {
         let ui = SettingsCenter::new().unwrap();
         persona::test_editor(&ui);
         let settings = ui.global::<Settings>();
-        settings.set_page(1);
-        settings.set_jump_section(4);
+        settings.set_page(14);
         ui.show().unwrap();
         for (w, h) in [(1050, 820), (900, 720)] {
             _window.set_size(slint::PhysicalSize::new(w, h));
@@ -2334,7 +2527,7 @@ pub(crate) mod tests {
         assert_eq!(s.get_live_route(), 2);
         assert_eq!(s.get_personal_interval(), 6);
         ui.show().unwrap();
-        for (page, section) in [(13, 0), (1, 4)] {
+        for (page, section) in [(13, 0), (14, 0), (1, 4)] {
             s.set_page(page);
             s.set_jump_section(section);
             for (w, h) in [(1050, 820), (900, 720)] {
@@ -2449,7 +2642,7 @@ pub(crate) mod tests {
         settings.set_page(3);
         settings.set_taskbar_rules(model(vec![crate::TaskbarRule { target: "code.exe".into(), mode: 1 }]));
         let mut previous = None;
-        for (tab, smart) in [(0,true),(0,false),(1,true),(2,true),(3,true),(4,true)] {
+        for (tab, smart) in [(0,true),(0,false),(1,true),(2,true)] {
             settings.set_taskbar_tab(tab);
             state.file.config.taskbar.hide_mode = "auto".into();
             state.file.config.taskbar.smart_scenes = smart;
@@ -2547,6 +2740,24 @@ pub(crate) mod tests {
         let next = reorder_device_ids(&order, &devices, "h1", "k1").unwrap();
         assert_eq!(next, vec!["m1", "k1", "h1"]);
     }
+
+    #[test]
+    fn desktop_widgets_and_aesthetics_tabs_keep_nav_and_header_tabs_visible() {
+        let _window = test_settings_window();
+        let ui = SettingsCenter::new().unwrap();
+        let settings = ui.global::<Settings>();
+
+        for page in [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 13, 14, 15, 17] {
+            settings.set_page(page);
+            assert!(ui.get_default_nav_active(), "page {page} should highlight its sidebar group");
+            assert!(ui.get_nav_tabs_visible(), "page {page} should keep the header tab bar visible");
+        }
+        for page in [11, 12] {
+            settings.set_page(page);
+            assert!(!ui.get_default_nav_active(), "extension page {page} should not highlight default sidebar groups");
+            assert!(!ui.get_nav_tabs_visible(), "extension page {page} should use its own header tabs");
+        }
+    }
 }
 
 #[path = "persona.rs"]
@@ -2556,3 +2767,6 @@ mod services;
 
 #[path = "forms.rs"]
 mod forms;
+
+#[path = "widget_editor.rs"]
+mod widget_editor;

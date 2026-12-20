@@ -565,7 +565,6 @@ impl TrackedTree {
         type_name: &[u16],
         name: &[u16],
     ) -> Option<DecorationKind> {
-        self.record_ancestor(parent, handle);
         // Explorer 的缩略图和浮层也使用 BackgroundFill / BackgroundStroke。
         // 仅从任务栏专属类型建立父子关系，不能凭通用元素名修改其他 XAML 树。
         let frame = is_taskbar_frame_wide(type_name);
@@ -574,8 +573,12 @@ impl TrackedTree {
             || (!inside && !frame && !eq_wide_ascii(type_name, b"Taskbar.TaskbarBackground"))
         {
             self.on_remove(handle);
+            // 普通容器只用于向上查找 XAML 岛，不能进入可修改的任务栏子树。
+            // 清理旧句柄后再记录，否则全屏屏幕的原生回退会波及未识别的副屏。
+            self.record_ancestor(parent, handle);
             return None;
         }
+        let visual_parent = parent;
         let parent = if inside { parent } else { 0 };
         if self
             .nodes
@@ -584,6 +587,7 @@ impl TrackedTree {
         {
             self.on_remove(handle);
         }
+        self.record_ancestor(visual_parent, handle);
         if !self.nodes.contains_key(&handle) {
             if let Some(owner) = self.nodes.get_mut(&parent) {
                 owner.children.push(handle);
@@ -1710,17 +1714,25 @@ mod tests {
         // 模拟两块屏幕各自的 XAML 岛根句柄 -> 任务栏 HWND 缓存
         tree.root_hwnds.insert(10, 0x1001);
         tree.root_hwnds.insert(20, 0x2002);
-        tree.record_ancestor(10, 11);
-        tree.record_ancestor(20, 21);
+        // 岛根与任务栏之间还有普通容器，必须通过真实的添加路径保留归属链。
+        let grid = wide("Windows.UI.Xaml.Controls.Grid");
+        assert_eq!(tree.on_add(10, 13, &grid, &[]), None);
+        assert_eq!(tree.on_add(20, 23, &grid, &[]), None);
 
         let frame = wide("Taskbar.TaskbarFrame");
         let rect = wide("Windows.UI.Xaml.Shapes.Rectangle");
         let fill = wide("BackgroundFill");
 
-        tree.on_add(10, 11, &frame, &[]);
-        assert_eq!(tree.on_add(11, 12, &rect, &fill), Some(DecorationKind::Fill));
-        tree.on_add(20, 21, &frame, &[]);
-        assert_eq!(tree.on_add(21, 22, &rect, &fill), Some(DecorationKind::Fill));
+        tree.on_add(13, 11, &frame, &[]);
+        assert_eq!(
+            tree.on_add(11, 12, &rect, &fill),
+            Some(DecorationKind::Fill)
+        );
+        tree.on_add(23, 21, &frame, &[]);
+        assert_eq!(
+            tree.on_add(21, 22, &rect, &fill),
+            Some(DecorationKind::Fill)
+        );
 
         // 屏幕 1 回退原生，屏幕 2 保持透明；未归属装饰回退共享层原生优先
         tree.last_mode = Some(Mode::Normal);

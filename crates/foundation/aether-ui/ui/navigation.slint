@@ -60,6 +60,7 @@ export component JellyToggle inherits Rectangle {
     }
 }
 
+// JellySegment · 磨砂光学键帽（双边弹簧领先/拖尾拉伸 + 按压缩放 0.96 + 垂直压扁下限 0.84）
 export component JellySegment inherits Rectangle {
     in property <[OptionItem]> options;
     in property <int> selected: -1;
@@ -69,41 +70,60 @@ export component JellySegment inherits Rectangle {
     min-height: self.preferred-height;
     max-height: self.preferred-height;
     vertical-stretch: 0;
-    border-radius: inline-control ? 9px : 11px;
-    border-width: 0px;
-    border-color: Theme.border-subtle;
+    border-radius: inline-control ? 10px : 11px;
+    border-width: 1px;
+    border-color: Theme.dark-mode ? #FFFFFF0D : #1F24300A;
     background: Theme.bg-control;
+
     property <bool> moving;
+    property <bool> pressed-any;
     property <length> cell-width: max(0px, self.width - 6px) / max(1, options.length);
     property <float> target: max(0, min(root.selected, root.options.length - 1));
-    // The two positions converge on the selected cell at different speeds.
-    property <float> leading: root.target;
-    property <float> trailing: root.target;
-    animate leading {
-        duration: Theme.anim-duration == 0ms ? 0ms : 205ms;
-        easing: cubic-bezier(0.18, 0.85, 0.32, 1);
+    property <float> last-target: target;
+    property <bool> moving-right: true;
+
+    changed selected => {
+        root.moving-right = root.target >= root.last-target;
+        root.last-target = root.target;
     }
-    animate trailing {
-        duration: Theme.anim-duration == 0ms ? 0ms : 270ms;
-        easing: cubic-bezier(0.38, 0.18, 0.45, 1);
+
+    // 双边独立弹性插值：对应 leading(k: 340, d: 21) / trailing(k: 160, d: 16)
+    property <float> left-edge: root.target;
+    property <float> right-edge: root.target + 1;
+    animate left-edge {
+        duration: Theme.anim-duration == 0ms ? 0ms : (root.moving-right ? 285ms : 195ms);
+        easing: root.moving-right ? cubic-bezier(0.36, 0.14, 0.42, 1.06) : cubic-bezier(0.22, 1.18, 0.36, 1);
+    }
+    animate right-edge {
+        duration: Theme.anim-duration == 0ms ? 0ms : (root.moving-right ? 195ms : 285ms);
+        easing: root.moving-right ? cubic-bezier(0.22, 1.18, 0.36, 1) : cubic-bezier(0.36, 0.14, 0.42, 1.06);
     }
 
     Rectangle {
-        property <float> stretch: min(0.30, abs(root.leading - root.trailing));
-        property <float> center: (root.leading + root.trailing + 1) / 2;
+        property <float> span: max(0.85, root.right-edge - root.left-edge);
+        property <float> stretch: min(0.36, max(0, self.span - 1.0));
+        property <float> press-scale: root.pressed-any ? 0.96 : 1.0;
+        property <float> scale-y: max(0.84, (1.0 - self.stretch * 0.45)) * self.press-scale;
+        property <length> raw-width: min(max(0px, root.width - 6px), root.cell-width * self.span * self.press-scale);
+        property <length> center-x: 3px + root.cell-width * (root.left-edge + root.right-edge) / 2;
+
         visible: root.selected >= 0 && root.selected < root.options.length;
-        x: max(3px, min(root.width - self.width - 3px, 3px + root.cell-width * self.center - self.width / 2));
+        width: self.raw-width;
+        height: (root.height - 6px) * self.scale-y;
+        x: max(3px, min(root.width - self.width - 3px, self.center-x - self.width / 2));
         y: (root.height - self.height) / 2;
-        width: min(max(0px, root.width - 6px), root.cell-width * (1 + self.stretch));
-        height: (root.height - 6px) * (1 - self.stretch * 0.60);
-        border-radius: 9px;
-        background: Theme.bg-card;
+        border-radius: root.inline-control ? 7.5px : 8.5px;
+        background: Theme.dark-mode
+            ? @linear-gradient(180deg, #2D303EEB 0%, #21232EEB 100%)
+            : @linear-gradient(180deg, #FFFFFFF0 0%, #F6F7FCD6 100%);
         border-width: 1px;
-        border-color: Theme.border-subtle;
-        drop-shadow-color: Theme.card-shadow;
-        drop-shadow-offset-y: 1px;
-        drop-shadow-blur: 8px;
+        border-color: Theme.dark-mode ? #FFFFFF1A : #FFFFFFE6;
+        drop-shadow-color: Theme.dark-mode ? #00000073 : #1F243018;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-blur: 9px;
+        animate height { duration: Theme.anim-duration == 0ms ? 0ms : 110ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     }
+
     for option[index] in root.options: Rectangle {
         x: 3px + index * root.cell-width;
         y: 0px;
@@ -113,7 +133,7 @@ export component JellySegment inherits Rectangle {
         accessible-checked: index == root.selected;
         accessible-label: option.label;
         accessible-enabled: option.enabled;
-        border-radius: 9px;
+        border-radius: root.inline-control ? 7.5px : 8.5px;
         Text {
             width: parent.width;
             height: parent.height;
@@ -147,37 +167,120 @@ export component JellySegment inherits Rectangle {
         segment-touch := TouchArea {
             enabled: option.enabled;
             mouse-cursor: pointer;
+            changed pressed => {
+                if index == root.selected {
+                    root.pressed-any = self.pressed;
+                }
+            }
             clicked => { focus.focus(); root.changed(index); }
         }
     }
 }
 
+// SectionTabs · 支持两种微光样式：
+//   - "droplet"（默认）：方案 01 · 微光滴露（4px 液态滴露、width-ratio 0.68、上浮光晕、scaleY 压扁下限 0.62）
+//   - "comet"：方案 04 · 彗星双轨（1.5px 渐隐底轨、3.5px 光束 width-ratio 0.64、5.5px 弧线飞点与动态拖尾）
 export component SectionTabs inherits Rectangle {
     in property <bool> enabled: true;
     in property <[string]> tabs;
     in property <int> selected: 0;
+    in property <string> variant: "droplet";
     callback changed(int);
+
     preferred-height: Theme.row-height - 4px;
     min-height: self.preferred-height;
     background: transparent;
 
-    // 从实际排版取得中心点，使短标签和长标签的间距一致。
-    private property <length> indicator-center;
+    private property <bool> is-comet: variant == "comet";
+    private property <length> active-left: 0px;
+    private property <length> active-width: 0px;
+    private property <length> last-left: 0px;
+    private property <bool> moving-right: true;
     private property <int> focus-target: -1;
+
+    private property <length> goal-width: root.active-width <= 0px ? 0px
+        : (root.is-comet ? max(20px, root.active-width * 0.64) : max(22px, root.active-width * 0.68));
+    private property <length> goal-left: root.active-left + (root.active-width - root.goal-width) / 2;
+    private property <length> goal-right: root.goal-left + root.goal-width;
+
+    // 双边弹簧近似：leading(k: 340, d: 21) 与 trailing(k: 160, d: 16)
+    private property <length> bar-left: root.goal-left;
+    private property <length> bar-right: root.goal-right;
+    animate bar-left {
+        duration: Theme.anim-duration == 0ms ? 0ms : (root.moving-right ? 290ms : 195ms);
+        easing: root.moving-right ? cubic-bezier(0.36, 0.14, 0.42, 1.06) : cubic-bezier(0.22, 1.18, 0.36, 1);
+    }
+    animate bar-right {
+        duration: Theme.anim-duration == 0ms ? 0ms : (root.moving-right ? 195ms : 290ms);
+        easing: root.moving-right ? cubic-bezier(0.22, 1.18, 0.36, 1) : cubic-bezier(0.36, 0.14, 0.42, 1.06);
+    }
+
+    // 彗星飞点位置（方案 04）
+    private property <length> dot-goal-x: max(2px, root.active-left - 10px);
+    private property <length> dot-x: root.dot-goal-x;
+    animate dot-x {
+        duration: Theme.anim-duration == 0ms ? 0ms : 250ms;
+        easing: cubic-bezier(0.22, 1.12, 0.36, 1);
+    }
+
+    private property <length> bar-width: max(10px, root.bar-right - root.bar-left);
+    private property <float> stretch: root.goal-width > 0px
+        ? min(1.0, max(0, (root.bar-width - root.goal-width) / root.goal-width))
+        : 0;
+
+    // 方案 04 · 边缘渐隐底轨（1.5px）
+    if root.is-comet: Rectangle {
+        x: 0px;
+        y: parent.height - 5.5px;
+        width: parent.width;
+        height: 1.5px;
+        background: @linear-gradient(
+            90deg,
+            transparent 0%,
+            Theme.dark-mode ? #FFFFFF1F : #1F243017 12%,
+            Theme.dark-mode ? #FFFFFF1F : #1F243017 88%,
+            transparent 100%
+        );
+    }
+
+    // 方案 01 · 上浮微光光晕（Droplet Aura）
+    if !root.is-comet && root.active-width > 0px && root.selected >= 0 && root.selected < root.tabs.length: Rectangle {
+        x: root.bar-left - 16px;
+        y: parent.height - 34px;
+        width: root.bar-width + 32px;
+        height: 30px;
+        border-radius: 15px;
+        background: @radial-gradient(
+            circle,
+            Theme.accent-primary.with-alpha(Theme.dark-mode ? 0.24 : 0.18) 0%,
+            transparent 72%
+        );
+    }
+
     HorizontalLayout {
         alignment: start;
-        spacing: Theme.row-inset;
-        for label[index] in root.tabs: Rectangle {
+        padding-left: root.is-comet ? 14px : 2px;
+        spacing: root.is-comet ? 18px : 10px;
+        for label[index] in root.tabs: tab-item := Rectangle {
             property <bool> active: index == root.selected;
-            property <length> center-x: self.x + self.width / 2;
-            changed center-x => { if self.active { root.indicator-center = self.center-x; } }
-            init => { if self.active { root.indicator-center = self.center-x; } }
-            changed active => { if self.active { root.indicator-center = self.center-x; } }
+            function sync-bounds() {
+                if self.active && self.width > 0px {
+                    root.moving-right = self.x >= root.last-left;
+                    root.last-left = self.x;
+                    root.active-left = self.x;
+                    root.active-width = self.width;
+                }
+            }
+            init => { self.sync-bounds(); }
+            changed active => { self.sync-bounds(); }
+            changed x => { self.sync-bounds(); }
+            changed width => { self.sync-bounds(); }
+
             property <bool> focus-requested: root.focus-target == index;
             changed focus-requested => {
                 if self.focus-requested { tab-focus.focus(); root.focus-target = -1; }
             }
-            width: caption.preferred-width + Theme.row-inset;
+            width: caption.preferred-width + (root.is-comet ? 16px : 24px);
             border-radius: Theme.control-radius;
             border-width: tab-focus.has-focus ? 1px : 0px;
             border-color: Theme.accent-text;
@@ -185,17 +288,35 @@ export component SectionTabs inherits Rectangle {
             accessible-label: label;
             accessible-enabled: root.enabled;
             accessible-checked: self.active;
+
             caption := Text {
-                y: 0px;
+                x: 0px;
+                y: !root.is-comet && tab-item.active ? -1px : 0px;
                 width: parent.width;
-                height: parent.height - Theme.item-gap / 2;
+                height: parent.height - 8px;
                 text: label;
                 horizontal-alignment: center;
                 vertical-alignment: center;
-                color: !root.enabled ? Theme.text-muted : parent.active || tab-touch.has-hover ? Theme.text-primary : Theme.text-secondary;
-                font-size: 14px;
-                font-weight: parent.active ? 650 : 500;
+                color: !root.enabled ? Theme.text-muted
+                    : tab-item.active ? Theme.text-primary
+                    : tab-touch.has-hover ? Theme.text-secondary : Theme.text-muted;
+                font-size: 13.5px;
+                font-weight: tab-item.active ? 650 : 500;
+                animate y { duration: Theme.anim-duration == 0ms ? 0ms : 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
             }
+
+            // 方案 01 · 非激活项悬停微光提示点
+            if !root.is-comet && !tab-item.active && root.enabled: Rectangle {
+                width: 4px;
+                height: 4px;
+                x: (parent.width - self.width) / 2;
+                y: parent.height - 8px;
+                border-radius: 2px;
+                background: Theme.accent-primary;
+                opacity: tab-touch.has-hover ? 0.34 : 0;
+                animate opacity { duration: Theme.anim-duration == 0ms ? 0ms : 180ms; }
+            }
+
             tab-focus := FocusScope {
                 enabled: root.enabled;
                 key-pressed(event) => {
@@ -221,17 +342,48 @@ export component SectionTabs inherits Rectangle {
             }
         }
     }
-    Rectangle {
-        visible: root.indicator-center > 0px && root.selected >= 0 && root.selected < root.tabs.length;
-        x: root.indicator-center - self.width / 2;
-        y: parent.height - Theme.item-gap;
-        width: Theme.section-gap;
-        height: 3px;
+
+    // 方案 04 · 动态速度拖尾
+    if root.is-comet && root.active-width > 0px && root.stretch > 0.04: Rectangle {
+        property <length> trail-len: min(64px, root.bar-width * root.stretch * 0.9);
+        x: root.moving-right ? max(0px, root.bar-left - self.trail-len + 6px) : root.bar-right - 6px;
+        y: parent.height - 6px;
+        width: self.trail-len;
+        height: 2.5px;
+        border-radius: 1.25px;
+        opacity: min(0.75, root.stretch * 1.4);
+        background: root.moving-right
+            ? @linear-gradient(90deg, transparent 0%, Theme.accent-primary 100%)
+            : @linear-gradient(270deg, transparent 0%, Theme.accent-primary 100%);
+    }
+
+    // 底部液态主指示条（方案 01: 4px 微光滴露 / 方案 04: 3.5px 彗星光束）
+    if root.active-width > 0px && root.selected >= 0 && root.selected < root.tabs.length: Rectangle {
+        property <length> base-h: root.is-comet ? 3.5px : 4px;
+        property <float> scale-y: root.is-comet
+            ? max(0.70, 1.0 - root.stretch * 0.35)
+            : max(0.62, 1.0 - root.stretch * 0.48);
+        x: root.bar-left;
+        height: self.base-h * self.scale-y;
+        y: parent.height - 4px - self.height - (self.base-h - self.height) / 2;
+        width: root.bar-width;
         border-radius: self.height / 2;
+        background: @linear-gradient(90deg, Theme.accent-primary 0%, Theme.accent-primary.brighter(0.22) 100%);
+        drop-shadow-color: Theme.accent-primary.with-alpha(Theme.dark-mode ? 0.56 : 0.46);
+        drop-shadow-offset-y: 2px;
+        drop-shadow-blur: 12px;
+    }
+
+    // 方案 04 · 5.5px 弧线伴飞圆点（运动时向上抛物线跃起）
+    if root.is-comet && root.active-width > 0px && root.selected >= 0 && root.selected < root.tabs.length: Rectangle {
+        property <float> arc-lift: min(1.0, abs(root.dot-x - root.dot-goal-x) / 36px);
+        width: 5.5px;
+        height: 5.5px;
+        border-radius: 2.75px;
+        x: root.dot-x;
+        y: (parent.height - 8px - self.height) / 2 - 12px * self.arc-lift;
         background: Theme.accent-primary;
-        animate x {
-            duration: Theme.anim-duration == 0ms ? 0ms : 220ms;
-            easing: cubic-bezier(0.22, 1, 0.36, 1);
-        }
+        drop-shadow-color: Theme.accent-primary.with-alpha(Theme.dark-mode ? 0.60 : 0.48);
+        drop-shadow-blur: 10px;
     }
 }

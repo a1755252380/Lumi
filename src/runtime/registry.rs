@@ -29,6 +29,8 @@ impl ModuleRegistry {
         registry.add_feature(crate::modules::mail::MailFeature);
         registry.add_feature(crate::modules::chat::ChatFeature);
         registry.add_feature(crate::modules::workspace_panel::WorkspacePanel::default());
+        registry.add_feature(crate::modules::desktop_aesthetics::DesktopAestheticsModule::default());
+        registry.add_feature(crate::modules::desktop_widgets::DesktopWidgetsModule::default());
         registry
     }
 

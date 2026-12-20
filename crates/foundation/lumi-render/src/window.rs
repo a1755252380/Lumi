@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Foundation::{BOOL, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
             Direct2D::{
                 Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT},
@@ -10,6 +10,7 @@ use windows::{
                 D2D1_BITMAP_PROPERTIES1, ID2D1Bitmap1, ID2D1Image,
             },
             DirectComposition::{IDCompositionDevice, IDCompositionTarget, IDCompositionVisual},
+            Dwm::DwmExtendFrameIntoClientArea,
             Dxgi::{
                 Common::{
                     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN,
@@ -20,12 +21,14 @@ use windows::{
                 IDXGISwapChain1,
             },
             Gdi::{
-                DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, HMONITOR,
-                MONITORINFOEXW, PtInRect, ScreenToClient,
+                BLACK_BRUSH, DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, FillRect,
+                GetMonitorInfoW, GetStockObject, HBRUSH, HDC, HMONITOR, MONITORINFOEXW, PtInRect,
+                ScreenToClient,
             },
         },
-        System::LibraryLoader::GetModuleHandleW,
+        System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
         UI::{
+            Controls::MARGINS,
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{
                 GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
@@ -33,7 +36,7 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{Error, PCWSTR, Result, w},
+    core::{Error, PCWSTR, Result, s, w},
 };
 
 use crate::{canvas::Canvas, device::Device};
@@ -96,6 +99,7 @@ pub struct OverlayWindow {
 struct WindowInput {
     events: HWND,
     screen_hit_bounds: RefCell<Option<Vec<RECT>>>,
+    clear_black: bool,
 }
 
 struct Surface {
@@ -110,19 +114,35 @@ struct Surface {
 
 impl OverlayWindow {
     pub fn new(events: HWND, bounds: RECT) -> Result<Self> {
-        Self::create(events, bounds, WS_EX_LAYERED | WS_EX_TRANSPARENT, false)
+        Self::create(events, bounds, WS_EX_LAYERED | WS_EX_TRANSPARENT, false, false)
     }
 
     pub fn new_interactive(events: HWND, bounds: RECT) -> Result<Self> {
-        Self::create(events, bounds, WINDOW_EX_STYLE(0), false)
+        Self::create(events, bounds, WINDOW_EX_STYLE(0), false, false)
     }
 
     pub fn new_interactive_desktop(events: HWND, bounds: RECT) -> Result<Self> {
-        Self::create(events, bounds, WINDOW_EX_STYLE(0), true)
+        Self::create(events, bounds, WINDOW_EX_STYLE(0), true, false)
     }
 
     pub fn new_background(events: HWND, bounds: RECT) -> Result<Self> {
-        Self::create(events, bounds, WS_EX_LAYERED | WS_EX_TRANSPARENT, true)
+        Self::create(events, bounds, WS_EX_LAYERED | WS_EX_TRANSPARENT, true, false)
+    }
+
+    /// 创建专用于系统级背景毛玻璃的穿透窗口。
+    /// 不启用 WS_EX_NOREDIRECTIONBITMAP（使 SetWindowRgn 精确裁剪圆角/多胶囊区域），
+    /// 也不启用 WS_EX_LAYERED（避免 LWA_ALPHA 与 DwmExtendFrameIntoClientArea / BlurBehind 冲突导致白底）。
+    pub fn new_backdrop(events: HWND, bounds: RECT) -> Result<Self> {
+        let window = Self::create(events, bounds, WS_EX_TRANSPARENT, true, true)?;
+        let margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        // SAFETY: 窗口已在本线程创建，扩展 DWM 玻璃帧并配合 BLACK_BRUSH 使 GDI 表面保持全透明。
+        let _ = unsafe { DwmExtendFrameIntoClientArea(window.hwnd, &margins) };
+        Ok(window)
     }
 
     fn create(
@@ -130,6 +150,7 @@ impl OverlayWindow {
         bounds: RECT,
         input_style: WINDOW_EX_STYLE,
         background: bool,
+        with_redirection: bool,
     ) -> Result<Self> {
         let instance = unsafe { GetModuleHandleW(None)? }.into();
         let class = if background {
@@ -159,11 +180,17 @@ impl OverlayWindow {
         let input = Box::new(WindowInput {
             events,
             screen_hit_bounds: RefCell::new(None),
+            clear_black: with_redirection,
         });
+        let redirection_style = if with_redirection {
+            WINDOW_EX_STYLE(0)
+        } else {
+            WS_EX_NOREDIRECTIONBITMAP
+        };
         let hwnd = unsafe {
             CreateWindowExW(
                 z_style
-                    | WS_EX_NOREDIRECTIONBITMAP
+                    | redirection_style
                     | WS_EX_TOOLWINDOW
                     | WS_EX_NOACTIVATE
                     | input_style,
@@ -265,6 +292,61 @@ impl OverlayWindow {
             eprintln!("Unable to update overlay display affinity: {error}");
         }
         Ok(())
+    }
+
+    /// 启用或关闭 Windows 合成器级实时背景毛玻璃（BlurBehind）。
+    /// 使用 ACCENT_ENABLE_BLURBEHIND（而非 Acrylic），在 Windows 11 下可严格遵守 SetWindowRgn 圆角裁剪，
+    /// 且不叠加 DWM 白底着色；材质明暗与折射高光统一由前景 DirectComposition 层精确绘制。
+    /// 关闭时恢复为 ACCENT_DISABLED，不产生额外合成开销。
+    pub fn set_backdrop_blur(&self, enabled: bool, _light: bool, _strength: u32) {
+        #[repr(C)]
+        struct AccentPolicy {
+            accent_state: u32,
+            accent_flags: u32,
+            gradient_color: u32,
+            animation_id: u32,
+        }
+        #[repr(C)]
+        struct WindowCompositionAttribData {
+            attrib: u32,
+            pv_data: *mut AccentPolicy,
+            cb_data: usize,
+        }
+        type SetWcaFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
+
+        const WCA_ACCENT_POLICY: u32 = 19;
+        const ACCENT_DISABLED: u32 = 0;
+        const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
+
+        let mut policy = if enabled {
+            AccentPolicy {
+                accent_state: ACCENT_ENABLE_BLURBEHIND,
+                accent_flags: 0,
+                gradient_color: 0,
+                animation_id: 0,
+            }
+        } else {
+            AccentPolicy {
+                accent_state: ACCENT_DISABLED,
+                accent_flags: 0,
+                gradient_color: 0,
+                animation_id: 0,
+            }
+        };
+        let mut data = WindowCompositionAttribData {
+            attrib: WCA_ACCENT_POLICY,
+            pv_data: &mut policy,
+            cb_data: size_of::<AccentPolicy>(),
+        };
+
+        unsafe {
+            if let Ok(user32) = GetModuleHandleW(w!("user32.dll"))
+                && let Some(proc) = GetProcAddress(user32, s!("SetWindowCompositionAttribute"))
+            {
+                let func: SetWcaFn = std::mem::transmute(proc);
+                let _ = func(self.hwnd, &mut data);
+            }
+        }
     }
 
     pub fn set_visible(&mut self, visible: bool) {
@@ -647,7 +729,16 @@ unsafe extern "system" fn window_proc(
                     return LRESULT(0);
                 }
             }
-            WM_ERASEBKGND => return LRESULT(1),
+            WM_ERASEBKGND => {
+                if input.is_some_and(|i| i.clear_black) {
+                    let mut rc = RECT::default();
+                    if GetClientRect(hwnd, &mut rc).is_ok() {
+                        let black = HBRUSH(GetStockObject(BLACK_BRUSH).0);
+                        FillRect(HDC(wparam.0 as *mut _), &rc, black);
+                    }
+                }
+                return LRESULT(1);
+            }
             _ => {}
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)

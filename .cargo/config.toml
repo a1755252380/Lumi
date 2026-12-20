@@ -1,0 +1,4 @@
+[target.x86_64-pc-windows-msvc]
+# 使用 Rust 工具链内置的 rust-lld（lld-link 兼容模式）替换默认单线程 MSVC link.exe，缩短最终链接耗时
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=lld-link"]

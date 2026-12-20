@@ -233,8 +233,25 @@ pub fn post_messages(
     max_tokens: u32,
     timeout_ms: i32,
 ) -> Result<ChatReply, String> {
-    let payload =
-        json!({"model":model,"temperature":0.85,"max_tokens":max_tokens,"messages":messages});
+    post_messages_with_temperature(base_url, api_key, model, messages, max_tokens, timeout_ms, 0.85)
+}
+
+/// 支持按模型家族微调温度的对话请求，自动清洗推理模型残留的 `<think>` 标签。
+pub fn post_messages_with_temperature(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    messages: &[Message<'_>],
+    max_tokens: u32,
+    timeout_ms: i32,
+    temperature: f32,
+) -> Result<ChatReply, String> {
+    let payload = json!({
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "messages": messages
+    });
     let body_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
     let body_text = winhttp_request(
         base_url,
@@ -246,18 +263,43 @@ pub fn post_messages(
     parse_reply(&body_text)
 }
 
+/// 剥离推理模型混入正文的 `<think>...</think>` 或 `<thought>...</thought>` 思考过程。
+pub fn strip_thinking_tags(raw: &str) -> String {
+    let mut text = raw.to_string();
+    for (open, close) in [("<think>", "</think>"), ("<thought>", "</thought>")] {
+        loop {
+            let Some(start) = text.find(open) else {
+                break;
+            };
+            if let Some(rel_end) = text[start + open.len()..].find(close) {
+                let end = start + open.len() + rel_end + close.len();
+                text.replace_range(start..end, "");
+            } else {
+                // 未闭合的思考标签：若后面没有正文则保留原样，避免清空有效回复。
+                break;
+            }
+        }
+    }
+    let cleaned = text.trim();
+    if cleaned.is_empty() {
+        raw.trim().to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
 fn parse_reply(body_text: &str) -> Result<ChatReply, String> {
     let parsed: Value =
         serde_json::from_str(body_text).map_err(|e| format!("解析响应 JSON 失败：{e}"))?;
-    let text = parsed
+    let raw_text = parsed
         .get("choices")
         .and_then(Value::as_array)
         .and_then(|arr| arr.first())
         .and_then(|c| c.get("message"))
         .and_then(|m| m.get("content"))
         .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
         .ok_or("响应缺少 choices[0].message.content 字段")?;
+    let text = strip_thinking_tags(raw_text);
     Ok(ChatReply {
         text,
         input: parsed["usage"]["prompt_tokens"].as_u64(),
@@ -276,4 +318,9 @@ fn chat_response_usage() {
     for bad in ["invalid", "{}", r#"{"choices":[]}"#] {
         assert!(parse_reply(bad).is_err());
     }
+    let think_json = json!({
+        "choices":[{"message":{"content":"<think>先想一下怎么安慰她</think>\n早点睡呀，别熬夜了"}}]
+    });
+    let r = parse_reply(&think_json.to_string()).unwrap();
+    assert_eq!(r.text, "早点睡呀，别熬夜了");
 }

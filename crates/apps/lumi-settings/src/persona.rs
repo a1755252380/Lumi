@@ -108,6 +108,12 @@ fn show(s: &Settings, p: &Persona, id: &str) {
     s.set_persona_editor_tab(0);
     s.invoke_reset_trial();
     s.set_persona_chat(p.chat.as_str().into());
+    s.set_persona_relationship(p.soul.relationship.as_str().into());
+    s.set_persona_self_title(p.soul.self_title.as_str().into());
+    s.set_persona_backstory(p.soul.backstory.as_str().into());
+    s.set_persona_style_notes(p.soul.style_notes.as_str().into());
+    s.set_persona_boundaries(p.soul.boundaries.as_str().into());
+    s.set_pending_voice_samples(Default::default());
     s.set_persona_identity(p.identity.as_str().into());
     s.set_persona_address(p.address.as_str().into());
     s.set_persona_speech(p.speech.to_string().into());
@@ -127,6 +133,11 @@ fn draft(s: &Settings) -> Result<(String, Persona), String> {
         |v: slint::SharedString| v.trim().parse::<u8>().map_err(|_| "请输入 0 到 100 的整数");
     p.name = s.get_persona_name().trim().to_owned();
     p.chat = s.get_persona_chat().to_string();
+    p.soul.relationship = s.get_persona_relationship().trim().to_owned();
+    p.soul.self_title = s.get_persona_self_title().trim().to_owned();
+    p.soul.backstory = s.get_persona_backstory().trim().to_owned();
+    p.soul.style_notes = s.get_persona_style_notes().trim().to_owned();
+    p.soul.boundaries = s.get_persona_boundaries().trim().to_owned();
     p.identity = s.get_persona_identity().to_string();
     p.address = s.get_persona_address().to_string();
     p.speech = number(s.get_persona_speech())?;
@@ -428,6 +439,19 @@ impl Controller {
                     }
                     id = new_id();
                 }
+                let pending_raw = s.get_pending_voice_samples().to_string();
+                if !pending_raw.trim().is_empty()
+                    && let Ok(pairs) = serde_json::from_str::<Vec<(String, String)>>(&pending_raw)
+                    && !pairs.is_empty()
+                {
+                    let root = lumi_core::config::AppConfig::data_dir();
+                    if let Ok(mut vault) = crate::chat_memory::Vault::read(&root, &id) {
+                        if vault.merge_voice_samples(&pairs) > 0 {
+                            let _ = vault.write(&root);
+                        }
+                    }
+                }
+                s.set_pending_voice_samples(Default::default());
                 lib.custom.insert(id.clone(), p);
                 lib.active = id;
             }

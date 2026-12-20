@@ -36,7 +36,7 @@ export component SettingsFeedback inherits Rectangle {
             : Settings.confirm-command == "ext-uninstall" ? "卸载插件"
             : Settings.confirm-command == "mail-remove" ? "解除关联"
             : Settings.confirm-command == "quota-remove" ? "移除数据源"
-            : Settings.confirm-command == "clear-local-preferences" ? "清除并关闭" : "恢复默认";
+            : Settings.confirm-command == "forget-bond" ? "忘记" : Settings.confirm-command == "clear-local-preferences" ? "清除并关闭" : "恢复默认";
         dismissed => { Settings.confirm-command = ""; }
         confirmed => { root.confirmed(); }
     }

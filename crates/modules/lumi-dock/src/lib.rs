@@ -1,3 +1,4 @@
+mod appbar;
 mod container;
 mod edge_hint;
 mod icon_color;

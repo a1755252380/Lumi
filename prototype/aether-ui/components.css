@@ -1,0 +1,1751 @@
+/*
+ * Aether UI 0.1.0 组件样式表 + 离线工作台布局
+ * 组件类统一使用 .ae-* 前缀，尽量 1:1 还原 crates/foundation/aether-ui/ui/*.slint
+ */
+
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: #80809455 transparent;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: "MiSans", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  font-size: var(--body-size);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ==========================================================================
+   工作台外壳（复用 Aether UI 侧栏 + 主区结构）
+   ========================================================================== */
+
+.workbench {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100vh;
+  min-width: 820px;
+  min-height: 560px;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+.workbench-sidebar {
+  flex: 0 0 var(--sidebar-width);
+  margin: var(--shell-inset) 0 var(--shell-inset) var(--shell-inset);
+  padding: var(--shell-inset);
+  border-radius: var(--panel-radius);
+  background: var(--bg-sidebar);
+  box-shadow: 0 5px 18px var(--panel-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: var(--item-gap);
+  z-index: 2;
+}
+
+.workbench-sidebar-footer {
+  margin-top: auto;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.workbench-sidebar-footer code {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  padding: 2px 6px;
+  border-radius: 6px;
+  align-self: flex-start;
+}
+
+.workbench-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.workbench-topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--item-gap);
+  padding: 16px var(--body-inset) 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.workbench-title-group {
+  flex: 1;
+  min-width: 0;
+}
+
+.workbench-title {
+  margin: 0;
+  font-size: var(--title-size);
+  font-weight: 650;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.workbench-subtitle {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.workbench-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.toolbar-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 11px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.accent-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.accent-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  padding: 0;
+  cursor: pointer;
+  transition: transform var(--anim-duration) var(--ease-jelly), border-color 140ms;
+}
+
+.accent-dot:hover {
+  transform: scale(1.12);
+}
+
+.accent-dot.is-active {
+  border-color: var(--text-primary);
+  transform: scale(1.06);
+}
+
+.workbench-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px var(--body-inset) 76px;
+}
+
+.workbench-content {
+  max-width: 980px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--section-gap);
+}
+
+/* 展示卡片 */
+.demo-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.demo-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.demo-section-title {
+  margin: 0;
+  font-size: var(--heading-size);
+  font-weight: 650;
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.demo-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+
+.demo-source {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+
+.demo-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--card-radius);
+  padding: var(--overlay-padding);
+  box-shadow: 0 2px 10px var(--card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.demo-card-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.demo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.demo-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.demo-field-row {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: var(--row-height);
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.demo-field-row:last-child {
+  border-bottom: 0;
+}
+
+.demo-field-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.demo-field-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.demo-state-box {
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.demo-state-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.demo-code-line {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  background: var(--bg-control);
+  padding: 8px 10px;
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+/* 底部事件日志条 */
+.event-bar {
+  position: absolute;
+  left: calc(var(--sidebar-width) + var(--shell-inset) + var(--body-inset));
+  right: var(--body-inset);
+  bottom: 12px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 4px 14px var(--card-shadow);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  z-index: 5;
+}
+
+.event-bar-badge {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+
+.event-bar-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+/* ==========================================================================
+   1. SidebarBrand / SidebarIndicator / SidebarItem (sidebar.slint)
+   ========================================================================== */
+
+.ae-sidebar-brand {
+  height: 41px;
+  padding-left: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  user-select: none;
+}
+
+.ae-sidebar-logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--accent-primary) 0%, #5b9bf8 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ae-sidebar-logo::after {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 5px;
+  background: #ffffff;
+}
+
+.ae-sidebar-brand-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ae-sidebar-brand-name {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text-primary);
+  line-height: 1.1;
+}
+
+.ae-sidebar-brand-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ae-sidebar-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px; /* 38px item + 4px gap = 42px stride */
+}
+
+.ae-sidebar-indicator {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--accent-soft);
+  box-shadow: 0 1px 10px var(--card-shadow);
+  pointer-events: none;
+  transition: transform calc(var(--anim-duration) * 1.46) var(--ease-sidebar);
+  will-change: transform;
+}
+
+:root[data-reduced-motion="true"] .ae-sidebar-indicator {
+  transition: none;
+}
+
+.ae-sidebar-item {
+  position: relative;
+  height: 38px;
+  width: 100%;
+  padding: 0 10px 0 12px;
+  border-radius: 11px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms, color 140ms;
+  z-index: 1;
+}
+
+.ae-sidebar-item svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ae-sidebar-item-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ae-sidebar-item:hover:not(:disabled):not(.is-active) {
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
+}
+
+.ae-sidebar-item.is-active {
+  color: var(--accent-text);
+  font-weight: 650;
+}
+
+.ae-sidebar-item.show-active-bg.is-active {
+  background: var(--accent-soft);
+  box-shadow: 0 1px 10px var(--card-shadow);
+}
+
+.ae-sidebar-item:focus-visible {
+  outline: none;
+  border-color: var(--accent-text);
+}
+
+.ae-sidebar-item:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+/* ==========================================================================
+   2. QuietButton (QuietButton.slint)
+   ========================================================================== */
+
+.ae-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 58px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  cursor: pointer;
+  user-select: none;
+  vertical-align: middle;
+}
+
+.ae-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--control-radius);
+  background: var(--bg-card);
+  border: 1px solid transparent;
+  box-shadow: 0 2px 6px var(--card-shadow);
+  transition:
+    inset var(--anim-duration) var(--ease-jelly),
+    background 140ms,
+    border-color 140ms,
+    box-shadow 140ms;
+}
+
+.ae-btn > .ae-btn-content {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ae-btn:hover:not(:disabled)::before {
+  background: var(--bg-card-hover);
+}
+
+.ae-btn:active:not(:disabled)::before {
+  inset: 1.5px 2px;
+  box-shadow: none;
+}
+
+.ae-btn:focus-visible {
+  outline: none;
+}
+
+.ae-btn:focus-visible::before {
+  border-color: var(--accent-text);
+}
+
+/* Primary */
+.ae-btn--primary {
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.ae-btn--primary::before {
+  background: var(--accent-primary);
+}
+
+.ae-btn--primary:hover:not(:disabled)::before {
+  background: var(--accent-hover);
+}
+
+.ae-btn--primary:focus-visible::before {
+  border-color: var(--accent-ink);
+}
+
+/* Ghost */
+.ae-btn--ghost {
+  color: var(--text-secondary);
+}
+
+.ae-btn--ghost::before {
+  background: transparent;
+  box-shadow: none;
+}
+
+.ae-btn--ghost:hover:not(:disabled)::before {
+  background: var(--bg-card-hover);
+}
+
+/* Danger */
+.ae-btn--danger {
+  color: var(--danger);
+}
+
+.ae-btn--danger::before {
+  background: var(--danger-bg);
+}
+
+.ae-btn--danger:hover:not(:disabled)::before {
+  background: var(--danger-bg-hover);
+}
+
+/* Icon-only / Compact */
+.ae-btn--icon {
+  min-width: 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+/* Disabled */
+.ae-btn:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.ae-btn:disabled::before {
+  background: var(--bg-control);
+  box-shadow: none;
+}
+
+.ae-btn--ghost:disabled::before {
+  background: transparent;
+}
+
+/* ==========================================================================
+   3. JellyToggle (navigation.slint)
+   ========================================================================== */
+
+.ae-toggle {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ae-toggle-track {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--bg-control);
+  border: 1px solid transparent;
+  transition:
+    background var(--anim-duration),
+    width 115ms var(--ease-jelly),
+    height 115ms var(--ease-jelly);
+}
+
+.ae-toggle[aria-checked="true"] .ae-toggle-track {
+  background: var(--accent-primary);
+}
+
+.ae-toggle.is-pulsing .ae-toggle-track {
+  width: 44px;
+  height: 22px;
+}
+
+.ae-toggle:focus-visible {
+  outline: none;
+}
+
+.ae-toggle:focus-visible .ae-toggle-track {
+  border-color: var(--accent-text);
+}
+
+.ae-toggle-thumb {
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 4px var(--card-shadow);
+  transform: translateY(-50%);
+  transition:
+    left var(--anim-duration) var(--ease-jelly),
+    width 120ms var(--ease-jelly),
+    height 120ms var(--ease-jelly);
+}
+
+.ae-toggle[aria-checked="true"] .ae-toggle-thumb {
+  left: calc(100% - 21px);
+}
+
+.ae-toggle:active:not(:disabled) .ae-toggle-thumb,
+.ae-toggle.is-pulsing .ae-toggle-thumb {
+  width: 23px;
+  height: 16px;
+}
+
+.ae-toggle[aria-checked="true"]:active:not(:disabled) .ae-toggle-thumb,
+.ae-toggle[aria-checked="true"].is-pulsing .ae-toggle-thumb {
+  left: calc(100% - 26px);
+}
+
+.ae-toggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+/* ==========================================================================
+   4. JellySegment · 磨砂光学键帽 (navigation.slint)
+   ========================================================================== */
+
+.ae-segment {
+  position: relative;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  height: 34px;
+  padding: 3px;
+  border-radius: 11px;
+  border: 1px solid rgba(31, 36, 48, 0.04);
+  background: var(--bg-control);
+  user-select: none;
+}
+
+:root[data-theme="dark"] .ae-segment {
+  border-color: rgba(255, 255, 255, 0.05);
+}
+
+.ae-segment--inline {
+  height: 32px;
+  border-radius: 10px;
+}
+
+.ae-segment-pill {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  height: calc(100% - 6px);
+  border-radius: 8.5px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(246, 247, 252, 0.84));
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 2px 8px rgba(31, 36, 48, 0.08),
+    0 1px 2px rgba(31, 36, 48, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  pointer-events: none;
+  transform-origin: center center;
+  will-change: left, width, transform;
+}
+
+:root[data-theme="dark"] .ae-segment-pill {
+  background: linear-gradient(180deg, rgba(45, 48, 62, 0.92), rgba(33, 35, 46, 0.92));
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.ae-segment--inline .ae-segment-pill {
+  border-radius: 7.5px;
+}
+
+.ae-segment-item {
+  position: relative;
+  z-index: 1;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 400;
+  padding: 0 12px;
+  border-radius: 8.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 140ms;
+}
+
+.ae-segment--inline .ae-segment-item {
+  font-size: 12px;
+  border-radius: 7.5px;
+}
+
+.ae-segment-item:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.ae-segment-item.is-selected {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.ae-segment-item:focus-visible {
+  outline: 1px solid var(--accent-text);
+  outline-offset: -1px;
+}
+
+.ae-segment-item:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+/* ==========================================================================
+   5. SectionTabs · 微光滴露 (droplet) & 彗星双轨 (comet) (navigation.slint)
+   ========================================================================== */
+
+.ae-tabs {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 2px 4px 10px;
+  user-select: none;
+}
+
+.ae-tabs--comet {
+  gap: 18px;
+  padding: 4px 10px 10px 18px;
+}
+
+.ae-tab {
+  position: relative;
+  z-index: 3;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 7px 14px 8px;
+  border-radius: var(--control-radius);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 200ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ae-tabs--comet .ae-tab {
+  padding: 6px 8px 8px;
+}
+
+.ae-tab:hover:not(:disabled) {
+  color: var(--text-secondary);
+}
+
+.ae-tab.is-active {
+  color: var(--text-primary);
+  font-weight: 650;
+}
+
+.ae-tabs--droplet .ae-tab.is-active {
+  transform: translateY(-1px);
+}
+
+.ae-tabs--droplet .ae-tab::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -1px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent-primary);
+  opacity: 0;
+  transform: translateX(-50%) scale(0.4);
+  transition: opacity 200ms ease, transform 200ms ease;
+}
+
+.ae-tabs--droplet .ae-tab:not(.is-active):not(:disabled):hover::after {
+  opacity: 0.34;
+  transform: translateX(-50%) scale(1);
+}
+
+.ae-tab:focus-visible {
+  outline: none;
+  border-color: var(--accent-text);
+}
+
+.ae-tab:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+/* 方案 01 · 微光滴露 */
+.ae-tabs-aura {
+  position: absolute;
+  bottom: 2px;
+  left: 0;
+  height: 34px;
+  pointer-events: none;
+  z-index: 1;
+  border-radius: 99px;
+  background: radial-gradient(
+    ellipse at 50% 90%,
+    color-mix(in srgb, var(--accent-primary) 24%, transparent) 0%,
+    transparent 72%
+  );
+  will-change: left, width, transform;
+}
+
+.ae-tabs-droplet {
+  position: absolute;
+  bottom: 2px;
+  left: 0;
+  height: 4px;
+  border-radius: 99px;
+  pointer-events: none;
+  z-index: 2;
+  background: linear-gradient(
+    90deg,
+    var(--accent-primary),
+    color-mix(in srgb, var(--accent-primary) 78%, white)
+  );
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--accent-primary) 46%, transparent);
+  transform-origin: center center;
+  will-change: left, width, transform;
+}
+
+/* 方案 04 · 彗星双轨 */
+.ae-tabs-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 3px;
+  height: 1.5px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(31, 36, 48, 0.09) 12%,
+    rgba(31, 36, 48, 0.09) 88%,
+    transparent
+  );
+  pointer-events: none;
+  z-index: 1;
+}
+
+:root[data-theme="dark"] .ae-tabs-track {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.12) 12%,
+    rgba(255, 255, 255, 0.12) 88%,
+    transparent
+  );
+}
+
+.ae-tabs-beam {
+  position: absolute;
+  bottom: 2px;
+  left: 0;
+  height: 3.5px;
+  border-radius: 99px;
+  pointer-events: none;
+  z-index: 3;
+  background: linear-gradient(
+    90deg,
+    var(--accent-primary),
+    color-mix(in srgb, var(--accent-primary) 78%, white)
+  );
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent-primary) 46%, transparent);
+  transform-origin: center center;
+  will-change: left, width, transform;
+}
+
+.ae-tabs-trail {
+  position: absolute;
+  bottom: 2.5px;
+  left: 0;
+  height: 2.5px;
+  border-radius: 99px;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  will-change: left, width, opacity, background;
+}
+
+.ae-tabs-dot {
+  position: absolute;
+  top: 44%;
+  left: 0;
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: var(--accent-primary);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent-primary) 50%, transparent);
+  pointer-events: none;
+  z-index: 4;
+  will-change: transform;
+}
+
+/* ==========================================================================
+   6. SettingInput (input.slint)
+   ========================================================================== */
+
+.ae-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 72px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-control);
+  transition: border-color var(--anim-duration), background var(--anim-duration);
+}
+
+.ae-input-wrap:focus-within {
+  border-color: var(--accent-primary);
+}
+
+.ae-input-wrap.is-clearable:focus-within {
+  background: var(--bg-card);
+}
+
+.ae-input-wrap.is-invalid {
+  border-color: var(--danger);
+}
+
+.ae-input-wrap.is-disabled {
+  opacity: 0.72;
+}
+
+.ae-input {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.ae-input::placeholder {
+  color: var(--text-secondary);
+}
+
+.ae-input:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.ae-input-wrap.has-clear .ae-input {
+  padding-right: 32px;
+}
+
+.ae-input-clear {
+  position: absolute;
+  right: 5px;
+  width: 24px;
+  height: 24px;
+  min-width: 0;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ae-input-clear:hover {
+  background: var(--bg-card-hover);
+  color: var(--text-primary);
+}
+
+.ae-input-error {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--danger);
+}
+
+/* ==========================================================================
+   7. SettingSelect / StringSelect / OptionSelect (setting-select.slint)
+   ========================================================================== */
+
+.ae-select {
+  position: relative;
+  min-width: 120px;
+  width: 100%;
+}
+
+.ae-select-trigger {
+  width: 100%;
+  height: 32px;
+  padding: 0 30px 0 11px;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms, border-color 140ms;
+}
+
+.ae-select-trigger:hover:not(:disabled) {
+  background: var(--bg-card-hover);
+  border-color: var(--border-strong);
+}
+
+.ae-select-trigger:focus-visible,
+.ae-select.is-open .ae-select-trigger {
+  outline: none;
+  border-color: var(--accent-primary);
+  background: var(--bg-card-hover);
+}
+
+.ae-select-trigger.is-placeholder {
+  color: var(--text-secondary);
+}
+
+.ae-select-trigger:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.ae-select-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.ae-select-value {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ae-select-caret {
+  position: absolute;
+  right: 11px;
+  top: 50%;
+  width: 10px;
+  height: 6px;
+  transform: translateY(-50%);
+  stroke: var(--text-secondary);
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  transition: transform 140ms, stroke 140ms;
+}
+
+.ae-select.is-open .ae-select-caret {
+  transform: translateY(-50%) rotate(180deg);
+  stroke: var(--accent-primary);
+}
+
+.ae-select-popup {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: max(100%, 148px);
+  max-height: 248px; /* 7 * 34px + 10px */
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  box-shadow: 0 8px 24px var(--panel-shadow);
+  z-index: 40;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ae-select.is-open .ae-select-popup {
+  display: flex;
+}
+
+.ae-select-option {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms;
+}
+
+.ae-select-option:hover:not(:disabled),
+.ae-select-option.is-highlighted:not(:disabled) {
+  background: var(--bg-card-hover);
+}
+
+.ae-select-option.is-selected {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.ae-select-option:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.ae-select-check {
+  margin-left: auto;
+  width: 11px;
+  height: 9px;
+  stroke: var(--accent-primary);
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   8. LoadingBar / ScopedLoadingOverlay / LoadingOverlay (feedback.slint)
+   ========================================================================== */
+
+.ae-loading-bar {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  overflow: hidden;
+}
+
+.ae-loading-bar-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent-primary);
+  transition: width 120ms linear;
+}
+
+.ae-loading-bar.is-indeterminate .ae-loading-bar-fill {
+  width: 28%;
+  animation: ae-bar-oscillate var(--cycle-motion) ease-in-out infinite;
+}
+
+:root[data-reduced-motion="true"] .ae-loading-bar.is-indeterminate .ae-loading-bar-fill {
+  animation: none;
+}
+
+@keyframes ae-bar-oscillate {
+  0% {
+    left: 0%;
+  }
+  50% {
+    left: 72%;
+  }
+  100% {
+    left: 0%;
+  }
+}
+
+.ae-scoped-host {
+  position: relative;
+  border-radius: var(--card-radius);
+  overflow: hidden;
+}
+
+.ae-scoped-overlay {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--scoped-scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--anim-duration) ease-out;
+  z-index: 10;
+}
+
+.ae-scoped-overlay.is-busy {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ae-scoped-pill {
+  min-width: 124px;
+  padding: 10px 14px;
+  border-radius: calc(var(--control-radius) + 3px);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 4px 14px var(--card-shadow);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+}
+
+.ae-scoped-pill-text {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.ae-scoped-pill .ae-loading-bar {
+  width: 88px;
+}
+
+.ae-loading-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--drawer-scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--anim-duration) ease-out;
+  z-index: 60;
+}
+
+.ae-loading-overlay.is-busy {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ae-loading-card {
+  width: min(var(--dialog-width), calc(100vw - 2 * var(--overlay-padding)));
+  padding: var(--overlay-padding);
+  border-radius: var(--dialog-radius);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 8px 24px var(--panel-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: var(--item-gap);
+  transform: translateY(6px);
+  transition: transform var(--anim-duration) ease-out;
+}
+
+.ae-loading-overlay.is-busy .ae-loading-card {
+  transform: translateY(0);
+}
+
+.ae-loading-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--item-gap);
+}
+
+/* ==========================================================================
+   9. Drawer (SettingsDrawer.slint)
+   ========================================================================== */
+
+.ae-drawer-root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 50;
+}
+
+.ae-drawer-root.is-open {
+  pointer-events: auto;
+}
+
+.ae-drawer-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--drawer-scrim);
+  opacity: 0;
+  transition: opacity var(--anim-duration);
+}
+
+.ae-drawer-root.is-open .ae-drawer-scrim {
+  opacity: 1;
+}
+
+.ae-drawer-panel {
+  position: absolute;
+  top: var(--shell-inset);
+  bottom: var(--shell-inset);
+  right: var(--shell-inset);
+  width: min(var(--drawer-width), calc(100vw - 2 * var(--shell-inset)));
+  border-radius: var(--panel-radius);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  box-shadow: 0 6px 26px var(--panel-shadow);
+  display: flex;
+  flex-direction: column;
+  transform: translateX(calc(100% + 2 * var(--shell-inset)));
+  transition: transform var(--drawer-motion) var(--ease-drawer);
+}
+
+.ae-drawer-root.is-open .ae-drawer-panel {
+  transform: translateX(0);
+}
+
+.ae-drawer-header {
+  height: 54px;
+  padding: 11px var(--overlay-padding);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.ae-drawer-title {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ae-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--overlay-padding);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ==========================================================================
+   10. Modal (feedback.slint)
+   ========================================================================== */
+
+.ae-modal-root {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 70;
+}
+
+.ae-modal-root.is-open {
+  pointer-events: auto;
+}
+
+.ae-modal-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--dialog-scrim);
+  opacity: 0;
+  transition: opacity var(--anim-duration) ease-out;
+}
+
+.ae-modal-root.is-open .ae-modal-scrim {
+  opacity: 1;
+}
+
+.ae-modal-dialog {
+  position: relative;
+  width: min(var(--modal-width, var(--dialog-width)), calc(100vw - 2 * var(--overlay-padding)));
+  padding: var(--overlay-padding);
+  border-radius: var(--dialog-radius);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  box-shadow: 0 8px 28px var(--panel-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: var(--item-gap);
+  opacity: 0;
+  transform: translateY(var(--motion-offset));
+  transition: opacity var(--anim-duration) ease-out, transform var(--anim-duration) ease-out;
+}
+
+.ae-modal-root.is-open .ae-modal-dialog {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.ae-modal-heading {
+  margin: 0;
+  font-size: var(--heading-size);
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.ae-modal-message {
+  margin: 0;
+  font-size: var(--body-size);
+  color: var(--text-secondary);
+}
+
+.ae-modal-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ae-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--item-gap);
+  margin-top: 4px;
+}
+
+/* ==========================================================================
+   11. Toast (feedback.slint)
+   ========================================================================== */
+
+.ae-toast {
+  position: fixed;
+  right: var(--body-inset);
+  bottom: 58px;
+  max-width: var(--dialog-width);
+  padding: var(--item-gap) var(--overlay-padding);
+  border-radius: var(--control-radius);
+  border: 1px solid var(--border-subtle);
+  background: var(--island-bg);
+  color: var(--island-fg);
+  font-size: var(--body-size);
+  box-shadow: 0 4px 16px var(--panel-shadow);
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+  transition: opacity 180ms ease-out, transform 180ms ease-out;
+  z-index: 80;
+}
+
+.ae-toast.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* ==========================================================================
+   12. PageTransition (feedback.slint)
+   ========================================================================== */
+
+.ae-page-transition {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity var(--anim-duration) ease-out, transform var(--anim-duration) ease-out;
+}
+
+.ae-page-transition.is-entering {
+  opacity: 0;
+  transform: translateY(var(--motion-offset));
+}
+
+/* ==========================================================================
+   13. HelpTooltip & TooltipOverlay (tooltip.slint)
+   ========================================================================== */
+
+.ae-help-tip {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-control);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms, border-color 120ms, color 120ms;
+}
+
+.ae-help-tip:hover,
+.ae-help-tip:focus-visible {
+  outline: none;
+  border-color: var(--accent-primary);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.ae-tooltip-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  max-width: 320px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: 0 6px 18px var(--panel-shadow);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 120ms ease-out, transform 120ms ease-out;
+  z-index: 90;
+}
+
+.ae-tooltip-overlay.is-open {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* ==========================================================================
+   14. PluginIconBox (PluginIconBox.slint)
+   ========================================================================== */
+
+.ae-plugin-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--box-size, 40px);
+  height: var(--box-size, 40px);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--icon-accent, #8b7cf6) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--icon-accent, #8b7cf6) 28%, transparent);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.ae-plugin-icon svg {
+  width: calc(var(--box-size, 40px) * 0.52);
+  height: calc(var(--box-size, 40px) * 0.52);
+  stroke: var(--icon-accent, #8b7cf6);
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ae-plugin-icon img {
+  width: calc(var(--box-size, 40px) * 0.62);
+  height: calc(var(--box-size, 40px) * 0.62);
+  object-fit: contain;
+}
+
+/* ==========================================================================
+   Tokens 展示辅助网格
+   ========================================================================== */
+
+.swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 10px;
+}
+
+.swatch-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 11px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+.swatch-chip {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.swatch-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.swatch-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+
+.swatch-val {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+
+.radius-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.radius-chip {
+  width: 118px;
+  height: 68px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.gradient-strip {
+  height: 44px;
+  border-radius: 11px;
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: flex-end;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.plugin-icon-card {
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.tuner-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tuner-field label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.tuner-field input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent-primary);
+}

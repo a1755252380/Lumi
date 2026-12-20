@@ -14,9 +14,11 @@
 
 显式 `notch_side` 与 `panel_tab` 分别需要 `surface-notch-side`、`surface-panel-tab`。只有声明 `sidecar-anchor` 的 Sidecar 会收到灵动岛的物理像素矩形、DPI 和停靠边。`sidecar.anchor` 不携带 HWND 或鼠标坐标。图标资产在插件会话线程解码，路径必须位于插件包的 `assets/` 内。模板与通知格式见 [插件开发指南](PLUGIN_DEVELOPMENT_GUIDE.md)。
 
-## 设置中心侧边栏
+## 设置中心侧边栏与配置呈现
 
-插件可在清单中声明 `settings-sidebar`。宿主仅为有设置字段或有效管理入口的插件提供侧边栏独立页；开启 `settings-sidebar` 后，扩展中心不再提供该插件的配置抽屉。宿主控制导航与原生表单；声明 `mode: "grid"` 且主动作为 `open_panel` 的 Sidecar 管理面板，通过 `panel.embed` 通知嵌入设置中心「管理面板」标签区，并与「参数配置」通过分段标签切换，脱离与销毁由宿主生命周期统一回收。停止插件不删除设置。详见[插件开发指南第 3.4 节](PLUGIN_DEVELOPMENT_GUIDE.md#34-设置中心侧边栏可选)。
+未启用侧边栏的插件在扩展中心按配置项数量选择承载容器：配置项未超过 8 项（`<= 8`）可使用右侧抽屉（Drawer），超过 8 项（`> 8`）使用居中 Modal 弹窗；全局 Modal 弹窗的最大宽度与最大高度上限为设置中心整体窗口尺寸的 90%。
+
+插件可在清单中声明 `settings-sidebar`，启用侧边栏模式后不按上述 8 项抽屉/弹窗标准设计。宿主仅为有设置字段或有效管理入口的插件提供侧边栏独立页；开启 `settings-sidebar` 后，扩展中心不再提供该插件的配置抽屉或配置弹窗。宿主控制导航与原生表单；声明 `mode: "grid"` 且主动作为 `open_panel` 的 Sidecar 管理面板，通过 `panel.embed` 通知嵌入设置中心「管理面板」标签区，并与「参数配置」通过分段标签切换，脱离与销毁由宿主生命周期统一回收。停止插件不删除设置。详见[插件开发指南第 3.3 / 3.4 节](PLUGIN_DEVELOPMENT_GUIDE.md#33-动态设置表单settings_schema)。
 
 ## 嵌入面板的反馈边界
 

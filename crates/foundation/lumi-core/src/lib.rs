@@ -1,8 +1,11 @@
 pub mod ai;
+pub mod bonds;
 pub mod ai_usage;
 pub mod chat_context;
 pub mod avoidance;
 pub mod config;
+pub mod desktop_layout;
+pub mod diag_log;
 pub mod display;
 pub mod dpapi;
 pub mod event;
@@ -15,3 +18,4 @@ pub mod secrets;
 pub mod settings_ipc;
 pub mod spring;
 pub mod theme;
+pub mod theme_bundle;

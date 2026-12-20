@@ -40,7 +40,7 @@ fn main() -> Result<(), slint_build::CompileError> {
 
 ## 面板根层示例
 
-主程序和插件的 Drawer、LoadingOverlay、Modal 统一挂在窗口根层，位于顶部、Tab 栏和页面布局之后，遮罩宽高绑定整个窗口。抽屉本体仍从右侧滑入。不要放进滚动列表或单张卡片。遮罩拦截指针，调用方还要禁用下层键盘操作并在关闭后恢复焦点。
+主程序和插件的 Drawer、LoadingOverlay、Modal 统一挂在窗口根层，位于顶部、Tab 栏和页面布局之后，遮罩宽高绑定整个窗口。抽屉本体仍从右侧滑入；全局 Modal 弹窗的最大宽度与最大高度上限为设置中心整体窗口尺寸的 90%。不要放进滚动列表或单张卡片。遮罩拦截指针，调用方还要禁用下层键盘操作并在关闭后恢复焦点。
 
 ```slint
 import { Theme, QuietButton, Modal, LoadingOverlay, Toast } from "@aether-ui";

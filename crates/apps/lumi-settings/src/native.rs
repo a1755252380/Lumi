@@ -108,7 +108,11 @@ impl MessageHost {
                 lpfnWndProc: Some(host_proc),
                 ..Default::default()
             }) == 0 {
-                return Err(windows::core::Error::from_win32());
+                // 多个隔离窗口测试运行在同一进程，复用该进程已注册的消息类。
+                let error = windows::core::Error::from_win32();
+                if !cfg!(test) || error.code() != windows::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS.to_hresult() {
+                    return Err(error);
+                }
             }
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW, SETTINGS_MESSAGE_CLASS, w!("Lumi Settings IPC"), WS_POPUP,
@@ -272,6 +276,39 @@ pub fn apply_rounded_corners(window: &slint::Window) {
     }
 }
 
+pub fn set_topmost(window: &slint::Window, topmost: bool) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+    let Some(hwnd) = hwnd(window) else {
+        return false;
+    };
+    let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            insert_after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+        .is_ok()
+    }
+}
+
+pub fn minimize_window(window: &slint::Window) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, ShowWindow};
+    let Some(hwnd) = hwnd(window) else {
+        return false;
+    };
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_MINIMIZE);
+    }
+    true
+}
+
 pub fn open_url(url: &str) -> bool {
     if !url.starts_with("https://") {
         return false;
@@ -296,6 +333,54 @@ pub fn pick_json_named(caption: &str) -> Option<std::path::PathBuf> {
 
 pub fn pick_chat_file() -> Option<std::path::PathBuf> {
     pick_data_file("导入微信聊天记录", "聊天记录 (*.txt)\0*.txt\0\0")
+}
+
+pub fn pick_theme_bundle_file() -> Option<std::path::PathBuf> {
+    pick_data_file(
+        "导入 Lumi 桌面方案",
+        "Lumi 桌面方案 (*.lumitheme;*.json)\0*.lumitheme;*.json\0\0",
+    )
+}
+
+pub fn save_theme_bundle_file() -> Option<std::path::PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    use windows::core::PWSTR;
+
+    let filter: Vec<u16> = "Lumi 桌面方案 (*.lumitheme)\0*.lumitheme\0JSON (*.json)\0*.json\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "导出当前桌面美学方案".encode_utf16().chain([0]).collect();
+    let def_ext: Vec<u16> = "lumitheme".encode_utf16().chain([0]).collect();
+    let mut file_buf = vec![0u16; 1024];
+    for (dst, src) in file_buf
+        .iter_mut()
+        .zip("my-lumi-theme.lumitheme".encode_utf16())
+    {
+        *dst = src;
+    }
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+        nMaxFile: file_buf.len() as u32,
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        lpstrDefExt: PCWSTR(def_ext.as_ptr()),
+        Flags: OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    let ok = unsafe { GetSaveFileNameW(&mut ofn) }.as_bool();
+    if !ok {
+        return None;
+    }
+    let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    if len == 0 {
+        return None;
+    }
+    Some(std::path::PathBuf::from(OsString::from_wide(&file_buf[..len])))
 }
 
 fn pick_data_file(caption: &str, filter: &str) -> Option<std::path::PathBuf> {
@@ -343,14 +428,22 @@ pub fn open_chat() -> std::io::Result<()> {
             return Ok(());
         }
     }
-    open_panel(CHAT_TITLE, "--chat")
+    open_panel(std::env::current_exe()?, CHAT_TITLE, "--chat")
 }
 
 pub fn open_inbox() -> std::io::Result<()> {
-    open_panel(MAIL_TITLE, "--mail")
+    // 邮箱收件箱仍由主程序 lumi.exe 提供，优先查找同目录的 lumi.exe。
+    let host_exe = sibling_exe("lumi.exe")?;
+    open_panel(host_exe, MAIL_TITLE, "--mail")
 }
 
-fn open_panel(title: PCWSTR, argument: &str) -> std::io::Result<()> {
+fn sibling_exe(file_name: &str) -> std::io::Result<std::path::PathBuf> {
+    let current = std::env::current_exe()?;
+    let candidate = current.with_file_name(file_name);
+    Ok(if candidate.is_file() { candidate } else { current })
+}
+
+fn open_panel(exe: std::path::PathBuf, title: PCWSTR, argument: &str) -> std::io::Result<()> {
     if let Ok(hwnd) = unsafe { FindWindowW(None, title) } {
         unsafe {
             let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
@@ -359,7 +452,7 @@ fn open_panel(title: PCWSTR, argument: &str) -> std::io::Result<()> {
         return Ok(());
     }
 
-    std::process::Command::new(std::env::current_exe()?)
+    std::process::Command::new(exe)
         .arg(argument)
         .spawn()
         .map(|_| ())

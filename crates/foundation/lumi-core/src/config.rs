@@ -27,6 +27,209 @@ pub struct AppConfig {
     pub plugins: Plugins,
     pub wallpaper: Wallpaper,
     pub salary: Salary,
+    #[serde(default)]
+    pub aesthetics: DesktopAesthetics,
+    #[serde(default)]
+    pub widgets: DesktopWidgets,
+}
+
+/// 自定义主题中单个 Dock 容器的视觉快照。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CustomThemeDockStyle {
+    pub material: DockMaterial,
+    pub corner_radius: u32,
+    pub icon_glass_badge: bool,
+    pub real_backdrop_blur: bool,
+}
+
+impl Default for CustomThemeDockStyle {
+    fn default() -> Self {
+        Self {
+            material: DockMaterial::ModularPills,
+            corner_radius: 22,
+            icon_glass_badge: false,
+            real_backdrop_blur: false,
+        }
+    }
+}
+
+/// 自定义主题中单条 Dock 栏的容器样式集合。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CustomThemeDockBar {
+    pub bar_id: String,
+    pub containers: Vec<CustomThemeDockStyle>,
+}
+
+impl Default for CustomThemeDockBar {
+    fn default() -> Self {
+        Self {
+            bar_id: String::new(),
+            containers: Vec::new(),
+        }
+    }
+}
+
+/// 用户自定义主题快照（老版本默认配置或用户自定义的视觉风格）。
+/// 从自定义主题切换至内置主题前自动备份，切换回「自定义主题」时按勾选范围还原。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CustomThemeSnapshot {
+    pub settings_theme: String,
+    pub settings_accent: String,
+    pub island_theme_mode: String,
+    pub island_material_skin: String,
+    pub island_face_skin: String,
+    pub glass_refraction: bool,
+    pub glass_blur_strength: u32,
+    pub real_backdrop_blur: bool,
+    pub dock_bars: Vec<CustomThemeDockBar>,
+}
+
+impl Default for CustomThemeSnapshot {
+    fn default() -> Self {
+        Self {
+            settings_theme: "system".into(),
+            settings_accent: "violet".into(),
+            island_theme_mode: "auto".into(),
+            island_material_skin: "default".into(),
+            island_face_skin: "dots".into(),
+            glass_refraction: true,
+            glass_blur_strength: 62,
+            real_backdrop_blur: false,
+            dock_bars: Vec::new(),
+        }
+    }
+}
+
+/// 全局桌面美学、真玻璃材质与环境联动配置。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DesktopAesthetics {
+    /// 启用 Windows 合成器级实时背景毛玻璃（覆盖 Dock、灵动岛等原生浮窗）。
+    pub real_backdrop_blur: bool,
+    /// 启用 Liquid Glass 液态玻璃边缘折射与镜面高光。
+    pub glass_refraction: bool,
+    /// 玻璃模糊与通透强度（0..=100）。
+    pub glass_blur_strength: u32,
+    /// 启用壁纸驱动的全局环境美学联动（动态同步主色与明暗）。
+    pub ambient_color_sync: bool,
+    /// 按本地昼夜时段自动切换深浅外观（07:00-19:00 浅色，其余深色）。
+    pub auto_day_night_theme: bool,
+    /// 一键隐藏 Windows 原生桌面图标（关闭或退出 Lumi 时自动恢复）。
+    pub hide_desktop_icons: bool,
+    /// 系统音量/亮度/大小写切换时通过灵动岛统一视觉提示。
+    pub osd_takeover_volume_brightness: bool,
+    /// 桌面微氛围粒子：off / auto_weather / rain / snow / sakura / fireflies。
+    pub ambient_particles: String,
+    /// 当前激活的一键桌面方案 ID（custom / liquid_glass_light / obsidian_midnight / cyber_neon / forest_cream / macos_studio）。
+    pub active_theme_preset: String,
+    /// 用户自定义主题快照（老版本配置 / 用户自定义的视觉风格）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_theme: Option<CustomThemeSnapshot>,
+}
+
+impl Default for DesktopAesthetics {
+    fn default() -> Self {
+        Self {
+            real_backdrop_blur: false,
+            glass_refraction: true,
+            glass_blur_strength: 62,
+            ambient_color_sync: false,
+            auto_day_night_theme: false,
+            hide_desktop_icons: false,
+            osd_takeover_volume_brightness: false,
+            ambient_particles: "off".into(),
+            active_theme_preset: "custom".into(),
+            custom_theme: None,
+        }
+    }
+}
+
+/// 自由桌面小组件画布配置（挂载在 WorkerW 桌面层，零 WebView 开销，按需加载）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DesktopWidgets {
+    /// 桌面小组件总开关（默认关闭，按需创建桌面渲染层）。
+    pub enabled: bool,
+    /// 目标显示器：primary / secondary。
+    pub monitor: String,
+    /// 全屏应用或游戏时自动暂停绘制。
+    pub fullscreen_pause: bool,
+    /// 艺术桌面时钟开关。
+    pub clock_enabled: bool,
+    /// 时钟风格：minimal_typo / flip_card / glass_pill。
+    pub clock_style: String,
+    /// 时钟水平位置百分比（0..=100）。
+    pub clock_x_pct: u32,
+    /// 时钟垂直位置百分比（0..=100）。
+    pub clock_y_pct: u32,
+    /// 时钟缩放百分比（70..=160）。
+    pub clock_scale: u32,
+    /// 时钟显示秒数。
+    pub clock_show_seconds: bool,
+    /// 时钟显示日期与星期。
+    pub clock_show_date: bool,
+    /// 独立桌面音乐唱片卡片开关。
+    pub lyric_card_enabled: bool,
+    pub lyric_card_x_pct: u32,
+    pub lyric_card_y_pct: u32,
+    /// 玻璃硬件仪表盘（CPU / 内存）开关。
+    pub system_ring_enabled: bool,
+    pub system_ring_x_pct: u32,
+    pub system_ring_y_pct: u32,
+    /// 极简倒数日/专注便签卡片开关。
+    pub countdown_enabled: bool,
+    pub countdown_title: String,
+    pub countdown_target_date: String,
+    pub countdown_x_pct: u32,
+    pub countdown_y_pct: u32,
+    /// 旧版的四个开关及坐标仍按原键读取，新字段由 serde 默认值补齐。
+    pub calendar_enabled: bool,
+    pub weather_enabled: bool,
+    pub battery_enabled: bool,
+    pub todo_enabled: bool,
+    pub cards: [crate::desktop_layout::Card; 8],
+    pub material: String,
+    pub avoid: bool,
+    pub todos: Vec<crate::desktop_layout::Todo>,
+}
+
+impl Default for DesktopWidgets {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            monitor: "primary".into(),
+            fullscreen_pause: true,
+            clock_enabled: true,
+            clock_style: "minimal_typo".into(),
+            clock_x_pct: 50,
+            clock_y_pct: 22,
+            clock_scale: 100,
+            clock_show_seconds: false,
+            clock_show_date: true,
+            lyric_card_enabled: false,
+            lyric_card_x_pct: 18,
+            lyric_card_y_pct: 78,
+            system_ring_enabled: false,
+            system_ring_x_pct: 82,
+            system_ring_y_pct: 78,
+            countdown_enabled: false,
+            countdown_title: "专注当下".into(),
+            countdown_target_date: String::new(),
+            countdown_x_pct: 82,
+            countdown_y_pct: 24,
+            calendar_enabled: false,
+            weather_enabled: false,
+            battery_enabled: false,
+            todo_enabled: false,
+            cards: Default::default(),
+            material: "glass".into(),
+            avoid: true,
+            todos: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
@@ -96,6 +299,7 @@ pub struct General {
     pub oled_pixel_shift: bool,
     pub game_mode_suspend: bool,
     pub follow_system_proxy: bool,
+    pub hotkey_open_chat: String,
 }
 impl Default for General {
     fn default() -> Self {
@@ -109,6 +313,7 @@ impl Default for General {
             oled_pixel_shift: false,
             game_mode_suspend: true,
             follow_system_proxy: true,
+            hotkey_open_chat: "Alt+L".into(),
         }
     }
 }
@@ -471,6 +676,20 @@ pub struct Island {
     pub robot_padding_left: u32,
     /// 灵动岛表情区域右侧留白间距（DIP）。
     pub robot_padding_right: u32,
+    /// 灵动岛材质皮肤：default（经典硬件黑）/ liquid_glass（液态透明玻璃）/ aurora_bar（极简流光条）。
+    #[serde(default = "default_island_material_skin")]
+    pub material_skin: String,
+    /// 小生命表情外观皮肤：dots（经典三点）/ pixel（像素微光）/ minimal_line（极简线稿）。
+    #[serde(default = "default_island_face_skin")]
+    pub face_skin: String,
+}
+
+fn default_island_material_skin() -> String {
+    "default".into()
+}
+
+fn default_island_face_skin() -> String {
+    "dots".into()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -978,6 +1197,12 @@ fn is_zero_u32(value: &u32) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct CompanionPreferences {
+    /// 仅保存开关和行为选择，经历正文另行加密。
+    pub lively: bool,
+    pub encounters: bool,
+    pub bonds: bool,
+    pub bond_revision: u32,
+    pub temperaments: std::collections::BTreeMap<String, u8>,
     pub enabled: bool,
     pub adaptive: bool,
     pub interval_minutes: u16,
@@ -1047,6 +1272,8 @@ impl Default for Island {
             font_family: "auto".into(),
             robot_padding_left: 14,
             robot_padding_right: 14,
+            material_skin: default_island_material_skin(),
+            face_skin: default_island_face_skin(),
             enabled: true,
             show_idle: true,
             theme_mode: "auto".into(),
@@ -1625,6 +1852,11 @@ impl From<&DockBarConfig> for DockPlacement {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DockBarConfig {
+    /// 贴边时由 Shell 管理工作区，旧配置不改变桌面布局。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reserve_work_area: bool,
+    #[serde(default = "default_true")]
+    pub click_through_gaps: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -1660,6 +1892,9 @@ pub struct DockBarConfig {
     pub hide_on_maximized: bool,
     #[serde(default)]
     pub show_labels: bool,
+    /// 悬浮提示独立于图标下方常驻的文件名，不占用图标布局空间。
+    #[serde(default = "default_true")]
+    pub show_hover_name: bool,
     /// Floating top-left coordinates relative to the monitor, in DIPs.
     /// `None` centers the floating dock on the monitor work area.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1684,6 +1919,8 @@ pub enum DockAutoHideSpeed {
 impl Default for DockBarConfig {
     fn default() -> Self {
         Self {
+            reserve_work_area: false,
+            click_through_gaps: true,
             locked: false,
             fallback_primary: false,
             placements: Vec::new(),
@@ -1703,6 +1940,7 @@ impl Default for DockBarConfig {
             auto_hide_speed: DockAutoHideSpeed::default(),
             hide_on_maximized: true,
             show_labels: false,
+            show_hover_name: true,
             position: None,
             offset: 8.0,
             icon_size: 40.0,
@@ -1854,6 +2092,12 @@ pub struct DockContainerConfig {
     pub tint_rgb: Option<[u8; 3]>,
     pub border_rgb: Option<[u8; 3]>,
     pub ink_rgb: Option<[u8; 3]>,
+    /// 为第三方应用图标自动包裹统一圆角玻璃底板（Squircle Glass Badge）。
+    #[serde(default)]
+    pub icon_glass_badge: bool,
+    /// 允许此 Dock 容器使用 Windows 合成器级实时背景毛玻璃。
+    #[serde(default = "default_true")]
+    pub real_backdrop_blur: bool,
     pub items: Vec<DockItemConfig>,
 }
 
@@ -1886,6 +2130,8 @@ impl Default for DockContainerConfig {
             tint_rgb: None,
             border_rgb: None,
             ink_rgb: None,
+            icon_glass_badge: false,
+            real_backdrop_blur: true,
             items: Vec::new(),
         }
     }
@@ -2100,6 +2346,26 @@ impl AppConfig {
         Ok(Self::data_dir().join("config.toml"))
     }
 
+    fn is_transient_io_error(error: &io::Error) -> bool {
+        error.kind() == io::ErrorKind::PermissionDenied
+            || matches!(error.raw_os_error(), Some(5 | 32 | 33))
+    }
+
+    /// Windows 下宿主进程与设置中心并发读写配置或安全软件扫描时可能短暂触发共享冲突，做短重试。
+    fn read_to_string_retry(path: &Path) -> io::Result<String> {
+        let mut attempt = 0;
+        loop {
+            match fs::read_to_string(path) {
+                Ok(contents) => return Ok(contents),
+                Err(error) if attempt < 12 && Self::is_transient_io_error(&error) => {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
@@ -2128,13 +2394,9 @@ impl AppConfig {
             loop {
                 match fs::rename(&temp, path) {
                     Ok(()) => break Ok(()),
-                    Err(error)
-                        if attempt < 5
-                            && (error.kind() == io::ErrorKind::PermissionDenied
-                                || matches!(error.raw_os_error(), Some(5 | 32))) =>
-                    {
+                    Err(error) if attempt < 15 && Self::is_transient_io_error(&error) => {
                         attempt += 1;
-                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        std::thread::sleep(std::time::Duration::from_millis(25));
                     }
                     Err(error) => break Err(error),
                 }
@@ -2352,7 +2614,7 @@ impl AppConfig {
         self.taskbar.validated_rules()?;
         self.dock.validate()?;
         for bar in &self.dock.bars {
-            let existing = fs::read_to_string(Self::dock_bar_path(path, &bar.id));
+            let existing = Self::read_to_string_retry(&Self::dock_bar_path(path, &bar.id));
             let unchanged = match existing {
                 Ok(contents) => {
                     toml::from_str::<DockBarConfig>(&contents).is_ok_and(|current| &current == bar)
@@ -2368,14 +2630,14 @@ impl AppConfig {
     }
 
     pub fn load(path: &Path) -> ConfigResult<Self> {
-        let mut config = Self::parse(&fs::read_to_string(path)?)?;
+        let mut config = Self::parse(&Self::read_to_string_retry(path)?)?;
         let legacy = std::mem::take(&mut config.dock.bars);
         if config.dock.bar_ids.is_empty() {
             config.dock.bar_ids = legacy.iter().map(|bar| bar.id.clone()).collect();
         }
         for id in &config.dock.bar_ids {
             let bar_path = Self::dock_bar_path(path, id);
-            match fs::read_to_string(&bar_path) {
+            match Self::read_to_string_retry(&bar_path) {
                 Ok(contents) => {
                     let bar: DockBarConfig = toml::from_str(&contents)?;
                     if &bar.id != id {
@@ -2417,8 +2679,27 @@ impl AppConfig {
         if inherit_default_bar && config.dock.bars.is_empty() && config.dock.bar_ids.is_empty() {
             config.dock.bars = Dock::default().bars;
         }
-        if config.visualizer.style == "mirrored_wave" {
-            config.visualizer.style = Visualizer::default().style;
+        // 兼容旧版主题方案写入的别名，避免已有配置文件无法读取或保存。
+        match config.general.settings_theme.as_str() {
+            "auto" => config.general.settings_theme = "system".into(),
+            _ => {}
+        }
+        match config.general.settings_accent.as_str() {
+            "sky" => config.general.settings_accent = "blue".into(),
+            "mint" => config.general.settings_accent = "green".into(),
+            _ => {}
+        }
+        match config.visualizer.style.as_str() {
+            "mirrored_wave" => config.visualizer.style = Visualizer::default().style,
+            "classic" => config.visualizer.style = "bars".into(),
+            "glow" => config.visualizer.style = "neon_glow".into(),
+            "mirror" => config.visualizer.style = "mirror_bars".into(),
+            _ => {}
+        }
+        match config.visualizer.palette.as_str() {
+            "album" => config.visualizer.palette = "auto".into(),
+            "rainbow" => config.visualizer.palette = "prism".into(),
+            _ => {}
         }
         if config.visualizer.position.is_some_and(|position| {
             position
@@ -2962,6 +3243,9 @@ pause_fullscreen = false
         let target = r"C:\Users\Public\Desktop\Example.lnk".to_owned();
         assert!(main.containers[0].pin(target.clone()));
         assert!(!main.containers[0].pin(target.to_lowercase()));
+        main.reserve_work_area = true;
+        main.click_through_gaps = false;
+        main.show_hover_name = false;
         main.containers[0].slot_count = Some(4);
         AppConfig::save_dock_bar(&path, main).unwrap();
         let loaded = AppConfig::load(&path).unwrap();
@@ -3131,6 +3415,9 @@ pause_fullscreen = false
         assert_eq!(legacy.monitor_device_id, None);
         assert!(!legacy.edge_hint);
         assert_eq!(toml::from_str::<DockBarConfig>("id = 'main'").unwrap().monitor, "primary");
+        assert!(!legacy.reserve_work_area);
+        assert!(legacy.click_through_gaps);
+        assert!(legacy.show_hover_name);
         assert!(!toml::to_string(&legacy).unwrap().contains("monitor_device_id"));
 
         legacy.monitor_device_id = Some(r"\\?\DISPLAY#ACM1234#instance".into());

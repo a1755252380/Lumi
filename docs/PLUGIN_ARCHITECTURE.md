@@ -8,9 +8,11 @@
 
 当前仓库的独立插件位于 `crates/plugins/`。AI 额度仍由 `lumi-quota` 采集，灵动岛将其投影为通用 `Ring`。工资插件发布 `Metric`，宿主保留原工资交互。显式 `panel_tab` 由生效插槽动态生成，壁纸插件用该入口打开 Sidecar。Sidecar 声明 `sidecar-anchor` 后可接收宿主推送的锚点、DPI 和停靠方向。模板、生命周期及协议字段见 [插件开发指南](PLUGIN_DEVELOPMENT_GUIDE.md)。下文章节保留历史迁移计划。
 
-### 设置中心侧边栏
+### 设置中心侧边栏与配置容器
 
-序曲通过 `settings-sidebar` 声明侧边栏独立页。宿主从清单生成 `extensions.list` 的可选 `settings_sidebar` 元数据，设置中心按插件 ID 复用原生配置页（通过 `config.read` 和 `config.write` 持久化），且已融入侧边栏的插件不再在扩展中心提供配置抽屉。带 `mode: "grid"` + `action: "open_panel"` 插槽的 Sidecar 管理面板通过 `extensions.embed_panel` → `panel.embed` 通知直接嵌入设置中心「管理面板」标签区，并与「参数配置」分段切换，同时保留灵动岛 `open_panel` 独立唤起能力。未声明的插件无需迁移。接入示例见[开发指南第 3.4 节](PLUGIN_DEVELOPMENT_GUIDE.md#34-设置中心侧边栏可选)。
+未声明 `settings-sidebar` 的插件在扩展中心按 `settings_schema` 配置项数量自动选择容器：配置项 `<= 8` 项使用右侧抽屉（Drawer），`> 8` 项使用居中 Modal 弹窗；设置中心全局 Modal 弹窗的最大宽度与最大高度上限均为设置中心整体尺寸的 90%。
+
+序曲、静界、摸鱼搭子等通过 `settings-sidebar` 声明侧边栏独立页（不受上述 8 项抽屉/弹窗标准约束）。宿主从清单生成 `extensions.list` 的可选 `settings_sidebar` 元数据，设置中心按插件 ID 复用原生配置页（通过 `config.read` 和 `config.write` 持久化），且已融入侧边栏的插件不再在扩展中心提供配置抽屉或配置弹窗。带 `mode: "grid"` + `action: "open_panel"` 插槽的 Sidecar 管理面板通过 `extensions.embed_panel` → `panel.embed` 通知直接嵌入设置中心「管理面板」标签区，并与「参数配置」分段切换，同时保留灵动岛 `open_panel` 独立唤起能力。未声明的插件无需迁移。接入示例见[开发指南第 3.4 节](PLUGIN_DEVELOPMENT_GUIDE.md#34-设置中心侧边栏可选)。
 
 ## 1. 当前实现与目标边界
 

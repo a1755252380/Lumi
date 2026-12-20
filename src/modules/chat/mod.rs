@@ -1,7 +1,6 @@
 //! 内置聊天仅按用户指令启动，复用面板进程管理，不向第三方插件提供配置或消息。
 use crate::runtime::{FeatureModule, ModuleAction, RuntimeContext};
 use lumi_core::settings_ipc::CHAT_TITLE;
-use windows::core::w;
 
 pub struct ChatFeature;
 impl FeatureModule for ChatFeature {
@@ -17,25 +16,187 @@ impl FeatureModule for ChatFeature {
     }
 }
 
-pub fn run() {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+/// 使用实际绘制的岛体定位，同一会话在两种窗口形态间切换。首次启动由聊天窗口就绪后回询。
+pub(crate) fn dock(
+    scene: &mut crate::modules::island::Scene,
+    host: windows::Win32::Foundation::HWND,
+    config: &lumi_core::config::Island,
+    launch: bool,
+) -> windows::core::Result<()> {
+    use lumi_core::{display::to_pixels, settings_ipc::CHAT_DOCK};
+    use lumi_sdk::rpc::SidecarEdge;
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{FindWindowW, PostMessageW, RegisterWindowMessageW},
     };
-    match crate::host::Instance::acquire(w!("Local\\Lumi.Chat.Singleton")) {
-        Ok(Some(_guard)) => lumi_settings::run_chat(),
-        Ok(None) => {
-            // 并发启动时，持锁进程可能尚未创建窗口。
-            for _ in 0..40 {
-                if let Ok(hwnd) = unsafe { FindWindowW(None, CHAT_TITLE) } {
-                    unsafe {
-                        let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-                        let _ = SetForegroundWindow(hwnd);
-                    }
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+    let Ok(chat) = (unsafe { FindWindowW(None, CHAT_TITLE) }) else {
+        if launch {
+            crate::host::panels::open_panel(CHAT_TITLE, "--chat-island");
+        }
+        return Ok(());
+    };
+    let msg = unsafe { RegisterWindowMessageW(CHAT_DOCK) };
+    if msg == 0 {
+        return Ok(());
+    }
+    let Some(anchor) = scene
+        .sidecar_anchor
+        .filter(|_| (scene.visible || scene.chat_docked) && !scene.settings_preview)
+    else {
+        if launch {
+            crate::host::panels::open_panel(CHAT_TITLE, "--chat");
+        }
+        let _ = unsafe { PostMessageW(chat, msg, WPARAM(0), LPARAM(0)) };
+        return Ok(());
+    };
+    let w = to_pixels(392., anchor.dpi);
+    let h = to_pixels(470., anchor.dpi);
+    let monitor = scene.monitor_bounds();
+    // 始终基于灵动岛真实停靠基准框（紧凑态）定位，避免避让/展开偏移导致聊天窗口与岛体错位。
+    scene.state.prepare_chat_strip();
+    scene.state.robot.set_avoidance_face(None);
+    let compact = scene.state.target_bounds(monitor, anchor.dpi);
+    let (x, y) = match anchor.edge {
+        SidecarEdge::Top => ((compact.left + compact.right - w) / 2, compact.top),
+        SidecarEdge::Bottom => ((compact.left + compact.right - w) / 2, compact.bottom - h),
+        SidecarEdge::Left => (compact.left, (compact.top + compact.bottom - h) / 2),
+        SidecarEdge::Right => (compact.right - w, (compact.top + compact.bottom - h) / 2),
+    };
+    let x = x.clamp(monitor.left, (monitor.right - w).max(monitor.left));
+    let y = y.clamp(monitor.top, (monitor.bottom - h).max(monitor.top));
+    // 按 Windows 消息坐标约定打包有符号坐标，兼容主屏左侧的副屏。
+    let pos = (x as u16 as u32) | ((y as u16 as u32) << 16);
+    let dips = |px: i32| (px as f32 * 96. / anchor.dpi as f32).round() as usize;
+    let edge = match anchor.edge {
+        SidecarEdge::Top => 0,
+        SidecarEdge::Bottom => 1,
+        SidecarEdge::Left => 2,
+        SidecarEdge::Right => 3,
+    };
+    let layout = lumi_core::settings_ipc::ChatDockLayout {
+        dpi: anchor.dpi as usize,
+        edge,
+        pill: config.style != "notch" || edge != 0,
+        width: dips(compact.right - compact.left),
+        height: dips(compact.bottom - compact.top),
+    };
+    // 窗口先应用起始裁剪再显示，避免唤起时闪出完整矩形；原生缩略岛保持在同一位置。
+    if unsafe { PostMessageW(chat, msg, WPARAM(layout.pack()), LPARAM(pos as isize)) }.is_err() {
+        crate::host::panels::open_panel(CHAT_TITLE, "--chat");
+    } else {
+        if !scene.chat_docked {
+            scene.chat_strip_progress = 0.;
+        }
+        scene.chat_docked = true;
+        sync_face(scene.state.robot.sync_face(), true);
+    }
+    scene.redraw(host, config)?;
+    Ok(())
+}
+
+/// 只接收几何进度和当前主题，动画消息不触发表情回传或调整窗口层级。
+pub(crate) fn handle_strip_message(
+    scene: &mut crate::modules::island::Scene,
+    host: windows::Win32::Foundation::HWND,
+    config: &lumi_core::config::Island,
+    command: usize,
+    value: isize,
+) -> windows::core::Result<()> {
+    use lumi_core::settings_ipc::{CHAT_FACE_FOREGROUND, CHAT_FACE_PROGRESS};
+    if command == CHAT_FACE_PROGRESS {
+        let progress = value.clamp(0, 1000) as f32 / 1000.;
+        if scene.chat_docked && scene.chat_strip_progress != progress {
+            scene.chat_strip_progress = progress;
+            if scene.visible && scene.chat_strip_light.is_some() {
+                scene.draw(host, config)?;
             }
         }
-        Err(e) => eprintln!("Lumi chat: {e}"),
+        return Ok(());
+    }
+    if command == CHAT_FACE_FOREGROUND {
+        raise_strip(scene, host, config, value != 0)?;
+    }
+    sync_face(scene.state.robot.sync_face(), true);
+    Ok(())
+}
+
+/// 聊天获得前台焦点后，只提升不抢焦点的原生缩略岛。侧边停靠时保留聊天正文的可见区域。
+fn raise_strip(
+    scene: &mut crate::modules::island::Scene,
+    host: windows::Win32::Foundation::HWND,
+    config: &lumi_core::config::Island,
+    light: bool,
+) -> windows::core::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    if scene.chat_docked
+        && scene.visible
+        && matches!(
+            scene.state.edge(),
+            lumi_island::DockEdge::Top | lumi_island::DockEdge::Bottom
+        )
+        && let Some(window) = &scene.window
+        && let Ok(chat) = unsafe { FindWindowW(None, CHAT_TITLE) }
+    {
+        // 两个窗口都在置顶组时，单独提升非激活窗口并不能保证它位于前台窗口之上。
+        // 仅改变相对层级，异步通知聊天线程，避免双方等待窗口过程。
+        window.set_topmost(true)?;
+        let placed = unsafe {
+            SetWindowPos(
+                chat,
+                window.hwnd(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
+            )
+        };
+        if placed.is_ok() && scene.chat_strip_light != Some(light) {
+            scene.chat_strip_light = Some(light);
+            scene.draw(host, config)?;
+        }
+    }
+    Ok(())
+}
+
+/// 退出聊天时只恢复交互，避免重新创建岛体或播放入场动画。
+pub(crate) fn undock(
+    scene: &mut crate::modules::island::Scene,
+    host: windows::Win32::Foundation::HWND,
+    config: &lumi_core::config::Island,
+) -> windows::core::Result<()> {
+    if scene.chat_docked {
+        scene.chat_docked = false;
+        scene.chat_strip_light = None;
+        scene.state.collapse();
+        scene.redraw(host, config)?;
+    }
+    Ok(())
+}
+
+/// 将灵动岛当前机器人表情同步到已打开的陪伴聊天窗口。未变化时不产生系统调用。
+pub(crate) fn sync_face(face: lumi_core::settings_ipc::ChatFaceSync, force: bool) {
+    use lumi_core::settings_ipc::CHAT_FACE;
+    use std::sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{FindWindowW, PostMessageW, RegisterWindowMessageW},
+    };
+    static LAST_FACE: AtomicUsize = AtomicUsize::new(0);
+    static MSG_ID: OnceLock<u32> = OnceLock::new();
+    let packed = face.pack();
+    if !force && LAST_FACE.load(Ordering::Relaxed) == packed {
+        return;
+    }
+    LAST_FACE.store(packed, Ordering::Relaxed);
+    let msg = *MSG_ID.get_or_init(|| unsafe { RegisterWindowMessageW(CHAT_FACE) });
+    if msg == 0 {
+        return;
+    }
+    if let Ok(chat) = unsafe { FindWindowW(None, CHAT_TITLE) } {
+        let _ = unsafe { PostMessageW(chat, msg, WPARAM(packed), LPARAM(0)) };
     }
 }

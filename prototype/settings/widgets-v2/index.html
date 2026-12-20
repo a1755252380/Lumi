@@ -1,0 +1,2553 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Lumi 桌面小组件 · 多材质与自由缩放实验室</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'; object-src 'none'; form-action 'none'">
+  <style data-file="utilities.css">
+*,:after,:before{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/*! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com*/*,:after,:before{box-sizing:border-box;border:0 solid #e5e7eb}:after,:before{--tw-content:""}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;-o-tab-size:4;tab-size:4;font-family:ui-sans-serif,system-ui,sans-serif,Apple Color Emoji,Segoe UI Emoji,Segoe UI Symbol,Noto Color Emoji;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,Liberation Mono,Courier New,monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0}fieldset,legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::-moz-placeholder,textarea::-moz-placeholder{opacity:1;color:#9ca3af}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border-width:0}.pointer-events-none{pointer-events:none}.visible{visibility:visible}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.inset-0{inset:0}.inset-x-0{left:0;right:0}.-bottom-2{bottom:-.5rem}.-right-2{right:-.5rem}.bottom-0\.5{bottom:.125rem}.bottom-3{bottom:.75rem}.bottom-4{bottom:1rem}.left-1\/2{left:50%}.left-2{left:.5rem}.right-0\.5{right:.125rem}.right-3{right:.75rem}.top-0\.5{top:.125rem}.top-1\.5{top:.375rem}.top-1\/2{top:50%}.top-3{top:.75rem}.top-5{top:1.25rem}.z-0{z-index:0}.z-40{z-index:40}.z-50{z-index:50}.z-\[1\]{z-index:1}.z-\[2\]{z-index:2}.-mx-1{margin-left:-.25rem;margin-right:-.25rem}.mx-0\.5{margin-left:.125rem;margin-right:.125rem}.mx-1\.5{margin-left:.375rem;margin-right:.375rem}.my-1{margin-top:.25rem;margin-bottom:.25rem}.my-2{margin-top:.5rem;margin-bottom:.5rem}.mb-1{margin-bottom:.25rem}.mb-2\.5{margin-bottom:.625rem}.mb-3{margin-bottom:.75rem}.ml-1{margin-left:.25rem}.ml-1\.5{margin-left:.375rem}.mt-0\.5{margin-top:.125rem}.mt-1{margin-top:.25rem}.mt-1\.5{margin-top:.375rem}.mt-2{margin-top:.5rem}.mt-2\.5{margin-top:.625rem}.mt-3{margin-top:.75rem}.mt-3\.5{margin-top:.875rem}.line-clamp-2{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}.block{display:block}.flex{display:flex}.grid{display:grid}.hidden{display:none}.h-1{height:.25rem}.h-1\.5{height:.375rem}.h-10{height:2.5rem}.h-2{height:.5rem}.h-2\.5{height:.625rem}.h-3\.5{height:.875rem}.h-4{height:1rem}.h-5{height:1.25rem}.h-6{height:1.5rem}.h-7{height:1.75rem}.h-8{height:2rem}.h-\[1px\]{height:1px}.h-\[2px\]{height:2px}.h-\[3px\]{height:3px}.h-\[86px\]{height:86px}.h-full{height:100%}.w-1{width:.25rem}.w-1\.5{width:.375rem}.w-10{width:2.5rem}.w-2{width:.5rem}.w-2\.5{width:.625rem}.w-3\.5{width:.875rem}.w-4{width:1rem}.w-5{width:1.25rem}.w-6{width:1.5rem}.w-7{width:1.75rem}.w-8{width:2rem}.w-9{width:2.25rem}.w-\[152px\]{width:152px}.w-\[210px\]{width:210px}.w-\[216px\]{width:216px}.w-\[218px\]{width:218px}.w-\[220px\]{width:220px}.w-\[228px\]{width:228px}.w-\[248px\]{width:248px}.w-\[252px\]{width:252px}.w-\[264px\]{width:264px}.w-\[286px\]{width:286px}.w-\[290px\]{width:290px}.w-\[360px\]{width:360px}.w-\[3px\]{width:3px}.w-\[74px\]{width:74px}.w-full{width:100%}.w-px{width:1px}.min-w-0{min-width:0}.min-w-\[210px\]{min-width:210px}.max-w-\[28px\]{max-width:28px}.max-w-\[300px\]{max-width:300px}.max-w-\[97vw\]{max-width:97vw}.max-w-\[calc\(100vw-24px\)\]{max-width:calc(100vw - 24px)}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}.-translate-x-1\/2{--tw-translate-x:-50%}.-translate-x-1\/2,.-translate-y-2{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.-translate-y-2{--tw-translate-y:-0.5rem}.translate-x-\[118\%\]{--tw-translate-x:118%}.translate-x-\[118\%\],.translate-y-0{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.translate-y-0{--tw-translate-y:0px}.-rotate-90{--tw-rotate:-90deg}.-rotate-90,.scale-110{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.scale-110{--tw-scale-x:1.1;--tw-scale-y:1.1}.scale-75{--tw-scale-x:.75;--tw-scale-y:.75}.scale-75,.transform{transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.cursor-pointer{cursor:pointer}.select-none{-webkit-user-select:none;-moz-user-select:none;user-select:none}.resize-none{resize:none}.resize{resize:both}.grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}.grid-cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}.grid-cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}.grid-cols-7{grid-template-columns:repeat(7,minmax(0,1fr))}.flex-col{flex-direction:column}.items-start{align-items:flex-start}.items-center{align-items:center}.items-baseline{align-items:baseline}.items-stretch{align-items:stretch}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-0\.5{gap:.125rem}.gap-1{gap:.25rem}.gap-1\.5{gap:.375rem}.gap-2{gap:.5rem}.gap-2\.5{gap:.625rem}.gap-3{gap:.75rem}.gap-3\.5{gap:.875rem}.gap-4{gap:1rem}.gap-5{gap:1.25rem}.space-y-1>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.25rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.25rem*var(--tw-space-y-reverse))}.space-y-1\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.375rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.375rem*var(--tw-space-y-reverse))}.space-y-2>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.5rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.5rem*var(--tw-space-y-reverse))}.space-y-2\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.625rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.625rem*var(--tw-space-y-reverse))}.space-y-3>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.75rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.75rem*var(--tw-space-y-reverse))}.space-y-3\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.875rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.875rem*var(--tw-space-y-reverse))}.space-y-5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1.25rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1.25rem*var(--tw-space-y-reverse))}.overflow-hidden{overflow:hidden}.overflow-visible{overflow:visible}.overflow-x-auto{overflow-x:auto}.overflow-y-auto{overflow-y:auto}.truncate{overflow:hidden;text-overflow:ellipsis}.truncate,.whitespace-nowrap{white-space:nowrap}.rounded-2xl{border-radius:1rem}.rounded-3xl{border-radius:1.5rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:.5rem}.rounded-xl{border-radius:.75rem}.border{border-width:1px}.object-cover{-o-object-fit:cover;object-fit:cover}.p-0\.5{padding:.125rem}.p-1{padding:.25rem}.p-1\.5{padding:.375rem}.p-2\.5{padding:.625rem}.p-3{padding:.75rem}.p-3\.5{padding:.875rem}.p-4{padding:1rem}.px-1{padding-left:.25rem;padding-right:.25rem}.px-1\.5{padding-left:.375rem;padding-right:.375rem}.px-2{padding-left:.5rem;padding-right:.5rem}.px-2\.5{padding-left:.625rem;padding-right:.625rem}.px-3{padding-left:.75rem;padding-right:.75rem}.px-3\.5{padding-left:.875rem;padding-right:.875rem}.px-4{padding-left:1rem;padding-right:1rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.px-7{padding-left:1.75rem;padding-right:1.75rem}.py-0\.5{padding-top:.125rem;padding-bottom:.125rem}.py-1{padding-top:.25rem;padding-bottom:.25rem}.py-1\.5{padding-top:.375rem;padding-bottom:.375rem}.py-2{padding-top:.5rem;padding-bottom:.5rem}.py-2\.5{padding-top:.625rem;padding-bottom:.625rem}.py-3{padding-top:.75rem;padding-bottom:.75rem}.py-3\.5{padding-top:.875rem;padding-bottom:.875rem}.py-4{padding-top:1rem;padding-bottom:1rem}.pb-1{padding-bottom:.25rem}.pt-0\.5{padding-top:.125rem}.pt-1{padding-top:.25rem}.pt-2\.5{padding-top:.625rem}.pt-3{padding-top:.75rem}.pt-4{padding-top:1rem}.text-left{text-align:left}.text-center{text-align:center}.text-right{text-align:right}.text-2xl{font-size:1.5rem;line-height:2rem}.text-5xl{font-size:3rem;line-height:1}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-\[40px\]{font-size:40px}.text-\[42px\]{font-size:42px}.text-\[50px\]{font-size:50px}.text-\[8px\]{font-size:8px}.text-\[9px\]{font-size:9px}.text-base{font-size:1rem;line-height:1.5rem}.text-sm{font-size:.875rem;line-height:1.25rem}.text-xs{font-size:.75rem;line-height:1rem}.font-extralight{font-weight:200}.font-light{font-weight:300}.font-medium{font-weight:500}.font-normal{font-weight:400}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.tabular-nums{--tw-numeric-spacing:tabular-nums;font-variant-numeric:var(--tw-ordinal) var(--tw-slashed-zero) var(--tw-numeric-figure) var(--tw-numeric-spacing) var(--tw-numeric-fraction)}.leading-none{line-height:1}.leading-relaxed{line-height:1.625}.tracking-\[0\.16em\]{letter-spacing:.16em}.tracking-\[0\.18em\]{letter-spacing:.18em}.tracking-tight{letter-spacing:-.025em}.tracking-wide{letter-spacing:.025em}.tracking-wider{letter-spacing:.05em}.text-white{--tw-text-opacity:1;color:rgb(255 255 255/var(--tw-text-opacity,1))}.line-through{text-decoration-line:line-through}.opacity-0{opacity:0}.opacity-100{opacity:1}.opacity-40{opacity:.4}.opacity-45{opacity:.45}.opacity-50{opacity:.5}.opacity-55{opacity:.55}.opacity-60{opacity:.6}.opacity-70{opacity:.7}.opacity-75{opacity:.75}.opacity-80{opacity:.8}.opacity-85{opacity:.85}.outline{outline-style:solid}.ring{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(3px + var(--tw-ring-offset-width)) var(--tw-ring-color)}.ring,.ring-2{box-shadow:var(--tw-ring-offset-shadow),var(--tw-ring-shadow),var(--tw-shadow,0 0 #0000)}.ring-2{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color)}.ring-\[var\(--lumi-text\)\]{--tw-ring-color:var(--lumi-text)}.blur{--tw-blur:blur(8px)}.blur,.drop-shadow{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.drop-shadow{--tw-drop-shadow:drop-shadow(0 1px 2px rgba(0,0,0,.1)) drop-shadow(0 1px 1px rgba(0,0,0,.06))}.filter{filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.backdrop-filter{-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition{transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,-webkit-backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter;transition-property:color,background-color,border-color,text-decoration-color,fill,stroke,opacity,box-shadow,transform,filter,backdrop-filter,-webkit-backdrop-filter;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.transition-all{transition-property:all;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.transition-colors{transition-property:color,background-color,border-color,text-decoration-color,fill,stroke;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.transition-opacity{transition-property:opacity;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.transition-transform{transition-property:transform;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.duration-200{transition-duration:.2s}.duration-300{transition-duration:.3s}.duration-700{transition-duration:.7s}.ease-in-out{transition-timing-function:cubic-bezier(.4,0,.2,1)}.ease-out{transition-timing-function:cubic-bezier(0,0,.2,1)}.after\:absolute:after{content:var(--tw-content);position:absolute}.after\:left-0\.5:after{content:var(--tw-content);left:.125rem}.after\:top-0\.5:after{content:var(--tw-content);top:.125rem}.after\:h-4:after{content:var(--tw-content);height:1rem}.after\:w-4:after{content:var(--tw-content);width:1rem}.after\:rounded-full:after{content:var(--tw-content);border-radius:9999px}.after\:bg-white:after{content:var(--tw-content);--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1))}.after\:shadow-sm:after{content:var(--tw-content);--tw-shadow:0 1px 2px 0 rgba(0,0,0,.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow,0 0 #0000),var(--tw-ring-shadow,0 0 #0000),var(--tw-shadow)}.after\:transition-transform:after{content:var(--tw-content);transition-property:transform;transition-timing-function:cubic-bezier(.4,0,.2,1);transition-duration:.15s}.after\:content-\[\'\'\]:after{--tw-content:"";content:var(--tw-content)}.hover\:scale-110:hover{--tw-scale-x:1.1;--tw-scale-y:1.1;transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.hover\:bg-\[var\(--lumi-surface-hover\)\]:hover{background-color:var(--lumi-surface-hover)}.hover\:opacity-100:hover{opacity:1}.hover\:opacity-75:hover{opacity:.75}.peer:checked~.peer-checked\:after\:translate-x-4:after{content:var(--tw-content);--tw-translate-x:1rem;transform:translate(var(--tw-translate-x),var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}@media (min-width:1536px){.\32xl\:inline{display:inline}}
+</style>
+  <style data-file="editor.css">
+.editorBar,
+#options,
+#taskDemo,
+#islandDemo,
+#barDemo {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.editorBar {
+  top: 12px;
+  padding: 4px;
+  border-radius: 22px;
+}
+#topTools {
+  left: 14px;
+}
+#finishTools {
+  right: 14px;
+}
+.editorBar button,
+#resetPrompt button {
+  padding: 6px 13px;
+  border-radius: 18px;
+}
+.editorBar button:hover,
+.editorBar button[aria-pressed="true"] {
+  background: var(--lumi-surface-hover);
+}
+#done,
+#resetPrompt button[value="reset"] {
+  background: var(--lumi-text);
+  color: var(--lumi-panel-bg);
+}
+#options {
+  top: 62px;
+  left: 14px;
+  z-index: 45;
+  width: 244px;
+  display: grid;
+  gap: 13px;
+  border-radius: 18px;
+  padding: 18px;
+}
+#options[hidden],
+#barDemo[data-edge="off"] {
+  display: none;
+}
+#options label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+#options select {
+  background: var(--lumi-surface-subtle);
+  border-radius: 7px;
+  padding: 4px 10px;
+}
+#options option {
+  color: #222;
+}
+#options p {
+  font-size: 11px;
+  color: var(--lumi-text-secondary);
+  line-height: 1.75;
+}
+#resetPrompt {
+  padding: 24px;
+  border-radius: 20px;
+  font-size: 14px;
+  color: var(--lumi-text);
+  margin: auto;
+}
+#resetPrompt form {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+#resetPrompt::backdrop {
+  background: #12132544;
+}
+#islandDemo {
+  left: 50%;
+  transform: translateX(-50%);
+  top: 9px;
+  width: 164px;
+  height: 39px;
+  background: #101014;
+  color: white;
+  justify-content: space-around;
+  box-shadow: 0 4px 14px #0002;
+  border-radius: 28px;
+  padding: 0 14px;
+  transition:
+    width 0.25s,
+    height 0.25s;
+}
+#islandDemo i {
+  color: #b7a3fd;
+  letter-spacing: 2px;
+  font-size: 10px;
+}
+#islandDemo small {
+  display: none;
+}
+#islandDemo.expanded {
+  width: min(410px, 48vw);
+  height: 172px;
+  padding-bottom: 24px;
+  font-size: 17px;
+}
+#islandDemo.expanded small {
+  display: block;
+  position: absolute;
+  bottom: 22px;
+  font-size: 11px;
+  opacity: 0.7;
+}
+#barDemo {
+  padding: 7px;
+  gap: 7px;
+  border-radius: 19px;
+  bottom: 48px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+#barDemo[data-edge="right"],
+#barDemo[data-edge="left"] {
+  flex-direction: column;
+  top: 50%;
+  bottom: auto;
+  transform: translateY(-50%);
+  left: 10px;
+}
+#barDemo[data-edge="right"] {
+  left: auto;
+  right: 10px;
+}
+#barDemo i,
+#taskDemo i {
+  display: grid;
+  place-items: center;
+  background: #fff;
+  color: #fff;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  box-shadow:
+    0 1px 3px #0002,
+    inset 0 1px 2px #fff6;
+}
+#barDemo svg,
+#taskDemo svg {
+  width: 68%;
+  height: 68%;
+}
+#taskDemo {
+  inset: auto 0 0;
+  height: 38px;
+  background: var(--lumi-panel-bg);
+  backdrop-filter: blur(22px);
+  padding: 0 20px;
+  justify-content: space-between;
+  font-size: 11px;
+}
+#taskDemo div {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 20px;
+}
+#taskDemo b {
+  color: #3888ed;
+}
+#taskDemo i {
+  width: 21px;
+  height: 21px;
+  border-radius: 6px;
+}
+#dock,
+#btn-show-dock {
+  bottom: 110px;
+}
+body:has(#barDemo:not([data-edge="bottom"])) :is(#dock, #btn-show-dock) {
+  bottom: 50px;
+}
+#config-drawer.on-left {
+  left: 12px;
+  right: auto;
+}
+#config-drawer[class*="translate-x-"] {
+  visibility: hidden;
+}
+#toast {
+  top: 62px;
+}
+.guiding :is(#barDemo, #taskDemo, #islandDemo:not(.expanded)) {
+  outline: 2px dashed #2466ca;
+  outline-offset: 8px;
+}
+.guiding #taskDemo:before,
+.guiding #barDemo:before,
+.guiding #islandDemo:not(.expanded):before {
+  content: "模拟任务栏";
+  white-space: nowrap;
+  position: absolute;
+  top: -28px;
+  left: 12px;
+  font-size: 10px;
+  background: #2058ae;
+  color: white;
+  border-radius: 6px;
+  padding: 2px 7px;
+}
+.guiding #barDemo:before {
+  content: "模拟 Dock";
+  left: auto;
+  right: calc(100% + 16px);
+  top: 12px;
+}
+.guiding #barDemo[data-edge="left"]:before {
+  left: calc(100% + 16px);
+  right: auto;
+}
+.guiding #islandDemo:not(.expanded):before {
+  content: "灵动岛 · 点击展开";
+  left: calc(100% + 18px);
+  top: 10px;
+}
+.clean :is(.editorBar, .widget-toolbar, .widget-resize-handle, #grid-overlay) {
+  visibility: hidden;
+}
+.clean .widget-wrapper {
+  cursor: default;
+}
+.clean #btn-show-dock {
+  bottom: 4px;
+  left: 15px;
+  transform: none;
+}
+.musicCard {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+  width: 208px;
+  border-radius: 24px;
+  font-size: 14px;
+}
+.musicCard i {
+  display: block;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, #f9d39c 4%, #bf7199 5% 26%, transparent 27%),
+    repeating-radial-gradient(#20202e 0 2px, #363447 3px);
+}
+.musicCard.cover i {
+  border-radius: 11px;
+  background: linear-gradient(135deg, #f1b387, #935c98 53%, #2c356c);
+}
+.musicCard.slim i {
+  width: 30px;
+  height: 30px;
+}
+.musicCard small {
+  display: block;
+  font-size: 10px;
+  opacity: 0.75;
+  margin: 4px 0;
+}
+.musicCard em {
+  display: block;
+  width: 98px;
+  height: 3px;
+  border-radius: 3px;
+  background: linear-gradient(to right, currentColor 34%, #8885 34%);
+}
+@media (max-width: 1000px) {
+  #dock {
+    gap: 2px;
+    padding-inline: 6px;
+  }
+  #dock [data-toggle-widget] {
+    padding-inline: 5px;
+  }
+}
+
+.moving:not(.clean) :is(#islandDemo:not(.expanded), #barDemo, #taskDemo) {
+  outline: 1px dashed #2466ca;
+  outline-offset: 8px;
+}
+#config-drawer {
+  max-height: calc(100vh - 24px);
+}
+#islandDemo b {
+  white-space: nowrap;
+}
+#taskDemo {
+  user-select: none;
+}
+#dock {
+  scrollbar-width: none;
+}
+
+</style>
+  <style>
+    /* =====================================================================
+     * 1. Lumi（微光）设计令牌：亮/暗双模 + 4 大表面材质光学系统
+     * ===================================================================== */
+    :root {
+      --lumi-text: #18181b;
+      --lumi-text-secondary: rgba(24, 24, 27, 0.64);
+      --lumi-text-muted: rgba(24, 24, 27, 0.44);
+      --lumi-divider: rgba(15, 23, 42, 0.085);
+      --lumi-surface-subtle: rgba(15, 23, 42, 0.05);
+      --lumi-surface-hover: rgba(15, 23, 42, 0.09);
+      --lumi-panel-bg: rgba(255, 255, 255, 0.80);
+      --lumi-panel-border: rgba(255, 255, 255, 0.66);
+      --lumi-panel-shadow:
+        0 4px 12px rgba(15, 23, 42, 0.06),
+        0 20px 48px -10px rgba(15, 23, 42, 0.16),
+        inset 0 1px 0 rgba(255, 255, 255, 0.85);
+      --lumi-ring-track: rgba(15, 23, 42, 0.09);
+      --lumi-grid-line: rgba(15, 23, 42, 0.06);
+      --lumi-accent: #5B8DEF;
+
+      /* 悬浮/纯透明文字自适应（浅色壁纸默认深字+柔和白晕） */
+      --lumi-float-text: #18181b;
+      --lumi-float-sub: rgba(24, 24, 27, 0.68);
+      --lumi-float-muted: rgba(24, 24, 27, 0.50);
+      --lumi-float-shadow: 0 2px 14px rgba(255, 255, 255, 0.58);
+      --lumi-float-drop: drop-shadow(0 2px 10px rgba(255, 255, 255, 0.46));
+
+      /* 材质 1: 毛玻璃 (Frosted Glass) - 亮色 */
+      --frosted-rgb: 255, 255, 255;
+      --frosted-alpha: 0.62;
+      --frosted-shadow:
+        0 2px 8px rgba(15, 23, 42, 0.04),
+        0 14px 36px -8px rgba(15, 23, 42, 0.10),
+        inset 0 1px 0 rgba(255, 255, 255, 0.68);
+
+      /* 材质 2: 拟真玻璃 (Liquid Glass) - 亮色 */
+      --liquid-bg: linear-gradient(135deg, rgba(255, 255, 255, 0.46) 0%, rgba(255, 255, 255, 0.08) 45%, rgba(255, 255, 255, 0.24) 100%);
+      --liquid-border: rgba(255, 255, 255, 0.62);
+      --liquid-shadow:
+        inset 0 1.5px 1px rgba(255, 255, 255, 0.88),
+        inset 1px 0 1px rgba(255, 255, 255, 0.48),
+        inset 0 -1.5px 2px rgba(15, 23, 42, 0.10),
+        0 12px 32px -6px rgba(15, 23, 42, 0.16),
+        0 2px 6px rgba(15, 23, 42, 0.06);
+
+      /* 材质 4: 纯粹实体 (Solid Matte) - 亮色温润纸白 */
+      --solid-bg: #FCFBF9;
+      --solid-shadow:
+        0 2px 6px rgba(15, 23, 42, 0.04),
+        0 12px 28px -6px rgba(15, 23, 42, 0.11),
+        0 24px 48px -12px rgba(15, 23, 42, 0.08);
+    }
+
+    body[data-theme="dark"] {
+      --lumi-text: #f4f4f5;
+      --lumi-text-secondary: rgba(244, 244, 245, 0.66);
+      --lumi-text-muted: rgba(244, 244, 245, 0.42);
+      --lumi-divider: rgba(255, 255, 255, 0.09);
+      --lumi-surface-subtle: rgba(255, 255, 255, 0.065);
+      --lumi-surface-hover: rgba(255, 255, 255, 0.12);
+      --lumi-panel-bg: rgba(22, 24, 30, 0.82);
+      --lumi-panel-border: rgba(255, 255, 255, 0.10);
+      --lumi-panel-shadow:
+        0 4px 16px rgba(0, 0, 0, 0.28),
+        0 24px 56px -10px rgba(0, 0, 0, 0.56),
+        inset 0 1px 0 rgba(255, 255, 255, 0.09);
+      --lumi-ring-track: rgba(255, 255, 255, 0.11);
+      --lumi-grid-line: rgba(255, 255, 255, 0.06);
+
+      --lumi-float-text: #f8fafc;
+      --lumi-float-sub: rgba(248, 250, 252, 0.74);
+      --lumi-float-muted: rgba(248, 250, 252, 0.52);
+      --lumi-float-shadow: 0 4px 20px rgba(0, 0, 0, 0.44);
+      --lumi-float-drop: drop-shadow(0 3px 12px rgba(0, 0, 0, 0.44));
+
+      --frosted-rgb: 24, 26, 32;
+      --frosted-alpha: 0.62;
+      --frosted-shadow:
+        0 2px 10px rgba(0, 0, 0, 0.22),
+        0 18px 44px -8px rgba(0, 0, 0, 0.44),
+        inset 0 1px 0 rgba(255, 255, 255, 0.07);
+
+      --liquid-bg: linear-gradient(135deg, rgba(255, 255, 255, 0.19) 0%, rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.10) 100%);
+      --liquid-border: rgba(255, 255, 255, 0.22);
+      --liquid-shadow:
+        inset 0 1.5px 1px rgba(255, 255, 255, 0.44),
+        inset 1px 0 1px rgba(255, 255, 255, 0.20),
+        inset 0 -1.5px 2px rgba(0, 0, 0, 0.38),
+        0 18px 42px -8px rgba(0, 0, 0, 0.48),
+        0 2px 8px rgba(0, 0, 0, 0.22);
+
+      /* 材质 4: 纯粹实体 - 暗色石墨炭灰 */
+      --solid-bg: #18181B;
+      --solid-shadow:
+        0 2px 8px rgba(0, 0, 0, 0.28),
+        0 16px 36px -6px rgba(0, 0, 0, 0.52),
+        0 28px 60px -12px rgba(0, 0, 0, 0.42);
+    }
+
+    body.wp-dark-bg {
+      --lumi-float-text: #f8fafc;
+      --lumi-float-sub: rgba(248, 250, 252, 0.78);
+      --lumi-float-muted: rgba(248, 250, 252, 0.54);
+      --lumi-float-shadow: 0 4px 22px rgba(0, 0, 0, 0.50);
+      --lumi-float-drop: drop-shadow(0 3px 14px rgba(0, 0, 0, 0.52));
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      color: var(--lumi-text);
+      user-select: none;
+    }
+
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+
+    /* =====================================================================
+     * 2. 四大表面材质类
+     * ===================================================================== */
+    .surface-card {
+      position: relative;
+      transition:
+        background 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+        backdrop-filter 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+        color 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .mat-frosted {
+      background: rgba(var(--frosted-rgb), var(--mat-alpha, var(--frosted-alpha)));
+      backdrop-filter: blur(var(--mat-blur, 26px)) saturate(160%);
+      -webkit-backdrop-filter: blur(var(--mat-blur, 26px)) saturate(160%);
+      border: 1px solid transparent;
+      box-shadow: var(--frosted-shadow);
+      color: var(--lumi-text);
+    }
+
+    .mat-liquid {
+      background: var(--liquid-bg);
+      backdrop-filter: blur(var(--mat-blur, 10px)) saturate(210%) brightness(1.06);
+      -webkit-backdrop-filter: blur(var(--mat-blur, 10px)) saturate(210%) brightness(1.06);
+      border: 1px solid var(--liquid-border);
+      box-shadow: var(--liquid-shadow);
+      color: var(--lumi-text);
+    }
+
+    /* 拟真玻璃斜光微反射层 */
+    .mat-liquid::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background: linear-gradient(125deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0) 38%, rgba(255,255,255,0.06) 100%);
+      pointer-events: none;
+    }
+
+    body.wp-dark-bg[data-theme="light"] .mat-liquid {
+      color: #f8fafc;
+      --lumi-text: #f8fafc;
+      --lumi-text-secondary: rgba(248, 250, 252, 0.76);
+      --lumi-text-muted: rgba(248, 250, 252, 0.54);
+      --lumi-divider: rgba(255, 255, 255, 0.16);
+      --lumi-ring-track: rgba(255, 255, 255, 0.18);
+    }
+
+    .mat-transparent {
+      background: transparent !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+      border: 1px solid transparent !important;
+      box-shadow: none !important;
+      color: var(--lumi-float-text);
+      --lumi-text: var(--lumi-float-text);
+      --lumi-text-secondary: var(--lumi-float-sub);
+      --lumi-text-muted: var(--lumi-float-muted);
+      text-shadow: var(--lumi-float-shadow);
+      filter: var(--lumi-float-drop);
+    }
+
+    .mat-solid {
+      background: var(--solid-bg);
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+      border: 1px solid transparent;
+      box-shadow: var(--solid-shadow);
+      color: var(--lumi-text);
+    }
+
+    .lumi-panel {
+      background: var(--lumi-panel-bg);
+      backdrop-filter: blur(28px) saturate(170%);
+      -webkit-backdrop-filter: blur(28px) saturate(170%);
+      border: 1px solid var(--lumi-panel-border);
+      box-shadow: var(--lumi-panel-shadow);
+      color: var(--lumi-text);
+      transition: background 0.25s ease, border-color 0.25s ease, color 0.25s ease;
+    }
+
+    /* 8px 对齐网格 */
+    .snap-grid {
+      background-image:
+        linear-gradient(to right, var(--lumi-grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--lumi-grid-line) 1px, transparent 1px);
+      background-size: 24px 24px;
+      pointer-events: none;
+    }
+
+    /* =====================================================================
+     * 3. 组件容器、自由缩放手柄与悬停工具栏
+     * ===================================================================== */
+    .widget-wrapper {
+      position: absolute;
+      z-index: 10;
+      touch-action: none;
+      transition: opacity 0.22s ease;
+    }
+
+    .widget-wrapper:not(.is-locked) { cursor: grab; }
+    .widget-wrapper.is-locked { cursor: default; }
+    .widget-wrapper.is-dragging {
+      z-index: 42;
+      cursor: grabbing !important;
+    }
+    .widget-wrapper.is-resizing {
+      z-index: 45;
+    }
+
+    .widget-frame {
+      position: relative;
+      display: block;
+    }
+
+    .widget-scale-inner {
+      display: inline-block;
+      transform-origin: 0 0;
+      will-change: transform;
+    }
+
+    /* 右上角微型操作栏 */
+    .widget-toolbar {
+      position: absolute;
+      top: -12px;
+      right: -8px;
+      opacity: 0;
+      transform: translateY(4px) scale(0.94);
+      pointer-events: none;
+      transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1), transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 30;
+    }
+
+    .widget-wrapper:hover .widget-toolbar,
+    .widget-wrapper.is-selected .widget-toolbar {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+    }
+
+    /* 右下角极简 Lumi 圆弧缩放手柄 */
+    .widget-resize-handle {
+      position: absolute;
+      right: -6px;
+      bottom: -6px;
+      width: 22px;
+      height: 22px;
+      cursor: nwse-resize;
+      opacity: 0;
+      transform: scale(0.85);
+      pointer-events: none;
+      z-index: 32;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1), transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .widget-wrapper:not(.is-locked):hover .widget-resize-handle,
+    .widget-wrapper:not(.is-locked).is-selected .widget-resize-handle,
+    .widget-wrapper:not(.is-locked).is-resizing .widget-resize-handle {
+      opacity: 1;
+      transform: scale(1);
+      pointer-events: auto;
+    }
+
+    .widget-resize-handle svg {
+      width: 14px;
+      height: 14px;
+      color: var(--lumi-text);
+      opacity: 0.55;
+      filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.22));
+      transition: opacity 0.15s ease, transform 0.15s ease;
+    }
+
+    .widget-resize-handle:hover svg,
+    .widget-wrapper.is-resizing .widget-resize-handle svg {
+      opacity: 1;
+      transform: scale(1.12);
+      color: var(--lumi-accent);
+    }
+
+    /* 拖拽缩放时的迷你尺寸提示胶囊 */
+    .resize-badge {
+      position: absolute;
+      right: 16px;
+      bottom: -26px;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(4px) scale(0.92);
+      transition: opacity 0.15s ease, transform 0.15s ease;
+      z-index: 35;
+    }
+
+    .widget-wrapper.is-resizing .resize-badge {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+
+    /* 动效细节 */
+    @keyframes colonBreath {
+      0%, 100% { opacity: 0.92; }
+      50% { opacity: 0.22; }
+    }
+    .colon-breath { animation: colonBreath 1.8s ease-in-out infinite; }
+
+    @keyframes flipSoft {
+      0% { transform: perspective(260px) rotateX(-14deg); opacity: 0.72; }
+      100% { transform: perspective(260px) rotateX(0deg); opacity: 1; }
+    }
+    .flip-soft { animation: flipSoft 0.26s cubic-bezier(0.22, 1, 0.36, 1); }
+
+    /* 静谧降噪环（硬件 & 外设共用） */
+    .quiet-ring-item .quiet-val {
+      opacity: 0;
+      transform: scale(0.86);
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+    .quiet-ring-item .quiet-icon {
+      opacity: 1;
+      transform: scale(1);
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+    .quiet-ring-item:hover .quiet-val { opacity: 1; transform: scale(1); }
+    .quiet-ring-item:hover .quiet-icon { opacity: 0; transform: scale(0.82); }
+
+    /* 极简滑块与滚动条 */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--lumi-divider);
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 999px;
+      background: var(--lumi-text);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
+      cursor: pointer;
+    }
+
+    .drawer-scroll::-webkit-scrollbar { width: 4px; }
+    .drawer-scroll::-webkit-scrollbar-track { background: transparent; }
+    .drawer-scroll::-webkit-scrollbar-thumb { background: var(--lumi-divider); border-radius: 999px; }
+
+    .lumi-input {
+      background: var(--lumi-surface-subtle);
+      border: 1px solid var(--lumi-divider);
+      color: var(--lumi-text);
+    }
+    .lumi-input:focus {
+      outline: none;
+      border-color: var(--lumi-accent);
+    }
+  </style>
+</head>
+<body data-theme="light">
+  <!-- 5 套艺术壁纸层 -->
+  <div id="wallpaper-layer" class="fixed inset-0 z-0 overflow-hidden transition-all duration-700"></div>
+
+  <!-- 8px 对齐参考网格 -->
+  <div id="grid-overlay" class="fixed inset-0 snap-grid opacity-0 transition-opacity duration-300 z-[1]"></div>
+
+  <!-- 顶部轻提示 -->
+  <div id="toast" class="fixed top-5 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full lumi-panel text-xs font-medium opacity-0 pointer-events-none transition-all duration-200 -translate-y-2">
+    操作已完成
+  </div>
+
+  <!-- 纯净预览恢复按钮 -->
+  <button id="btn-show-dock" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 hidden px-3.5 py-1.5 rounded-full lumi-panel text-[11px] font-medium opacity-80 hover:opacity-100 transition-opacity">
+    按 H 键或点击此处显示控制坞
+  </button>
+
+  <!-- 全屏模拟桌面 -->
+  <main id="desktop" class="relative w-full h-full overflow-hidden z-[2]"></main>
+
+  <!-- 底部悬浮控制坞 (Dock) -->
+  <nav id="dock" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 lumi-panel rounded-full px-2.5 py-1.5 flex items-center gap-1.5 max-w-[97vw] overflow-x-auto transition-all duration-300">
+    <!-- 4 大全局材质 -->
+    <div class="flex items-center p-0.5 rounded-full shrink-0" style="background: var(--lumi-surface-subtle);">
+      <button data-global-mat="frosted" class="px-2.5 py-1 rounded-full text-[11px] font-medium transition-all whitespace-nowrap">毛玻璃</button>
+      <button data-global-mat="liquid" class="px-2.5 py-1 rounded-full text-[11px] font-medium transition-all whitespace-nowrap">拟真玻璃</button>
+      <button data-global-mat="transparent" class="px-2.5 py-1 rounded-full text-[11px] font-medium transition-all whitespace-nowrap">纯透明</button>
+      <button data-global-mat="solid" class="px-2.5 py-1 rounded-full text-[11px] font-medium transition-all whitespace-nowrap">纯粹实体</button>
+    </div>
+
+    <div class="w-px h-4 shrink-0" style="background: var(--lumi-divider);"></div>
+
+    <!-- 亮/暗双模 -->
+    <button id="btn-theme" class="w-7 h-7 rounded-full flex items-center justify-center hover:bg-[var(--lumi-surface-hover)] transition-colors shrink-0 text-xs" title="切换亮色 / 深色模式">
+      <span id="theme-icon">☀️</span>
+    </button>
+
+    <!-- 5 套壁纸 -->
+    <div id="wallpaper-swatches" class="flex items-center gap-1.5 px-1 shrink-0"></div>
+
+    <div class="w-px h-4 shrink-0" style="background: var(--lumi-divider);"></div>
+
+    <!-- 7 个小组件显隐开关（带活跃指示小圆点） -->
+    <div id="dock-widget-toggles" class="flex items-center gap-0.5 shrink-0"></div>
+
+    <div class="w-px h-4 shrink-0" style="background: var(--lumi-divider);"></div>
+
+    <!-- 网格 / 重置全部 / 纯净预览 -->
+    <button id="btn-grid" class="w-7 h-7 rounded-full flex items-center justify-center hover:bg-[var(--lumi-surface-hover)] transition-colors shrink-0" title="8px 对齐参考网格">
+      <svg class="w-3.5 h-3.5 opacity-80" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16M6 4v16M12 4v16M18 4v16"/></svg>
+    </button>
+    <button id="btn-reset-all" class="w-7 h-7 rounded-full flex items-center justify-center hover:bg-[var(--lumi-surface-hover)] transition-colors shrink-0" title="一键重置全部位置与大小">
+      <svg class="w-3.5 h-3.5 opacity-80" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+    </button>
+    <button id="btn-hide-dock" class="px-2.5 py-1 rounded-full text-[11px] font-medium hover:bg-[var(--lumi-surface-hover)] transition-colors whitespace-nowrap shrink-0" title="纯净预览 (快捷键 H)">
+      纯净 (H)
+    </button>
+  </nav>
+
+  <!-- 右键毛玻璃上下文菜单 -->
+  <div id="context-menu" class="fixed z-50 hidden min-w-[210px] lumi-panel rounded-2xl p-1.5 text-xs"></div>
+
+  <!-- 右侧独立配置编辑抽屉 -->
+  <aside id="config-drawer" class="fixed top-3 right-3 bottom-3 w-[360px] max-w-[calc(100vw-24px)] z-50 lumi-panel rounded-3xl flex flex-col translate-x-[118%] transition-transform duration-300 ease-out overflow-hidden">
+    <div class="px-5 py-4 flex items-center justify-between" style="border-bottom: 1px solid var(--lumi-divider);">
+      <div class="flex items-center gap-2.5">
+        <span id="drawer-icon" class="text-base">⚙️</span>
+        <div>
+          <h2 id="drawer-title" class="text-sm font-semibold tracking-tight">组件配置</h2>
+          <p class="text-[11px]" style="color: var(--lumi-text-muted);">材质 · 自由缩放 · 独立参数</p>
+        </div>
+      </div>
+      <button id="btn-close-drawer" class="w-7 h-7 rounded-full flex items-center justify-center hover:bg-[var(--lumi-surface-hover)] transition-colors" style="color: var(--lumi-text-secondary);">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div id="drawer-body" class="flex-1 overflow-y-auto drawer-scroll px-5 py-4 space-y-5"></div>
+
+  </aside>
+
+  <script>
+    /*************************************************************************
+     * 1. 基础数据字典：壁纸、材质、锚点、节假日、天气场景、外设
+     *************************************************************************/
+    const WALLPAPERS = [
+      {
+        id: 'sunset', name: '落日云霞', darkBg: false,
+        swatch: 'linear-gradient(135deg, #fb923c, #f472b6, #818cf8)',
+        bg: 'linear-gradient(150deg, #fde6d2 0%, #fbc2b5 36%, #e0b1cb 70%, #9f9fed 100%)',
+        svg: `<svg class="w-full h-full object-cover" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+          <defs><radialGradient id="sun1" cx="72%" cy="28%" r="45%">
+            <stop offset="0%" stop-color="#fff7ed" stop-opacity="0.95"/>
+            <stop offset="45%" stop-color="#fdba74" stop-opacity="0.55"/>
+            <stop offset="100%" stop-color="#f472b6" stop-opacity="0"/>
+          </radialGradient></defs>
+          <rect width="1440" height="900" fill="url(#sun1)"/>
+          <path d="M0,620 C260,520 480,710 780,600 C1050,500 1240,560 1440,480 L1440,900 L0,900 Z" fill="#c084fc" fill-opacity="0.28"/>
+          <path d="M0,740 C320,660 620,790 980,690 C1200,630 1340,680 1440,650 L1440,900 L0,900 Z" fill="#7c3aed" fill-opacity="0.22"/>
+        </svg>`
+      },
+      {
+        id: 'mist', name: '晨雾山岚', darkBg: false,
+        swatch: 'linear-gradient(135deg, #bae6fd, #a7f3d0, #cbd5e1)',
+        bg: 'linear-gradient(160deg, #e0f2fe 0%, #dbeafe 42%, #d1fae5 76%, #cbd5e1 100%)',
+        svg: `<svg class="w-full h-full object-cover" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+          <circle cx="240" cy="190" r="240" fill="#ffffff" fill-opacity="0.55"/>
+          <path d="M0,560 Q320,420 680,540 T1440,460 L1440,900 L0,900 Z" fill="#64748b" fill-opacity="0.16"/>
+          <path d="M0,680 Q420,560 840,670 T1440,600 L1440,900 L0,900 Z" fill="#334155" fill-opacity="0.18"/>
+          <path d="M0,790 Q360,720 760,780 T1440,740 L1440,900 L0,900 Z" fill="#0f766e" fill-opacity="0.14"/>
+        </svg>`
+      },
+      {
+        id: 'aurora', name: '极光深海', darkBg: true,
+        swatch: 'linear-gradient(135deg, #0f172a, #0d9488, #4f46e5)',
+        bg: 'linear-gradient(155deg, #081226 0%, #0d2238 48%, #131c3d 100%)',
+        svg: `<svg class="w-full h-full object-cover" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+          <defs><linearGradient id="aur1" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.48"/>
+            <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.28"/>
+            <stop offset="100%" stop-color="#818cf8" stop-opacity="0.42"/>
+          </linearGradient></defs>
+          <path d="M-80,360 C260,140 540,480 920,260 C1160,120 1320,240 1520,140 L1520,540 C1220,620 960,420 620,560 C320,680 120,540 -80,620 Z" fill="url(#aur1)"/>
+          <circle cx="1120" cy="680" r="300" fill="#6366f1" fill-opacity="0.22"/>
+          <circle cx="280" cy="220" r="240" fill="#14b8a6" fill-opacity="0.20"/>
+        </svg>`
+      },
+      {
+        id: 'sand', name: '暖砂极简', darkBg: false,
+        swatch: 'linear-gradient(135deg, #fef3c7, #fed7aa, #e7e5e4)',
+        bg: 'linear-gradient(145deg, #faf7f2 0%, #f3e8d9 52%, #e8dcd0 100%)',
+        svg: `<svg class="w-full h-full object-cover" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+          <circle cx="1080" cy="220" r="340" fill="#fb923c" fill-opacity="0.16"/>
+          <path d="M0,580 C380,480 680,700 1060,560 C1240,495 1360,530 1440,510 L1440,900 L0,900 Z" fill="#d6c2ae" fill-opacity="0.42"/>
+          <path d="M0,740 C420,660 820,820 1440,680 L1440,900 L0,900 Z" fill="#b89f87" fill-opacity="0.26"/>
+        </svg>`
+      },
+      {
+        id: 'obsidian', name: '静谧暗夜', darkBg: true,
+        swatch: 'linear-gradient(135deg, #18181b, #3f3f46, #09090b)',
+        bg: 'linear-gradient(155deg, #0b0c10 0%, #141720 55%, #0c0d12 100%)',
+        svg: `<svg class="w-full h-full object-cover" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+          <circle cx="300" cy="260" r="340" fill="#3b82f6" fill-opacity="0.14"/>
+          <circle cx="1140" cy="640" r="380" fill="#a855f7" fill-opacity="0.13"/>
+          <circle cx="760" cy="420" r="240" fill="#10b981" fill-opacity="0.08"/>
+        </svg>`
+      }
+    ];
+
+    const MATERIALS = [
+      { id: 'frosted', name: '毛玻璃' },
+      { id: 'liquid', name: '拟真玻璃' },
+      { id: 'transparent', name: '纯透明' },
+      { id: 'solid', name: '纯粹实体' }
+    ];
+
+    const ANCHORS = [
+      { id: 'top-left', label: '左上' }, { id: 'top-center', label: '顶中' }, { id: 'top-right', label: '右上' },
+      { id: 'middle-left', label: '左中' }, { id: 'center', label: '居中' }, { id: 'middle-right', label: '右中' },
+      { id: 'bottom-left', label: '左下' }, { id: 'bottom-center', label: '底中' }, { id: 'bottom-right', label: '右下' }
+    ];
+
+    const ACCENT_COLORS = [
+      { name: '柔雾蓝', value: '#5B8DEF' },
+      { name: '鼠尾草绿', value: '#4FA88B' },
+      { name: '暖琥珀', value: '#D99B4E' },
+      { name: '珊瑚粉', value: '#E07A7A' },
+      { name: '极简灰', value: '#71717A' }
+    ];
+
+    const WEATHER_SCENES = {
+      sunset: { label: '落日晚霞', tempC: 23, feelsC: 22, sunset: '17:48', sunrise: '06:54', glowIdx: 86, glowText: '晚霞概率 86%', forecast: [{t:'15:00',c:24},{t:'18:00',c:22},{t:'21:00',c:19},{t:'00:00',c:17}] },
+      clear:  { label: '晴朗微风', tempC: 25, feelsC: 24, sunset: '17:52', sunrise: '06:50', glowIdx: 64, glowText: '能见度 极佳', forecast: [{t:'15:00',c:26},{t:'18:00',c:23},{t:'21:00',c:20},{t:'00:00',c:18}] },
+      cloudy: { label: '静谧多云', tempC: 20, feelsC: 19, sunset: '17:45', sunrise: '06:56', glowIdx: 38, glowText: '柔光漫射', forecast: [{t:'15:00',c:21},{t:'18:00',c:19},{t:'21:00',c:18},{t:'00:00',c:16}] },
+      rain:   { label: '绵绵细雨', tempC: 17, feelsC: 16, sunset: '17:42', sunrise: '06:58', glowIdx: 22, glowText: '微雨润物', forecast: [{t:'15:00',c:17},{t:'18:00',c:16},{t:'21:00',c:15},{t:'00:00',c:14}] }
+    };
+
+    const HOLIDAY_MAP = {
+      '2026-12-26': { name: '调休', type: 'work' },
+      '2027-01-01': { name: '元旦', type: 'rest' },
+      '2027-01-02': { name: '元旦假期', type: 'rest' },
+      '2027-01-03': { name: '元旦假期', type: 'rest' },
+      '2027-02-06': { name: '春节', type: 'rest' },
+      '2027-02-07': { name: '春节假期', type: 'rest' },
+      '2027-02-14': { name: '春节调休', type: 'work' },
+      '2027-04-05': { name: '清明节', type: 'rest' },
+      '2027-05-01': { name: '劳动节', type: 'rest' },
+      '2027-06-09': { name: '端午节', type: 'rest' },
+      '2027-09-15': { name: '中秋节', type: 'rest' },
+      '2027-10-01': { name: '国庆节', type: 'rest' }
+    };
+
+    const UPCOMING_HOLIDAYS = [
+      { name: '元旦', date: '2027-01-01' }, { name: '春节', date: '2027-02-06' },
+      { name: '清明节', date: '2027-04-05' }, { name: '劳动节', date: '2027-05-01' },
+      { name: '端午节', date: '2027-06-09' }, { name: '中秋节', date: '2027-09-15' },
+      { name: '国庆节', date: '2027-10-01' }
+    ];
+
+    const STYLE_META = {
+      clock:     [{ id: 'minimal', name: '极简大字' }, { id: 'flip', name: '翻页双卡' }, { id: 'capsule', name: '玻璃胶囊' }],
+      calendar:  [{ id: 'month_card', name: '极简月历卡' }, { id: 'holiday_pill', name: '假期倒数胶囊' }, { id: 'daily_card', name: '每日台历卡' }],
+      hardware:  [{ id: 'dual_ring', name: '双环微光仪表' }, { id: 'capsule_spark', name: '极简呼吸胶囊' }, { id: 'matrix_card', name: '磨砂矩阵卡片' }],
+      countdown: [{ id: 'tear_card', name: '日历撕页卡' }, { id: 'sticky_bar', name: '磨砂便签条' }, { id: 'pure_text', name: '极简双行纯字' }],
+      weather:   [{ id: 'light_card', name: '极简光影卡' }, { id: 'status_pill', name: '状态微胶囊' }, { id: 'forecast_card', name: '未来趋势卡' }],
+      battery:   [{ id: 'ring_pill', name: '微环胶囊' }, { id: 'progress_list', name: '极简进度列' }, { id: 'tile_grid', name: '双列磁贴卡' }],
+      music: [{id:'record',name:'唱片卡片'},{id:'slim',name:'迷你条'},{id:'cover',name:'专辑封面'}],
+      todo:      [{ id: 'focus_card', name: '极简清单卡' }, { id: 'single_bar', name: '单条专注条' }, { id: 'timebox_card', name: '双栏时间盒' }]
+    };
+
+    const WIDGET_META = {
+      clock:     { icon: '🕐', title: '艺术桌面时钟', short: '时钟' },
+      calendar:  { icon: '🗓️', title: '日期与节假日', short: '节假日' },
+      hardware:  { icon: '📊', title: '硬件仪表盘', short: '硬件' },
+      countdown: { icon: '📅', title: '倒数日与便签', short: '倒数日' },
+      weather:   { icon: '🌤️', title: '极简天气与光影', short: '天气' },
+      battery:   { icon: '🔋', title: '外设电量微环', short: '外设' },
+      music: {icon:'🎵',title:'音乐唱片',short:'音乐'},
+      todo:      { icon: '✅', title: '今日聚焦待办', short: '待办' }
+    };
+
+    /*************************************************************************
+     * 2. 全局状态（7 大组件统一含 size{mode, scale, default_scale} 与 position）
+     *************************************************************************/
+    const nowInit = new Date();
+    const appState = {
+      theme: 'light',
+      globalMaterial: 'liquid',
+      wallpaperIndex: 0,
+      showGrid: false,
+      dockHidden: false,
+      activeDrawerWidget: null,
+      jsonExpanded: false,
+      calendarViewYear: nowInit.getFullYear(),
+      calendarViewMonth: nowInit.getMonth(),
+      hwStats: {
+        cpu: 24, mem: 52,
+        cpuHistory: [21, 24, 28, 25, 23, 27, 30, 26, 24, 22, 25, 29, 27, 25, 24],
+        memHistory: [49, 50, 51, 52, 53, 52, 53, 54, 53, 54, 55, 54, 53, 52, 52]
+      },
+      widgets: {
+        clock: {
+          widget_id: 'clock', enabled: true, style: 'flip', material: 'follow',
+          size: { mode: 'default', scale: 1.0, default_scale: 1.0 },
+          position: { mode: 'default', default_anchor: 'top-center', custom_x_ratio: 0.5, custom_y_ratio: 0.04, locked: false },
+          config: { format_24h: true, show_seconds: true, show_date: true, opacity: 0.62, blur: 26 }
+        },
+        calendar: {
+          widget_id: 'calendar', enabled: true, style: 'month_card', material: 'follow',
+          size: { mode: 'default', scale: 1.0, default_scale: 1.0 },
+          position: { mode: 'default', default_anchor: 'top-right', custom_x_ratio: 0.78, custom_y_ratio: 0.04, locked: false },
+          config: { show_lunar: true, show_holiday_badge: true, week_start: 'mon', custom_holiday_name: '', custom_holiday_date: '', opacity: 0.62, blur: 26 }
+        },
+        hardware: {
+          widget_id: 'hardware', enabled: true, style: 'dual_ring', material: 'follow',
+          size: { mode: 'default', scale: 1.0, default_scale: 1.0 },
+          position: { mode: 'default', default_anchor: 'bottom-left', custom_x_ratio: 0.03, custom_y_ratio: 0.76, locked: false },
+          config: { quiet_mode: true, refresh_interval: 2, warn_threshold: 80, show_cpu: true, show_mem: true, simulate_high_load: false, opacity: 0.62, blur: 26 }
+        },
+        countdown: {
+          widget_id: 'countdown', enabled: true, style: 'sticky_bar', material: 'follow',
+          size: { mode: 'default', scale: 1.0, default_scale: 1.0 },
+          position: { mode: 'default', default_anchor: 'bottom-center', custom_x_ratio: 0.42, custom_y_ratio: 0.78, locked: false },
+          config: { title: '新年里程碑', target_date: '2027-01-15', focus_note: '保持克制与专注，每天推进核心目标一小步', count_mode: 'countdown', accent_color: '#5B8DEF', opacity: 0.62, blur: 26 }
+        },
+        weather: {
+          widget_id: 'weather', enabled: true, style: 'light_card', material: 'follow',
+          size: { mode: 'default', scale: 1.0, default_scale: 1.0 },
+          position: { mode: 'default', default_anchor: 'top-left', custom_x_ratio: 0.03, custom_y_ratio: 0.04, locked: false },
+          config: { city: '深圳', unit: 'C', show_sun_glow: true, scene: 'sunset', opacity: 0.62, blur: 26 }
+        },
+        battery: {
+          widget_id: 'battery', enabled: true, style: 'ring_pill', material: 'follow',
+          size: { mode: 'default', scale: 1.0, default_scale: 1.0 },
+          position: { mode: 'default', default_anchor: 'middle-left', custom_x_ratio: 0.03, custom_y_ratio: 0.45, locked: false },
+          config: { quiet_mode: true, warn_threshold: 20, simulate_low: false, show_mouse: true, show_keyboard: true, show_headphone: true, show_phone: true, opacity: 0.62, blur: 26 }
+        },
+        music: {
+          widget_id:'music', enabled:true, style:'record', material:'follow',
+          size:{mode:'default',scale:1,default_scale:1},
+          position:{mode:'default',default_anchor:'center',locked:false},
+          config:{opacity:0.62, blur:26, artist:true, progress:true}
+        },
+        todo: {
+          widget_id: 'todo', enabled: true, style: 'focus_card', material: 'follow',
+          size: { mode: 'default', scale: 1.0, default_scale: 1.0 },
+          position: { mode: 'default', default_anchor: 'bottom-right', custom_x_ratio: 0.76, custom_y_ratio: 0.66, locked: false },
+          config: {
+            title: '今日聚焦',
+            hide_completed: false,
+            items: [
+              { id: 't1', text: '打磨 Lumi 桌面缩放交互细节', done: false, mins: 45, priority: '#5B8DEF' },
+              { id: 't2', text: '整理本周设计评审纪要', done: true, mins: 20, priority: '#4FA88B' },
+              { id: 't3', text: '阅读 30 分钟《设计心理学》', done: false, mins: 30, priority: '#D99B4E' },
+              { id: 't4', text: '傍晚户外慢跑 5 公里', done: false, mins: 35, priority: '#E07A7A' }
+            ],
+            opacity: 0.62, blur: 26
+          }
+        }
+      }
+    };
+
+    const homeAnchors=Object.fromEntries(Object.entries(appState.widgets).map(([id,w])=>[id,w.position.default_anchor]));
+    const SAFE_MARGIN = 24;
+    const DOCK_SAFE_BOTTOM = 62;
+    let hwTimer = null;
+    let lastMinuteStr = '';
+
+    let toastTimer = null;
+
+    /*************************************************************************
+     * 3. 通用工具函数
+     *************************************************************************/
+    const resolveMaterial = w => (w.material === 'follow' ? appState.globalMaterial : w.material);
+
+    function getSurfaceProps(w) {
+      const mat = resolveMaterial(w);
+      const blurVal = mat === 'liquid'
+        ? Math.max(4, Math.round((w.config.blur || 26) * 0.42))
+        : (w.config.blur || 26);
+      return {
+        mat,
+        cls: `surface-card mat-${mat}`,
+        style: `--mat-alpha: ${w.config.opacity ?? 0.62}; --mat-blur: ${blurVal}px;`
+      };
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('opacity-0', '-translate-y-2');
+      el.classList.add('opacity-100', 'translate-y-0');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        el.classList.remove('opacity-100', 'translate-y-0');
+        el.classList.add('opacity-0', '-translate-y-2');
+      }, 1600);
+    }
+
+    const pad2 = n => String(n).padStart(2, '0');
+    const formatYMD = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    const fmtTemp = (c, unit) => unit === 'F' ? `${Math.round(c * 9 / 5 + 32)}°` : `${c}°`;
+
+    function getClockParts(format24h) {
+      const now = new Date();
+      let h = now.getHours();
+      const ampm = h >= 12 ? 'PM' : 'AM';
+      if (!format24h) h = h % 12 || 12;
+      const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+      return { h: pad2(h), m: pad2(now.getMinutes()), s: pad2(now.getSeconds()), ampm, dateStr: `${now.getMonth() + 1}月${now.getDate()}日`, weekStr: weekdays[now.getDay()] };
+    }
+
+    const lunarFmtFull = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', { month: 'long', day: 'numeric' });
+    const lunarDays = ['初一','初二','初三','初四','初五','初六','初七','初八','初九','初十','十一','十二','十三','十四','十五','十六','十七','十八','十九','二十','廿一','廿二','廿三','廿四','廿五','廿六','廿七','廿八','廿九','三十'];
+
+    function getLunarInfo(dateObj) {
+      try {
+        const parts = lunarFmtFull.formatToParts(dateObj);
+        const m = parts.find(p => p.type === 'month')?.value || '';
+        const dNum = parseInt(parts.find(p => p.type === 'day')?.value || '1', 10);
+        const dStr = lunarDays[dNum - 1] || `${dNum}`;
+        return { full: `${m}${dStr}`, short: dNum === 1 ? m : dStr };
+      } catch (e) { return { full: '农历', short: '' }; }
+    }
+
+    function getDaysDiff(targetDateStr, mode) {
+      const now = new Date();
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const parts = (targetDateStr || '2027-01-15').split('-').map(Number);
+      const target = new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
+      const diff = Math.round((target - today) / 86400000);
+      if (mode === 'countup') {
+        const passed = -diff;
+        return { days: Math.abs(passed), isToday: diff === 0, prefix: passed >= 0 ? '已过去' : '距离开始' };
+      }
+      if (diff === 0) return { days: 0, isToday: true, prefix: '就是今天' };
+      if (diff > 0) return { days: diff, isToday: false, prefix: '还有' };
+      return { days: Math.abs(diff), isToday: false, prefix: '已过去' };
+    }
+
+    function getNextHoliday(customName, customDate) {
+      const now = new Date();
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      if (customName && customDate) {
+        const parts = customDate.split('-').map(Number);
+        const diff = Math.round((new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1) - today) / 86400000);
+        return { name: customName, days: Math.max(0, diff), isToday: diff === 0 };
+      }
+      for (const h of UPCOMING_HOLIDAYS) {
+        const parts = h.date.split('-').map(Number);
+        const diff = Math.round((new Date(parts[0], parts[1] - 1, parts[2]) - today) / 86400000);
+        if (diff >= 0) return { name: h.name, days: diff, isToday: diff === 0 };
+      }
+      return { name: '元旦', days: 12, isToday: false };
+    }
+
+    function buildSparklinePath(data, width, height) {
+      if (!data || data.length < 2) return '';
+      const stepX = width / (data.length - 1);
+      return data.map((v, i) => {
+        const x = (i * stepX).toFixed(1);
+        const y = (height - (Math.max(4, Math.min(100, v)) / 100) * (height - 4) - 2).toFixed(1);
+        return `${i === 0 ? 'M' : 'L'}${x},${y}`;
+      }).join(' ');
+    }
+
+    /*************************************************************************
+     * 4. 七大桌面小组件渲染函数
+     *************************************************************************/
+    // 1. 艺术桌面时钟
+    function renderClockInner(w) {
+      const { h, m, s, ampm, dateStr, weekStr } = getClockParts(w.config.format_24h);
+      const tickClass = lastMinuteStr && lastMinuteStr !== m ? 'flip-soft' : '';
+      const surf = getSurfaceProps(w);
+
+      if (w.style === 'minimal') {
+        const useCard = surf.mat !== 'transparent';
+        return `
+          <div style="${useCard ? surf.style : ''}" class="${useCard ? `${surf.cls} rounded-3xl px-7 py-4` : 'mat-transparent px-5 py-2'} text-center select-none">
+            <div class="flex items-baseline justify-center gap-0.5 tabular-nums font-extralight tracking-tight" style="font-size: 4.1rem; line-height: 1;">
+              <span>${h}</span><span class="colon-breath mx-0.5">:</span><span>${m}</span>
+              ${w.config.show_seconds ? `<span class="text-2xl font-light opacity-60 ml-1.5">${s}</span>` : ''}
+              ${!w.config.format_24h ? `<span class="text-xs font-medium opacity-55 ml-1">${ampm}</span>` : ''}
+            </div>
+            ${w.config.show_date ? `<div class="mt-2 text-xs tracking-[0.18em] font-medium" style="color: var(--lumi-text-secondary);">${dateStr} · ${weekStr}</div>` : ''}
+          </div>
+        `;
+      }
+
+      if (w.style === 'flip') {
+        const ghostCls = surf.mat === 'transparent' ? 'mat-transparent border border-current/15 rounded-2xl' : `${surf.cls} rounded-2xl`;
+        return `
+          <div class="flex flex-col items-center gap-2">
+            <div class="relative flex items-center gap-2.5">
+              <div style="${surf.style}" class="relative w-[74px] h-[86px] ${ghostCls} flex items-center justify-center overflow-hidden">
+                <span class="tabular-nums text-[42px] font-medium tracking-tight">${h}</span>
+                <div class="absolute inset-x-0 top-1/2 h-[1px]" style="background: var(--lumi-divider);"></div>
+                ${!w.config.format_24h ? `<span class="absolute top-1.5 left-2 text-[9px] font-semibold opacity-55">${ampm}</span>` : ''}
+              </div>
+              <div style="${surf.style}" class="relative w-[74px] h-[86px] ${ghostCls} flex items-center justify-center overflow-hidden ${tickClass}">
+                <span class="tabular-nums text-[42px] font-medium tracking-tight">${m}</span>
+                <div class="absolute inset-x-0 top-1/2 h-[1px]" style="background: var(--lumi-divider);"></div>
+              </div>
+              ${w.config.show_seconds ? `<div style="${surf.style}" class="absolute -bottom-2 -right-2 px-2 py-0.5 rounded-full ${surf.cls} text-[11px] font-semibold tabular-nums">${s}</div>` : ''}
+            </div>
+            ${w.config.show_date ? `<div class="text-[11px] tracking-[0.16em] font-medium" style="color: var(--lumi-float-sub); text-shadow: var(--lumi-float-shadow);">${dateStr} · ${weekStr}</div>` : ''}
+          </div>
+        `;
+      }
+
+      return `
+        <div style="${surf.style}" class="${surf.cls} rounded-full px-5 py-2.5 flex items-center gap-4">
+          <div class="flex items-baseline tabular-nums text-2xl font-medium tracking-tight">
+            <span>${h}</span><span class="colon-breath mx-0.5 opacity-60">:</span><span>${m}</span>
+            ${w.config.show_seconds ? `<span class="text-sm opacity-55 ml-1">${s}</span>` : ''}
+            ${!w.config.format_24h ? `<span class="text-[10px] opacity-55 ml-1">${ampm}</span>` : ''}
+          </div>
+          ${w.config.show_date ? `<div class="w-px h-4" style="background: var(--lumi-divider);"></div><div class="text-xs font-medium whitespace-nowrap" style="color: var(--lumi-text-secondary);">${dateStr} <span class="opacity-70 ml-1">${weekStr}</span></div>` : ''}
+        </div>
+      `;
+    }
+
+    // 2. 日期与节假日
+    function renderCalendarInner(w) {
+      const now = new Date();
+      const todayYMD = formatYMD(now);
+      const surf = getSurfaceProps(w);
+
+      if (w.style === 'month_card') {
+        const year = appState.calendarViewYear, month = appState.calendarViewMonth;
+        const firstDay = new Date(year, month, 1);
+        const daysInMonth = new Date(year, month + 1, 0).getDate();
+        const startOffset = w.config.week_start === 'mon' ? (firstDay.getDay() + 6) % 7 : firstDay.getDay();
+        const weekHeaders = w.config.week_start === 'mon' ? ['一','二','三','四','五','六','日'] : ['日','一','二','三','四','五','六'];
+
+        let cellsHtml = '';
+        for (let i = 0; i < startOffset; i++) cellsHtml += `<div class="h-7"></div>`;
+        for (let d = 1; d <= daysInMonth; d++) {
+          const cellDate = new Date(year, month, d);
+          const ymd = formatYMD(cellDate);
+          const isToday = ymd === todayYMD;
+          const holiday = HOLIDAY_MAP[ymd];
+          const lunar = getLunarInfo(cellDate);
+          const tooltip = holiday ? `${holiday.name} · ${lunar.full}` : lunar.full;
+          const badgeDot = w.config.show_holiday_badge && holiday
+            ? `<span class="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full" style="background: ${holiday.type === 'rest' ? '#4FA88B' : '#E07A7A'};"></span>`
+            : '';
+          cellsHtml += `
+            <div title="${tooltip}" class="relative h-7 flex flex-col items-center justify-center rounded-lg transition-colors ${isToday ? '' : 'hover:bg-[var(--lumi-surface-hover)]'}">
+              ${badgeDot}
+              <span class="w-5 h-5 rounded-full flex items-center justify-center text-[10px] tabular-nums ${isToday ? 'font-semibold text-white' : 'font-medium'}" style="${isToday ? 'background: var(--lumi-accent); text-shadow: none;' : ''}">${d}</span>
+              ${w.config.show_lunar ? `<span class="text-[8px] leading-none truncate max-w-[28px]" style="color: ${holiday ? (holiday.type === 'rest' ? '#4FA88B' : '#E07A7A') : 'var(--lumi-text-muted)'};">${holiday ? holiday.name.slice(0,2) : lunar.short}</span>` : ''}
+            </div>
+          `;
+        }
+        return `
+          <div style="${surf.style}" class="${surf.cls} rounded-3xl p-3.5 w-[248px]">
+            <div class="flex items-center justify-between mb-2.5 px-1">
+              <button data-cal-nav="today" title="双击或点击回到今天" class="text-xs font-semibold tracking-tight hover:opacity-75 transition-opacity">${year}年 ${month + 1}月</button>
+              <div class="flex items-center gap-1">
+                <button data-cal-nav="prev" class="w-6 h-6 rounded-full hover:bg-[var(--lumi-surface-hover)] flex items-center justify-center" style="color: var(--lumi-text-secondary);"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg></button>
+                <button data-cal-nav="next" class="w-6 h-6 rounded-full hover:bg-[var(--lumi-surface-hover)] flex items-center justify-center" style="color: var(--lumi-text-secondary);"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"/></svg></button>
+              </div>
+            </div>
+            <div class="grid grid-cols-7 gap-0.5 text-center mb-1">${weekHeaders.map(h => `<div class="text-[10px] font-medium" style="color: var(--lumi-text-muted);">${h}</div>`).join('')}</div>
+            <div class="grid grid-cols-7 gap-0.5 text-center">${cellsHtml}</div>
+          </div>
+        `;
+      }
+
+      if (w.style === 'holiday_pill') {
+        const { dateStr, weekStr } = getClockParts(true);
+        const lunar = getLunarInfo(now);
+        const nextH = getNextHoliday(w.config.custom_holiday_name, w.config.custom_holiday_date);
+        const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+        const progress = Math.round((now.getDate() / daysInMonth) * 100);
+        return `
+          <div style="${surf.style}" class="${surf.cls} rounded-3xl px-5 py-3.5 w-[286px]">
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <div class="text-sm font-semibold tracking-tight">${dateStr} <span class="text-xs font-normal ml-1" style="color: var(--lumi-text-secondary);">${weekStr}</span></div>
+                ${w.config.show_lunar ? `<div class="text-[11px] mt-0.5" style="color: var(--lumi-text-muted);">农历 ${lunar.full}</div>` : ''}
+              </div>
+              <div class="text-right shrink-0">
+                <div class="text-[10px]" style="color: var(--lumi-text-muted);">距${nextH.name}</div>
+                <div class="text-sm font-semibold tabular-nums" style="color: var(--lumi-accent);">${nextH.isToday ? '就是今天' : `还有 ${nextH.days} 天`}</div>
+              </div>
+            </div>
+            <div class="mt-3 h-[2px] w-full rounded-full overflow-hidden" style="background: var(--lumi-divider);"><div class="h-full rounded-full" style="width: ${progress}%; background: var(--lumi-accent);"></div></div>
+          </div>
+        `;
+      }
+
+      const weekdays = ['星期日','星期一','星期二','星期三','星期四','星期五','星期六'];
+      const lunar = getLunarInfo(now);
+      const todayH = HOLIDAY_MAP[todayYMD];
+      const subText = todayH ? `${todayH.name} · ${lunar.full}` : (w.config.show_lunar ? `${weekdays[now.getDay()]} · ${lunar.full}` : weekdays[now.getDay()]);
+      return `
+        <div style="${surf.style}" class="${surf.cls} rounded-3xl w-[152px] overflow-hidden text-center">
+          <div class="h-[3px] w-full" style="background: var(--lumi-accent);"></div>
+          <div class="px-4 py-4">
+            <div class="text-[11px] font-medium tracking-wider" style="color: var(--lumi-text-muted);">${now.getFullYear()} · ${now.getMonth() + 1}月</div>
+            <div class="text-[50px] font-light leading-none tabular-nums my-2 tracking-tight">${now.getDate()}</div>
+            <div class="text-[11px] truncate" style="color: var(--lumi-text-secondary);">${subText}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    // 3. 硬件仪表盘
+    function renderHardwareInner(w) {
+      const { cpu, mem, cpuHistory, memHistory } = appState.hwStats;
+      const threshold = w.config.warn_threshold;
+      const cpuColor = cpu >= threshold ? '#E07A7A' : '#5B8DEF';
+      const memColor = mem >= threshold ? '#E07A7A' : '#4FA88B';
+      const surf = getSurfaceProps(w);
+      const cpuIcon = `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>`;
+      const memIcon = `<svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 17v2M12 17v2M17 17v2M7 11h2M12 11h2M17 11h0.01"/></svg>`;
+
+      if (w.style === 'dual_ring') {
+        const r = 24, c = 2 * Math.PI * r;
+        const ring = (label, val, color, iconSvg) => {
+          const offset = c - (val / 100) * c;
+          return `
+            <div class="flex flex-col items-center ${w.config.quiet_mode ? 'quiet-ring-item' : ''}">
+              <div class="relative w-15 h-15 flex items-center justify-center">
+                <svg class="w-15 h-15 -rotate-90" width="60" height="60" viewBox="0 0 60 60">
+                  <circle cx="30" cy="30" r="${r}" fill="none" stroke="var(--lumi-ring-track)" stroke-width="3.5" />
+                  <circle cx="30" cy="30" r="${r}" fill="none" stroke="${color}" stroke-width="3.5" stroke-linecap="round"
+                    stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
+                    style="transition: stroke-dashoffset 0.7s cubic-bezier(0.22,1,0.36,1), stroke 0.4s ease;" />
+                </svg>
+                ${w.config.quiet_mode
+                  ? `<span class="quiet-icon absolute" style="color: var(--lumi-text-secondary);">${iconSvg}</span><span class="quiet-val absolute text-xs font-semibold tabular-nums">${val}%</span>`
+                  : `<span class="absolute text-xs font-semibold tabular-nums">${val}%</span>`}
+              </div>
+              <span class="text-[10px] tracking-wider mt-1 font-medium" style="color: var(--lumi-text-muted);">${label}</span>
+            </div>
+          `;
+        };
+        return `
+          <div style="${surf.style}" class="${surf.cls} rounded-3xl px-5 py-3.5 flex items-center gap-5">
+            ${w.config.show_cpu ? ring('CPU', cpu, cpuColor, cpuIcon) : ''}
+            ${w.config.show_mem ? ring('MEM', mem, memColor, memIcon) : ''}
+          </div>
+        `;
+      }
+
+      if (w.style === 'capsule_spark') {
+        const spark = (label, val, hist, color) => `
+          <div class="flex flex-col">
+            <div class="flex items-baseline gap-1.5">
+              <span class="text-[10px] font-semibold tracking-wider" style="color: var(--lumi-text-muted);">${label}</span>
+              <span class="text-sm font-semibold tabular-nums" style="color: ${val >= threshold ? '#E07A7A' : 'var(--lumi-text)'};">${val}%</span>
+            </div>
+            <svg width="68" height="16" class="mt-0.5 overflow-visible"><path d="${buildSparklinePath(hist, 68, 16)}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </div>
+        `;
+        return `
+          <div style="${surf.style}" class="${surf.cls} rounded-full px-5 py-2.5 flex items-center gap-5">
+            ${w.config.show_cpu ? spark('CPU', cpu, cpuHistory, cpuColor) : ''}
+            ${w.config.show_cpu && w.config.show_mem ? `<div class="w-px h-6" style="background: var(--lumi-divider);"></div>` : ''}
+            ${w.config.show_mem ? spark('MEM', mem, memHistory, memColor) : ''}
+          </div>
+        `;
+      }
+
+      const bar = (label, val, color, iconSvg) => `
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-xs"><span class="flex items-center gap-1.5 font-medium" style="color: var(--lumi-text-secondary);">${iconSvg}<span>${label}</span></span><span class="tabular-nums font-semibold">${val}%</span></div>
+          <div class="h-1.5 w-full rounded-full overflow-hidden" style="background: var(--lumi-ring-track);"><div class="h-full rounded-full transition-all duration-700 ease-out" style="width: ${val}%; background: ${color};"></div></div>
+        </div>
+      `;
+      return `<div style="${surf.style}" class="${surf.cls} rounded-3xl p-4 w-[210px] space-y-3.5">${w.config.show_cpu ? bar('CPU', cpu, cpuColor, cpuIcon) : ''}${w.config.show_mem ? bar('MEM', mem, memColor, memIcon) : ''}</div>`;
+    }
+
+    // 4. 倒数日与便签
+    function renderCountdownInner(w) {
+      const { days, isToday, prefix } = getDaysDiff(w.config.target_date, w.config.count_mode);
+      const accent = w.config.accent_color;
+      const surf = getSurfaceProps(w);
+
+      if (w.style === 'tear_card') {
+        return `
+          <div style="${surf.style}" class="${surf.cls} rounded-3xl w-[220px] overflow-hidden">
+            <div class="h-[3px] w-full" style="background: ${accent};"></div>
+            <div class="p-4 text-center">
+              <div class="text-xs font-medium truncate" style="color: var(--lumi-text-secondary);">${w.config.title || '未命名事件'}</div>
+              <div class="my-2 flex items-baseline justify-center gap-1">
+                ${isToday ? `<span class="text-2xl font-semibold" style="color: ${accent};">就是今天</span>` : `<span class="text-xs" style="color: var(--lumi-text-muted);">${prefix}</span><span class="text-5xl font-light tabular-nums tracking-tight">${days}</span><span class="text-xs" style="color: var(--lumi-text-muted);">天</span>`}
+              </div>
+              <div class="text-[11px] tabular-nums" style="color: var(--lumi-text-muted);">${w.config.target_date}</div>
+              ${w.config.focus_note ? `<div class="mt-2.5 pt-2.5 text-[11px] leading-relaxed line-clamp-2" style="border-top: 1px solid var(--lumi-divider); color: var(--lumi-text-secondary);">${w.config.focus_note}</div>` : ''}
+            </div>
+          </div>
+        `;
+      }
+
+      if (w.style === 'sticky_bar') {
+        return `
+          <div style="${surf.style}" class="${surf.cls} rounded-2xl px-4 py-3 w-[290px] flex items-center justify-between gap-3.5">
+            <div class="flex items-stretch gap-3 min-w-0">
+              <div class="w-[3px] rounded-full shrink-0" style="background: ${accent};"></div>
+              <div class="min-w-0">
+                <div class="text-xs font-semibold truncate">${w.config.title || '未命名事件'}</div>
+                <div class="text-[11px] truncate mt-0.5" style="color: var(--lumi-text-secondary);">${w.config.focus_note || w.config.target_date}</div>
+              </div>
+            </div>
+            <div class="shrink-0 px-2.5 py-1 rounded-full text-[11px] font-semibold tabular-nums whitespace-nowrap" style="background: ${accent}22; color: ${accent};">
+              ${isToday ? '就是今天' : `${prefix} ${days} 天`}
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="mat-transparent px-3 py-2 text-center max-w-[300px]">
+          <div class="text-sm font-medium tracking-wide">
+            <span>${w.config.title || '未命名事件'}</span><span class="mx-1.5 opacity-40">·</span>
+            <span class="tabular-nums font-semibold" style="color: ${accent};">${isToday ? '就是今天' : `${prefix} ${days} 天`}</span>
+          </div>
+          ${w.config.focus_note ? `<div class="text-xs mt-1 leading-relaxed" style="color: var(--lumi-text-secondary);">${w.config.focus_note}</div>` : ''}
+        </div>
+      `;
+    }
+
+    // 5. 极简天气与光影
+    function renderWeatherInner(w) {
+      const sc = WEATHER_SCENES[w.config.scene] || WEATHER_SCENES.sunset;
+      const surf = getSurfaceProps(w);
+      const tempStr = fmtTemp(sc.tempC, w.config.unit);
+      const feelsStr = fmtTemp(sc.feelsC, w.config.unit);
+
+      const icons = {
+        sunset: `<svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24"><path stroke-linecap="round" d="M12 3v2M4.93 7.93l1.41 1.41M19.07 7.93l-1.41 1.41M3 16h18M5 20h14"/><path stroke-linecap="round" d="M8 16a4 4 0 018 0"/></svg>`,
+        clear:  `<svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path stroke-linecap="round" d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`,
+        cloudy: `<svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7 18a4 4 0 01-.5-7.97A5.5 5.5 0 0117.3 9.5a3.5 3.5 0 01.7 6.93V18H7z"/></svg>`,
+        rain:   `<svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7 15a4 4 0 01-.5-7.97A5.5 5.5 0 0117.3 6.5a3.5 3.5 0 01.7 6.93V15H7z"/><path stroke-linecap="round" d="M9 18l-1 3M13 18l-1 3M17 18l-1 3"/></svg>`
+      };
+      const iconSvg = icons[w.config.scene] || icons.sunset;
+
+      if (w.style === 'light_card') {
+        return `
+          <div style="${surf.style}" class="${surf.cls} rounded-3xl p-4 w-[228px]">
+            <div class="flex items-start justify-between">
+              <div>
+                <div class="text-xs font-medium" style="color: var(--lumi-text-secondary);">${w.config.city || '深圳'} · ${sc.label}</div>
+                <div class="text-[40px] font-extralight leading-none tabular-nums mt-1.5 tracking-tight">${tempStr}</div>
+                <div class="text-[11px] mt-1" style="color: var(--lumi-text-muted);">体感 ${feelsStr}</div>
+              </div>
+              <div class="opacity-80 mt-0.5">${iconSvg}</div>
+            </div>
+            ${w.config.show_sun_glow ? `
+              <div class="mt-3.5 pt-3 space-y-1.5" style="border-top: 1px solid var(--lumi-divider);">
+                <div class="flex items-center justify-between text-[10px]" style="color: var(--lumi-text-muted);">
+                  <span>日出 ${sc.sunrise}</span>
+                  <span style="color: var(--lumi-text-secondary);">${sc.glowText}</span>
+                  <span>日落 ${sc.sunset}</span>
+                </div>
+                <div class="h-1 w-full rounded-full overflow-hidden" style="background: var(--lumi-ring-track);">
+                  <div class="h-full rounded-full" style="width: ${sc.glowIdx}%; background: linear-gradient(90deg, #fbbf24, #f472b6, #818cf8);"></div>
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }
+
+      if (w.style === 'status_pill') {
+        return `
+          <div style="${surf.style}" class="${surf.cls} rounded-full px-4 py-2 flex items-center gap-3">
+            <div class="scale-75 -mx-1 opacity-85">${iconSvg}</div>
+            <div class="text-base font-medium tabular-nums">${tempStr}</div>
+            <div class="w-px h-3.5" style="background: var(--lumi-divider);"></div>
+            <div class="text-xs whitespace-nowrap" style="color: var(--lumi-text-secondary);">${w.config.city || '深圳'} · ${sc.label}${w.config.show_sun_glow ? ` · 日落 ${sc.sunset}` : ''}</div>
+          </div>
+        `;
+      }
+
+      return `
+        <div style="${surf.style}" class="${surf.cls} rounded-3xl p-4 w-[248px]">
+          <div class="flex items-center justify-between mb-3">
+            <div>
+              <div class="text-xs font-semibold">${w.config.city || '深圳'}</div>
+              <div class="text-[11px]" style="color: var(--lumi-text-muted);">${sc.label} · 体感 ${feelsStr}</div>
+            </div>
+            <div class="text-2xl font-light tabular-nums">${tempStr}</div>
+          </div>
+          <div class="grid grid-cols-4 gap-2 pt-2.5 text-center" style="border-top: 1px solid var(--lumi-divider);">
+            ${sc.forecast.map(f => `
+              <div class="space-y-1">
+                <div class="text-[10px] tabular-nums" style="color: var(--lumi-text-muted);">${f.t}</div>
+                <div class="text-xs font-semibold tabular-nums">${fmtTemp(f.c, w.config.unit)}</div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    // 6. 外设电量微环
+    function renderBatteryInner(w) {
+      const surf = getSurfaceProps(w);
+      const low = w.config.simulate_low;
+      const warn = w.config.warn_threshold;
+      const devices = [
+        { key: 'show_mouse',    name: '无线鼠标', pct: low ? 14 : 84, charging: false, icon: `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="6"/><path stroke-linecap="round" d="M12 7v3"/></svg>` },
+        { key: 'show_keyboard', name: '机械键盘', pct: low ? 18 : 68, charging: false, icon: `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path stroke-linecap="round" d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>` },
+        { key: 'show_headphone',name: '降噪耳机', pct: low ? 11 : 92, charging: true,  icon: `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><path stroke-linecap="round" d="M4 13a8 8 0 0116 0"/><rect x="3" y="13" width="4" height="6" rx="1.5"/><rect x="17" y="13" width="4" height="6" rx="1.5"/></svg>` },
+        { key: 'show_phone',    name: '智能手机', pct: low ? 16 : 76, charging: true,  icon: `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.7" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path stroke-linecap="round" d="M11 18h2"/></svg>` }
+      ].filter(d => w.config[d.key]);
+
+      if (!devices.length) {
+        return `<div style="${surf.style}" class="${surf.cls} rounded-2xl px-4 py-3 text-xs" style="color: var(--lumi-text-muted);">请勾选至少一台外设</div>`;
+      }
+
+      if (w.style === 'ring_pill') {
+        const r = 17, c = 2 * Math.PI * r;
+        return `
+          <div style="${surf.style}" class="${surf.cls} rounded-full px-4 py-2.5 flex items-center gap-3.5">
+            ${devices.map(d => {
+              const col = d.pct <= warn ? '#E07A7A' : (d.charging ? '#4FA88B' : '#5B8DEF');
+              const off = c - (d.pct / 100) * c;
+              return `
+                <div title="${d.name} ${d.pct}%" class="relative w-10 h-10 flex items-center justify-center ${w.config.quiet_mode ? 'quiet-ring-item' : ''}">
+                  <svg class="w-10 h-10 -rotate-90" viewBox="0 0 42 42">
+                    <circle cx="21" cy="21" r="${r}" fill="none" stroke="var(--lumi-ring-track)" stroke-width="3" />
+                    <circle cx="21" cy="21" r="${r}" fill="none" stroke="${col}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" />
+                  </svg>
+                  ${w.config.quiet_mode
+                    ? `<span class="quiet-icon absolute" style="color: var(--lumi-text-secondary);">${d.icon}</span><span class="quiet-val absolute text-[10px] font-semibold tabular-nums">${d.pct}%</span>`
+                    : `<span class="absolute text-[10px] font-semibold tabular-nums">${d.pct}%</span>`}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      }
+
+      if (w.style === 'progress_list') {
+        return `
+          <div style="${surf.style}" class="${surf.cls} rounded-3xl p-4 w-[218px] space-y-2.5">
+            ${devices.map(d => {
+              const col = d.pct <= warn ? '#E07A7A' : (d.charging ? '#4FA88B' : '#5B8DEF');
+              return `
+                <div class="space-y-1">
+                  <div class="flex items-center justify-between text-[11px]">
+                    <span class="flex items-center gap-1.5" style="color: var(--lumi-text-secondary);">${d.icon}<span>${d.name}</span></span>
+                    <span class="tabular-nums font-semibold" style="color: ${d.pct <= warn ? '#E07A7A' : 'var(--lumi-text)'};">${d.pct}%</span>
+                  </div>
+                  <div class="h-1.5 w-full rounded-full overflow-hidden" style="background: var(--lumi-ring-track);"><div class="h-full rounded-full" style="width: ${d.pct}%; background: ${col};"></div></div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      }
+
+      return `
+        <div style="${surf.style}" class="${surf.cls} rounded-3xl p-3 w-[216px] grid grid-cols-2 gap-2">
+          ${devices.map(d => {
+            const col = d.pct <= warn ? '#E07A7A' : (d.charging ? '#4FA88B' : '#5B8DEF');
+            return `
+              <div class="rounded-2xl p-2.5 flex flex-col justify-between gap-2" style="background: var(--lumi-surface-subtle);">
+                <div class="flex items-center justify-between" style="color: var(--lumi-text-secondary);">
+                  ${d.icon}
+                  ${d.charging ? `<span class="text-[10px]" style="color: #4FA88B;">⚡</span>` : ''}
+                </div>
+                <div>
+                  <div class="text-sm font-semibold tabular-nums" style="color: ${d.pct <= warn ? '#E07A7A' : 'var(--lumi-text)'};">${d.pct}%</div>
+                  <div class="text-[10px] truncate" style="color: var(--lumi-text-muted);">${d.name}</div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    // 7. 今日聚焦待办
+    function renderTodoInner(w) {
+      const surf = getSurfaceProps(w);
+      const all = w.config.items || [];
+      const doneCount = all.filter(i => i.done).length;
+      const pct = all.length ? Math.round((doneCount / all.length) * 100) : 0;
+      const visible = (w.config.hide_completed ? all.filter(i => !i.done) : all).slice(0, 5);
+
+      if (w.style === 'focus_card') {
+        const r = 9, c = 2 * Math.PI * r, off = c - (pct / 100) * c;
+        return `
+          <div style="${surf.style}" class="${surf.cls} rounded-3xl p-4 w-[252px]">
+            <div class="flex items-center justify-between mb-3">
+              <div class="text-xs font-semibold tracking-tight">${w.config.title || '今日聚焦'}</div>
+              <div class="flex items-center gap-1.5">
+                <span class="text-[10px] tabular-nums" style="color: var(--lumi-text-muted);">${doneCount}/${all.length}</span>
+                <svg class="w-5 h-5 -rotate-90" viewBox="0 0 24 24">
+                  <circle cx="12" cy="12" r="${r}" fill="none" stroke="var(--lumi-ring-track)" stroke-width="2.5"/>
+                  <circle cx="12" cy="12" r="${r}" fill="none" stroke="var(--lumi-accent)" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/>
+                </svg>
+              </div>
+            </div>
+            <div class="space-y-1.5">
+              ${visible.length ? visible.map(item => `
+                <button data-todo-toggle="${item.id}" class="w-full text-left flex items-center gap-2.5 py-1 px-1.5 rounded-xl hover:bg-[var(--lumi-surface-hover)] transition-colors">
+                  <span class="w-4 h-4 rounded-full flex items-center justify-center shrink-0 transition-all" style="${item.done ? 'background: var(--lumi-accent); border: 1px solid var(--lumi-accent); color: #fff;' : 'border: 1.5px solid var(--lumi-text-muted);'}">
+                    ${item.done ? `<svg class="w-2.5 h-2.5" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>` : ''}
+                  </span>
+                  <span class="text-xs truncate transition-opacity ${item.done ? 'line-through opacity-45' : ''}">${item.text}</span>
+                </button>
+              `).join('') : `<div class="text-xs py-2 text-center" style="color: var(--lumi-text-muted);">今日事项已全部完成 ✨</div>`}
+            </div>
+          </div>
+        `;
+      }
+
+      if (w.style === 'single_bar') {
+        const nextItem = all.find(i => !i.done);
+        return `
+          <div style="${surf.style}" class="${surf.cls} rounded-full px-4 py-2.5 flex items-center gap-3 max-w-[300px]">
+            ${nextItem ? `
+              <button data-todo-toggle="${nextItem.id}" class="w-4 h-4 rounded-full shrink-0 hover:scale-110 transition-transform" style="border: 1.5px solid var(--lumi-accent);"></button>
+              <span class="text-xs font-medium truncate">${nextItem.text}</span>
+              <span class="text-[10px] shrink-0 tabular-nums px-1.5 py-0.5 rounded-full" style="background: var(--lumi-surface-subtle); color: var(--lumi-text-muted);">${nextItem.mins || 30}m</span>
+            ` : `<span class="text-xs" style="color: var(--lumi-text-secondary);">✨ 今日聚焦已全部完成</span>`}
+          </div>
+        `;
+      }
+
+      return `
+        <div style="${surf.style}" class="${surf.cls} rounded-3xl p-4 w-[264px] space-y-2">
+          <div class="text-[11px] font-semibold mb-1" style="color: var(--lumi-text-muted);">${w.config.title || '今日聚焦'} · 时间盒</div>
+          ${visible.slice(0, 4).map(item => `
+            <button data-todo-toggle="${item.id}" class="w-full text-left flex items-center justify-between gap-2.5 px-2.5 py-1.5 rounded-xl hover:bg-[var(--lumi-surface-hover)] transition-colors" style="background: var(--lumi-surface-subtle);">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="w-2 h-2 rounded-full shrink-0" style="background: ${item.priority || '#5B8DEF'}; opacity: ${item.done ? 0.35 : 1};"></span>
+                <span class="text-xs truncate ${item.done ? 'line-through opacity-45' : ''}">${item.text}</span>
+              </div>
+              <span class="text-[10px] tabular-nums shrink-0" style="color: var(--lumi-text-muted);">${item.mins || 25}m</span>
+            </button>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    function renderWidgetContent(id) {
+      const w = appState.widgets[id];
+      if (id === 'clock') return renderClockInner(w);
+      if (id === 'calendar') return renderCalendarInner(w);
+      if (id === 'hardware') return renderHardwareInner(w);
+      if (id === 'countdown') return renderCountdownInner(w);
+      if (id === 'weather') return renderWeatherInner(w);
+      if (id === 'battery') return renderBatteryInner(w);
+      if (id === 'music') return musicCard(w);
+      if (id === 'todo') return renderTodoInner(w);
+      return '';
+    }
+
+    /*************************************************************************
+     * 5. 精准缩放框同步、双模式定位、拖拽移动 & 右下角拖拽缩放引擎
+     *************************************************************************/
+    function syncScaledBox(id) {
+      const wrapper = document.getElementById(`widget-${id}`);
+      const w = appState.widgets[id];
+      if (!wrapper || !w.enabled) return;
+
+      const frame = wrapper.querySelector('.widget-frame');
+      const inner = wrapper.querySelector('.widget-scale-inner');
+      if (!frame || !inner) return;
+
+      const s = w.size.scale * fitScale();
+      inner.style.transform = `scale(${s})`;
+      const baseW = inner.offsetWidth;
+      const baseH = inner.offsetHeight;
+      if (baseW > 0 && baseH > 0) {
+        frame.style.width = `${Math.round(baseW * s)}px`;
+        frame.style.height = `${Math.round(baseH * s)}px`;
+      }
+    }
+
+    function applyWidgetPosition(id) {
+      const wrapper = document.getElementById(`widget-${id}`);
+      const w = appState.widgets[id];
+      if (!wrapper || !w.enabled) return;
+
+      syncScaledBox(id);
+
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const rect = wrapper.getBoundingClientRect();
+      const elW = rect.width || 180, elH = rect.height || 90;
+      let left = SAFE_MARGIN, top = SAFE_MARGIN;
+
+      if (w.position.mode === 'default') {
+        const a = w.position.default_anchor;
+        left = a.includes('left') ? SAFE_MARGIN : a.includes('right') ? vw - elW - SAFE_MARGIN : (vw - elW) / 2;
+        top = a.includes('top') ? SAFE_MARGIN : a.includes('bottom') ? vh - elH - DOCK_SAFE_BOTTOM : (vh - elH) / 2;
+      } else {
+        left = w.position.custom_x_ratio * vw;
+        top = w.position.custom_y_ratio * vh;
+      }
+
+      place(wrapper,left,top);
+    }
+
+    function applyAllPositions() { arrange(); }
+    function updateAllWidgets() { Object.keys(appState.widgets).forEach(updateWidgetDOM); }
+
+    function mountAllWidgets() {
+      const desktop = document.getElementById('desktop');
+      desktop.innerHTML = '';
+
+      Object.keys(appState.widgets).forEach(id => {
+        const w = appState.widgets[id];
+        const wrapper = document.createElement('div');
+        wrapper.id = `widget-${id}`;
+        wrapper.className = `widget-wrapper ${w.position.locked ? 'is-locked' : ''} ${w.enabled ? '' : 'hidden'}`;
+        wrapper.innerHTML = `
+          <div class="widget-toolbar flex items-center gap-0.5 lumi-panel rounded-full p-1">
+            <button data-action="edit" class="w-6 h-6 rounded-full hover:bg-[var(--lumi-surface-hover)] flex items-center justify-center text-[11px]" title="编辑配置">⚙️</button>
+            <button data-action="lock" class="w-6 h-6 rounded-full hover:bg-[var(--lumi-surface-hover)] flex items-center justify-center text-[11px]" title="锁定/解锁">${w.position.locked ? '🔒' : '🔓'}</button>
+          </div>
+          <div class="widget-frame">
+            <div class="widget-scale-inner">${renderWidgetContent(id)}</div>
+          </div>
+          <div class="widget-resize-handle" title="拖拽缩放 · 双击恢复默认大小">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M13 6.5A6.5 6.5 0 0 1 6.5 13"/>
+            </svg>
+          </div>
+          <div class="resize-badge lumi-panel rounded-full px-2.5 py-0.5 text-[10px] font-semibold tabular-nums">1.00× 默认</div>
+        `;
+        attachWidgetEvents(wrapper, id);
+        desktop.appendChild(wrapper);
+      });
+
+      syncDockControls();
+      requestAnimationFrame(applyAllPositions);
+    }
+
+    function updateWidgetDOM(id) {
+      const wrapper = document.getElementById(`widget-${id}`);
+      const w = appState.widgets[id];
+      if (!wrapper) return;
+
+      if(id==='hardware') {
+        if(!w.enabled){clearInterval(hwTimer);hwTimer=null}
+        else if(!hwTimer) restartHardwareTimer();
+      }
+      wrapper.classList.toggle('hidden', !w.enabled);
+      wrapper.classList.toggle('is-locked', w.position.locked);
+      wrapper.classList.toggle('is-selected', appState.activeDrawerWidget === id);
+
+      const lockBtn = wrapper.querySelector('[data-action="lock"]');
+      if (lockBtn) lockBtn.textContent = w.position.locked ? '🔒' : '🔓';
+
+      const inner = wrapper.querySelector('.widget-scale-inner');
+      if (inner) inner.innerHTML = renderWidgetContent(id);
+
+      if (!document.querySelector(".is-dragging,.is-resizing")) arrange();
+      syncDockControls();
+    }
+
+    function attachWidgetEvents(wrapper, id) {
+      // 点击事件（工具栏、日历切月、待办勾选）
+      wrapper.addEventListener('click', (e) => {
+        const actionBtn = e.target.closest('[data-action]');
+        if (actionBtn) {
+          e.stopPropagation();
+          if (actionBtn.dataset.action === 'edit') openDrawer(id);
+          if (actionBtn.dataset.action === 'lock') toggleLock(id);
+          return;
+        }
+        const calNav = e.target.closest('[data-cal-nav]');
+        if (calNav) {
+          e.stopPropagation();
+          const act = calNav.dataset.calNav;
+          if (act === 'prev') { if (--appState.calendarViewMonth < 0) { appState.calendarViewMonth = 11; appState.calendarViewYear--; } }
+          else if (act === 'next') { if (++appState.calendarViewMonth > 11) { appState.calendarViewMonth = 0; appState.calendarViewYear++; } }
+          else if (act === 'today') { const n = new Date(); appState.calendarViewYear = n.getFullYear(); appState.calendarViewMonth = n.getMonth(); showToast('已回到本月'); }
+          updateWidgetDOM('calendar');
+          return;
+        }
+        const todoBtn = e.target.closest('[data-todo-toggle]');
+        if (todoBtn) {
+          e.stopPropagation();
+          const tid = todoBtn.dataset.todoToggle;
+          const item = appState.widgets.todo.config.items.find(i => i.id === tid);
+          if (item) {
+            item.done = !item.done;
+            updateWidgetDOM('todo');
+            if (appState.activeDrawerWidget === 'todo') renderDrawerContent('todo');
+          }
+        }
+      });
+
+      // 右键菜单
+      wrapper.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if(appState.dockHidden)return;
+        showContextMenu(e.clientX, e.clientY, id);
+      });
+
+      // 右下角自由缩放手柄（拖拽缩放 + 1.00x 磁吸 + 双击复位）
+      const handle = wrapper.querySelector('.widget-resize-handle');
+      const badge = wrapper.querySelector('.resize-badge');
+      let resizing = false, rStartX = 0, rStartY = 0, rStartScale = 1, rBaseW = 200, rBaseH = 100;
+
+      handle.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        if (appState.widgets[id].position.locked) return;
+        resetWidgetSize(id);
+      });
+
+      handle.addEventListener('pointerdown', (e) => {
+        if (appState.dockHidden || e.button !== 0 || appState.widgets[id].position.locked) return;
+        e.stopPropagation();
+        const inner = wrapper.querySelector('.widget-scale-inner');
+        resizing = true;
+        rStartX = e.clientX;
+        rStartY = e.clientY;
+        rStartScale = appState.widgets[id].size.scale;
+        rBaseW = inner.offsetWidth * fitScale() || 200;
+        rBaseH = inner.offsetHeight * fitScale() || 100;
+        handle.setPointerCapture(e.pointerId);
+        wrapper.classList.add('is-resizing');
+        badge.textContent = rStartScale === 1 ? '1.00× 默认' : `${rStartScale.toFixed(2)}×`;
+      });
+
+      handle.addEventListener('pointermove', (e) => {
+        if (!resizing) return;
+        e.stopPropagation();
+        const diag = Math.hypot(rBaseW, rBaseH) || 200;
+        const proj = ((e.clientX - rStartX) * rBaseW + (e.clientY - rStartY) * rBaseH) / diag;
+        let nextScale = Math.max(0.60, Math.min(1.80, rStartScale + proj / diag));
+
+        // 接近 1.00x 默认值磁吸吸附
+        const def = appState.widgets[id].size.default_scale;
+        if (Math.abs(nextScale - def) < 0.035) nextScale = def;
+        else nextScale = Math.round(nextScale * 100) / 100;
+
+        const w = appState.widgets[id];
+        w.size.scale = nextScale;
+        w.size.mode = nextScale === def ? 'default' : 'custom';
+        badge.textContent = nextScale === def ? `${def.toFixed(2)}× 默认` : `${nextScale.toFixed(2)}×`;
+
+        syncScaledBox(id);
+        // 防止缩放后超出视口右下边界
+        const rect = wrapper.getBoundingClientRect();
+        if (rect.right > window.innerWidth - 8) wrapper.style.left = `${Math.max(8, Math.round(window.innerWidth - rect.width - 8))}px`;
+        if (rect.bottom > window.innerHeight - 8) wrapper.style.top = `${Math.max(8, Math.round(window.innerHeight - rect.height - 8))}px`;
+
+        if (appState.activeDrawerWidget === id) {
+          const slider = document.querySelector('[data-size-slider]');
+          const valLbl = document.querySelector('[data-size-val]');
+          if (slider) slider.value = nextScale;
+          if (valLbl) valLbl.textContent = `${Math.round(nextScale * 100)}%`;
+        }
+      });
+
+      const endResize = (e) => {
+        if (!resizing) return;
+        resizing = false;
+        arrange();
+        wrapper.classList.remove('is-resizing');
+        if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+        if (appState.activeDrawerWidget === id) renderDrawerContent(id);
+      };
+      handle.addEventListener('pointerup', endResize);
+      handle.addEventListener('pointercancel', endResize);
+
+      // 拖拽移动位置（8px 网格吸附）
+      let dragging = false, moved = false, startX = 0, startY = 0, origLeft = 0, origTop = 0;
+
+      wrapper.addEventListener('pointerdown', (e) => {
+        if (appState.dockHidden || e.button !== 0 || e.target.closest('button') || e.target.closest('.widget-resize-handle') || appState.widgets[id].position.locked) return;
+        dragging = true; moved = false;
+        startX = e.clientX; startY = e.clientY;
+        const rect = wrapper.getBoundingClientRect();
+        origLeft = rect.left; origTop = rect.top;
+        wrapper.setPointerCapture(e.pointerId);
+        wrapper.classList.add('is-dragging');
+      });
+
+      wrapper.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const dx = e.clientX - startX, dy = e.clientY - startY;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+        const rect = wrapper.getBoundingClientRect();
+        const nextLeft = Math.max(8, Math.min(window.innerWidth - rect.width - 8, Math.round((origLeft + dx) / 8) * 8));
+        const nextTop = Math.max(8, Math.min(window.innerHeight - rect.height - 8, Math.round((origTop + dy) / 8) * 8));
+        wrapper.style.left = `${nextLeft}px`;
+        wrapper.style.top = `${nextTop}px`;
+      });
+
+      const endDrag = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        wrapper.classList.remove('is-dragging');
+        if (wrapper.hasPointerCapture(e.pointerId)) wrapper.releasePointerCapture(e.pointerId);
+        if (moved) {
+          const rect = wrapper.getBoundingClientRect();
+          const w = appState.widgets[id];
+          w.position.mode = 'custom'; w.position.override=e.altKey;
+          w.position.custom_x_ratio = Number((rect.left / window.innerWidth).toFixed(4));
+          w.position.custom_y_ratio = Number((rect.top / window.innerHeight).toFixed(4));
+          arrange();
+          if (appState.activeDrawerWidget === id) renderDrawerContent(id);
+        }
+      };
+      wrapper.addEventListener('pointerup', endDrag);
+      wrapper.addEventListener('pointercancel', endDrag);
+    }
+
+    function toggleLock(id) {
+      const w = appState.widgets[id];
+      w.position.locked = !w.position.locked;
+      updateWidgetDOM(id);
+      if (appState.activeDrawerWidget === id) renderDrawerContent(id);
+      showToast(w.position.locked ? `已锁定「${WIDGET_META[id].title}」` : `已解锁「${WIDGET_META[id].title}」`);
+    }
+
+    function resetWidgetPosition(id) {
+      Object.assign(appState.widgets[id].position,{mode:'default',override:false,default_anchor:homeAnchors[id]});
+      updateWidgetDOM(id);
+      if (appState.activeDrawerWidget === id) renderDrawerContent(id);
+      showToast(`「${WIDGET_META[id].title}」已恢复默认位置`);
+    }
+
+    function resetWidgetSize(id) {
+      const w = appState.widgets[id];
+      w.size.scale = w.size.default_scale;
+      w.size.mode = 'default';
+      updateWidgetDOM(id);
+      if (appState.activeDrawerWidget === id) renderDrawerContent(id);
+      showToast(`「${WIDGET_META[id].title}」已恢复默认大小 (1.00×)`);
+    }
+
+    /*************************************************************************
+     * 6. 右键毛玻璃上下文菜单
+     *************************************************************************/
+    function showContextMenu(x, y, id) {
+      const menu = document.getElementById('context-menu');
+      const w = appState.widgets[id];
+      const matOpts = [{ id: 'follow', name: '跟随全局' }, ...MATERIALS];
+
+      menu.innerHTML = `
+        <div class="px-2.5 py-1.5 text-[10px] font-semibold tracking-wider" style="color: var(--lumi-text-muted);">${WIDGET_META[id].icon} ${WIDGET_META[id].title}</div>
+        <button data-ctx="edit" class="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-[var(--lumi-surface-hover)]">⚙️ 编辑配置</button>
+        <button data-ctx="lock" class="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-[var(--lumi-surface-hover)]">${w.position.locked ? '🔓 解锁位置与大小' : '🔒 锁定位置与大小'}</button>
+        <button data-ctx="reset_size" class="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-[var(--lumi-surface-hover)]">⤢ 恢复默认大小</button>
+        <button data-ctx="reset_pos" class="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-[var(--lumi-surface-hover)]">↺ 恢复默认位置</button>
+        <button data-ctx="hide" class="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-[var(--lumi-surface-hover)]" style="color: #E07A7A;">✕ 隐藏组件</button>
+        <div class="my-1" style="border-top: 1px solid var(--lumi-divider);"></div>
+        <div class="px-2.5 py-1 text-[10px]" style="color: var(--lumi-text-muted);">切换样式</div>
+        <div class="grid grid-cols-3 gap-1 px-1 pb-1">
+          ${STYLE_META[id].map(st => `<button data-ctx-style="${st.id}" class="px-1.5 py-1 rounded-lg text-[10px] truncate ${w.style === st.id ? 'font-semibold text-white' : 'hover:bg-[var(--lumi-surface-hover)]'}" style="${w.style === st.id ? 'background: var(--lumi-accent);' : ''}">${st.name}</button>`).join('')}
+        </div>
+        <div class="px-2.5 py-1 text-[10px]" style="color: var(--lumi-text-muted);">切换材质</div>
+        <div class="grid grid-cols-2 gap-1 px-1 pb-1">
+          ${matOpts.map(m => `<button data-ctx-mat="${m.id}" class="px-2 py-1 rounded-lg text-[10px] text-left truncate ${w.material === m.id ? 'font-semibold text-white' : 'hover:bg-[var(--lumi-surface-hover)]'}" style="${w.material === m.id ? 'background: var(--lumi-accent);' : ''}">${m.name}</button>`).join('')}
+        </div>
+      `;
+
+      menu.classList.remove('hidden');
+      menu.style.left = `${Math.min(x, window.innerWidth - menu.offsetWidth - 12)}px`;
+      menu.style.top = `${Math.min(y, window.innerHeight - menu.offsetHeight - 12)}px`;
+
+      menu.onclick = (e) => {
+        const act = e.target.closest('[data-ctx]')?.dataset.ctx;
+        const st = e.target.closest('[data-ctx-style]')?.dataset.ctxStyle;
+        const mat = e.target.closest('[data-ctx-mat]')?.dataset.ctxMat;
+        if (act === 'edit') openDrawer(id);
+        if (act === 'lock') toggleLock(id);
+        if (act === 'reset_size') resetWidgetSize(id);
+        if (act === 'reset_pos') resetWidgetPosition(id);
+        if (act === 'hide') { w.enabled = false; updateWidgetDOM(id); if (appState.activeDrawerWidget === id) closeDrawer(); showToast(`已隐藏「${WIDGET_META[id].title}」`); }
+        if (st) { w.style = st; updateWidgetDOM(id); if (appState.activeDrawerWidget === id) renderDrawerContent(id); }
+        if (mat) { w.material = mat; updateWidgetDOM(id); if (appState.activeDrawerWidget === id) renderDrawerContent(id); }
+        menu.classList.add('hidden');
+      };
+    }
+
+    document.addEventListener('click', () => document.getElementById('context-menu').classList.add('hidden'));
+
+    /*************************************************************************
+     * 7. 右侧独立配置抽屉
+     *************************************************************************/
+    function openDrawer(id) {
+      byId('options').hidden=true;
+      appState.activeDrawerWidget = id;
+      const box = document.getElementById('widget-'+id).getBoundingClientRect();
+      document.getElementById('config-drawer').classList.toggle('on-left',box.left+box.width/2>innerWidth/2);
+      document.getElementById('drawer-icon').textContent = WIDGET_META[id].icon;
+      document.getElementById('drawer-title').textContent = WIDGET_META[id].title;
+      renderDrawerContent(id);
+      document.getElementById('config-drawer').classList.remove('translate-x-[118%]');
+      Object.keys(appState.widgets).forEach(k => document.getElementById(`widget-${k}`)?.classList.toggle('is-selected', k === id));
+    }
+
+    function closeDrawer() {
+      appState.activeDrawerWidget = null;
+      document.getElementById('config-drawer').classList.remove('on-left');
+      document.getElementById('config-drawer').classList.add('translate-x-[118%]');
+      Object.keys(appState.widgets).forEach(k => document.getElementById(`widget-${k}`)?.classList.remove('is-selected'));
+    }
+
+    const segStyle = active => active
+      ? 'background: var(--lumi-panel-bg); color: var(--lumi-text); font-weight: 600; box-shadow: 0 1px 4px rgba(0,0,0,0.08);'
+      : 'background: transparent; color: var(--lumi-text-secondary);';
+
+    function toggleRow(key, label, checked) {
+      return `
+        <label class="flex items-center justify-between cursor-pointer">
+          <span class="text-xs" style="color: var(--lumi-text-secondary);">${label}</span>
+          <input type="checkbox" data-cfg-toggle="${key}" ${checked ? 'checked' : ''} class="sr-only peer" />
+          <div class="w-9 h-5 rounded-full relative transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:rounded-full after:bg-white after:shadow-sm after:transition-transform peer-checked:after:translate-x-4" style="background: ${checked ? '#5B8DEF' : 'var(--lumi-divider)'};"></div>
+        </label>
+      `;
+    }
+
+    function rangeRow(key, label, val, min, max, step, fmt) {
+      return `
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-xs">
+            <span style="color: var(--lumi-text-secondary);">${label}</span>
+            <span class="tabular-nums font-medium" data-range-val="${key}">${fmt(val)}</span>
+          </div>
+          <input type="range" data-cfg-range="${key}" min="${min}" max="${max}" step="${step}" value="${val}" />
+        </div>
+      `;
+    }
+
+    function renderDrawerContent(id) {
+      const w = appState.widgets[id];
+      const body = document.getElementById('drawer-body');
+      const resolvedMat = resolveMaterial(w);
+      const matOpts = [{ id: 'follow', name: '跟随全局' }, ...MATERIALS];
+      const sizePresets = [{ v: 0.8, l: '小 0.8×' }, { v: 1.0, l: '默认 1.0×' }, { v: 1.25, l: '大 1.25×' }, { v: 1.5, l: '超大 1.5×' }];
+
+      let html = `
+        <!-- 1. 样式与材质 -->
+        <section class="space-y-3">
+          <div class="text-[11px] font-semibold uppercase tracking-wider" style="color: var(--lumi-text-muted);">样式与材质</div>
+          <div class="grid grid-cols-3 gap-1 p-1 rounded-2xl" style="background: var(--lumi-surface-subtle);">
+            ${STYLE_META[id].map(st => `<button data-set-style="${st.id}" class="py-1.5 px-1 rounded-xl text-xs transition-all" style="${segStyle(w.style === st.id)}">${st.name}</button>`).join('')}
+          </div>
+          <div class="grid grid-cols-3 gap-1.5">
+            ${matOpts.map(m => `<button data-set-mat="${m.id}" class="py-1.5 px-2 rounded-xl text-[11px] transition-all" style="${w.material === m.id ? 'background: var(--lumi-accent); color: #fff; font-weight: 500;' : 'background: var(--lumi-surface-subtle); color: var(--lumi-text-secondary);'}">${m.name}</button>`).join('')}
+          </div>
+          ${resolvedMat === 'frosted' ? rangeRow('opacity', '毛玻璃不透明度', w.config.opacity, 0.28, 0.92, 0.02, v => `${Math.round(v * 100)}%`) : ''}
+          ${(resolvedMat === 'frosted' || resolvedMat === 'liquid') ? rangeRow('blur', '背景模糊强度', w.config.blur, 6, 40, 2, v => `${v}px`) : ''}
+        </section>
+
+        <!-- 2. 尺寸与位置 -->
+        <section class="space-y-3 pt-4" style="border-top: 1px solid var(--lumi-divider);">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-semibold uppercase tracking-wider" style="color: var(--lumi-text-muted);">尺寸与位置</span>
+            <span class="tabular-nums text-xs font-semibold" data-size-val>${Math.round(w.size.scale * 100)}%</span>
+          </div>
+          <input type="range" data-size-slider min="0.60" max="1.80" step="0.01" value="${w.size.scale}" />
+          <div class="grid grid-cols-4 gap-1">
+            ${sizePresets.map(p => `<button data-set-scale="${p.v}" class="py-1.5 rounded-xl text-[10px] transition-all" style="${Math.abs(w.size.scale - p.v) < 0.01 ? 'background: var(--lumi-accent); color: #fff; font-weight: 500;' : 'background: var(--lumi-surface-subtle); color: var(--lumi-text-secondary);'}">${p.l}</button>`).join('')}
+          </div>
+          <div class="grid grid-cols-3 gap-1.5 pt-1">
+            ${ANCHORS.map(a => {
+              const active = w.position.mode === 'default' && w.position.default_anchor === a.id;
+              return `<button data-set-anchor="${a.id}" class="py-1.5 rounded-xl text-[11px] transition-all" style="${active ? 'background: var(--lumi-accent); color: #fff; font-weight: 500;' : 'background: var(--lumi-surface-subtle); color: var(--lumi-text-secondary);'}">${a.label}</button>`;
+            }).join('')}
+          </div>
+          <div class="grid grid-cols-3 gap-1.5">
+            <button data-drawer-action="reset_size" class="py-1.5 rounded-xl text-[11px] font-medium hover:bg-[var(--lumi-surface-hover)]" style="background: var(--lumi-surface-subtle);">默认大小</button>
+            <button data-drawer-action="reset_pos" class="py-1.5 rounded-xl text-[11px] font-medium hover:bg-[var(--lumi-surface-hover)]" style="background: var(--lumi-surface-subtle);">默认位置</button>
+            <button data-drawer-action="lock" class="py-1.5 rounded-xl text-[11px] font-medium hover:bg-[var(--lumi-surface-hover)]" style="background: var(--lumi-surface-subtle);">${w.position.locked ? '🔓 解锁' : '🔒 锁定'}</button>
+          </div>
+        </section>
+
+        <!-- 3. 组件专属配置 -->
+        <section class="space-y-3.5 pt-4" style="border-top: 1px solid var(--lumi-divider);">
+          <div class="text-[11px] font-semibold uppercase tracking-wider" style="color: var(--lumi-text-muted);">专属配置</div>
+      `;
+
+      if (id === 'clock') {
+        html += `${toggleRow('format_24h', '24 小时制', w.config.format_24h)}${toggleRow('show_seconds', '显示秒数', w.config.show_seconds)}${toggleRow('show_date', '显示日期与星期', w.config.show_date)}`;
+      } else if (id === 'calendar') {
+        html += `
+          ${toggleRow('show_lunar', '显示农历与节气', w.config.show_lunar)}
+          ${toggleRow('show_holiday_badge', '显示法定节假日「休/班」标记', w.config.show_holiday_badge)}
+          <div class="grid grid-cols-2 gap-1 p-1 rounded-2xl" style="background: var(--lumi-surface-subtle);">
+            ${[['mon','周一起始'],['sun','周日起始']].map(([v, l]) => `<button data-cfg-btn="week_start" data-val="${v}" class="py-1.5 rounded-xl text-xs transition-all" style="${segStyle(w.config.week_start === v)}">${l}</button>`).join('')}
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <input type="text" data-cfg-input="custom_holiday_name" value="${w.config.custom_holiday_name}" placeholder="自定义节日名" class="lumi-input px-2.5 py-1.5 rounded-xl text-xs" />
+            <input type="date" data-cfg-input="custom_holiday_date" value="${w.config.custom_holiday_date}" class="lumi-input px-2.5 py-1.5 rounded-xl text-xs" />
+          </div>
+        `;
+      } else if (id === 'hardware') {
+        html += `
+          ${toggleRow('quiet_mode', '静谧降噪模式（悬停显数字）', w.config.quiet_mode)}
+          ${rangeRow('refresh_interval', '刷新频率', w.config.refresh_interval, 1, 5, 1, v => `${v} 秒`)}
+          ${rangeRow('warn_threshold', '高负载变色阈值', w.config.warn_threshold, 60, 95, 5, v => `${v}%`)}
+          ${toggleRow('simulate_high_load', '模拟高负载', w.config.simulate_high_load)}
+          ${toggleRow('show_cpu', '显示 CPU', w.config.show_cpu)}
+          ${toggleRow('show_mem', '显示内存', w.config.show_mem)}
+        `;
+      } else if (id === 'countdown') {
+        html += `
+          <input type="text" data-cfg-input="title" value="${w.config.title}" placeholder="事件标题" class="lumi-input w-full px-3 py-2 rounded-xl text-xs" />
+          <input type="date" data-cfg-input="target_date" value="${w.config.target_date}" class="lumi-input w-full px-3 py-2 rounded-xl text-xs" />
+          <textarea rows="2" data-cfg-input="focus_note" placeholder="专注提示语" class="lumi-input w-full px-3 py-2 rounded-xl text-xs resize-none">${w.config.focus_note}</textarea>
+          <div class="grid grid-cols-2 gap-1 p-1 rounded-2xl" style="background: var(--lumi-surface-subtle);">
+            ${[['countdown','倒数日'],['countup','已过去正数日']].map(([v, l]) => `<button data-cfg-btn="count_mode" data-val="${v}" class="py-1.5 rounded-xl text-xs transition-all" style="${segStyle(w.config.count_mode === v)}">${l}</button>`).join('')}
+          </div>
+          <div class="flex items-center gap-2.5 pt-0.5">
+            ${ACCENT_COLORS.map(c => `<button data-cfg-btn="accent_color" data-val="${c.value}" title="${c.name}" class="w-6 h-6 rounded-full transition-transform ${w.config.accent_color === c.value ? 'scale-110 ring-2 ring-[var(--lumi-text)]' : 'opacity-75 hover:opacity-100'}" style="background: ${c.value};"></button>`).join('')}
+          </div>
+        `;
+      } else if (id === 'weather') {
+        html += `
+          <input type="text" data-cfg-input="city" value="${w.config.city}" placeholder="城市名称" class="lumi-input w-full px-3 py-2 rounded-xl text-xs" />
+          <div class="grid grid-cols-2 gap-1 p-1 rounded-2xl" style="background: var(--lumi-surface-subtle);">
+            ${[['C','摄氏度 (°C)'],['F','华氏度 (°F)']].map(([v, l]) => `<button data-cfg-btn="unit" data-val="${v}" class="py-1.5 rounded-xl text-xs transition-all" style="${segStyle(w.config.unit === v)}">${l}</button>`).join('')}
+          </div>
+          ${toggleRow('show_sun_glow', '显示日出日落与光影指数', w.config.show_sun_glow)}
+          <div class="grid grid-cols-2 gap-1.5">
+            ${Object.entries(WEATHER_SCENES).map(([k, s]) => `<button data-cfg-btn="scene" data-val="${k}" class="py-1.5 rounded-xl text-xs transition-all" style="${w.config.scene === k ? 'background: var(--lumi-accent); color: #fff; font-weight: 500;' : 'background: var(--lumi-surface-subtle); color: var(--lumi-text-secondary);'}">${s.label}</button>`).join('')}
+          </div>
+        `;
+      } else if (id === 'battery') {
+        html += `
+          ${toggleRow('quiet_mode', '静谧模式（悬停显示百分比）', w.config.quiet_mode)}
+          ${rangeRow('warn_threshold', '低电量预警阈值', w.config.warn_threshold, 10, 40, 5, v => `${v}%`)}
+          ${toggleRow('simulate_low', '模拟低电量演示', w.config.simulate_low)}
+          ${toggleRow('show_mouse', '无线鼠标', w.config.show_mouse)}
+          ${toggleRow('show_keyboard', '机械键盘', w.config.show_keyboard)}
+          ${toggleRow('show_headphone', '降噪耳机', w.config.show_headphone)}
+          ${toggleRow('show_phone', '智能手机', w.config.show_phone)}
+        `;
+      } else if (id === 'music') {
+        html += toggleRow('artist','显示歌手',w.config.artist) + toggleRow('progress','显示播放进度',w.config.progress);
+      } else if (id === 'todo') {
+        html += `
+          <input type="text" data-cfg-input="title" value="${w.config.title}" placeholder="清单标题" class="lumi-input w-full px-3 py-2 rounded-xl text-xs" />
+          ${toggleRow('hide_completed', '自动隐藏已完成项', w.config.hide_completed)}
+          <div class="flex gap-1.5">
+            <input type="text" id="new-todo-input" placeholder="输入新待办事项..." class="lumi-input flex-1 px-3 py-1.5 rounded-xl text-xs" />
+            <button id="btn-add-todo" class="px-3 py-1.5 rounded-xl text-xs font-medium text-white" style="background: var(--lumi-accent);">添加</button>
+          </div>
+          <div class="space-y-1.5">
+            ${w.config.items.map(item => `
+              <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-xs" style="background: var(--lumi-surface-subtle);">
+                <span class="truncate ${item.done ? 'line-through opacity-50' : ''}">${item.text}</span>
+                <button data-del-todo="${item.id}" class="text-[11px] opacity-60 hover:opacity-100 shrink-0">✕</button>
+              </div>
+            `).join('')}
+          </div>
+        `;
+      }
+
+      html += `</section>`;
+      body.innerHTML = html;
+      bindDrawerEvents(id);
+    }
+
+    function bindDrawerEvents(id) {
+      const body = document.getElementById('drawer-body');
+      const w = appState.widgets[id];
+
+      body.querySelectorAll('[data-set-style]').forEach(b => b.onclick = () => { w.style = b.dataset.setStyle; updateWidgetDOM(id); renderDrawerContent(id); });
+      body.querySelectorAll('[data-set-mat]').forEach(b => b.onclick = () => { w.material = b.dataset.setMat; updateWidgetDOM(id); renderDrawerContent(id); });
+
+      const sizeSlider = body.querySelector('[data-size-slider]');
+      if (sizeSlider) {
+        sizeSlider.oninput = () => {
+          const s = Number(sizeSlider.value);
+          w.size.scale = s;
+          w.size.mode = Math.abs(s - w.size.default_scale) < 0.01 ? 'default' : 'custom';
+          const lbl = body.querySelector('[data-size-val]');
+          if (lbl) lbl.textContent = `${Math.round(s * 100)}%`;
+          arrange();
+        };
+      }
+      body.querySelectorAll('[data-set-scale]').forEach(b => b.onclick = () => {
+        const s = Number(b.dataset.setScale);
+        w.size.scale = s;
+        w.size.mode = s === w.size.default_scale ? 'default' : 'custom';
+        updateWidgetDOM(id);
+        renderDrawerContent(id);
+      });
+      body.querySelectorAll('[data-set-anchor]').forEach(b => b.onclick = () => { w.position.mode = 'default'; w.position.override=false; w.position.default_anchor = b.dataset.setAnchor; updateWidgetDOM(id); renderDrawerContent(id); });
+      body.querySelectorAll('[data-drawer-action]').forEach(b => b.onclick = () => {
+        const a = b.dataset.drawerAction;
+        if (a === 'reset_size') resetWidgetSize(id);
+        if (a === 'reset_pos') resetWidgetPosition(id);
+        if (a === 'lock') toggleLock(id);
+      });
+      body.querySelectorAll('[data-cfg-toggle]').forEach(inp => inp.onchange = () => {
+        w.config[inp.dataset.cfgToggle] = inp.checked;
+        if (id === 'hardware' && inp.dataset.cfgToggle === 'simulate_high_load') tickHardwareStats();
+        else updateWidgetDOM(id);
+        renderDrawerContent(id);
+      });
+      body.querySelectorAll('[data-cfg-range]').forEach(inp => inp.oninput = () => {
+        const k = inp.dataset.cfgRange, v = Number(inp.value);
+        w.config[k] = v;
+        const lbl = body.querySelector(`[data-range-val="${k}"]`);
+        if (lbl) lbl.textContent = k === 'opacity' ? `${Math.round(v*100)}%` : k === 'blur' ? `${v}px` : k === 'refresh_interval' ? `${v} 秒` : `${v}%`;
+        if (id === 'hardware' && k === 'refresh_interval') restartHardwareTimer();
+        updateWidgetDOM(id);
+      });
+      body.querySelectorAll('[data-cfg-btn]').forEach(b => b.onclick = () => { w.config[b.dataset.cfgBtn] = b.dataset.val; updateWidgetDOM(id); renderDrawerContent(id); });
+      body.querySelectorAll('[data-cfg-input]').forEach(inp => inp.oninput = () => { w.config[inp.dataset.cfgInput] = safeText(inp.value); updateWidgetDOM(id); });
+
+      // 待办新增与删除
+      const addTodoBtn = body.querySelector('#btn-add-todo');
+      const newTodoInp = body.querySelector('#new-todo-input');
+      if (addTodoBtn && newTodoInp) {
+        const addFn = () => {
+          const txt = safeText(newTodoInp.value.trim());
+          if (!txt) return;
+          w.config.items.push({ id: `t${Date.now()}`, text: txt, done: false, mins: 25, priority: '#5B8DEF' });
+          updateWidgetDOM('todo');
+          renderDrawerContent('todo');
+        };
+        addTodoBtn.onclick = addFn;
+        newTodoInp.onkeydown = (e) => { if (e.key === 'Enter') addFn(); };
+      }
+      body.querySelectorAll('[data-del-todo]').forEach(b => b.onclick = () => {
+        w.config.items = w.config.items.filter(i => i.id !== b.dataset.delTodo);
+        updateWidgetDOM('todo');
+        renderDrawerContent('todo');
+      });
+    }
+
+    /*************************************************************************
+     * 8. 壁纸、控制坞、全局交互与定时器
+     *************************************************************************/
+    function applyWallpaper(idx) {
+      appState.wallpaperIndex = idx;
+      const wp = WALLPAPERS[idx];
+      const layer = document.getElementById('wallpaper-layer');
+      layer.style.background = wp.bg;
+      layer.innerHTML = wp.svg;
+      document.body.classList.toggle('wp-dark-bg', wp.darkBg);
+      syncDockControls();
+    }
+
+    function syncDockControls() {
+      document.querySelectorAll('[data-global-mat]').forEach(btn => {
+        btn.style.cssText = segStyle(btn.dataset.globalMat === appState.globalMaterial);
+      });
+      document.querySelectorAll('[data-wp-idx]').forEach(btn => {
+        const active = Number(btn.dataset.wpIdx) === appState.wallpaperIndex;
+        btn.style.transform = active ? 'scale(1.18)' : 'scale(1)';
+        btn.style.boxShadow = active ? '0 0 0 2px var(--lumi-text)' : 'none';
+      });
+      document.querySelectorAll('[data-toggle-widget]').forEach(btn => {
+        const enabled = appState.widgets[btn.dataset.toggleWidget].enabled;
+        btn.style.background = enabled ? 'var(--lumi-surface-hover)' : 'transparent';
+        btn.style.opacity = enabled ? '1' : '0.42';
+        const dot = btn.querySelector('.active-dot');
+        if (dot) dot.style.opacity = enabled ? '1' : '0';
+      });
+    }
+
+    function toggleDockVisibility() {
+      closeDrawer();byId("options").hidden=true;
+      appState.dockHidden = !appState.dockHidden;
+      const dock = document.getElementById('dock');
+      const showBtn = document.getElementById('btn-show-dock');
+
+      dock.classList.toggle('opacity-0', appState.dockHidden);
+      dock.classList.toggle('pointer-events-none', appState.dockHidden);
+      showBtn.classList.toggle('hidden', !appState.dockHidden);
+      document.body.classList.toggle("clean",appState.dockHidden);
+      if (appState.dockHidden) showToast('纯净预览模式（按 H 恢复控制坞）');
+    }
+
+    function tickHardwareStats() {
+      const high = appState.widgets.hardware.config.simulate_high_load;
+      const tCpu = high ? 84 + Math.random() * 14 : 16 + Math.random() * 26;
+      const tMem = high ? 82 + Math.random() * 13 : 44 + Math.random() * 18;
+      appState.hwStats.cpu = Math.max(5, Math.min(99, Math.round(appState.hwStats.cpu * 0.45 + tCpu * 0.55)));
+      appState.hwStats.mem = Math.max(10, Math.min(99, Math.round(appState.hwStats.mem * 0.55 + tMem * 0.45)));
+      appState.hwStats.cpuHistory = [...appState.hwStats.cpuHistory.slice(1), appState.hwStats.cpu];
+      appState.hwStats.memHistory = [...appState.hwStats.memHistory.slice(1), appState.hwStats.mem];
+      if (!document.querySelector(".is-dragging,.is-resizing") && appState.widgets.hardware.enabled) updateWidgetDOM('hardware');
+    }
+
+    function restartHardwareTimer() {
+      clearInterval(hwTimer);
+      if(!appState.widgets.hardware.enabled)return;
+      hwTimer = setInterval(tickHardwareStats, (appState.widgets.hardware.config.refresh_interval || 2) * 1000);
+    }
+
+    function initControls() {
+      // 5 壁纸色板
+      const swatchBox = document.getElementById('wallpaper-swatches');
+      swatchBox.innerHTML = WALLPAPERS.map((wp, i) => `<button data-wp-idx="${i}" title="${wp.name}" class="w-4 h-4 rounded-full transition-all" style="background: ${wp.swatch};"></button>`).join('');
+      swatchBox.querySelectorAll('[data-wp-idx]').forEach(btn => btn.onclick = () => {
+        const i = Number(btn.dataset.wpIdx);
+        applyWallpaper(i);
+        showToast(`壁纸：${WALLPAPERS[i].name}`);
+      });
+
+      // 7 小组件显隐开关（带活跃小圆点）
+      const toggleBox = document.getElementById('dock-widget-toggles');
+      toggleBox.innerHTML = Object.keys(WIDGET_META).map(id => `
+        <button title="${WIDGET_META[id].title}" data-toggle-widget="${id}" class="relative px-2 py-1 rounded-full text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap" title="${WIDGET_META[id].title}">
+          <span>${WIDGET_META[id].icon}</span>
+          <span class="hidden 2xl:inline text-[11px]">${WIDGET_META[id].short}</span>
+          <span class="active-dot absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full transition-opacity" style="background: var(--lumi-accent);"></span>
+        </button>
+      `).join('');
+      toggleBox.querySelectorAll('[data-toggle-widget]').forEach(btn => btn.onclick = () => {
+        const id = btn.dataset.toggleWidget;
+        appState.widgets[id].enabled = !appState.widgets[id].enabled;
+        if (!appState.widgets[id].enabled && appState.activeDrawerWidget===id)closeDrawer();
+        updateWidgetDOM(id);
+      });
+
+      // 全局材质
+      document.querySelectorAll('[data-global-mat]').forEach(btn => btn.onclick = () => {
+        appState.globalMaterial = btn.dataset.globalMat;
+        updateAllWidgets();
+        if (appState.activeDrawerWidget) renderDrawerContent(appState.activeDrawerWidget);
+        showToast(`全局材质：${MATERIALS.find(m => m.id === appState.globalMaterial)?.name}`);
+      });
+
+      // 主题
+      document.getElementById('btn-theme').onclick = () => {
+        appState.theme = appState.theme === 'light' ? 'dark' : 'light';
+        document.body.setAttribute('data-theme', appState.theme);
+        document.getElementById('theme-icon').textContent = appState.theme === 'light' ? '☀️' : '🌙';
+        showToast(appState.theme === 'light' ? '亮色磨砂模式' : '深邃哑光模式');
+      };
+
+      // 8px 网格
+      document.getElementById('btn-grid').onclick = (e) => {
+        appState.showGrid = !appState.showGrid;
+        document.getElementById('grid-overlay').classList.toggle('opacity-100', appState.showGrid);
+        document.getElementById('grid-overlay').classList.toggle('opacity-0', !appState.showGrid);
+        e.currentTarget.style.background = appState.showGrid ? 'var(--lumi-surface-hover)' : 'transparent';
+      };
+
+      // 一键重置全部位置与大小
+      byId('btn-reset-all').onclick = () => {byId('resetPrompt').returnValue='';byId('resetPrompt').showModal()};
+      window.resetLayout = () => {
+        Object.keys(appState.widgets).forEach(id => {
+          const w = appState.widgets[id];
+          Object.assign(w.position,{mode:'default',override:false,default_anchor:homeAnchors[id]});
+          w.size.scale = w.size.default_scale;
+          w.size.mode = 'default';
+          updateWidgetDOM(id);
+        });
+        if (appState.activeDrawerWidget) renderDrawerContent(appState.activeDrawerWidget);
+        showToast('已重置全部组件的默认位置与大小');
+      };
+
+      document.getElementById('btn-hide-dock').onclick = toggleDockVisibility;
+      document.getElementById('btn-show-dock').onclick = toggleDockVisibility;
+      document.addEventListener('keydown', (e) => {
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+        if (e.key === 'h' || e.key === 'H') toggleDockVisibility();
+      });
+
+      // 属性抽屉
+      document.getElementById('btn-close-drawer').onclick = closeDrawer;
+      window.addEventListener('resize', applyAllPositions);
+    }
+
+    function startEditor(){
+      restoreEditor();
+      applyWallpaper(appState.wallpaperIndex);
+      mountAllWidgets();
+      initControls();
+      setupEditor();
+      setInterval(() => {
+        if (!appState.widgets.clock.enabled || document.querySelector(".is-dragging,.is-resizing")) return;
+
+        updateWidgetDOM('clock');
+        lastMinuteStr=getClockParts(appState.widgets.clock.config.format_24h).m;
+
+      }, 1000);
+      restartHardwareTimer();
+    }
+  </script>
+  <script data-file="editor.js">
+"use strict";
+const byId = (id) => document.getElementById(id);
+const safeText = (text) =>
+  text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+const fitScale = () => Math.min(1, innerWidth / 1120, innerHeight / 790);
+const inSettings = parent !== window;
+let session, saved;
+function restoreEditor() {
+  if (!saved) return;
+  Object.assign(appState, saved);
+  document.body.dataset.theme = appState.theme;
+  byId("theme-icon").textContent = appState.theme === "dark" ? "🌙" : "☀️";
+}
+function snapshot() {
+  const { widgets, theme, globalMaterial, wallpaperIndex, screen, pause, edge, avoid } = appState;
+  return structuredClone({ widgets, theme, globalMaterial, wallpaperIndex, screen, pause, edge, avoid });
+}
+function musicCard(w) {
+  const { cls, style } = getSurfaceProps(w);
+  return `<div class="${cls} musicCard ${w.style}" style="${style}"><i></i><div><b>夜航星</b>${w.config.artist ? "<small>Lumi · 试听示例</small>" : ""}${w.config.progress ? "<em></em>" : ""}</div></div>`;
+}
+const iconPaths = [
+  "M3 6H10L12 8H21V19H3Z",
+  "M5 18L12 4L19 18M8 13H16",
+  "M5 12L10 17L20 6",
+  "M9 17V7L19 5V15M9 17a3 2 0 1 1-3-2H9M19 15a3 2 0 1 1-3-2H19",
+  "M12 3L20 8V16L12 21L4 16V8ZM4 8L12 12L20 8M12 12V21",
+  "M5 12H19M12 5V19",
+];
+const icons = iconPaths
+  .map(
+    (d, i) =>
+      `<i style="background:${["#428ff5", "#7965ec", "#39bfa3", "#fa6178", "#2f354b", "#818ca4"][i]}"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="${d}"/></svg></i>`,
+  )
+  .join("");
+document.body.insertAdjacentHTML(
+  "beforeend",
+  `
+<div id="topTools" class="editorBar lumi-panel">
+<button id="settingsBtn">桌面选项 ▾</button><button id="guides" aria-pressed="false">避让范围</button></div>
+<div id="finishTools" class="editorBar lumi-panel"><button id="cancel">取消</button><button id="done">完成</button></div>
+<button id="islandDemo" aria-label="展开或收起模拟灵动岛"><span>• ᴗ •</span><b>♫　夜航星</b><i>▂▅▇▃</i><small>模拟展开　·　再次点击收起</small></button>
+<div id="barDemo" class="lumi-panel" title="模拟 Dock">${icons}</div>
+<div id="taskDemo"><span>☀　23°</span><div><b>⊞</b>⌕ ${icons.slice(0, icons.lastIndexOf("<i "))}</div><span>⌃　◖）　▰　10:08</span></div>
+<div id="options" class="lumi-panel" hidden>
+<strong>桌面选项</strong>
+<label>显示屏幕<select id="screen"><option>主屏</option><option>副屏</option></select></label>
+<label>全屏时暂停渲染<input id="pause" type="checkbox"></label>
+<label>自动避让<input id="avoid" type="checkbox"></label>
+<label>模拟 Dock<select id="edge"><option value="bottom">底部</option><option value="left">左侧</option><option value="right">右侧</option><option value="off">隐藏</option></select></label>
+<p>仅模拟桌面布局和数据。点击顶部灵动岛可预览展开效果。拖动时按住 Alt 可忽略避让。</p>
+</div>
+<dialog id="resetPrompt" class="lumi-panel"><strong>恢复所有组件的位置和大小？</strong><form method="dialog"><button>取消</button><button value="reset">恢复</button></form></dialog>
+`,
+);
+appState.edge = "bottom";
+appState.pause = true;
+appState.screen = 0;
+appState.avoid = true;
+let occupied = [];
+function block(rect, gap = 10) {
+  return { l: rect.left - gap, r: rect.right + gap, t: rect.top - gap, b: rect.bottom + gap };
+}
+// 只预留收起后的灵动岛区域。临时展开不会改写用户的位置。
+function arrange() {
+  const bar = byId("barDemo");
+  bar.dataset.edge = appState.edge;
+  occupied = [block(byId("taskDemo").getBoundingClientRect(), 8)];
+  if (appState.avoid) {
+    occupied.push(block({ left: innerWidth / 2 - 82, right: innerWidth / 2 + 82, top: 0, bottom: 48 }, 14));
+    if (appState.edge !== "off") occupied.push(block(bar.getBoundingClientRect(), 12));
+  }
+  for (const id of ["dock", "topTools", "finishTools"])
+    occupied.push(block(byId(id).getBoundingClientRect(), 10));
+  const rank = (w) => (w.position.locked ? 0 : w.position.mode === "custom" ? 1 : 2);
+  for (const [id, w] of Object.entries(appState.widgets).sort((a, b) => rank(a[1]) - rank(b[1]))) {
+    if (!w.enabled) continue;
+    applyWidgetPosition(id);
+    occupied.push(block(byId("widget-" + id).getBoundingClientRect(), 9));
+  }
+}
+// 在各障碍物四边寻找距离原锚点最近的空位，空间不足时优先减少遮挡。
+function place(el, x, y) {
+  const { width: w, height: h } = el.getBoundingClientRect();
+  const clampX = (n) => Math.round(Math.max(12, Math.min(innerWidth - w - 12, n)));
+  const clampY = (n) => Math.round(Math.max(16, Math.min(innerHeight - h - 48, n)));
+  const ignore = appState.widgets[el.id.slice(7)].position.override;
+  const xs = new Set([clampX(x)]),
+    ys = new Set([clampY(y)]);
+  for (const b of occupied) {
+    xs.add(clampX(b.l - w - 1));
+    xs.add(clampX(b.r + 1));
+    ys.add(clampY(b.t - h - 1));
+    ys.add(clampY(b.b + 1));
+  }
+  let score = Infinity,
+    best;
+  for (const l of xs)
+    for (const t of ys) {
+      let cost = (l - x) ** 2 + (t - y) ** 2;
+      if (cost >= score) continue;
+      if (!ignore)
+        for (const b of occupied) {
+          const overlap =
+            Math.max(0, Math.min(l + w, b.r) - Math.max(l, b.l)) *
+            Math.max(0, Math.min(t + h, b.b) - Math.max(t, b.t));
+          if (overlap) cost += 1e7 + overlap * 100;
+        }
+      if (cost < score) {
+        score = cost;
+        best = [l, t];
+      }
+    }
+  el.style.left = best[0] + "px";
+  el.style.top = best[1] + "px";
+}
+function setupEditor() {
+  let initial = snapshot();
+  document.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".widget-wrapper") && !appState.dockHidden) document.body.classList.add("moving");
+  });
+  for (const name of ["pointerup", "pointercancel"])
+    document.addEventListener(name, () => document.body.classList.remove("moving"), true);
+  function finish(apply) {
+    if (session) {
+      session.postMessage(apply ? snapshot() : null);
+      return;
+    }
+    if (apply) initial = snapshot();
+    if (!apply) {
+      saved = structuredClone(initial);
+      restoreEditor();
+      applyWallpaper(appState.wallpaperIndex);
+      updateAllWidgets();
+      setupOptions();
+    }
+    closeDrawer();
+    byId("options").hidden = true;
+    if (!appState.dockHidden) toggleDockVisibility();
+    showToast(apply ? "已进入预览，按 H 继续编辑" : "已取消修改");
+  }
+  byId("done").onclick = () => finish(true);
+  byId("cancel").onclick = () => finish(false);
+  byId("settingsBtn").onclick = () => {
+    closeDrawer();
+    byId("options").hidden = !byId("options").hidden;
+  };
+  byId("guides").onclick = (e) =>
+    e.target.setAttribute("aria-pressed", document.body.classList.toggle("guiding"));
+  byId("islandDemo").onclick = (e) => e.currentTarget.classList.toggle("expanded");
+  function setupOptions() {
+    for (const k of ["screen", "edge", "pause", "avoid"]) {
+      const el = byId(k),
+        prop = k === "screen" ? "selectedIndex" : el.type === "checkbox" ? "checked" : "value";
+      el[prop] = appState[k];
+      el.onchange = () => {
+        appState[k] = el[prop];
+        arrange();
+        if (k === "screen") showToast("模拟显示器 · " + el.options[el.selectedIndex].text);
+        if (k === "pause") showToast("仅记录模拟偏好，不检测系统窗口");
+      };
+    }
+  }
+  setupOptions();
+  byId("resetPrompt").onclose = (e) => {
+    if (e.target.returnValue === "reset") resetLayout();
+  };
+  document.addEventListener("pointerdown", (e) => {
+    if (!e.target.closest("#options,#settingsBtn")) byId("options").hidden = true;
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || byId("resetPrompt").open) return;
+    if (!byId("context-menu").classList.contains("hidden")) byId("context-menu").classList.add("hidden");
+    else if (appState.activeDrawerWidget) closeDrawer();
+    else if (!byId("options").hidden) byId("options").hidden = true;
+    else if (appState.dockHidden) toggleDockVisibility();
+    else if (byId("islandDemo").classList.contains("expanded"))
+      byId("islandDemo").classList.remove("expanded");
+    else finish(false);
+  });
+  for (const el of document.querySelectorAll(".widget-wrapper")) {
+    el.ondblclick = (e) => {
+      if (!e.target.closest("button,.widget-resize-handle") && !appState.dockHidden)
+        openDrawer(el.id.slice(7));
+    };
+  }
+  arrange();
+}
+if (inSettings) {
+  window.addEventListener("message", function receive(e) {
+    if (e.source !== parent || !e.ports[0]) return;
+    window.removeEventListener("message", receive);
+    session = e.ports[0];
+    saved = e.data.state;
+    let ratio;
+    function calibrate() {
+      if (ratio === devicePixelRatio) return;
+      ratio = devicePixelRatio;
+      session.postMessage({ viewport: innerWidth });
+    }
+    calibrate();
+    window.addEventListener("resize", calibrate);
+    for (const [id, on] of Object.entries(e.data.enabled)) (saved || appState).widgets[id].enabled = on;
+    startEditor();
+  });
+  parent.postMessage("editor-ready", "*");
+} else startEditor();
+
+</script>
+</body>
+</html>

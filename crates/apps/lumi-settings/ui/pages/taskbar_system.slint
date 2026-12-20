@@ -107,9 +107,23 @@ component RuleEditor inherits FieldCard {
 }
 
 component TaskbarLivePreview inherits FieldCard {
+    private property <bool> preview-maximized: false;
+    private property <bool> preview-hidden: false;
+    private property <bool> beautify-on: Settings.fields[0].on;
+    private property <bool> smart-on: Settings.fields[4].on;
+    private property <int> active-mode: !beautify-on ? 3
+        : (preview-maximized && smart-on ? Settings.fields[3].value : Settings.fields[2].value);
+    private property <bool> tint-on: Settings.fields[9].on || Settings.fields[28].on;
+    private property <float> tint-alpha: clamp(Settings.fields[11].value / 100.0, 0.0, 1.0);
+    private property <bool> can-hide: Settings.fields[12].value > 1;
+    private property <bool> is-hidden: can-hide && preview-hidden;
+    private property <string> info-sample: Settings.fields[40].value == 0 ? "↓1.2M ↑120K"
+        : Settings.fields[40].value == 1 ? "CPU 18% · 42%"
+        : "↓1.2M · CPU 18%";
+
     VerticalLayout {
         padding: Theme.row-inset;
-        spacing: 8px;
+        spacing: 10px;
         HorizontalLayout {
             spacing: Theme.item-gap;
             Text {
@@ -117,39 +131,227 @@ component TaskbarLivePreview inherits FieldCard {
                 color: Theme.text-secondary;
                 font-size: 12px;
                 font-weight: 600;
+                vertical-alignment: center;
                 horizontal-stretch: 1;
             }
             Text {
-                text: (Settings.fields[0].on ? Settings.fields[2].options[Settings.fields[2].value].label : "原生外观")
+                text: (root.beautify-on ? Settings.fields[2].options[root.active-mode].label : "原生外观")
                     + " · " + Settings.fields[12].options[Settings.fields[12].value].label
-                    + " · " + Settings.fields[19].options[Settings.fields[19].value].label;
+                    + (Settings.fields[39].on ? " · 信息组件" : "");
                 color: Theme.text-secondary;
                 font-size: 11.5px;
+                vertical-alignment: center;
+            }
+            QuietButton {
+                label: root.preview-maximized ? "桌面态" : "最大化态";
+                ghost: true;
+                activated => { root.preview-maximized = !root.preview-maximized; }
+            }
+            if root.can-hide: QuietButton {
+                label: root.preview-hidden ? "显示任务栏" : "模拟隐藏";
+                ghost: true;
+                activated => { root.preview-hidden = !root.preview-hidden; }
             }
         }
+        // 模拟桌面壁纸画布，使全透明、毛玻璃、亚克力、云母、纯色与渐变都能直观对比
         Rectangle {
-            height: Theme.row-height * 1.9;
+            height: 116px;
             border-radius: 10px;
-            background: Theme.taskbar-previews[Settings.fields[2].value < 4 ? Settings.fields[2].value : 2];
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            background: @linear-gradient(135deg, #27325B 0%, #4C3F86 48%, #2E648F 100%);
             clip: true;
+
+            // 壁纸光斑装饰，突出透明与模糊层次
             Rectangle {
-                x: Theme.row-inset;
-                width: parent.width - Theme.row-inset * 2;
-                y: Theme.item-gap;
-                height: parent.height - Theme.item-gap * 2;
-                background: Theme.accent-soft;
+                x: 22px; y: 12px; width: 92px; height: 92px;
+                border-radius: 46px;
+                background: #9380ED66;
+            }
+            Rectangle {
+                x: parent.width - 140px; y: -14px; width: 116px; height: 116px;
+                border-radius: 58px;
+                background: #5B9BF859;
+            }
+            Rectangle {
+                x: parent.width * 0.42; y: 38px; width: 128px; height: 76px;
+                border-radius: 38px;
+                background: #4CC38A40;
+            }
+
+            // 模拟最大化应用窗口（切到最大化态时显示）
+            if root.preview-maximized: Rectangle {
+                x: 10px; y: 8px;
+                width: parent.width - 20px;
+                height: root.is-hidden ? parent.height - 16px : parent.height - 46px;
+                border-radius: 7px;
+                background: Theme.dark-mode ? #181A22EB : #F8FAFCED;
                 border-width: 1px;
-                border-color: Theme.border-strong;
+                border-color: #FFFFFF2E;
                 HorizontalLayout {
-                    y: (parent.height - self.height) / 2;
-                    height: Theme.body-size;
+                    padding-left: 10px; padding-right: 10px;
+                    height: 22px;
+                    spacing: 6px;
+                    alignment: start;
+                    Rectangle { y: 7px; width: 8px; height: 8px; border-radius: 4px; background: #EF5350; }
+                    Rectangle { y: 7px; width: 8px; height: 8px; border-radius: 4px; background: #E5A055; }
+                    Rectangle { y: 7px; width: 8px; height: 8px; border-radius: 4px; background: #4CC38A; }
+                    Text {
+                        text: "模拟最大化窗口";
+                        color: Theme.text-muted;
+                        font-size: 10.5px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // 隐藏态底边唤醒指示条
+            if root.is-hidden: Rectangle {
+                x: 0px;
+                y: parent.height - max(3px, Settings.fields[15].value * 0.6px);
+                width: parent.width;
+                height: max(3px, Settings.fields[15].value * 0.6px);
+                background: Theme.accent-primary.transparentize(0.35);
+            }
+
+            // 模拟 Windows 任务栏本体
+            if !root.is-hidden: Rectangle {
+                x: 0px;
+                y: parent.height - 36px;
+                width: parent.width;
+                height: 36px;
+                background: root.active-mode == 0 ? (
+                        root.tint-on && Settings.fields[11].value > 0
+                            ? (Settings.fields[28].on ? Theme.accent-primary : #181818).transparentize(1.0 - root.tint-alpha * 0.72)
+                            : #00000000
+                    )
+                    : root.active-mode == 1 ? (Theme.dark-mode ? #FFFFFF22 : #FFFFFF59)
+                    : root.active-mode == 2 ? (
+                        root.tint-on
+                            ? (Settings.fields[28].on ? Theme.accent-primary : #1D202A).transparentize(1.0 - clamp(0.28 + root.tint-alpha * 0.62, 0.25, 0.92))
+                            : (Theme.dark-mode ? #1E202AD9 : #F1F5F9D9)
+                    )
+                    : root.active-mode == 3 ? (Theme.dark-mode ? #20222AF2 : #EEF2F7F2)
+                    : root.active-mode == 4 ? @linear-gradient(90deg, #302E47EA 0%, #263248EA 100%)
+                    : root.active-mode == 5 ? (Settings.fields[28].on ? Theme.accent-primary.darker(0.35) : (Theme.dark-mode ? #1B1D26 : #E5E7EB))
+                    : @linear-gradient(90deg, Theme.accent-primary.transparentize(1.0 - clamp(0.45 + root.tint-alpha * 0.55, 0.45, 1.0)) 0%, #2B4C7EE8 100%);
+                border-width: root.active-mode == 0 && !(root.tint-on && Settings.fields[11].value > 0) ? 0px : 1px;
+                border-color: #FFFFFF28;
+
+                // 左侧区：天气/小组件 + 左侧信息组件
+                HorizontalLayout {
+                    x: 10px;
+                    y: 0px;
+                    height: parent.height;
+                    spacing: 8px;
+                    alignment: start;
+                    if !Settings.fields[36].on: Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 46px; height: 20px;
+                        border-radius: 5px;
+                        background: #FFFFFF22;
+                        Text {
+                            text: "☀ 23°";
+                            color: #FFFFFFE6;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if Settings.fields[39].on && Settings.fields[41].value == 1: Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 20px;
+                        width: left-info-text.preferred-width + 12px;
+                        border-radius: 5px;
+                        background: #00000038;
+                        border-width: 1px;
+                        border-color: #FFFFFF24;
+                        left-info-text := Text {
+                            text: root.info-sample;
+                            color: #FFFFFFF0;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // 居中核心图标区：开始、搜索、任务视图、应用图标
+                HorizontalLayout {
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
                     alignment: center;
-                    spacing: Theme.item-gap / 2;
-                    for item in 5: Rectangle {
-                        width: Theme.body-size;
-                        height: self.width;
-                        border-radius: self.width / 3;
-                        background: Theme.accent-primary;
+                    spacing: 6px;
+                    // 开始按钮
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 18px; height: 18px;
+                        border-radius: 4px;
+                        background: #5B9BF8;
+                    }
+                    // 搜索按钮
+                    if !Settings.fields[37].on: Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 44px; height: 18px;
+                        border-radius: 9px;
+                        background: #FFFFFF29;
+                        border-width: 1px;
+                        border-color: #FFFFFF2E;
+                        Text {
+                            text: "搜索";
+                            color: #FFFFFFD9;
+                            font-size: 9.5px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    // 任务视图按钮
+                    if !Settings.fields[38].on: Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 18px; height: 18px;
+                        border-radius: 4px;
+                        background: #FFFFFF30;
+                        border-width: 1px;
+                        border-color: #FFFFFF40;
+                    }
+                    // 固定应用图标
+                    for app-color in [#9380ED, #4CC38A, #E5A055]: Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 18px; height: 18px;
+                        border-radius: 5px;
+                        background: app-color;
+                    }
+                }
+
+                // 右侧托盘区：托盘左侧信息组件 + 时间
+                HorizontalLayout {
+                    x: parent.width - self.preferred-width - 10px;
+                    y: 0px;
+                    height: parent.height;
+                    spacing: 8px;
+                    alignment: end;
+                    if Settings.fields[39].on && Settings.fields[41].value == 0: Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 20px;
+                        width: right-info-text.preferred-width + 12px;
+                        border-radius: 5px;
+                        background: #00000038;
+                        border-width: 1px;
+                        border-color: #FFFFFF24;
+                        right-info-text := Text {
+                            text: root.info-sample;
+                            color: #FFFFFFF0;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Text {
+                        text: "12:30";
+                        color: #FFFFFFE6;
+                        font-size: 10.5px;
+                        vertical-alignment: center;
                     }
                 }
             }
@@ -160,11 +362,12 @@ component TaskbarLivePreview inherits FieldCard {
 export component TaskbarSystemPage inherits VerticalLayout {
     spacing: Theme.section-gap;
     private property <int> tab: Settings.taskbar-tab;
+    TaskbarLivePreview {}
     HorizontalLayout {
         spacing: Theme.item-gap;
         SectionTabs {
             horizontal-stretch: 1;
-            tabs: ["外观", "智能隐藏", "鼠标手势", "动画", "信息组件"];
+            tabs: ["外观", "智能隐藏与信息组件", "鼠标手势"];
             selected: root.tab;
             changed(value) => { Settings.taskbar-tab = value; }
         }
@@ -206,7 +409,6 @@ export component TaskbarSystemPage inherits VerticalLayout {
             }
         }
     }
-    TaskbarLivePreview {}
     if root.tab == 0: VerticalLayout {
         spacing: Theme.section-gap;
         FieldList { end: 2; }
@@ -221,63 +423,56 @@ export component TaskbarSystemPage inherits VerticalLayout {
             FieldRow { index: 5; dropdown: true; divided: false; }
             FieldRow { index: 6; dropdown: true; }
             FieldRow { index: 7; dropdown: true; }
-            FieldRow { index: 36; dropdown: true; }
+            FieldRow { index: 33; dropdown: true; }
         }
         if Settings.fields[4].on: RuleEditor {}
         FieldCard {
-            FieldRow { index: 31; divided: false; }
-            if !Settings.fields[31].on: FieldRow { index: 9; }
-            if !Settings.fields[31].on && Settings.fields[9].on: FieldRow { index: 10; }
-            if Settings.fields[31].on || Settings.fields[9].on || Settings.fields[2].value == 6: FieldRow { index: 11; }
-            if Settings.fields[2].value == 6 || Settings.fields[3].value == 6: FieldRow { index: 32; }
+            FieldRow { index: 28; divided: false; }
+            if !Settings.fields[28].on: FieldRow { index: 9; }
+            if !Settings.fields[28].on && Settings.fields[9].on: FieldRow { index: 10; }
+            if Settings.fields[28].on || Settings.fields[9].on || Settings.fields[2].value == 6: FieldRow { index: 11; }
+            if Settings.fields[2].value == 6 || Settings.fields[3].value == 6: FieldRow { index: 29; }
         }
         FieldCard {
-            FieldRow { index: 33; divided: false; }
-            if Settings.fields[33].on: FieldRow { index: 34; dropdown: true; }
-            if Settings.fields[33].on: FieldRow { index: 35; dropdown: true; }
-            FieldRow { index: 37; }
-            FieldRow { index: 38; }
+            FieldRow { index: 30; divided: false; }
+            if Settings.fields[30].on: FieldRow { index: 31; dropdown: true; }
+            if Settings.fields[30].on: FieldRow { index: 32; dropdown: true; }
+            FieldRow { index: 34; }
+            FieldRow { index: 35; }
         }
     }
     if root.tab == 1: VerticalLayout {
         spacing: Theme.section-gap;
         FieldCard {
             FieldRow { index: 12; divided: false; dropdown: true; }
-            if Settings.fields[12].value == 6: FieldRow { index: 22; }
+            if Settings.fields[12].value == 6: FieldRow { index: 21; }
             if Settings.fields[12].value > 1: VerticalLayout {
-                FieldRow { index: 23; }
+                FieldRow { index: 22; }
                 for i in 3: FieldRow { index: 13 + i; }
             }
         }
         FieldCard {
+            FieldRow { index: 36; divided: false; }
+            FieldRow { index: 37; }
+            FieldRow { index: 38; }
+        }
+        FieldCard {
             FieldRow { index: 39; divided: false; }
-            FieldRow { index: 40; }
-            FieldRow { index: 41; }
+            if Settings.fields[39].on: VerticalLayout {
+                FieldRow { index: 40; dropdown: true; }
+                FieldRow { index: 41; dropdown: true; }
+                FieldRow { index: 42; }
+            }
         }
     }
     if root.tab == 2: FieldCard {
         FieldRow { index: 16; divided: false; }
-        if Settings.fields[16].on: FieldRow { index: 26; dropdown: true; }
+        if Settings.fields[16].on: FieldRow { index: 23; dropdown: true; }
         FieldRow { index: 17; }
-        if Settings.fields[17].on: FieldRow { index: 27; dropdown: true; }
-        FieldRow { index: 28; }
-        for i in [18, 20, 21]: FieldRow { index: i; }
-        FieldRow { index: 29; dropdown: true; }
-        FieldRow { index: 30; dropdown: true; }
-    }
-    if root.tab == 3: FieldCard {
-        FieldRow { index: 19; divided: false; dropdown: true; }
-        if Settings.fields[19].value > 0: VerticalLayout {
-            FieldRow { index: 24; }
-            FieldRow { index: 25; }
-        }
-    }
-    if root.tab == 4: FieldCard {
-        FieldRow { index: 42; divided: false; }
-        if Settings.fields[42].on: VerticalLayout {
-            FieldRow { index: 43; dropdown: true; }
-            FieldRow { index: 44; dropdown: true; }
-            FieldRow { index: 45; }
-        }
+        if Settings.fields[17].on: FieldRow { index: 24; dropdown: true; }
+        FieldRow { index: 25; }
+        for i in [18, 19, 20]: FieldRow { index: i; }
+        FieldRow { index: 26; dropdown: true; }
+        FieldRow { index: 27; dropdown: true; }
     }
 }

@@ -1,5 +1,5 @@
 import { FieldCard, FieldRow, FieldList } from "../fields.slint";
-import { JellySegment, QuietButton, OrderArrowButton, DragGripIcon, SettingCard, LiveStage, MockDesktopWindow } from "../components.slint";
+import { JellySegment, JellyToggle, QuietButton, OrderArrowButton, DragGripIcon, SettingCard, LiveStage, MockDesktopWindow } from "../components.slint";
 import { IslandSlotPosition, Settings } from "../settings.slint";
 import { Theme } from "../theme.slint";
 
@@ -114,6 +114,43 @@ export component IslandMotionPage inherits VerticalLayout {
     }
     FieldCard {
         FieldRow { index: 9; label: "出场动画（点击预览）"; divided: false; }
+    }
+    FieldCard {
+        HorizontalLayout {
+            height: 44px;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            Text {
+                text: "系统反馈";
+                color: Theme.text-secondary;
+                font-size: 12.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+        }
+        HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 12px;
+            Text {
+                text: "音量、大小写和电源状态提示";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 500;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            JellyToggle {
+                label: "音量、大小写和电源状态提示";
+                checked: Settings.osd-takeover-enabled;
+                changed(on) => { Settings.toggle-osd-takeover(on); }
+            }
+        }
     }
 }
 

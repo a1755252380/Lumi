@@ -1,5 +1,6 @@
 mod bubble_ai_tools;
 mod chat_request;
+mod appointments;
 mod chat_memory;
 mod chat;
 pub use chat::run_chat;
@@ -108,6 +109,42 @@ pub fn run_update_dialog() {
     let _com = UiComApartment::enter();
     if let Err(error) = updater::run_standalone_dialog() {
         eprintln!("lumi-update-dialog: {error}");
+    }
+}
+
+/// 以单实例模式启动陪伴聊天窗口；若已有实例运行则轮询等待其窗口就绪并置前。
+pub fn run_chat_singleton() {
+    use lumi_core::settings_ipc::CHAT_TITLE;
+    use windows::Win32::{
+        Foundation::{
+            CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, SetLastError,
+        },
+        System::Threading::CreateMutexW,
+        UI::WindowsAndMessaging::{
+            FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+        },
+    };
+    unsafe {
+        SetLastError(ERROR_SUCCESS);
+        match CreateMutexW(None, false, w!("Local\\Lumi.Chat.Singleton")) {
+            Ok(handle) if GetLastError() != ERROR_ALREADY_EXISTS => {
+                run_chat();
+                let _ = CloseHandle(handle);
+            }
+            Ok(handle) => {
+                let _ = CloseHandle(handle);
+                // 并发启动时，持锁进程可能尚未创建窗口。
+                for _ in 0..40 {
+                    if let Ok(hwnd) = FindWindowW(None, CHAT_TITLE) {
+                        let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+                        let _ = SetForegroundWindow(hwnd);
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            Err(error) => eprintln!("Lumi chat: {error}"),
+        }
     }
 }
 

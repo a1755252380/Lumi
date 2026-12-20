@@ -146,8 +146,6 @@ pub(crate) struct Policy {
     pub tint: Option<u32>,
     pub battery_saver_downgrade: bool,
     pub rdp_downgrade: bool,
-    pub motion: String,
-    pub fade_duration_ms: u32,
 }
 
 impl Policy {
@@ -209,8 +207,6 @@ impl Policy {
             tint,
             battery_saver_downgrade: config.battery_saver_downgrade,
             rdp_downgrade: config.rdp_downgrade,
-            motion: config.motion.clone(),
-            fade_duration_ms: config.show_duration_ms,
         }
     }
 

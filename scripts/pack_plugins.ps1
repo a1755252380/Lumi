@@ -61,6 +61,12 @@ $Plugins = @(
         Dir = "crates/plugins/plugin-netguard"
         DisplayName = "静界"
         Description = "Lumi Sidecar 插件：应用一键断网、临时放行更新与 GitHub 版本代查"
+    },
+    @{
+        Package = "plugin-moyu-buddy"
+        Dir = "crates/plugins/plugin-moyu-buddy"
+        DisplayName = "摸鱼搭子"
+        Description = "本地摄像头防偷窥望风与一键老板键：无痕隐身/最小化/关闭、精准静音、兜底工作软件与灵动岛小表情联动。"
     }
 )
 

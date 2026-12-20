@@ -1,0 +1,262 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { JellyToggle, QuietButton, TactileSlider, SettingInput } from "../components.slint";
+
+export struct DesktopTile {
+    image: image, left: float, top: float, wide: float, tall: float,
+    title: string, active: bool, locked: bool, scale: int,
+}
+export struct EditorTask { label: string, done: bool }
+component Caption inherits Text {
+    color: Theme.text-primary;
+    font-size: Theme.body-size;
+    vertical-alignment: center;
+    overflow: elide;
+}
+component Surface inherits Rectangle {
+    background: Theme.bg-card;
+    border-radius: Theme.card-radius;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+}
+component Materials inherits HorizontalLayout {
+    in property <int> current;
+    in property <bool> local;
+    callback choose(int);
+    spacing: 4px;
+    for name[i] in ["跟随","磨砂","玻璃","透明","实体"]: QuietButton {
+        visible: i != 0 || root.local;
+        label: name;
+        emphasized: i == root.current;
+        activated => { root.choose(i); }
+    }
+}
+
+export component DesktopEditor inherits Window {
+    title: "Lumi · 桌面组件编辑";
+    no-frame: true;
+    background: transparent;
+    in property <[DesktopTile]> tiles;
+    in property <[DesktopTile]> obstacles;
+    in property <[EditorTask]> tasks;
+    in property <int> selected: -1;
+    in property <int> material;
+    in property <int> global-material;
+    in property <int> opacity-value;
+    in property <int> clock-style;
+    in property <bool> seconds;
+    in property <bool> date-on;
+    in property <bool> hide-done;
+    in property <bool> secondary;
+    in property <bool> pause;
+    in property <bool> avoid;
+    in property <bool> busy;
+    in property <string> error-message;
+    in-out property <string> event-name;
+    in-out property <string> event-date;
+    in-out property <string> task-text;
+    in-out property <bool> dark;
+    in-out property <int> accent;
+    private property <bool> guides: false;
+    in-out property <bool> clean: false;
+    changed clean => { root.action("preview", -1); }
+    private property <bool> confirm-reset: false;
+    private property <bool> panel-left: root.selected >= 0 && root.tiles[root.selected].left * 1px > root.width / 2;
+    callback action(string,int);
+    callback place(int,float,float);
+    callback resize(int,int);
+    callback finish(bool);
+    changed dark => { Theme.dark-mode = root.dark; }
+    changed accent => { Theme.accent-index = root.accent; }
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape && !root.busy {
+                if root.clean {root.clean=false;}
+                else if root.selected != -1 {root.action("select",-1);}
+                else {root.finish(false);}
+                return accept;
+            }
+            if (event.text == "h" || event.text == "H") && root.selected < 0 {root.clean = !root.clean;return accept;}
+            return reject;
+        }
+    }
+    if root.guides && !root.clean: Rectangle {
+        for r in root.obstacles: Rectangle {
+            x: r.left * 1px; y: r.top * 1px;
+            width: r.wide * 1px; height: r.tall * 1px;
+            border-radius:Theme.control-radius; border-color:Theme.accent-primary; border-width:2px;
+            background: Theme.accent-primary.with-alpha(0.12);
+        }
+    }
+    for tile[i] in root.tiles: Rectangle {
+        visible: tile.active;
+        property <length> dx;
+        property <length> dy;
+        property <float> factor: 1;
+        x: tile.left * 1px + self.dx;
+        y: tile.top * 1px + self.dy;
+        width: tile.wide * self.factor * 1px;
+        height: tile.tall * self.factor * 1px;
+        Image { source:tile.image; width:100%;height:100%;image-fit:fill; }
+        border-radius:Theme.card-radius;
+        border-color: !root.clean && (drag.has-hover || root.selected == i) ? Theme.accent-primary : transparent;
+        border-width:1px;
+        drag := TouchArea {
+            enabled: !root.clean && !root.busy;
+            mouse-cursor: tile.locked ? pointer : move;
+            private property <length> start-x;
+            private property <length> start-y;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {root.action("select",i);}
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    self.start-x=self.mouse-x; self.start-y=self.mouse-y;
+                }
+                if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && !tile.locked {
+                    if abs(parent.dx) + abs(parent.dy) > 2px {
+                        root.place(i,parent.x / 1px,parent.y / 1px);
+                    }
+                    parent.dx=0px; parent.dy=0px;
+                }
+                if event.kind == PointerEventKind.cancel {parent.dx=0px; parent.dy=0px;}
+            }
+            moved => {
+                if self.pressed && !tile.locked {
+                    parent.dx = round((parent.dx + self.mouse-x - self.start-x)/8px)*8px;
+                    parent.dy = round((parent.dy + self.mouse-y - self.start-y)/8px)*8px;
+                }
+            }
+            double-clicked => { root.action("select",i); }
+        }
+        if !root.clean: Rectangle {
+            visible: root.selected != i && (drag.has-hover || tools.has-hover);
+            height:30px;width:110px;x:parent.width - self.width;y:-6px;
+            background:Theme.bg-card;border-radius:Theme.control-radius;
+            tools := TouchArea {}
+            HorizontalLayout {
+                QuietButton {label:"编辑";activated=>{root.action("select",i);}}
+                QuietButton {label:tile.locked?"解锁":"锁定";activated=>{root.action("lock",i);}}
+            }
+        }
+
+        if !root.clean && !tile.locked: TouchArea {
+            width:24px;height:24px;x:parent.width - self.width;y:parent.height - self.height;
+            mouse-cursor:nwse-resize;
+            Caption {text:"◢";color:Theme.accent-primary;horizontal-alignment:center;}
+            private property <length> start;
+            pointer-event(e)=>{
+                if e.kind==PointerEventKind.down {self.start=self.mouse-x + self.mouse-y;}
+                if e.kind==PointerEventKind.up {root.resize(i,round(tile.scale * parent.factor));parent.factor=1;}
+                if e.kind==PointerEventKind.cancel {parent.factor=1;}
+            }
+            moved=>{
+                if self.pressed {parent.factor=clamp(parent.factor + (self.mouse-x + self.mouse-y - self.start) / ((tile.wide + tile.tall)*1px),60/tile.scale,180/tile.scale);}
+            }
+            double-clicked=>{root.resize(i,100);}
+        }
+    }
+
+    if !root.clean: Surface {
+        x:12px;y:10px;width:226px;height:42px;
+        HorizontalLayout {padding:5px;spacing:5px;
+            QuietButton {label:"桌面选项";activated=>{root.action("select",-2);}}
+            QuietButton {label:"避让范围";emphasized:root.guides;activated=>{root.guides=!root.guides;}}
+        }
+    }
+    if !root.clean: Surface {
+        x:root.width - self.width - 12px;y:10px;width:158px;height:42px;
+        HorizontalLayout {padding:5px;spacing:5px;
+            QuietButton {label:"取消";activated=>{root.finish(false);}}
+            QuietButton {label:root.busy?"保存中":"完成";emphasized:true;activated=>{root.finish(true);}}
+        }
+    }
+    if root.clean: QuietButton {x:12px;y:12px;label:"返回编辑 (H)";activated=>{root.clean=false;}}
+    if !root.clean: Surface {
+        x:root.width/2 - self.width/2; y:root.height - self.height - 12px;
+        width:min(root.width - 24px,816px);height:86px;
+        VerticalLayout {padding:7px;spacing:5px;
+            HorizontalLayout {spacing:4px;
+                for tile[i] in root.tiles: QuietButton {
+                    label:tile.title; emphasized:tile.active;
+                    activated=>{root.action("toggle",i);}
+                }
+            }
+            HorizontalLayout {spacing:6px;
+                Materials {current:root.global-material;choose(k)=>{root.action("global",k);}}
+                QuietButton {label:root.confirm-reset?"确认重置":"重置布局";activated=>{
+                    if root.confirm-reset {root.action("reset",0);}
+                    root.confirm-reset=!root.confirm-reset;
+                }}
+                QuietButton {label:"纯净预览 (H)";activated=>{root.clean=true;root.action("select",-1);}}
+            }
+        }
+    }
+    if root.selected != -1 && !root.clean: Surface {
+        x:root.panel-left ? 10px : root.width - self.width - 10px;
+        width:min(370px,root.width - 20px);y:60px;height:max(120px,root.height - 168px);
+        VerticalLayout {padding:Theme.row-inset;spacing:Theme.item-gap;
+            HorizontalLayout {
+                Caption {text:root.selected < 0 ? "桌面选项" : root.tiles[root.selected].title; font-weight:600;font-size:Theme.heading-size;horizontal-stretch:1;}
+                QuietButton {label:"关闭";activated=>{root.action("select",-1);}}
+            }
+            ScrollView {
+                content-height: contents.preferred-height;
+                contents := VerticalLayout {spacing:Theme.item-gap;
+                    if root.selected == -2: VerticalLayout {spacing:Theme.item-gap;
+                        HorizontalLayout {Caption{text:"使用副屏";} JellyToggle {checked:root.secondary;changed(v)=>{root.action("monitor",v?1:0);}}}
+                        HorizontalLayout {Caption{text:"全屏时暂停";} JellyToggle {checked:root.pause;changed(v)=>{root.action("pause",v?1:0);}}}
+                        HorizontalLayout {Caption{text:"避让灵动岛与 Dock";} JellyToggle {checked:root.avoid;changed(v)=>{root.action("avoid",v?1:0);}}}
+                        Caption{text:"任务栏工作区始终保留。副屏断开时临时回到主屏。";wrap:word-wrap;}
+                    }
+                    if root.selected >= 0: VerticalLayout {spacing:Theme.item-gap;
+                        Caption{text:"组件材质";}
+                        Materials {min-height:32px;current:root.material;local:true;choose(k)=>{root.action("material",k);}}
+                        if root.material != 3: VerticalLayout {
+                            Caption{text:"背景不透明度";}
+                            TactileSlider {minimum:10;value:root.opacity-value;unit:"%";changed(v)=>{root.action("opacity",v);}}
+                        }
+                        Caption{text:"尺寸与位置";}
+                        TactileSlider {minimum:60;maximum:180;value:root.tiles[root.selected].scale;unit:"%";enabled:!root.tiles[root.selected].locked;changed(v)=>{root.resize(root.selected,v);}}
+                        for names[line] in [["左上","顶中","右上"],["左中","居中","右中"],["左下","底中","右下"]]: HorizontalLayout {min-height:32px;spacing:5px;
+                            for name[col] in names: QuietButton {label:name;enabled:!root.tiles[root.selected].locked;activated=>{root.action("anchor",line*3+col);}}
+                        }
+                        HorizontalLayout {min-height:32px;spacing:5px;
+                            QuietButton {label:"默认位置";activated=>{root.action("anchor",-1);}}
+                            QuietButton {label:"默认大小";activated=>{root.resize(root.selected,100);}}
+                            QuietButton {label:root.tiles[root.selected].locked?"解锁":"锁定";activated=>{root.action("lock",root.selected);}}
+                        }
+                        if root.selected==0: VerticalLayout {spacing:Theme.item-gap;
+                            HorizontalLayout {min-height:32px;spacing:4px;for name[i] in ["极简大字","翻页双卡","玻璃胶囊"]:QuietButton {label:name; emphasized:root.clock-style==i;activated=>{root.action("clock",i);}}}
+                            HorizontalLayout {Caption{text:"显示秒数";} JellyToggle{checked:root.seconds;changed(v)=>{root.action("seconds",v?1:0);}}}
+                            HorizontalLayout {Caption{text:"显示日期与星期";} JellyToggle{checked:root.date-on;changed(v)=>{root.action("date",v?1:0);}}}
+                        }
+                        if root.selected==3: VerticalLayout {spacing:Theme.item-gap;
+                            Caption{text:"倒数日标题和目标日期";}
+                            SettingInput {text<=>root.event-name;placeholder-text:"事件名称";edited(v)=>{root.action("event",0);}}
+                            SettingInput {text<=>root.event-date;placeholder-text:"YYYY-MM-DD";edited(v)=>{root.action("event",0);}}
+                        }
+                        if root.selected==7: VerticalLayout {spacing:Theme.item-gap;
+                            HorizontalLayout {Caption{text:"隐藏已完成";} JellyToggle{checked:root.hide-done;changed(v)=>{root.action("hide",v?1:0);}}}
+                            HorizontalLayout {spacing:6px;SettingInput{text<=>root.task-text;placeholder-text:"添加待办";accepted=>{root.action("add",0);}}
+                            QuietButton {label:"添加";activated=>{root.action("add",0);}}}
+                            for item[i] in root.tasks:HorizontalLayout {min-height:32px;spacing:4px;
+                                QuietButton {label:item.done?"✓":"○";activated=>{root.action("done",i);}}
+                                Caption{text:item.label;horizontal-stretch:1;}
+                                QuietButton {label:"删除";danger:true;activated=>{root.action("delete",i);}}
+                            }
+                        }
+                        if root.selected==1 || root.selected==2 || root.selected==5 || root.selected==6: Caption {
+                            text:"编辑时仅预览布局。退出后恢复宿主的实时数据。";wrap:word-wrap;
+                        }
+                    }
+                    Rectangle {vertical-stretch:1;}
+                }
+            }
+        }
+    }
+    if root.error-message != "": Surface {
+        x:(root.width - self.width)/2; y:64px; width:min(root.width - 32px,460px);height:48px;
+        Caption {text:root.error-message;horizontal-alignment:center;wrap:word-wrap;}
+    }
+    if root.busy: TouchArea {}
+}

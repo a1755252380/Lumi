@@ -28,6 +28,14 @@ const GAP: f32 = 8.0;
 const LABEL_HEIGHT: f32 = 16.0;
 // The widest shadow extends 16 + 10.5 DIPs below its capsule.
 pub(crate) const SHADOW_PAD: f32 = 28.0;
+const NAME_HEIGHT: f32 = LABEL_HEIGHT + GAP;
+const NAME_GAP: f32 = 12.0;
+const NAME_FONT: f32 = LABEL_HEIGHT * 0.75;
+const NAME_MAX_CHARS: usize = 8;
+pub(crate) const NAME_SPACE: f32 = NAME_FONT * 16.0 + 2.0 * INSET + NAME_GAP;
+/// 水平 Dock 悬停名称在垂直方向所需的最小透明预留边距（覆盖图标抬升/弹跳 + 间距 + 胶囊高度）。
+pub(crate) const NAME_VERTICAL_SPACE: f32 = NAME_HEIGHT + NAME_GAP + 16.0;
+const INDICATOR_INK: [u8; 3] = [15, 23, 42];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ResizeEdges {
@@ -137,10 +145,14 @@ fn draw_apple_glass(
     capsule: D2D1_ROUNDED_RECT,
     style: &DockContainerConfig,
     light: bool,
+    real_blur: bool,
+    refraction: bool,
 ) -> Result<()> {
     let strength = 0.78 + 0.22 * style.glass;
+    // 启用真·实时背景毛玻璃时，降低前景着色不透明度，让底层实时模糊透出。
+    let blur_atten = if real_blur { 0.56 } else { 1.0 };
     let opacity = |base: f32| {
-        let alpha = base * strength;
+        let alpha = base * strength * blur_atten;
         alpha + (1.0 - alpha) * style.opacity
     };
     if light {
@@ -148,8 +160,8 @@ fn draw_apple_glass(
             canvas,
             capsule,
             &[
-                (0.0, color([252, 253, 255], opacity(0.72))),
-                (1.0, color([238, 242, 249], opacity(0.62))),
+                (0.0, color([252, 253, 255], opacity(0.38))),
+                (1.0, color([238, 242, 249], opacity(0.28))),
             ],
         )?;
     } else {
@@ -163,17 +175,38 @@ fn draw_apple_glass(
             ],
         )?;
     }
-    let inner = rounded(inset(capsule.rect, 0.75), capsule.radiusX - 0.75);
+    let inner = rounded(inset(capsule.rect, 0.75), (capsule.radiusX - 0.75).max(0.0));
     gradient(
         canvas,
         inner,
         &[
-            (0.0, color([255; 3], 0.12)),
-            (0.22, color([255; 3], 0.0)),
+            (0.0, color([255; 3], if refraction { 0.24 } else { 0.12 })),
+            (0.24, color([255; 3], 0.0)),
             (1.0, color([255; 3], 0.0)),
         ],
     )?;
-    if style.border > 0.0 {
+    if refraction && style.border > 0.0 {
+        // Liquid Glass 边缘光学折射描边：顶边纯白高光，底边柔青色散反光。
+        let direction = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F { x: inner.rect.left, y: inner.rect.top },
+            endPoint: D2D_POINT_2F { x: inner.rect.right, y: inner.rect.bottom },
+        };
+        let border_alpha = style.border.min(1.0);
+        let rim = if light {
+            [
+                D2D1_GRADIENT_STOP { position: 0.0, color: color([255; 3], 0.78 * border_alpha) },
+                D2D1_GRADIENT_STOP { position: 0.5, color: color([226, 232, 240], 0.22 * border_alpha) },
+                D2D1_GRADIENT_STOP { position: 1.0, color: color([125, 211, 252], 0.36 * border_alpha) },
+            ]
+        } else {
+            [
+                D2D1_GRADIENT_STOP { position: 0.0, color: color([255; 3], 0.42 * border_alpha) },
+                D2D1_GRADIENT_STOP { position: 0.48, color: color([255; 3], 0.08 * border_alpha) },
+                D2D1_GRADIENT_STOP { position: 1.0, color: color([56, 189, 248], 0.26 * border_alpha) },
+            ]
+        };
+        canvas.stroke_linear_round_rect(inner, direction, &rim, 1.0)?;
+    } else if style.border > 0.0 {
         canvas.stroke_round_rect(inner, color([255; 3], 0.09 * style.border.min(1.0)), 0.75)?;
     }
     Ok(())
@@ -187,6 +220,7 @@ pub(crate) fn magnification(distance: f32, radius: f32, maximum: f32) -> f32 {
 pub(crate) struct Item {
     pub config: DockItemConfig,
     pub identity: Option<AppIdentity>,
+    name: Option<String>,
     base_width: f32,
     base_center: f32,
     spring: SpringSolver,
@@ -198,14 +232,18 @@ pub(crate) struct Item {
 
 impl Item {
     fn new(config: DockItemConfig, icon: f32, vertical: bool) -> Self {
-        let identity = match &config {
-            DockItemConfig::App { target, .. } => Some(AppIdentity::new(target)),
-            _ => None,
+        let (identity, name) = match &config {
+            DockItemConfig::App { target, label, .. } => (
+                Some(AppIdentity::new(target)),
+                Some(shell::app_label(target, label)),
+            ),
+            _ => (None, None),
         };
         Self {
             base_width: Self::width(&config, icon, vertical),
             config,
             identity,
+            name,
             base_center: 0.0,
             spring: SpringSolver::new(1.0, 24.0, 0.002),
             slide: [SpringSolver::new(0.0, 26.0, 0.08); 2],
@@ -369,6 +407,8 @@ pub(crate) struct ItemPosition {
     pub item: (usize, usize),
     pub center: [f32; 2],
 }
+
+const RESIZE_ZONE: f32 = 8.0;
 
 impl DockLayout {
     pub fn new(config: &DockBarConfig, max_size: [f32; 2]) -> Self {
@@ -726,6 +766,29 @@ impl DockLayout {
         }
     }
 
+    /// 与 hit 和 resize_edge 共用随动画移动的槽位和缩放后的边缘宽度。
+    pub fn pointer_rects(&self, locked: bool, mut emit: impl FnMut(D2D_RECT_F)) {
+        for container in &self.containers {
+            let b = container.bounds;
+            for item in &container.items {
+                let r = item.slide_bounds();
+                emit(rect(
+                    r.left.max(b.left),
+                    r.top.max(b.top),
+                    r.right.min(b.right),
+                    r.bottom.min(b.bottom),
+                ));
+            }
+            if !locked {
+                let z = RESIZE_ZONE * self.fit;
+                emit(rect(b.left, b.top, b.right, (b.top + z).min(b.bottom)));
+                emit(rect(b.left, (b.bottom - z).max(b.top), b.right, b.bottom));
+                emit(rect(b.left, b.top, (b.left + z).min(b.right), b.bottom));
+                emit(rect((b.right - z).max(b.left), b.top, b.right, b.bottom));
+            }
+        }
+    }
+
     pub fn resize_edge(&self, x: f32, y: f32) -> Option<(usize, ResizeEdges)> {
         self.containers
             .iter()
@@ -741,7 +804,7 @@ impl DockLayout {
                     return None;
                 }
                 let axis = |point: f32, start: f32, end: f32| {
-                    let zone = (8.0 * self.fit).min((end - start) / 2.0);
+                    let zone = (RESIZE_ZONE * self.fit).min((end - start) / 2.0);
                     if point - start < zone {
                         -1
                     } else if end - point <= zone {
@@ -891,6 +954,54 @@ impl DockLayout {
         })
     }
 
+    /// 名称使用独立的绘制区域，不参与图标放大、命中或桌面工作区预留。
+    pub fn draw_hover_name(
+        &self,
+        canvas: &Canvas,
+        (group, index): (usize, usize),
+        viewport: D2D_RECT_F,
+    ) -> Result<()> {
+        let Some(container) = self.containers.get(group) else {
+            return Ok(());
+        };
+        let Some(item) = container.items.get(index) else {
+            return Ok(());
+        };
+        let Some(name) = item.name.as_deref().filter(|s| !s.is_empty()) else {
+            return Ok(());
+        };
+        let display = format_hover_name(name);
+        let width = canvas.label_width_semibold(&display, NAME_FONT)?.ceil() + 2.0 * INSET + 2.0;
+        let visual = item.visual_bounds(self.edge, self.fit);
+        // 锚定到容器与放大/抬升后图标的外包络，避免悬停名称压住图标底板与边框。
+        let anchor = rect(
+            container.bounds.left.min(visual.left),
+            container.bounds.top.min(visual.top),
+            container.bounds.right.max(visual.right),
+            container.bounds.bottom.max(visual.bottom),
+        );
+        let Some(bounds) = name_bounds(
+            self.edge,
+            anchor,
+            center(visual),
+            viewport,
+            width,
+        ) else {
+            return Ok(());
+        };
+        canvas.solid_round_rect(
+            rounded(bounds, NAME_HEIGHT / 2.0),
+            color(INDICATOR_INK, 0.95),
+        )?;
+        let text = rect(
+            bounds.left + INSET,
+            bounds.top,
+            bounds.right - INSET,
+            bounds.bottom,
+        );
+        canvas.label(&display, text, NAME_FONT, color([255; 3], 1.0))
+    }
+
     fn group_center(&self, container: &DockContainer) -> Option<f32> {
         let index = container.group_break(self.edge)?;
         let (previous, next) = (container.items[index - 1].bounds, container.items[index].bounds);
@@ -901,16 +1012,74 @@ impl DockLayout {
         })
     }
 
+
+    /// 绘制与系统毛玻璃共用分段边界，保持胶囊间隙透明。
+    fn pill_segments(&self, container: &DockContainer, mut visit: impl FnMut(D2D_RECT_F, Option<D2D_RECT_F>) -> Result<()>) -> Result<()> {
+        let bounds = container.bounds;
+        let style = &container.style;
+        let vertical = is_vertical(self.edge);
+        let ends = |r: D2D_RECT_F| if vertical { (r.top, r.bottom) } else { (r.left, r.right) };
+        let segment = |start, end| if vertical {
+            rect(bounds.left, start, bounds.right, end)
+        } else {
+            rect(start, bounds.top, end, bounds.bottom)
+        };
+        let (start, end) = ends(bounds);
+        let mut pill_start = start;
+        for pair in container.items.chunks(3).zip(container.items.chunks(3).skip(1)) {
+            let (previous, next) = pair;
+            if let Some(last) = previous.last() {
+                let divider = (ends(last.bounds).1 + ends(next[0].bounds).0) / 2.0;
+                let gap = (style.spacing * 0.28).min(3.0) * self.fit;
+                visit(segment(pill_start, divider - gap), Some(segment(divider - 0.35, divider + 0.35)))?;
+                pill_start = divider + gap;
+            }
+        }
+        visit(segment(pill_start, end), None)
+    }
+
+    pub(crate) fn blur_shapes(&self) -> Result<Vec<D2D1_ROUNDED_RECT>> {
+        let mut shapes = Vec::new();
+        for container in &self.containers {
+            let style = &container.style;
+            if !style.real_backdrop_blur || style.material == DockMaterial::Transparent {
+                continue;
+            }
+            let radius = self.corner_radius(container);
+            if style.material == DockMaterial::ModularPills && !container.fixed_grid(self.edge) {
+                self.pill_segments(container, |bounds, _| {
+                    shapes.push(rounded(bounds, radius));
+                    Ok(())
+                })?;
+            } else {
+                shapes.push(rounded(container.bounds, radius));
+            }
+        }
+        Ok(shapes)
+    }
+
     fn draw_material(
         &self,
         canvas: &Canvas,
         container: &DockContainer,
         light: bool,
+        real_blur: bool,
+        refraction: bool,
     ) -> Result<()> {
         let style = &container.style;
         let bounds = container.bounds;
         let radius = self.corner_radius(container);
-        let glass = |bounds| draw_apple_glass(canvas, rounded(bounds, radius), style, light);
+        let effective_blur = real_blur && style.real_backdrop_blur;
+        let glass = |bounds| {
+            draw_apple_glass(
+                canvas,
+                rounded(bounds, radius),
+                style,
+                light,
+                effective_blur,
+                refraction,
+            )
+        };
         match style.material {
             DockMaterial::Transparent => Ok(()),
             DockMaterial::AppleGlass | DockMaterial::MultiGrid => glass(bounds),
@@ -919,21 +1088,9 @@ impl DockLayout {
                     return glass(bounds);
                 }
                 let vertical = is_vertical(self.edge);
-                let ends = |r: D2D_RECT_F| if vertical { (r.top, r.bottom) } else { (r.left, r.right) };
-                let segment = |start, end| if vertical {
-                    rect(bounds.left, start, bounds.right, end)
-                } else {
-                    rect(start, bounds.top, end, bounds.bottom)
-                };
-                let (start, end) = ends(bounds);
-                let mut pill_start = start;
-                for pair in container.items.chunks(3).zip(container.items.chunks(3).skip(1)) {
-                    let (previous, next) = pair;
-                    if let Some(last) = previous.last() {
-                        let divider = (ends(last.bounds).1 + ends(next[0].bounds).0) / 2.0;
-                        let gap = (style.spacing * 0.28).min(3.0) * self.fit;
-                        glass(segment(pill_start, divider - gap))?;
-                        let line = segment(divider - 0.35, divider + 0.35);
+                self.pill_segments(container, |bounds, divider| {
+                    glass(bounds)?;
+                    if let Some(line) = divider {
                         let cross = if vertical { line.right - line.left } else { line.bottom - line.top };
                         let line = if vertical {
                             rect(line.left + cross * 0.32, line.top, line.right - cross * 0.32, line.bottom)
@@ -941,10 +1098,9 @@ impl DockLayout {
                             rect(line.left, line.top + cross * 0.32, line.right, line.bottom - cross * 0.32)
                         };
                         canvas.solid_round_rect(rounded(line, 1.0), color(if light { [40; 3] } else { [255; 3] }, 0.20))?;
-                        pill_start = divider + gap;
                     }
-                }
-                glass(segment(pill_start, end))
+                    Ok(())
+                })
             }
             DockMaterial::FrostedIsland => {
                 let capsule = rounded(bounds, radius);
@@ -1054,7 +1210,13 @@ impl DockLayout {
         for (index, container) in self.containers.iter().enumerate() {
             let style = &container.style;
             let bounds = container.bounds;
-            self.draw_material(canvas, container, data.light)?;
+            self.draw_material(
+                canvas,
+                container,
+                data.light,
+                data.real_backdrop_blur,
+                data.glass_refraction,
+            )?;
             if data.resizing == Some(index) {
                 let [cols, rows] = container.dimensions(self.edge);
                 let [inset_x, inset_y] = cell_insets(self.edge);
@@ -1089,8 +1251,11 @@ impl DockLayout {
                     .position()
                     .max(item.bounce.position() / 10.0)
                     .clamp(0.0, 1.0);
-                if focus > 0.002 {
-                    let highlight = rounded(inset(bounds, -3.0 * self.fit), 13.0 * self.fit);
+                let badge_radius = ((bounds.right - bounds.left) * 0.26).max(6.0);
+                let has_badge =
+                    matches!(item.config, DockItemConfig::App { .. }) && style.icon_glass_badge;
+                if focus > 0.002 && !has_badge {
+                    let highlight = rounded(bounds, badge_radius);
                     canvas.solid_round_rect(highlight, color(accent, 0.19 * focus))?;
                     canvas.stroke_round_rect(
                         highlight,
@@ -1109,7 +1274,7 @@ impl DockLayout {
                     )?;
                 }
                 match &item.config {
-                    DockItemConfig::App { target, label } => {
+                    DockItemConfig::App { target, .. } => {
                         let running = item.running(data.windows);
                         let rgb = data.icons.as_ref().and_then(|icons| icons.dominant_rgb(target)).unwrap_or(accent);
                         let ambient = style.material == DockMaterial::AmbientAura;
@@ -1130,13 +1295,47 @@ impl DockLayout {
                                 color(rgb, 0.0),
                             )?;
                         }
+                        let draw_bounds = if style.icon_glass_badge {
+                            // 统一圆角玻璃图标底板（Squircle Glass Badge），自动收敛杂乱第三方图标视觉。
+                            let badge = rounded(bounds, badge_radius);
+                            let badge_stops = if data.light {
+                                [
+                                    (0.0, color([255, 255, 255], 0.76)),
+                                    (1.0, color([235, 241, 250], 0.56)),
+                                ]
+                            } else {
+                                [
+                                    (0.0, color([255, 255, 255], 0.16)),
+                                    (1.0, color([255, 255, 255], 0.06)),
+                                ]
+                            };
+                            gradient(canvas, badge, &badge_stops)?;
+                            canvas.stroke_round_rect(
+                                badge,
+                                color([255; 3], if data.light { 0.62 } else { 0.22 }),
+                                0.9 * self.fit,
+                            )?;
+                            if focus > 0.002 {
+                                // 焦点高亮边框紧贴底板轮廓，避免与圆角底板之间出现缝隙。
+                                canvas.solid_round_rect(badge, color(accent, 0.12 * focus))?;
+                                canvas.stroke_round_rect(
+                                    badge,
+                                    color(accent, 0.78 * focus),
+                                    1.5 * self.fit,
+                                )?;
+                            }
+                            let pad = (bounds.right - bounds.left) * 0.14;
+                            inset(bounds, pad)
+                        } else {
+                            bounds
+                        };
                         let bitmap = if let Some(icons) = &mut data.icons {
                             icons.bitmap(canvas, target)?
                         } else {
                             None
                         };
                         if let Some(bitmap) = bitmap {
-                            canvas.draw_bitmap(&bitmap, bounds);
+                            canvas.draw_bitmap(&bitmap, draw_bounds);
                             if reflect && !self.show_labels {
                                 let top = bounds.bottom + self.fit;
                                 let bottom = (top + 9.0 * self.fit).min(container.bounds.bottom);
@@ -1150,8 +1349,7 @@ impl DockLayout {
                         } else {
                             draw_app_placeholder(canvas, bounds, ink)?;
                         }
-                        if self.show_labels {
-                            let name = shell::app_label(target, label);
+                        if self.show_labels && let Some(name) = &item.name {
                             let pad = (container.style.spacing * 0.45 * self.fit).max(2.0 * self.fit);
                             let label_rect = rect(
                                 bounds.left - pad,
@@ -1159,13 +1357,13 @@ impl DockLayout {
                                 bounds.right + pad,
                                 bounds.bottom + LABEL_HEIGHT * self.fit,
                             );
-                            canvas.label_regular(&name, label_rect, 10.0 * self.fit, ink)?;
+                            canvas.label_regular(name, label_rect, 10.0 * self.fit, ink)?;
                         }
                         if let Some(window) = running {
                             let indicator = self.indicator(bounds, window.active);
                             canvas.solid_round_rect(
                                 rounded(inset(indicator, -1.25 * self.fit), 4.0 * self.fit),
-                                color([15, 23, 42], 0.95),
+                                color(INDICATOR_INK, 0.95),
                             )?;
                             canvas.solid_round_rect(
                                 rounded(indicator, 3.0 * self.fit),
@@ -1293,6 +1491,8 @@ impl DockLayout {
 
 pub(crate) struct DrawData<'a> {
     pub light: bool,
+    pub real_backdrop_blur: bool,
+    pub glass_refraction: bool,
     pub reveal_alpha: f32,
     pub resizing: Option<usize>,
     pub hover: Option<(usize, Option<usize>)>,
@@ -1300,6 +1500,59 @@ pub(crate) struct DrawData<'a> {
     pub icons: &'a mut Option<Icons>,
     pub windows: &'a [RunningWindow],
     pub widgets: &'a Widgets,
+}
+
+/// 悬停名称超过 8 个字符时才省略，8 个字符及以内完整显示。
+fn format_hover_name(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.chars().nth(NAME_MAX_CHARS).is_some() {
+        let prefix: String = name.chars().take(NAME_MAX_CHARS).collect();
+        std::borrow::Cow::Owned(format!("{}…", prefix.trim_end()))
+    } else {
+        std::borrow::Cow::Borrowed(name)
+    }
+}
+
+/// 贴边时朝屏幕内侧展开，悬浮栏靠近屏幕上方时改在下方显示。
+fn name_bounds(
+    edge: DockEdge,
+    bar: D2D_RECT_F,
+    [x, y]: [f32; 2],
+    view: D2D_RECT_F,
+    measured: f32,
+) -> Option<D2D_RECT_F> {
+    let mut width = measured
+        .min(NAME_SPACE - NAME_GAP)
+        .min(view.right - view.left);
+    let (left, top) = if is_vertical(edge) {
+        let right = edge == DockEdge::Left;
+        let space = if right {
+            view.right - bar.right
+        } else {
+            bar.left - view.left
+        };
+        width = width.min(space - NAME_GAP);
+        let left = if right {
+            bar.right + NAME_GAP
+        } else {
+            bar.left - NAME_GAP - width
+        };
+        (left, y - NAME_HEIGHT / 2.0)
+    } else {
+        let above = bar.top - NAME_GAP - NAME_HEIGHT;
+        let below = bar.bottom + NAME_GAP;
+        let top = if edge == DockEdge::Top || above < view.top {
+            below
+        } else {
+            above
+        };
+        (x - width / 2.0, top)
+    };
+    if width <= INSET * 2.0 || view.bottom - view.top < NAME_HEIGHT {
+        return None;
+    }
+    let left = left.max(view.left).min(view.right - width);
+    let top = top.max(view.top).min(view.bottom - NAME_HEIGHT);
+    Some(rect(left, top, left + width, top + NAME_HEIGHT))
 }
 
 pub(crate) fn is_vertical(edge: DockEdge) -> bool {
@@ -1405,6 +1658,82 @@ fn base_layout(containers: &mut [DockContainer], icon: f32, edge: DockEdge, labe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dock_hover_name_uses_custom_label_and_fallback() {
+        let app = |label: &str| {
+            Item::new(
+                DockItemConfig::App {
+                    target: r"C:\Apps\Editor.exe".into(),
+                    label: label.into(),
+                },
+                48.0,
+                false,
+            )
+        };
+        assert_eq!(app("编辑器").name.as_deref(), Some("编辑器"));
+        assert_eq!(app("").name.as_deref(), Some("Editor"));
+    }
+
+    #[test]
+    fn dock_hover_name_only_ellipsizes_past_eight_chars() {
+        assert_eq!(format_hover_name("我的电脑").as_ref(), "我的电脑");
+        assert_eq!(format_hover_name("一二三四五六七八").as_ref(), "一二三四五六七八");
+        assert_eq!(format_hover_name("12345678").as_ref(), "12345678");
+        assert_eq!(format_hover_name("一二三四五六七八九").as_ref(), "一二三四五六七八…");
+        assert_eq!(format_hover_name("Visual Studio Code").as_ref(), "Visual S…");
+        assert_eq!(format_hover_name("Windows Terminal").as_ref(), "Windows…");
+    }
+
+    #[test]
+    fn dock_hover_name_keeps_long_labels_inside_each_edge() {
+        let view = rect(0.0, 0.0, 480.0, 320.0);
+        for edge in [
+            DockEdge::Top,
+            DockEdge::Bottom,
+            DockEdge::Left,
+            DockEdge::Right,
+            DockEdge::Floating,
+        ] {
+            let bar = match edge {
+                DockEdge::Top | DockEdge::Floating => rect(0.0, 0.0, 480.0, 80.0),
+                DockEdge::Bottom => rect(0.0, 240.0, 480.0, 320.0),
+                DockEdge::Left => rect(0.0, 0.0, 80.0, 320.0),
+                DockEdge::Right => rect(400.0, 0.0, 480.0, 320.0),
+            };
+            for point in [[bar.left, bar.top], [bar.right, bar.bottom]] {
+                let tip = name_bounds(edge, bar, point, view, 900.0).unwrap();
+                assert!(tip.left >= view.left && tip.right <= view.right);
+                assert!(tip.top >= view.top && tip.bottom <= view.bottom);
+                assert!(
+                    tip.right < bar.left
+                        || tip.left > bar.right
+                        || tip.bottom < bar.top
+                        || tip.top > bar.bottom
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dock_pointer_regions_skip_empty_slots_and_unlocked_edges_resize() {
+        let mut bar = DockBarConfig::default();
+        bar.containers[0].slot_count = Some(6);
+        bar.containers[0].pin("a.exe".into());
+        let layout = DockLayout::new(&bar, [1920.0, 1080.0]);
+        let b = layout.containers[0].bounds;
+        let [x, y] = layout.item_center(0, 0);
+        let hit = |locked, x, y| {
+            let mut found = false;
+            layout.pointer_rects(locked, |r| found |= contains(r, x, y));
+            found
+        };
+        for locked in [true, false] {
+            assert!(hit(locked, x, y));
+            assert!(!hit(locked, b.right - 24.0, y));
+            assert_eq!(hit(locked, b.left + 1.0, b.top + 1.0), !locked);
+        }
+    }
 
     #[test]
     fn reordered_items_start_from_their_visible_positions() {

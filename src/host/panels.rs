@@ -1,6 +1,8 @@
-use std::{cell::Cell, os::windows::io::AsRawHandle, process::Command};
+use std::{cell::Cell, os::windows::io::AsRawHandle, path::PathBuf, process::Command};
 
-use lumi_core::settings_ipc::{SETTINGS_TITLE, UPDATE_DIALOG_TITLE};
+use lumi_core::settings_ipc::{
+    OPEN_SALARY_SETTINGS, SETTINGS_MESSAGE_CLASS, SETTINGS_TITLE, UPDATE_DIALOG_TITLE,
+};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, LPARAM, WPARAM},
@@ -13,8 +15,8 @@ use windows::{
             Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
         },
         UI::WindowsAndMessaging::{
-            FindWindowW, GetWindowThreadProcessId, IsIconic, PostMessageW, SW_RESTORE, SW_SHOW,
-            SetForegroundWindow, ShowWindowAsync, WM_CLOSE,
+            FindWindowW, GetWindowThreadProcessId, IsIconic, PostMessageW, RegisterWindowMessageW,
+            SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindowAsync, WM_CLOSE,
         },
     },
     core::PCWSTR,
@@ -77,6 +79,51 @@ impl Drop for PanelWindows {
     }
 }
 
+fn is_settings_panel_arg(argument: &str) -> bool {
+    matches!(
+        argument,
+        "--settings"
+            | "--settings-salary"
+            | "--settings-update"
+            | "--update-dialog"
+            | "--chat"
+            | "--chat-island"
+    )
+}
+
+/// 解析与当前主程序同目录的独立 `lumi-settings.exe` 路径。
+pub fn settings_exe() -> std::io::Result<PathBuf> {
+    let candidate = std::env::current_exe()?.with_file_name("lumi-settings.exe");
+    if candidate.is_file() {
+        Ok(candidate)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("未找到同目录的 {}，请确认已同时编译 lumi-settings", candidate.display()),
+        ))
+    }
+}
+
+/// 兼容通过旧命令行参数直接拉起 `lumi.exe --settings / --chat / --update-dialog` 的调用方。
+pub fn forward_to_settings_exe() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match settings_exe().and_then(|exe| Command::new(exe).args(&args).spawn()) {
+        Ok(_) => {}
+        Err(error) => eprintln!("Unable to forward arguments to lumi-settings.exe: {error}"),
+    }
+}
+
+/// 若设置中心进程已运行，直接向其消息窗口投递跳转至“碎银几两”页面的 IPC 消息。
+pub fn request_salary_page() -> bool {
+    unsafe {
+        let message = RegisterWindowMessageW(OPEN_SALARY_SETTINGS);
+        message != 0
+            && FindWindowW(SETTINGS_MESSAGE_CLASS, None)
+                .and_then(|hwnd| PostMessageW(hwnd, message, WPARAM(0), LPARAM(0)))
+                .is_ok()
+    }
+}
+
 pub fn open_panel(title: PCWSTR, argument: &str) {
     if let Ok(hwnd) = unsafe { FindWindowW(None, title) } {
         unsafe {
@@ -85,7 +132,12 @@ pub fn open_panel(title: PCWSTR, argument: &str) {
         }
         return;
     }
-    match std::env::current_exe().and_then(|exe| Command::new(exe).arg(argument).spawn()) {
+    let exe = if is_settings_panel_arg(argument) {
+        settings_exe()
+    } else {
+        std::env::current_exe()
+    };
+    match exe.and_then(|exe| Command::new(exe).arg(argument).spawn()) {
         Ok(child) => {
             let job = PANEL_JOB.get();
             if !job.is_invalid()

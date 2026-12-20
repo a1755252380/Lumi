@@ -51,6 +51,16 @@ pub enum Change {
     Theme(usize),
     SettingsAccent(usize),
     Appearance(usize, usize),
+    ApplyThemeScoped {
+        preset_id: String,
+        scope: lumi_core::theme_bundle::ThemeApplyScope,
+    },
+    SaveCustomTheme,
+    RestoreThemeSnapshot(Box<lumi_core::theme_bundle::ThemeUndoSnapshot>),
+    ApplyThemeBundle(Box<lumi_core::theme_bundle::ThemeBundle>),
+    DesktopEdit(Box<lumi_core::config::DesktopWidgets>),
+    ToggleQuickWidget { kind: usize, on: bool },
+    ToggleOsdTakeover(bool),
     SpectrumColor([u8; 3]),
     AddQuotaSource(QuotaSource),
     RemoveQuotaSource(usize),
@@ -114,6 +124,10 @@ impl Edit {
             Change::Toggle { tab, row, on } => {
                 if let Control::Toggle(binding) = &TABS[tab].rows[row].control {
                     binding.write(config, dock, on);
+                    // 在 Dock 页单独开启「实时背景毛玻璃」时同步开启全局毛玻璃总开关，避免双开关阻断生效。
+                    if tab == DOCK_TAB && on && TABS[tab].rows[row].title == "实时背景毛玻璃" {
+                        config.aesthetics.real_backdrop_blur = true;
+                    }
                 }
             }
             Change::Slider { tab, row, value } => {
@@ -173,6 +187,29 @@ impl Edit {
                 config.general.settings_theme = THEMES[mode].into();
                 config.general.settings_accent = SETTINGS_ACCENTS[accent].into();
             }
+            Change::ApplyThemeScoped { ref preset_id, scope } => {
+                let _ = lumi_core::theme_bundle::apply_preset_scoped(config, preset_id, scope);
+            }
+            Change::SaveCustomTheme => {
+                lumi_core::theme_bundle::save_custom_theme(config);
+            }
+            Change::RestoreThemeSnapshot(ref snapshot) => {
+                lumi_core::theme_bundle::restore_theme_snapshot(config, snapshot);
+            }
+            Change::ApplyThemeBundle(ref bundle) => {
+                lumi_core::theme_bundle::apply_bundle(config, bundle);
+            }
+            Change::DesktopEdit(ref draft) => config.widgets.clone_from(draft),
+            Change::ToggleQuickWidget { kind, on } => {
+                if kind == 8 {
+                    config.widgets.enabled = on;
+                } else {
+                    config.widgets.toggle(kind, on);
+                }
+            }
+            Change::ToggleOsdTakeover(on) => {
+                config.aesthetics.osd_takeover_volume_brightness = on;
+            }
             Change::SpectrumColor(rgb) => {
                 config.visualizer.color_rgb = Some(rgb);
                 config.visualizer.sync_album_color = false;
@@ -202,6 +239,9 @@ impl Edit {
             Change::Personas(ref library) => {
                 config.island.companion_preferences.personal_minutes.retain(|id, _| {
                     library.custom.contains_key(id) || lumi_core::persona::presets().contains_key(id)
+                });
+                config.island.companion_preferences.temperaments.retain(|id, _| {
+                    id.is_empty() || library.custom.contains_key(id) || lumi_core::persona::presets().contains_key(id)
                 });
                 *config.personas_mut() = library.clone();
             }
@@ -310,6 +350,12 @@ impl ConfigFile {
             return Ok(false);
         }
         let changed = match AppConfig::load(path) {
+            // 整份桌面草稿不可重放到另一版组件配置上，其他模块的更新仍可合并。
+            Ok(disk) if disk.widgets != self.persisted.widgets
+                && self.edits.iter().any(|e| matches!(e.change, Change::DesktopEdit(_))) =>
+            {
+                return Err(io::Error::other("桌面组件配置发生冲突").into());
+            }
             Ok(disk) => self.accept_external(disk),
             Err(error) if error.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotFound) => false,
             Err(error) => return Err(error),
@@ -357,7 +403,7 @@ mod tests {
         let mut config = AppConfig::default();
         let tab = 3;
         Edit::new(&config, 0, Change::Choice { tab, row: 12, choice: 2 }).apply(&mut config);
-        for row in [39, 40, 41] {
+        for row in [36, 37, 38] {
             Edit::new(&config, 0, Change::Toggle { tab, row, on: true }).apply(&mut config);
         }
         assert_eq!(config.taskbar.hide_mode, "auto");
@@ -367,6 +413,46 @@ mod tests {
         assert_eq!(t.hide_mode, "system");
         assert!(!t.hide_widgets && !t.hide_search && !t.hide_task_view);
         assert_eq!(t.desktop_mode, "clear");
+    }
+
+    #[test]
+    fn scoped_theme_apply_and_undo_preserve_layout_and_widget_switches() {
+        let mut config = AppConfig::default();
+        config.taskbar.desktop_mode = "acrylic".into();
+        config.widgets.enabled = false;
+        config.widgets.clock_enabled = false;
+        let before_theme = config.general.settings_theme.clone();
+        let snapshot = lumi_core::theme_bundle::capture_theme_snapshot(&config);
+
+        Edit::new(
+            &config,
+            0,
+            Change::ApplyThemeScoped {
+                preset_id: "cyber_neon".into(),
+                scope: lumi_core::theme_bundle::ThemeApplyScope {
+                    app: true,
+                    island: false,
+                    dock: true,
+                    widget: false,
+                },
+            },
+        )
+        .apply(&mut config);
+
+        assert_eq!(config.general.settings_theme, "dark");
+        assert_eq!(config.island.material_skin, "default");
+        assert_eq!(config.taskbar.desktop_mode, "acrylic");
+        assert!(!config.widgets.enabled);
+
+        Edit::new(&config, 0, Change::RestoreThemeSnapshot(Box::new(snapshot))).apply(&mut config);
+        assert_eq!(config.general.settings_theme, before_theme);
+
+        Edit::new(&config, 0, Change::ToggleQuickWidget { kind: 0, on: true }).apply(&mut config);
+        assert!(config.widgets.clock_enabled);
+        Edit::new(&config, 0, Change::ToggleQuickWidget { kind: 8, on: true }).apply(&mut config);
+        assert!(config.widgets.enabled && config.widgets.clock_enabled);
+        Edit::new(&config, 0, Change::ToggleQuickWidget { kind: 0, on: false }).apply(&mut config);
+        assert!(config.widgets.enabled && !config.widgets.clock_enabled);
     }
 
     #[test]

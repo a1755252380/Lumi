@@ -87,6 +87,15 @@ pub(super) fn sync(ui: &SettingsCenter, cfg: &Island) {
             .any(|id| !id.is_empty() && (index(id) == 0 || !ai.has_configured_key(id))),
     );
     let prefs = &cfg.companion_preferences;
+    let active = &ai.personas.active;
+    if s.get_bond_owner().as_str() != active || !prefs.bonds || !prefs.enabled {
+        s.set_bond_review(Default::default());
+    }
+    s.set_bond_owner(active.as_str().into());
+    s.set_lively(prefs.lively);
+    s.set_encounters(prefs.encounters);
+    s.set_bonds(prefs.bonds);
+    s.set_temperament(i32::from(*prefs.temperaments.get(active).unwrap_or(&0)).clamp(0, 5));
     s.set_local_memory(prefs.enabled);
     s.set_local_adaptive(prefs.adaptive);
     let global_secs = prefs.global_interval_secs().min(u64::from(u32::MAX)) as u32;
@@ -137,6 +146,63 @@ impl Controller {
             let id = cfg.bubble_ai.personas.active.clone();
             drop(state);
             match key.as_str() {
+                "lively" => prefs.lively = index != 0,
+                "encounters" => prefs.encounters = index != 0,
+                "bonds" => prefs.bonds = index != 0,
+                "temperament" if (0..=5).contains(&index) => {
+                    if index == 0 {
+                        prefs.temperaments.remove(&id);
+                    } else {
+                        prefs.temperaments.insert(id, index as u8);
+                    }
+                }
+                "bond-reload" => prefs.bond_revision = prefs.bond_revision.wrapping_add(1),
+                "review" | "forget-bond" => {
+                    use lumi_core::bonds::{Action, update};
+                    let settings = ui.global::<Settings>();
+                    if settings.get_bond_busy() {
+                        return;
+                    }
+                    let action = match (key.as_str(), index) {
+                        ("review", _) => Action::Read,
+                        (_, 0..=4) => Action::Forget(index as usize),
+                        (_, -1) => Action::Clear,
+                        (_, -2) => Action::ClearAll,
+                        _ => return,
+                    };
+                    let deleting = key.as_str() == "forget-bond";
+                    settings.set_bond_busy(true);
+                    let weak = ui.as_weak();
+                    if std::thread::Builder::new()
+                        .spawn(move || {
+                            let result = update(&id, action);
+                            let _ = weak.upgrade_in_event_loop(move |ui| {
+                                let s = ui.global::<Settings>();
+                                s.set_bond_busy(false);
+                                if deleting && result.is_ok() {
+                                    s.invoke_local_change("bond-reload".into(), 0);
+                                }
+                                if s.get_bond_owner().as_str() != id
+                                    || !s.get_bonds()
+                                    || !s.get_local_memory()
+                                {
+                                    return;
+                                }
+                                match result {
+                                    Ok(b) => s.set_bond_review(b.review().into()),
+                                    Err(_) => s.invoke_notify_status(
+                                        "共同经历读写失败，请检查本地权限".into(),
+                                    ),
+                                }
+                            });
+                        })
+                        .is_err()
+                    {
+                        settings.set_bond_busy(false);
+                        settings.invoke_notify_status("无法启动共同经历任务".into());
+                    }
+                    return;
+                }
                 "enabled" => prefs.enabled = index != 0,
                 "adaptive" => prefs.adaptive = index != 0,
                 "global" => {
@@ -148,7 +214,9 @@ impl Controller {
                     if index == 0 {
                         prefs.personal_seconds.remove(&id);
                         prefs.personal_minutes.remove(&id);
-                    } else if let Some(&secs) = PERSONAL_SECONDS.get(index.saturating_sub(1) as usize) {
+                    } else if let Some(&secs) =
+                        PERSONAL_SECONDS.get(index.saturating_sub(1) as usize)
+                    {
                         prefs.personal_seconds.insert(id.clone(), secs);
                         prefs.personal_minutes.remove(&id);
                     }

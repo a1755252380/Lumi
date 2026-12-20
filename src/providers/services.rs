@@ -265,6 +265,7 @@ impl Services {
         }
 
         let needs_media = config.island.enabled
+            || (config.widgets.enabled && config.widgets.lyric_card_enabled)
             || (config.visualizer.enabled && config.visualizer.sync_album_color);
         let with_indicators = config.island.enabled && config.island.show_system_indicators;
         if !needs_media {

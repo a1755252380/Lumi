@@ -247,6 +247,30 @@ pub enum AmbientReaction {
     Rainy,
     Night,
     Sunny,
+    /// 摸鱼搭子等守护插件联动表情（支持灵动岛收起态即时变脸）
+    Watching,
+    Slacking,
+    Wary,
+    Boss,
+    Working,
+    Relieved,
+    Sleepy,
+}
+
+impl AmbientReaction {
+    /// 守护/状态提示类表情允许在灵动岛收起态也即时触发小机器人反应。
+    pub fn allows_compact_reaction(self) -> bool {
+        matches!(
+            self,
+            Self::Watching
+                | Self::Slacking
+                | Self::Wary
+                | Self::Boss
+                | Self::Working
+                | Self::Relieved
+                | Self::Sleepy
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
