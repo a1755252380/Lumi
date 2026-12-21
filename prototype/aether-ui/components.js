@@ -1258,8 +1258,13 @@
       card.setAttribute("role", "alertdialog");
       card.setAttribute("aria-busy", "true");
 
+      const spinner = el("div", "ae-global-loader");
+      spinner.setAttribute("aria-hidden", "true");
       msgNode = el("div");
+      msgNode.style.textAlign = "center";
       barNode = createLoadingBar({ active: true, progress });
+      barNode.hidden = progress < 0;
+      card.appendChild(spinner);
       card.appendChild(msgNode);
       card.appendChild(barNode);
 
@@ -1294,7 +1299,10 @@
           progress < 0 ? "" : `  ${Math.round(Math.min(1, Math.max(0, progress)) * 100)}%`;
         msgNode.textContent = `${baseMessage}${pct}`;
       }
-      if (barNode) barNode.update(true, progress);
+      if (barNode) {
+        barNode.hidden = progress < 0;
+        barNode.update(true, progress);
+      }
     }
 
     function hide() {

@@ -1318,6 +1318,88 @@ body {
   width: 88px;
 }
 
+/* Catraco · soft-bobcat-43（局部加载），许可见 crates/foundation/aether-ui/LOADER-LICENSE */
+.ae-local-loader {
+  --color: #a5a5b0;
+  --size: 30px;
+  width: var(--size);
+  height: var(--size);
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 2px;
+}
+
+.ae-local-loader span {
+  width: 100%;
+  height: 100%;
+  background-color: var(--color);
+  animation: ae-keyframes-blink 0.5s alternate infinite linear;
+}
+
+.ae-local-loader span:nth-child(1) { animation-delay: 0ms; }
+.ae-local-loader span:nth-child(2) { animation-delay: 150ms; }
+.ae-local-loader span:nth-child(3) { animation-delay: 150ms; }
+.ae-local-loader span:nth-child(4) { animation-delay: 280ms; }
+
+@keyframes ae-keyframes-blink {
+  0% {
+    opacity: 0.5;
+    transform: scale(0.5) rotate(20deg);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Harsh Gupta · lucky-horse-98（全局加载），许可见 crates/foundation/aether-ui/LOADER-LICENSE */
+.ae-global-loader {
+  width: 70px;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  align-self: center;
+  margin: 4px auto;
+}
+
+.ae-global-loader::before,
+.ae-global-loader::after {
+  content: "";
+  grid-area: 1 / 1;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 10px;
+  background: #d4adfc;
+  animation: ae-loader-flip 2s ease infinite;
+}
+
+.ae-global-loader::after {
+  width: 50%;
+  background: #5c469c;
+  border-radius: 6px;
+  animation-direction: reverse;
+}
+
+@keyframes ae-loader-flip {
+  from { transform: rotate(0deg); }
+  50% { transform: rotateY(180deg); }
+  to { transform: rotateX(180deg); }
+}
+
+:root[data-reduced-motion="true"] .ae-local-loader span,
+:root[data-reduced-motion="true"] .ae-global-loader::before,
+:root[data-reduced-motion="true"] .ae-global-loader::after {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ae-local-loader span,
+  .ae-global-loader::before,
+  .ae-global-loader::after {
+    animation: none;
+  }
+}
+
 .ae-loading-overlay {
   position: fixed;
   inset: 0;
@@ -1339,12 +1421,11 @@ body {
 .ae-loading-card {
   width: min(var(--dialog-width), calc(100vw - 2 * var(--overlay-padding)));
   padding: var(--overlay-padding);
-  border-radius: var(--dialog-radius);
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  box-shadow: 0 8px 24px var(--panel-shadow);
+  color: #f3f4f6;
+  text-align: center;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: var(--item-gap);
   transform: translateY(6px);
   transition: transform var(--anim-duration) ease-out;
@@ -1356,7 +1437,7 @@ body {
 
 .ae-loading-actions {
   display: flex;
-  justify-content: flex-end;
+  justify-content: center;
   gap: var(--item-gap);
 }
 

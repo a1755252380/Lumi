@@ -64,6 +64,7 @@ impl Profiles {
             (OwnerMatch::Mismatch, score)
         }
     }
+    #[cfg(test)]
     pub fn owner(&self, f: &[f32]) -> bool {
         matches!(self.owner_match(f).0, OwnerMatch::Confirmed)
     }
@@ -125,10 +126,7 @@ impl Profiles {
             }
             return (Some(p.id), p.risk, changed);
         }
-        if archive
-            && self.people.len() < 48
-            && self.serial < i32::MAX
-        {
+        if archive && self.people.len() < 48 && self.serial < i32::MAX {
             self.serial += 1;
             let id = self.serial;
             self.people.push(Profile {

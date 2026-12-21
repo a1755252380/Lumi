@@ -1,6 +1,7 @@
 pub mod ai;
 pub mod bonds;
 pub mod ai_usage;
+pub mod capability_usage;
 pub mod chat_context;
 pub mod avoidance;
 pub mod config;

@@ -136,8 +136,9 @@ export component PluginIconBox inherits Rectangle {
     border-color: root.accent.with-alpha(0.28);
     clip: true;
 
-    // 阶段二命中：直接渲染自定义图
-    if root.has-custom-icon : Image {
+    // 模型标记和解码结果可能不同步，空图仍需显示内置图标。
+    private property <bool> usable-image: root.has-custom-icon && root.icon-image.width > 0 && root.icon-image.height > 0;
+    if root.usable-image : Image {
         width: root.box-size * 0.62;
         height: root.box-size * 0.62;
         source: root.icon-image;
@@ -145,7 +146,7 @@ export component PluginIconBox inherits Rectangle {
     }
 
     // 阶段一兜底：渲染内置矢量图标
-    if !root.has-custom-icon : BuiltinPluginGlyph {
+    if !root.usable-image : BuiltinPluginGlyph {
         key: root.icon-key;
         tint: root.accent;
         size: root.box-size * 0.52;

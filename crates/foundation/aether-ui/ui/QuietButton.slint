@@ -12,7 +12,7 @@ export component QuietButton inherits Rectangle {
     accessible-role: button;
     accessible-label: label;
     accessible-enabled: enabled;
-    min-width: max(58px, caption.preferred-width + 16px);
+    min-width: root.visible ? max(58px, caption.preferred-width + 16px) : 0px;
     preferred-height: 32px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
@@ -22,7 +22,7 @@ export component QuietButton inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: Theme.control-radius;
-        border-width: keyboard.has-focus ? 1px : 0px;
+        border-width: root.enabled && keyboard.has-focus ? 1px : 0px;
         border-color: keyboard.has-focus ? (root.primary ? Theme.accent-ink : Theme.accent-text) : root.danger ? Theme.danger : root.primary ? Theme.accent-primary : Theme.border-subtle;
         background: !root.enabled ? (root.ghost ? transparent : Theme.bg-control) : root.ghost ? (area.has-hover ? Theme.bg-card-hover : transparent) : root.danger ? Theme.danger.transparentize(area.has-hover ? 0.78 : 0.86) : root.primary ? (area.has-hover ? Theme.accent-hover : Theme.accent-primary) : (area.has-hover ? Theme.bg-card-hover : Theme.bg-card);
         drop-shadow-color: root.ghost || !root.enabled || area.pressed ? transparent : Theme.card-shadow;
@@ -37,7 +37,7 @@ export component QuietButton inherits Rectangle {
         width: parent.width - 16px;
         height: parent.height;
         text: root.label;
-        color: !root.enabled ? Theme.text-muted : root.danger ? Theme.danger : root.primary ? Theme.accent-ink : root.ghost ? Theme.text-secondary : Theme.text-primary;
+        color: !root.enabled ? Theme.text-muted : root.danger ? Theme.danger-text : root.primary ? Theme.accent-ink : root.ghost ? Theme.text-secondary : Theme.text-primary;
         font-size: 13px;
         font-weight: root.primary ? 600 : 400;
         horizontal-alignment: center;
@@ -48,7 +48,8 @@ export component QuietButton inherits Rectangle {
         enabled: root.enabled;
         key-pressed(event) => {
             if event.text == Key.Return || event.text == " " {
-                root.activated();
+                // 回车关闭弹层后，长按产生的重复事件不能再次激活刚恢复焦点的入口。
+                if !event.repeat { root.activated(); }
                 return accept;
             }
             return reject;

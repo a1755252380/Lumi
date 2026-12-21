@@ -705,6 +705,8 @@ function handle(action) {
       }
       v.oauth = "example.json";
       return connect("mail");
+    case "refreshQuota":
+      return refreshQuota(b);
     case "refresh":
       return toast("已刷新示例数据");
     case "external":

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "moyu-buddy",
   "name": "摸鱼搭子",
-  "version": "1.0.6",
+  "version": "1.2.0",
   "kind": "sidecar",
   "runtime": "Sidecar",
   "entry": "plugin-moyu-buddy.exe",

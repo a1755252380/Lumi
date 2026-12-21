@@ -382,7 +382,7 @@ pub fn iou(a: &Detection, b: &Detection) -> f32 {
     inter / (area_a + area_b - inter).max(1e-6)
 }
 
-fn nms(mut boxes: Vec<Detection>, iou_threshold: f32) -> Vec<Detection> {
+pub(crate) fn nms(mut boxes: Vec<Detection>, iou_threshold: f32) -> Vec<Detection> {
     boxes.sort_by(|a, b| b.score.total_cmp(&a.score));
     let mut kept = Vec::new();
     for cand in boxes {

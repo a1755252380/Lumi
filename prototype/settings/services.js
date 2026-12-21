@@ -50,6 +50,35 @@ const cities = [
   "伦敦 London",
 ];
 const storeNames = ["开机启动管理", "摸鱼搭子", "剪贴板工具"];
+// 只遮盖本次模拟刷新的账号及关联额度卡，独立刷新不阻塞其他账号。
+function refreshQuota(target) {
+  const buttons = document.querySelectorAll('.quota [data-action^="refreshQuota:"]');
+  const masks = [];
+  for (const button of buttons) {
+    const id = button.dataset.action.split(":")[1];
+    if (id === "all" || (target !== "all" && id !== target)) continue;
+    const card = button.closest(".row, .rings section");
+    if (!card || card.ariaBusy === "true") continue;
+    card.ariaBusy = "true";
+    const mask = document.createElement("div");
+    mask.className = "loading-mask";
+    mask.role = "status";
+    mask.innerHTML = '<span class="flip"></span>正在刷新额度…';
+    for (const item of card.children) item.inert = true;
+    card.append(mask);
+    masks.push(mask);
+  }
+  if (!masks.length) return;
+  setTimeout(() => {
+    for (const mask of masks) {
+      const card = mask.parentElement;
+      mask.remove();
+      card.removeAttribute("aria-busy");
+      for (const item of card.children) item.inert = false;
+    }
+  }, 2400);
+}
+
 function quotaPage() {
   const used = v["9.1"];
   const rings = v.quota.map((l, i) => {
@@ -59,7 +88,7 @@ function quotaPage() {
       '<div class="ring" style="--amount:' +
         n +
         '%"></div><div>' +
-        bar("<span>◉　" + esc(l) + "</span>", button("刷新", "refresh")) +
+        bar("<span>◉　" + esc(l) + "</span>", button("刷新", "refreshQuota:" + i)) +
         "<p>本周　" +
         (used ? "已用" : "剩余") +
         " " +
@@ -72,7 +101,7 @@ function quotaPage() {
     card(
       row(
         bar("AI 额度监控", toggle("9.0", "AI 额度监控")),
-        bar(seg("9.1", ["显示剩余", "显示已用"], used, 142), button("刷新", "refresh")),
+        bar(seg("9.1", ["显示剩余", "显示已用"], used, 142), button("刷新", "refreshQuota:all")),
       ),
     ) +
     (rings.length ? '<div class="rings">' + rings.join("") + "</div>" : "") +
@@ -80,7 +109,7 @@ function quotaPage() {
       '<div class="pad"><b>已连接账号</b><small>离线模拟，请勿输入真实凭据</small>' +
         v.quota
           .map((l, i) =>
-            row("◉　" + esc(l), actions(["刷新", "refresh"], ["移除", "remove:quota:" + i, "danger"])),
+            row("◉　" + esc(l), actions(["刷新", "refreshQuota:" + i], ["移除", "remove:quota:" + i, "danger"])),
           )
           .join("") +
         "</div>",

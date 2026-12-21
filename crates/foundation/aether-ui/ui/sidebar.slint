@@ -51,10 +51,8 @@ export component SidebarItem inherits Rectangle {
     drop-shadow-offset-y: 1px;
     animate background { duration: Theme.anim-duration == 0ms ? 0ms : 140ms; }
     accessible-role: button;
-    accessible-label: root.label;
+    accessible-label: root.active ? root.label + "，当前页" : root.label;
     accessible-enabled: root.enabled;
-    border-width: nav-focus.has-focus ? 1px : 0px;
-    border-color: Theme.accent-text;
     property <color> ink: root.active ? Theme.accent-text : (nav-touch.has-hover ? Theme.text-primary : Theme.text-secondary);
     Path {
         x: 12px; y: 11px; width: 16px; height: 16px;
@@ -77,6 +75,6 @@ export component SidebarItem inherits Rectangle {
     nav-touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
-        clicked => { root.activated(); }
+        clicked => { nav-focus.focus(); root.activated(); }
     }
 }

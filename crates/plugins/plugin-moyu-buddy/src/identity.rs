@@ -1,9 +1,10 @@
 //! 所有识别、归档和持久化均运行在插件工作线程。
 use crate::{
     camera::CapturedFrame,
-    detector::{Detection, FrameAnalysis, iou},
+    detector::{Detection, FrameAnalysis},
     profiles::{MAX_OWNER_ANCHORS, OwnerMatch, Profiles, Risk, best},
     sface::{self, ALL_POSE_BUCKETS, PoseBucket},
+    tracking::{Motion, Quality},
 };
 use ort::session::Session;
 use std::{
@@ -41,6 +42,7 @@ pub struct LiveFaceTag {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TrackIdentity {
     Owner,
+    Checking,
     Person { id: i32, risk: Risk },
     Unknown,
 }
@@ -48,8 +50,8 @@ enum TrackIdentity {
 /// 单人同位置本人姿态变化（侧脸/低头/模糊）宽限期：期间不立刻判未知切屏。
 const OWNER_POSE_GRACE: Duration = Duration::from_millis(2200);
 /// 全量多姿态录入目标样本数与超时时间。
-const FULL_ENROLL_TARGET: usize = 8;
-const ENROLL_TIMEOUT: Duration = Duration::from_secs(20);
+const FULL_ENROLL_TARGET: usize = 9;
+const ENROLL_TIMEOUT: Duration = Duration::from_secs(60);
 
 struct EnrollmentSession {
     start: Instant,
@@ -57,9 +59,55 @@ struct EnrollmentSession {
     samples: Vec<Vec<f32>>,
     covered_poses: Vec<PoseBucket>,
     staged_photo: Vec<u8>,
+    sharpness: Vec<f32>,
+    core_at: Option<Instant>,
+    validation: Option<Validation>,
     /// true 表示在已有本人特征上追加新姿态，false 表示全量录入/重录。
     append: bool,
     target_samples: usize,
+}
+
+/// 单独用未加入模板的新帧检查动作。验证失败时不覆盖旧档案。
+struct Validation {
+    start: Instant,
+    reference: Option<Detection>,
+    step: usize,
+    failures: u32,
+}
+impl Validation {
+    const STEPS: [&'static str; 6] = [
+        "正视屏幕",
+        "左右转头",
+        "低头",
+        "左右移动身体",
+        "靠近屏幕",
+        "后仰回到原位",
+    ];
+    fn advance(&mut self, d: &Detection, matched: bool) -> bool {
+        let pose = sface::estimate_pose_bucket(d);
+        let width = d.x2 - d.x1;
+        let reached = if let Some(base) = &self.reference {
+            let w = base.x2 - base.x1;
+            match self.step {
+                1 => matches!(pose, PoseBucket::Left | PoseBucket::Right),
+                2 => pose == PoseBucket::Down,
+                3 => (base.center().0 - d.center().0).abs() > w * 0.23,
+                4 => width > w * 1.12,
+                _ => width < w * 1.08 && pose == PoseBucket::Center,
+            }
+        } else {
+            pose == PoseBucket::Center
+        };
+        if reached {
+            if matched {
+                self.reference.get_or_insert_with(|| d.clone());
+                self.step += 1;
+            } else {
+                self.failures += 1;
+            }
+        }
+        self.step == Self::STEPS.len()
+    }
 }
 
 #[derive(Default)]
@@ -75,6 +123,11 @@ pub struct Identity {
     last_frame: Option<Instant>,
     learned: Option<Instant>,
     tracks: Vec<Track>,
+    bodies: crate::body::BodyGuard,
+    lost: Option<Track>,
+    burst_until: Option<Instant>,
+    pub evidence: Option<(u32, Instant)>,
+    pub diagnostic: String,
     selected: usize,
     pub danger: bool,
     pub warning: bool,
@@ -85,7 +138,9 @@ struct Track {
     face: Detection,
     start: Instant,
     initial: f32,
-    checked: Instant,
+    seen: Instant,
+    motion: Motion,
+    quality_since: Option<Instant>,
     last_owner_at: Option<Instant>,
     owner: bool,
     identity: TrackIdentity,
@@ -109,6 +164,11 @@ impl Identity {
         self.last_frame = None;
         self.alone = None;
         self.tracks.clear();
+        self.bodies = Default::default();
+        self.lost = None;
+        self.burst_until = None;
+        self.evidence = None;
+        self.diagnostic.clear();
         self.danger = false;
         self.warning = false;
         self.ready = false;
@@ -163,9 +223,19 @@ impl Identity {
     /// 生成当前帧实时画面上的人脸识别标签（用于叠加在预览画布与检测框上）。
     pub fn live_tags(&self, analysis: &FrameAnalysis, identity_enabled: bool) -> Vec<LiveFaceTag> {
         if let Some(enr) = &self.enrollment {
-            let done = enr.samples.len();
-            let total = enr.target_samples;
-            let prefix = if enr.append { "补充姿态" } else { "录入本人" };
+            let (done, total) = enr
+                .validation
+                .as_ref()
+                .map_or((enr.samples.len(), enr.target_samples), |v| {
+                    (v.step, Validation::STEPS.len())
+                });
+            let prefix = if enr.validation.is_some() {
+                "动态验证"
+            } else if enr.append {
+                "补充姿态"
+            } else {
+                "录入本人"
+            };
             return analysis
                 .detections
                 .iter()
@@ -175,7 +245,7 @@ impl Identity {
                     y1: d.y1,
                     x2: d.x2,
                     y2: d.y2,
-                    label: format!("{prefix} {done}/{total} · {:.0}%", d.score * 100.0),
+                    label: format!("{prefix} {done}/{total} · 检测{:.0}%", d.score * 100.0),
                     kind: 2,
                 })
                 .collect();
@@ -187,7 +257,8 @@ impl Identity {
                 .map(|t| {
                     let pct = (t.face.score * 100.0).clamp(0.0, 100.0);
                     let (label, kind) = match t.identity {
-                        TrackIdentity::Owner => (format!("本人 · {pct:.0}%"), 1),
+                        TrackIdentity::Owner => ("本人".into(), 1),
+                        TrackIdentity::Checking => ("重新核验中".into(), 2),
                         TrackIdentity::Person { id, risk } => {
                             let kind = match risk {
                                 Risk::Danger => 3,
@@ -195,9 +266,9 @@ impl Identity {
                                 Risk::Safe => 1,
                                 Risk::Pending => 3,
                             };
-                            (format!("人物 #{id} {} · {pct:.0}%", risk.name()), kind)
+                            (format!("人物 #{id} {} · 检测{pct:.0}%", risk.name()), kind)
                         }
-                        TrackIdentity::Unknown => (format!("未知人物 · {pct:.0}%"), 3),
+                        TrackIdentity::Unknown => (format!("未知人物 · 检测{pct:.0}%"), 3),
                     };
                     LiveFaceTag {
                         x1: t.face.x1,
@@ -217,9 +288,9 @@ impl Identity {
             .map(|d| {
                 let pct = (d.score * 100.0).clamp(0.0, 100.0);
                 let (label, kind) = if d.in_roi {
-                    (format!("警戒区目标 · {pct:.0}%"), 3)
+                    (format!("警戒区目标 · 检测{pct:.0}%"), 3)
                 } else {
-                    (format!("人脸 · {pct:.0}%"), 0)
+                    (format!("人脸 · 检测{pct:.0}%"), 0)
                 };
                 LiveFaceTag {
                     x1: d.x1,
@@ -231,6 +302,26 @@ impl Identity {
                 }
             })
             .collect()
+    }
+    /// 未匹配人脸的人体才额外画框，沿用预览的观察和告警样式。
+    pub fn body_tags(&self, now: Instant) -> impl Iterator<Item = LiveFaceTag> + '_ {
+        let following = self.bodies.following(now);
+        self.bodies.unmatched().map(move |b| LiveFaceTag {
+            x1: b.x1,
+            y1: b.y1,
+            x2: b.x2,
+            y2: b.y2,
+            label: if following {
+                "人体跟踪 · 待核验"
+            } else {
+                "人体 · 未见人脸"
+            }
+            .into(),
+            kind: if following { 2 } else { 3 },
+        })
+    }
+    pub fn burst(&self, now: Instant) -> bool {
+        self.enrolling() || self.burst_until.is_some_and(|until| now < until)
     }
     pub fn alone_confirmed(&self) -> bool {
         self.alone.is_some()
@@ -356,6 +447,9 @@ impl Identity {
                     samples: Vec::new(),
                     covered_poses: Vec::new(),
                     staged_photo: Vec::new(),
+                    sharpness: vec![],
+                    core_at: None,
+                    validation: None,
                     append: true,
                     target_samples: (MAX_OWNER_ANCHORS - self.db.anchors.len()).min(5),
                 });
@@ -369,6 +463,9 @@ impl Identity {
                 samples: Vec::new(),
                 covered_poses: Vec::new(),
                 staged_photo: Vec::new(),
+                sharpness: vec![],
+                core_at: None,
+                validation: None,
                 append: false,
                 target_samples: FULL_ENROLL_TARGET,
             });
@@ -429,15 +526,18 @@ impl Identity {
         let f = sface::extract(self.session.as_mut()?, &image).ok()??;
         Some((f, image))
     }
-    /// 实时本人核验专用特征提取（宽松对齐门槛，结果绝不写入档案）。
-    fn feature_verify(
+    // 严格对齐优先，宽松结果仅用于实时比对，不能学习或创建档案。
+    fn verify(
         &mut self,
         frame: &CapturedFrame,
         d: &Detection,
-    ) -> Option<(Vec<f32>, Vec<u8>)> {
-        let image = sface::align_for_verify(frame, d)?;
+    ) -> Option<(Vec<f32>, Vec<u8>, Quality)> {
+        let strict = sface::align(frame, d);
+        let ok = strict.is_some();
+        let image = strict.or_else(|| sface::align_for_verify(frame, d))?;
+        let q = Quality::assess(d, &image, ok);
         let f = sface::extract(self.session.as_mut()?, &image).ok()??;
-        Some((f, image))
+        Some((f, image, q))
     }
     fn commit_enrollment(
         &mut self,
@@ -478,90 +578,142 @@ impl Identity {
         };
         let start = enr.start;
         let last_sample_at = enr.last_sample_at;
-        let mut count = enr.samples.len();
+        let count = enr.samples.len();
         let target = enr.target_samples;
         let append = enr.append;
         if faces.len() > 1 {
             self.cancel();
             return "检测到多人，录入已中止，请单人重新录入".into();
         }
-        if now.duration_since(start) > ENROLL_TIMEOUT {
-            let min_keep = if append { 1 } else { 5 };
-            if count >= min_keep {
-                let (captured, final_photo) = {
-                    let enr = self.enrollment.as_mut().expect("checked");
-                    (
-                        std::mem::take(&mut enr.samples),
-                        std::mem::take(&mut enr.staged_photo),
-                    )
-                };
-                return self.commit_enrollment(append, captured, final_photo);
+        let elapsed = now.saturating_duration_since(start);
+        let gap = last_sample_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(220));
+        if let Some(v) = &enr.validation {
+            if now.duration_since(v.start) > Duration::from_secs(45) {
+                let step = Validation::STEPS[v.step];
+                self.cancel();
+                return format!("验证超时 · 请重新录入并补强「{step}」");
             }
-            self.cancel();
-            return "录入超时，请单人面对摄像头重试".into();
-        }
-        if faces.len() == 1 && faces[0].score > 0.78 {
-            let pose = sface::estimate_pose_bucket(&faces[0]);
-            let is_new_pose = enr.covered_poses.iter().all(|&p| p != pose);
-            let min_gap = if is_new_pose {
-                Duration::from_millis(250)
-            } else {
-                Duration::from_millis(600)
-            };
-            let gap_ok = last_sample_at.is_none_or(|t| now.duration_since(t) >= min_gap);
-            if gap_ok
-                && let Some((f, image)) = self.feature(frame, &faces[0])
-                && let Some(enr) = &mut self.enrollment
+            if gap
+                && let [d] = faces
+                && let Some((f, _, q)) = self.verify(frame, d)
+                && q != Quality::Low
+                && let Some(e) = self.enrollment.as_mut()
+                && let Some(v) = e.validation.as_mut()
             {
-                // 链式一致性校验：与已采集集合最大值比对，允许缓慢转头平滑衔接。
-                let consistent = enr.samples.is_empty() || best(&enr.samples, &f) >= 0.40;
-                if !consistent {
-                    self.cancel();
-                    return "身份变化过大，请保持本人单人重新录入".into();
-                }
-                let duplicate = !is_new_pose && best(&enr.samples, &f) >= 0.90;
-                if !duplicate {
-                    enr.samples.push(f);
-                    enr.last_sample_at = Some(now);
-                    if is_new_pose {
-                        enr.covered_poses.push(pose);
-                    }
-                    count = enr.samples.len();
-                    if enr.staged_photo.is_empty()
-                        || (pose == PoseBucket::Center
-                            && sface::clarity(&image) > sface::clarity(&enr.staged_photo))
-                        || sface::clarity(&image) > sface::clarity(&enr.staged_photo) * 1.15
-                    {
-                        enr.staged_photo = image;
-                    }
-                    if enr.samples.len() >= enr.target_samples {
-                        let captured = std::mem::take(&mut enr.samples);
-                        let final_photo = std::mem::take(&mut enr.staged_photo);
-                        return self.commit_enrollment(append, captured, final_photo);
-                    }
+                e.last_sample_at = Some(now);
+                if v.advance(d, best(&e.samples, &f) >= 0.46) {
+                    return self.finish_enrollment();
                 }
             }
+            return self.validation_hint();
         }
-        let prefix = if append { "补充姿态中" } else { "录入中" };
-        let missing: Vec<&str> = self
-            .enrollment
-            .as_ref()
-            .map(|e| {
-                ALL_POSE_BUCKETS
-                    .iter()
-                    .filter(|p| !e.covered_poses.contains(p))
-                    .map(|p| p.label())
-                    .collect()
-            })
-            .unwrap_or_default();
-        if missing.is_empty() {
-            format!("{prefix} {count}/{target} · 角度已齐，再补几帧更稳")
-        } else {
-            format!(
-                "{prefix} {count}/{target} · 请缓慢转头（待补：{}）",
-                missing.join("、")
-            )
+        if append && elapsed > Duration::from_secs(20) && count > 0 {
+            return self.finish_enrollment();
         }
+        if !append
+            && enr
+                .core_at
+                .is_some_and(|at| now.duration_since(at) >= Duration::from_secs(6))
+        {
+            return self.begin_validation(now);
+        }
+        if (elapsed > ENROLL_TIMEOUT && enr.core_at.is_none())
+            || (append && elapsed > Duration::from_secs(20))
+        {
+            self.cancel();
+            return "录入超时 · 请确保正脸、左右、抬头和低头均清晰可见".into();
+        }
+        if gap
+            && let [d] = faces
+            && d.score > 0.78
+            && let Some((f, image)) = self.feature(frame, d)
+            && Quality::assess(d, &image, true) == Quality::High
+            && let Some(e) = self.enrollment.as_mut()
+        {
+            let pose = sface::estimate_pose_bucket(d);
+            if !append && e.samples.is_empty() && pose != PoseBucket::Center {
+                return "录入 0/9 · 请先正视屏幕".into();
+            }
+            let similar = best(&e.samples, &f);
+            if (!e.samples.is_empty() && similar < 0.40)
+                || (append && best(&self.db.anchors, &f) < 0.40)
+            {
+                return "与本人特征差异较大 · 请回到正脸后缓慢转动".into();
+            }
+            let sharp = sface::clarity(&image);
+            let previous = e.covered_poses.iter().position(|p| *p == pose);
+            if let Some(i) = previous.filter(|_| !append) {
+                if sharp > e.sharpness[i] && similar >= 0.55 {
+                    e.samples[i] = f;
+                    e.sharpness[i] = sharp;
+                }
+            } else if !append || (similar < 0.90 && best(&self.db.anchors, &f) < 0.92) {
+                e.samples.push(f);
+                e.covered_poses.push(pose);
+                e.sharpness.push(sharp);
+            }
+            e.last_sample_at = Some(now);
+            if e.staged_photo.is_empty()
+                || (pose == PoseBucket::Center && sharp > sface::clarity(&e.staged_photo))
+            {
+                e.staged_photo = image;
+            }
+            if e.samples.len() >= target {
+                if append {
+                    return self.finish_enrollment();
+                }
+                return self.begin_validation(now);
+            }
+            if ALL_POSE_BUCKETS[..5]
+                .iter()
+                .all(|p| e.covered_poses.contains(p))
+            {
+                e.core_at.get_or_insert(now);
+            }
+        }
+        let Some(e) = &self.enrollment else {
+            return String::new();
+        };
+        if append {
+            return format!("补充姿态 {}/{target} · 展示不同角度或造型", e.samples.len());
+        }
+        let next = ALL_POSE_BUCKETS
+            .iter()
+            .find(|p| !e.covered_poses.contains(p))
+            .map(|p| p.label())
+            .unwrap_or("");
+        let hint = if e.core_at.is_some() { "可选" } else { "请" };
+        format!("录入 {}/{target} · {hint}{next}", e.samples.len())
+    }
+    fn begin_validation(&mut self, now: Instant) -> String {
+        if let Some(e) = &mut self.enrollment {
+            e.validation = Some(Validation {
+                start: now,
+                reference: None,
+                step: 0,
+                failures: 0,
+            });
+            e.last_sample_at = Some(now);
+        }
+        self.validation_hint()
+    }
+    fn validation_hint(&self) -> String {
+        let Some(v) = self.enrollment.as_ref().and_then(|e| e.validation.as_ref()) else {
+            return String::new();
+        };
+        format!(
+            "动态验证 {}/6 · {} · 未匹配 {} 次",
+            v.step + 1,
+            Validation::STEPS[v.step],
+            v.failures
+        )
+    }
+    fn finish_enrollment(&mut self) -> String {
+        let Some(e) = self.enrollment.take() else {
+            return String::new();
+        };
+        self.commit_enrollment(e.append, e.samples, e.staged_photo)
     }
     // None 表示尚未建立档案，继续使用用户原有的人数与警戒区策略。
     pub fn evaluate(
@@ -608,114 +760,232 @@ impl Identity {
             self.status = self.register(frame, &a.detections, now);
             return None;
         }
+        self.evidence = None;
+        self.diagnostic.clear();
+        self.bodies.update(frame, &a.detections, now);
+        let body_evidence = self.bodies.evidence();
+        let following = self.bodies.following(now);
+        if self.bodies.unavailable {
+            self.diagnostic = "人体检测不可用 · 仅人脸守护".into();
+        }
         let mut old = std::mem::take(&mut self.tracks);
+        // 漏检只保留最后一条单人本人候选。空画面不能累计独处或用于自动恢复。
+        if a.detections.is_empty() {
+            if old.len() == 1 && old[0].last_owner_at.is_some() {
+                self.lost = old.pop();
+                self.burst_until = Some(now + Duration::from_millis(800));
+            }
+            self.lost = self
+                .lost
+                .take()
+                .filter(|t| now.duration_since(t.seen) <= Duration::from_millis(1500));
+            if let Some(track) = &mut self.lost {
+                self.bodies.project(&mut track.face, now);
+            }
+            self.status = if let Some((hits, since, approach)) = body_evidence {
+                self.lost = None;
+                self.evidence = Some((hits, since));
+                if approach {
+                    "有人靠近 · 未见人脸"
+                } else {
+                    "检测到未核验人体"
+                }
+            } else if following {
+                "人体跟踪中 · 等待人脸核验"
+            } else if self.lost.is_some() {
+                "暂时丢失 · 等待重新核验"
+            } else {
+                "身份守护中"
+            }
+            .into();
+            self.alone = None;
+            return Some((body_evidence.is_some(), self.status.clone()));
+        }
+        let recovering = self.lost.is_some();
+        if a.total_count() == 1 {
+            old.extend(self.lost.take());
+        } else {
+            self.lost = None;
+        }
+        let mut danger_evidence = None;
         let mut danger = false;
-        let mut unknown = a.detections.len() > 6;
+        let mut unknown = a.detections.len() > 6 || body_evidence.is_some();
+        let mut normal_evidence = body_evidence.map(|(hits, at, _)| (hits, at));
         let mut owner = false;
         let mut owner_grace_active = false;
         let mut candidate = None;
         let mut approach = false;
         let mut linger = false;
         let mut near = false;
-        let solo_frame = a.total_count() == 1;
-        for d in a.detections.iter().take(6) {
+        let solo_frame = a.total_count() == 1 && self.bodies.unmatched().next().is_none();
+        for (index, d) in a.detections.iter().take(6).enumerate() {
             let width = d.x2 - d.x1;
             let prior = old
                 .iter()
-                .position(|t| iou(&t.face, d) > 0.45)
-                .map(|i| old.swap_remove(i));
-            let has_prior = prior.is_some();
+                .enumerate()
+                .filter_map(|(i, t)| {
+                    t.motion
+                        .cost(&t.face, d, now.duration_since(t.seen))
+                        .map(|c| (i, c))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(i, _)| old.swap_remove(i));
+            let linked = prior.is_some();
             let mut t = prior.unwrap_or_else(|| Track {
                 face: d.clone(),
                 start: now,
                 initial: width,
-                checked: now,
+                seen: now,
+                motion: Motion::default(),
+                quality_since: None,
                 last_owner_at: None,
                 owner: false,
                 identity: TrackIdentity::Unknown,
             });
-            // 单人且位置基本稳定时短暂复用本人判断，避免微晃引发无谓重判与闪烁。
-            let reuse = t.owner
-                && solo_frame
-                && iou(&t.face, d) > 0.55
-                && now.duration_since(t.checked) < Duration::from_millis(600);
-            let can_grace = has_prior
-                && solo_frame
+            let gap = now.duration_since(t.seen);
+            let fast = linked && t.motion.observe(&t.face, d, gap);
+            if fast || recovering || !linked {
+                self.burst_until = Some(now + Duration::from_millis(800));
+            }
+            if !solo_frame || (recovering && gap > Duration::from_millis(800)) {
+                t.last_owner_at = None;
+            }
+            t.seen = now;
+            t.face = d.clone();
+            let t_previous_identity = t.identity;
+            t.owner = false;
+            t.identity = TrackIdentity::Unknown;
+            let can_hold = solo_frame
                 && t.last_owner_at
                     .is_some_and(|at| now.duration_since(at) <= OWNER_POSE_GRACE);
-            t.face = d.clone();
-            if reuse {
-                owner = true;
-                t.identity = TrackIdentity::Owner;
-            } else {
-                t.checked = now;
-                t.owner = false;
-                t.identity = TrackIdentity::Unknown;
-                if let Some((f, image)) = self.feature_verify(frame, d) {
-                    let (owner_match, _) = self.db.owner_match(&f);
-                    if !owner && matches!(owner_match, OwnerMatch::Confirmed) {
-                        owner = true;
-                        t.owner = true;
-                        t.last_owner_at = Some(now);
-                        t.identity = TrackIdentity::Owner;
-                        if self.owner_thumbnail.is_empty() && d.score > 0.82 {
-                            self.owner_thumbnail = image;
-                            self.bump_archive();
-                        }
-                        if solo_frame && d.score > 0.85 && best(&self.db.anchors, &f) >= 0.60 {
-                            candidate = Some(f);
-                        }
-                    } else if !owner
-                        && can_grace
-                        && matches!(owner_match, OwnerMatch::Uncertain)
-                    {
-                        // 姿态变化导致相似度落入灰区：宽限期内保持本人判断，但不刷新确认时间也不参与学习。
-                        owner = true;
-                        owner_grace_active = true;
-                        t.owner = true;
-                        t.identity = TrackIdentity::Owner;
+            let mut pending = false;
+            let mut dangerous = false;
+            let mut checking = can_hold;
+            let prior_quality = t.quality_since.take();
+            if let Some((f, image, q)) = self.verify(frame, d) {
+                let (matched, score) = self.db.owner_match(&f);
+                let held = t.motion.hold(now, matched, q);
+                if self.diagnostic.is_empty() {
+                    let state = if !linked {
+                        "新轨迹"
+                    } else if recovering {
+                        "找回"
+                    } else if fast {
+                        "移动"
                     } else {
-                        let (matched_id, risk, archive_changed) = self.db.classify_with_id(
-                            &f,
-                            image,
-                            archive && d.score > 0.80,
-                            now,
-                        );
-                        if archive_changed {
-                            self.bump_archive();
-                        }
-                        t.identity = match matched_id {
-                            Some(id) => TrackIdentity::Person { id, risk },
-                            None => TrackIdentity::Unknown,
-                        };
-                        match risk {
-                            Risk::Danger => danger = true,
-                            Risk::Alert => self.warning = true,
-                            Risk::Pending => unknown = true,
-                            Risk::Safe => {}
-                        }
-                    }
-                } else if can_grace {
-                    // 单人同位置对齐失败（低头/侧脸/边缘/轻微失焦）：宽限期内不立刻判未知切屏。
+                        "连续"
+                    };
+                    self.diagnostic = format!("{state} · 质量{} · 相似度{score:.2}", q.label());
+                }
+                let high = q == Quality::High;
+                if !owner && matched == OwnerMatch::Confirmed && q != Quality::Low {
                     owner = true;
-                    owner_grace_active = true;
                     t.owner = true;
                     t.identity = TrackIdentity::Owner;
+                    t.last_owner_at = Some(now);
+                    self.bodies.confirm(index, now);
+                    checking = false;
+                    if high && self.owner_thumbnail.is_empty() && d.score > 0.82 {
+                        self.owner_thumbnail = image;
+                        self.bump_archive();
+                    }
+                    if high
+                        && solo_frame
+                        && !fast
+                        && !recovering
+                        && d.score > 0.85
+                        && best(&self.db.anchors, &f) >= 0.60
+                    {
+                        candidate = Some(f);
+                    }
                 } else {
-                    unknown = true;
+                    // 高危匹配优先于姿态宽限。建档另需同轨迹持续、稳定的高清证据。
+                    checking &= held;
+                    let stable =
+                        archive && high && !fast && !recovering && d.score > 0.80 && !checking;
+                    // 归档质量单独累计，避免低清帧凑数，也允许安全人物重新入镜后更新缩略图。
+                    t.quality_since = stable.then_some(prior_quality.unwrap_or(now));
+                    let write = t
+                        .quality_since
+                        .is_some_and(|at| now.duration_since(at) >= Duration::from_millis(250));
+                    let (id, risk, changed) = self.db.classify_with_id(&f, image, write, now);
+                    if changed {
+                        self.bump_archive();
+                    }
+                    if risk == Risk::Danger || !checking {
+                        checking = false;
+                        if let Some(id) = id
+                            && (high || risk == Risk::Danger)
+                        {
+                            t.identity = TrackIdentity::Person { id, risk };
+                        }
+                        match risk {
+                            Risk::Danger => {
+                                danger = true;
+                                dangerous = true;
+                            }
+                            Risk::Alert if high => self.warning = true,
+                            Risk::Safe if high => {}
+                            _ => pending = true,
+                        }
+                    }
+                }
+            } else {
+                pending = !checking;
+                if self.diagnostic.is_empty() {
+                    self.diagnostic = "对齐失败 · 质量低".into();
                 }
             }
-            if !t.owner {
+            if checking {
+                self.burst_until = Some(now + Duration::from_millis(800));
+                owner_grace_active = true;
+                t.identity = TrackIdentity::Checking;
+            } else if !t.owner {
+                self.bodies.reject(index);
+                t.last_owner_at = None;
+            }
+            unknown |= pending;
+            // 仅同一轨迹、同一风险级别连续命中才可触发，切换目标不能借用前一人的时间。
+            if dangerous
+                != matches!(
+                    t_previous_identity,
+                    TrackIdentity::Person {
+                        risk: Risk::Danger,
+                        ..
+                    }
+                )
+            {
+                t.motion.evidence(now, false);
+            }
+            t.motion.evidence(now, pending || dangerous);
+            if let Some(at) = t.motion.since {
+                let entry = if dangerous {
+                    &mut danger_evidence
+                } else {
+                    &mut normal_evidence
+                };
+                if entry.is_none_or(|(_, since)| at < since) {
+                    *entry = Some((t.motion.hits, at));
+                }
+            }
+            if !t.owner && !checking {
                 near |= width >= 0.21;
                 approach |= width > t.initial * 1.22;
                 linger |= now.duration_since(t.start) >= Duration::from_secs(2);
             }
             self.tracks.push(t);
         }
+        self.evidence = danger_evidence.or(normal_evidence);
         self.danger = danger;
         self.selected = self.selected.min(self.db.people.len().saturating_sub(1));
         self.status = if danger {
             "高危人物"
+        } else if let Some((_, _, growing)) = body_evidence {
+            if growing {
+                "有人靠近 · 未见人脸"
+            } else {
+                "发现额外人体 · 未见人脸"
+            }
         } else if approach {
             "有人靠近"
         } else if near && unknown {
@@ -727,14 +997,14 @@ impl Identity {
         } else if self.warning {
             "观察中"
         } else if owner_grace_active {
-            "姿态变化 · 保持本人"
+            "姿态变化 · 重新核验中"
         } else if owner {
             "已识别本人"
         } else {
             "身份守护中"
         }
         .into();
-        if owner && a.total_count() == 1 {
+        if owner && solo_frame {
             let elapsed = now.duration_since(*self.alone.get_or_insert(now));
             if elapsed.as_secs() >= 60 {
                 self.ready = archive && self.db.people.iter().any(|p| p.risk == Risk::Pending);
@@ -801,11 +1071,11 @@ mod tests {
         service.evaluate(frame, &a_pose, false, start);
         if let Some(enr) = service.enrollment.as_mut() {
             assert_eq!(enr.samples.len(), 1);
-            // 同一正脸重复帧应被角度去重过滤，避免 8 槽位全挤成正脸。
+            // 同一正脸重复帧应被角度去重过滤，避免 9 槽位全挤成正脸。
             let base = enr.samples[0].clone();
             service.evaluate(frame, &a_pose, false, start + Duration::from_secs(1));
             assert_eq!(service.enrollment.as_ref().unwrap().samples.len(), 1);
-            // 模拟另外 4 帧不同角度的高质量样本，验证凑满 5 帧在超时后自动保存。
+            // 补齐核心方向，进入独立验证阶段。
             let enr = service.enrollment.as_mut().unwrap();
             for i in 1..5 {
                 let mut v = base.clone();
@@ -815,13 +1085,35 @@ mod tests {
                     *x /= norm;
                 }
                 enr.samples.push(v);
+                enr.sharpness.push(1.);
+                enr.covered_poses.push(ALL_POSE_BUCKETS[i]);
             }
         }
         a_pose.detections[0].score = 0.99;
-        // 模拟摄像头持续出帧（间隔 <= 2s），直到超过 20s 窗口触发自动提交保存。
-        for sec in 2..=21 {
+        for sec in 2..=9 {
             service.evaluate(frame, &a_pose, false, start + Duration::from_secs(sec));
         }
+        assert!(service.enrollment.as_ref().unwrap().validation.is_some());
+        // 合成图像不模拟真实转头纹理，单独验证动作顺序，最后一步重新运行模型。
+        let v = service
+            .enrollment
+            .as_mut()
+            .unwrap()
+            .validation
+            .as_mut()
+            .unwrap();
+        let mut d = a.detections[0].clone();
+        assert!(!v.advance(&d, true));
+        d.points[2][0] += 10.;
+        assert!(!v.advance(&d, true));
+        d.points = sface::TEMPLATE;
+        d.points[2][1] += 10.;
+        assert!(!v.advance(&d, true));
+        d.x1 += 0.5;
+        assert!(!v.advance(&d, true));
+        d.x1 = -0.2;
+        assert!(!v.advance(&d, true));
+        service.evaluate(frame, a, false, start + Duration::from_secs(10));
         assert!(!service.enrolling());
         assert_eq!(service.db.anchors.len(), 5);
     }
@@ -882,7 +1174,7 @@ mod tests {
         degraded.detections[0].score = 0.50;
         let t1 = t0 + Duration::from_millis(800);
         assert!(!service.evaluate(&frame, &degraded, false, t1).unwrap().0);
-        assert!(service.status.contains("保持本人"));
+        assert!(service.status.contains("重新核验"));
 
         // 保持连续出帧直到超过 2.2s 宽限期，仍无法核验时应恢复正常报警避免长期漏检。
         let t1b = t0 + Duration::from_millis(1800);
@@ -989,5 +1281,58 @@ mod tests {
 
         service.action("clear", 0, false).unwrap();
         let _ = std::fs::remove_dir(dir);
+    }
+
+    #[test]
+    fn lost_face_is_not_confirmation_and_replacement_is_not_owner() {
+        let (frame, mut a) = synthetic();
+        let mut service = Identity {
+            session: Some(sface::load().unwrap()),
+            ..Default::default()
+        };
+        let (f, _) = service.feature(&frame, &a.detections[0]).unwrap();
+        service.db.anchors.push(f.clone());
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        assert!(!service.evaluate(&frame, &a, true, t).unwrap().0);
+        let mut empty = a.clone();
+        empty.detections.clear();
+        service.evaluate(&frame, &empty, true, at(100));
+        assert!(service.burst(at(120)) && !service.alone_confirmed());
+        assert!(service.live_tags(&empty, true).is_empty());
+        a.detections[0].score = 0.5;
+        assert!(!service.evaluate(&frame, &a, true, at(180)).unwrap().0);
+        assert!(!service.alone_confirmed() && service.db.people.is_empty());
+        a.detections[0].score = 0.99;
+        assert!(!service.evaluate(&frame, &a, true, at(250)).unwrap().0);
+        assert!(service.alone_confirmed());
+        // 同位置下模拟完全不匹配的身份特征，确认不会复用上一帧的放行。
+        service.db.anchors = vec![f.iter().map(|x| -x).collect()];
+        assert!(service.evaluate(&frame, &a, true, at(300)).unwrap().0);
+        assert!(!service.alone_confirmed() && service.db.people.is_empty());
+        service.db.people.push(Profile {
+            id: 5,
+            feature: f,
+            risk: Risk::Danger,
+            thumbnail: vec![],
+            seen: None,
+        });
+        assert!(service.evaluate(&frame, &a, true, at(360)).unwrap().0);
+        assert!(service.danger);
+        assert_eq!(service.evidence, Some((1, at(360))));
+    }
+    #[test]
+    fn incomplete_enrollment_preserves_old_profile() {
+        let (frame, a) = synthetic();
+        let mut service = Identity {
+            path: Some(std::env::temp_dir().join("moyu-incomplete-test")),
+            ..Default::default()
+        };
+        service.db.anchors.push(vec![1.; 128]);
+        service.action("re-enroll", 0, true).unwrap();
+        let start = service.enrollment.as_ref().unwrap().start;
+        service.register(&frame, &a.detections, start + Duration::from_secs(61));
+        assert!(!service.enrolling());
+        assert_eq!(service.db.anchors, vec![vec![1.; 128]]);
     }
 }

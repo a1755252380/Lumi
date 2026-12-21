@@ -1,4 +1,4 @@
-import { Theme, SettingInput, StringSelect, JellyToggle, JellySegment, SidebarBrand, SidebarItem, SidebarIndicator, QuietButton, Drawer, Modal, Toast, LoadingOverlay, PageTransition } from "@aether-ui";
+import { Theme, SettingInput, StringSelect, JellyToggle, JellySegment, SidebarBrand, SidebarItem, SidebarIndicator, QuietButton, Drawer, Modal, Toast, ScopedLoadingOverlay, LoadingOverlay, PageTransition } from "@aether-ui";
 
 component Sample inherits Rectangle {
     in property <string> heading;
@@ -17,6 +17,20 @@ component Sample inherits Rectangle {
             Text { overflow: elide; text: root.detail; font-size: Theme.body-size; color: Theme.text-secondary; }
         }
         @children
+    }
+}
+
+// 全窗任务结束后仅原页面的发起按钮取回焦点，切页不抢占新页面焦点。
+component LoadAction inherits QuietButton {
+    in property <bool> current-page;
+    callback start;
+    private property <bool> launched;
+    activated => { root.launched = true; root.start(); }
+    changed enabled => {
+        if root.enabled && root.launched {
+            root.launched = false;
+            if root.current-page { root.focus(); }
+        }
     }
 }
 
@@ -39,6 +53,12 @@ export component Gallery inherits Window {
     in-out property <bool> reading;
     in-out property <bool> writing;
     in-out property <int> percent;
+    out property <bool> local-busy;
+    Timer {
+        interval: Theme.toast-time;
+        running: root.local-busy;
+        triggered => { root.local-busy = false; }
+    }
     private property <bool> busy: reading || writing;
     private property <bool> editing;
     private property <string> scheme: "默认方案";
@@ -49,11 +69,15 @@ export component Gallery inherits Window {
     private property <bool> invalid: root.normalize-name(root.draft) == "";
     private property <bool> blocked: editing || busy || drawer || confirm || leaving;
     changed dark => { Theme.dark-mode = root.dark; }
+    changed drawer => {
+        if root.drawer { sheet.focus(); }
+    }
 
     // 仅供交互验收，定时器模拟任务，不访问用户配置。
     public function navigate() {
         if root.writing { root.leaving = true; return; }
         root.reading = false;
+        root.local-busy = false;
         root.dismiss();
         root.plugin = !root.plugin;
     }
@@ -138,6 +162,7 @@ export component Gallery inherits Window {
                 ];
                 changed(index) => {
                     toast.clear();
+                    root.local-busy = false;
                     if root.plugin { root.plugin-tab = index; } else { root.host-tab = index; }
                 }
             }
@@ -154,7 +179,18 @@ export component Gallery inherits Window {
                     Sample {
                         heading: "弹窗与抽屉";
                         detail: "按 Esc 返回当前页面";
-                        QuietButton { label: "打开抽屉"; enabled: !root.blocked; activated => { toast.clear(); root.drawer = true; sheet.focus(); } }
+                        QuietButton {
+                            label: "打开抽屉";
+                            enabled: !root.blocked;
+                            property <bool> launched;
+                            changed enabled => {
+                                if self.enabled && self.launched {
+                                    self.launched = false;
+                                    self.focus();
+                                }
+                            }
+                            activated => { self.launched = true; toast.clear(); root.drawer = true; }
+                        }
                         QuietButton { label: "确认弹窗"; primary: true; enabled: !root.blocked; activated => { toast.clear(); root.confirm = true; } }
                     }
                     Sample {
@@ -173,8 +209,18 @@ export component Gallery inherits Window {
                     Sample {
                         heading: "加载遮罩";
                         detail: "切页取消读取，修改中离开需确认";
-                        QuietButton { label: "模拟读取"; enabled: !root.blocked; activated => { toast.clear(); root.percent = 0; root.reading = true; } }
-                        QuietButton { label: "模拟修改"; enabled: !root.blocked; activated => { toast.clear(); root.percent = 0; root.writing = true; } }
+                        LoadAction {
+                            label: "模拟读取";
+                            enabled: !root.blocked;
+                            current-page: page == (root.plugin ? 2 : 0) + root.tab;
+                            start => { toast.clear(); root.percent = 0; root.reading = true; }
+                        }
+                        LoadAction {
+                            label: "模拟修改";
+                            enabled: !root.blocked;
+                            current-page: page == (root.plugin ? 2 : 0) + root.tab;
+                            start => { toast.clear(); root.percent = 0; root.writing = true; }
+                        }
                     }
                     Sample {
                         heading: "轻量提示";
@@ -205,6 +251,25 @@ export component Gallery inherits Window {
                         detail: "仅对本次预览生效";
                         QuietButton { label: "恢复默认"; danger: true; enabled: !root.blocked; activated => { root.confirm = true; } }
                     }
+                    Rectangle {
+                        height: Theme.loader-size * 2;
+                        border-radius: Theme.card-radius;
+                        background: Theme.bg-card;
+                        HorizontalLayout {
+                            padding: Theme.overlay-padding;
+                            Text { horizontal-stretch: 1; text: "局部加载"; color: Theme.text-primary; font-size: Theme.heading-size; vertical-alignment: center; }
+                            VerticalLayout {
+                                alignment: center;
+                                QuietButton {
+                                    width: self.min-width;
+                                    label: "刷新预览";
+                                    enabled: !root.local-busy && !root.blocked;
+                                    activated => { root.local-busy = true; }
+                                }
+                            }
+                        }
+                        ScopedLoadingOverlay { busy: root.local-busy && page == (root.plugin ? 3 : 1); }
+                    }
                     Rectangle { vertical-stretch: 1; }
                 }
             }
@@ -218,7 +283,7 @@ export component Gallery inherits Window {
     Rectangle {
         width: root.width;
         height: root.height;
-        clip: true;
+        // 窗口已限制绘制范围。额外裁切会让滑入首帧的关闭按钮无法接收焦点。
         sheet := Drawer {
             opened: root.drawer; heading: "外观预览";
             dismissed => { root.drawer = false; }

@@ -1,0 +1,35 @@
+dialog.focus-test {
+  width: min(380px, 90vw);
+  max-height: 90vh;
+  background: var(--card);
+  padding: var(--gap);
+  box-shadow: 0 8px 28px var(--panel);
+}
+.focus-test::backdrop { background: #00000085; }
+.focus-test.nested::backdrop { background: var(--shadow); }
+.focus-test h3 { margin: 0; font-size: 15px; font-weight: 650; }
+.focus-test p { margin: 12px 0; line-height: 1.45; color: var(--sub); overflow-wrap: anywhere; }
+.focus-test .actions { display: flex; gap: 12px; justify-content: flex-end; }
+.focus-test .actions button {
+  min-height: 32px;
+  min-width: 58px;
+  padding: 0 8px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.focus-test .actions button.danger {
+  background: color-mix(in srgb, #ef5350 14%, var(--card));
+  color: #ef5350;
+}
+.focus-test .actions button:hover { background: var(--hover); }
+.focus-test button:focus, button.returned:focus {
+  outline: 1px solid var(--active);
+  outline-offset: 0;
+}
+.tabs button[data-action="resetTask"].returned:focus {
+  height: 32px;
+  align-self: center;
+  border-radius: 9px;
+}
+.focus-test .actions button.details { margin-right: auto; color: var(--active); }
+.focus-test ul { max-height: 40vh; overflow: auto; padding-left: 20px; overflow-wrap: anywhere; }

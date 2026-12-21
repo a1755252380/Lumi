@@ -56,6 +56,13 @@ impl MoyuStateMachine {
         }
     }
 
+    /// 只能缩短已有确认窗口，禁止把暂停或关闭期间的证据带入。
+    pub fn limit_streak(&mut self, hits: u32, since: Instant) {
+        self.hit_streak = self.hit_streak.min(hits.saturating_sub(1));
+        if let Some(at) = &mut self.first_hit_at {
+            *at = (*at).max(since);
+        }
+    }
     // 中断期间没有新证据，不能跨中断累计确认或自动恢复时间。
     pub fn interrupted(&mut self) {
         self.clear_since = None;
@@ -91,7 +98,8 @@ impl MoyuStateMachine {
                 if threat_detected {
                     self.hit_streak = self.hit_streak.saturating_add(1);
                     let first_hit = *self.first_hit_at.get_or_insert(now);
-                    let duration_ok = urgent || now.duration_since(first_hit) >= UNKNOWN_MIN_DURATION;
+                    let duration_ok =
+                        urgent || now.duration_since(first_hit) >= UNKNOWN_MIN_DURATION;
                     let in_cooldown = self.last_trigger_at.is_some_and(|t| {
                         now.duration_since(t) < Duration::from_secs(cfg.cooldown_sec as u64)
                     });
@@ -284,6 +292,25 @@ mod tests {
         let t2 = t0 + Duration::from_millis(500);
         assert!(matches!(
             sm.update_with_urgency(true, false, "unknown", &cfg, t2),
+            GuardEvent::Trigger { .. }
+        ));
+    }
+
+    #[test]
+    fn switched_target_cannot_borrow_previous_time() {
+        let mut sm = MoyuStateMachine::new();
+        let cfg = MoyuConfig::default();
+        let t = Instant::now();
+        sm.update_with_urgency(true, false, "A", &cfg, t);
+        let b = t + Duration::from_millis(500);
+        sm.limit_streak(1, b);
+        assert_eq!(
+            sm.update_with_urgency(true, false, "B", &cfg, b),
+            GuardEvent::None
+        );
+        sm.limit_streak(2, b);
+        assert!(matches!(
+            sm.update_with_urgency(true, false, "B", &cfg, b + Duration::from_millis(460)),
             GuardEvent::Trigger { .. }
         ));
     }

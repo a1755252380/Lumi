@@ -913,8 +913,11 @@
 
     const scopedMask = el("div", "ae-scoped-overlay");
     const scopedPill = el("div", "ae-scoped-pill");
+    const localLoader = el("div", "ae-local-loader");
+    localLoader.setAttribute("aria-hidden", "true");
+    for (let i = 0; i < 4; i++) localLoader.appendChild(el("span"));
+    scopedPill.appendChild(localLoader);
     scopedPill.appendChild(el("div", "ae-scoped-pill-text", "刷新中…"));
-    scopedPill.appendChild(UI.createLoadingBar({ active: true, progress: -1 }));
     scopedMask.appendChild(scopedPill);
 
     const scopedBtnRow = el("div", "demo-row");

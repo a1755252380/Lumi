@@ -1,0 +1,110 @@
+import { Theme } from "theme.slint";
+
+// Catraco 的 soft-bobcat-43（局部加载），授权见 ../LOADER-LICENSE。
+// 软件渲染后端不支持任意变换，直接使用 Path 绘制旋转后的方块以在所有后端保持一致。
+component BlinkCell inherits Rectangle {
+    in property <duration> elapsed;
+    in property <duration> delay;
+    in property <color> tint;
+
+    // keyframes-blink: 0.5s alternate infinite linear => 完整往返周期为 1000ms。
+    private property <duration> raw: root.elapsed - root.delay;
+    private property <float> m: Theme.anim-duration == 0ms ? 1
+        : root.raw <= 0ms ? 0
+        : mod(root.raw, Theme.local-loader-cycle) * 2 / Theme.local-loader-cycle;
+    private property <float> p: m <= 1 ? m : 2 - m;
+    // CSS 关键帧在 0% -> 50% 完成变换，50% -> 100% 保持终态。
+    private property <float> u: clamp(p * 2, 0, 1);
+    private property <float> cell-scale: 0.5 + 0.5 * u;
+    private property <angle> angle: 20deg * (1 - u);
+    private property <float> c: Math.cos(angle);
+    private property <float> s: Math.sin(angle);
+    private property <float> r: 0.5 * cell-scale;
+    opacity: 0.5 + 0.5 * u;
+
+    pure function px(dx: float, dy: float) -> float { return 0.5 + dx * c - dy * s; }
+    pure function py(dx: float, dy: float) -> float { return 0.5 + dx * s + dy * c; }
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 1;
+        viewbox-height: 1;
+        fill: root.tint;
+        MoveTo { x: root.px(-root.r, -root.r); y: root.py(-root.r, -root.r); }
+        LineTo { x: root.px(root.r, -root.r); y: root.py(root.r, -root.r); }
+        LineTo { x: root.px(root.r, root.r); y: root.py(root.r, root.r); }
+        LineTo { x: root.px(-root.r, root.r); y: root.py(-root.r, root.r); }
+        Close {}
+    }
+}
+
+export component LocalLoader inherits Rectangle {
+    width: Theme.local-loader-size;
+    height: Theme.local-loader-size;
+    private property <duration> start;
+    init => { root.start = animation-tick(); }
+    private property <duration> elapsed: Theme.anim-duration == 0ms ? 0ms : animation-tick() - start;
+    private property <length> cell: self.width * (14 / 30);
+    private property <length> step: self.width * (16 / 30);
+
+    BlinkCell { x: 0px; y: 0px; width: root.cell; height: root.cell; elapsed: root.elapsed; delay: 0ms; tint: Theme.local-loader-color; }
+    BlinkCell { x: root.step; y: 0px; width: root.cell; height: root.cell; elapsed: root.elapsed; delay: 150ms; tint: Theme.local-loader-color; }
+    BlinkCell { x: 0px; y: root.step; width: root.cell; height: root.cell; elapsed: root.elapsed; delay: 150ms; tint: Theme.local-loader-color; }
+    BlinkCell { x: root.step; y: root.step; width: root.cell; height: root.cell; elapsed: root.elapsed; delay: 280ms; tint: Theme.local-loader-color; }
+}
+
+// Harsh Gupta 的 lucky-horse-98（全局加载），授权见 ../LOADER-LICENSE。
+// 软件渲染后端不支持任意变换。直接投影圆角轮廓，在所有后端使用同一几何。
+component Tile inherits Rectangle {
+    in property <float> phase; // 0..2，内层倒放
+    in property <float> radius;
+    in property <color> tint;
+
+    // CSS ease 的横坐标为 .75t - .75t² + t³，牛顿迭代求曲线参数。
+    pure function refine(t: float, x: float) -> float {
+        return t - (t * (0.75 + t * (t - 0.75)) - x) / (0.75 + t * (3 * t - 1.5));
+    }
+    pure function ease(x: float) -> float {
+        let a = refine(x, x);
+        let b = refine(a, x);
+        let t = refine(b, x);
+        return t * (0.3 + t * (2.4 - 1.7 * t));
+    }
+    // 前半段绕 Y 轴翻转。后半段在两次半转间插值，投影为平面反向旋转。
+    private property <angle> angle: 180deg * ease(phase < 1 ? phase : phase - 1);
+    private property <float> scale-x: phase < 1 ? abs(Math.cos(angle)) : 1;
+    private property <float> c: phase < 1 ? 1 : Math.cos(angle);
+    private property <float> s: phase < 1 ? 0 : Math.sin(angle);
+    private property <float> edge: 1 - radius;
+    pure function px(u: float, v: float) -> float { return 1.5 + c * scale-x * u + s * v; }
+    pure function py(u: float, v: float) -> float { return 1.5 - s * scale-x * u + c * v; }
+    Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 3; viewbox-height: 3;
+        fill: root.tint;
+        visible: root.scale-x > 0.001;
+        MoveTo { x: root.px(-root.edge,-1); y: root.py(-root.edge,-1); }
+        LineTo { x: root.px(root.edge,-1); y: root.py(root.edge,-1); }
+        ArcTo { radius-x: root.radius * root.scale-x; radius-y: root.radius; sweep: true; x: root.px(1,-root.edge); y: root.py(1,-root.edge); }
+        LineTo { x: root.px(1,root.edge); y: root.py(1,root.edge); }
+        ArcTo { radius-x: root.radius * root.scale-x; radius-y: root.radius; sweep: true; x: root.px(root.edge,1); y: root.py(root.edge,1); }
+        LineTo { x: root.px(-root.edge,1); y: root.py(-root.edge,1); }
+        ArcTo { radius-x: root.radius * root.scale-x; radius-y: root.radius; sweep: true; x: root.px(-1,root.edge); y: root.py(-1,root.edge); }
+        LineTo { x: root.px(-1,-root.edge); y: root.py(-1,-root.edge); }
+        ArcTo { radius-x: root.radius * root.scale-x; radius-y: root.radius; sweep: true; x: root.px(-root.edge,-1); y: root.py(-root.edge,-1); }
+        Close {}
+    }
+}
+
+export component GlobalLoader inherits Rectangle {
+    private property <duration> start;
+    init => { root.start = animation-tick(); }
+    private property <float> phase: Theme.anim-duration == 0ms ? 0 : mod(animation-tick() - start, Theme.local-cycle) * 2 / Theme.local-cycle;
+    Tile { phase: root.phase; radius: 10 / 35; tint: Theme.loader-outer; }
+    Tile {
+        width: parent.width / 2; height: self.width;
+        x: self.width / 2; y: self.height / 2;
+        phase: 2 - root.phase; radius: 6 / 17.5; tint: Theme.loader-inner;
+    }
+}

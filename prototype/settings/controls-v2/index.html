@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Lumi · Aether UI 交互预览</title>
+<style>
+@import url("../style.css") layer(baseline);
+article,header,nav,footer{padding:0;overflow:visible;margin:0}
+article>*{margin:0}
+section{overflow:visible}
+footer{height:auto}
+button{transition:none}
+[role=switch]:hover{background:var(--hover)}
+[role=switch][aria-checked=true]:hover{background:var(--accent)}
+
+body{display:block;overflow:auto;--risk:#a31d24}
+body.dark{--risk:#ffaaa6}
+main{width:min(820px,94%);margin:32px auto}
+header,article,footer,nav,.group{display:flex;align-items:center;gap:12px}
+h1,h2,p{margin:0}
+h1{font-size:18px}h2{font-size:15px;margin-bottom:8px}
+p{color:var(--sub);line-height:1.6}
+header>div,article>div:first-child{flex:1}
+section,dialog{padding:0 var(--inset);background:var(--card);box-shadow:0 3px 10px var(--shadow);border-radius:var(--radius);margin-top:16px}
+article{min-height:65px}article+article{border-top:1px solid var(--line)}
+nav{margin-top:22px;border-bottom:1px solid var(--line)}
+nav button{background:none;border-radius:0;height:34px;border-bottom:2px solid transparent}
+nav [aria-selected=true]{border-color:var(--accent);color:var(--ink)}
+.group{gap:3px;background:var(--control);border-radius:10px;padding:3px}
+.group button{background:transparent;min-width:78px}
+.group [aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:0 2px 5px var(--shadow)}
+:focus-visible{outline:2px solid var(--active);outline-offset:1px}
+[role=switch]{width:42px;border-radius:20px;padding:4px;min-height:24px}
+[role=switch]::before{content:"";display:block;width:16px;height:16px;background:white;border-radius:50%;box-shadow:0 1px 4px #0002}
+[aria-checked=true]{background:var(--accent)}
+[aria-checked=true]::before{margin-left:auto}
+#help{border-radius:50%;min-height:18px;padding:0;width:18px}
+aside{position:absolute;max-width:260px;padding:12px;color:var(--ink);background:var(--visual);box-shadow:0 4px 18px var(--panel);border-radius:9px;z-index:1}
+::selection{background:var(--accent);color:#17112c}
+button.risk{color:var(--risk);background:color-mix(in srgb,#ef5350 14%,var(--card))}
+dialog{margin:auto;border:0;width:380px;padding:20px;color:var(--ink)}
+dialog::backdrop{background:#0008}
+#content{max-height:40vh;overflow:auto;overflow-wrap:anywhere;padding-right:8px;line-height:1.8;color:var(--sub)}
+footer{justify-content:flex-end;margin-top:16px}footer button:first-child{margin-right:auto}
+output{position:fixed;right:24px;bottom:24px;background:var(--ink);color:var(--canvas);padding:12px 16px;border-radius:12px}
+[hidden],output:empty{display:none}
+#options{position:absolute;z-index:2;background:var(--visual);box-shadow:0 3px 16px var(--panel);padding:4px;border-radius:10px;max-height:205px;overflow:auto;width:164px}
+#options button{display:block;width:100%;text-align:left;background:transparent}
+#options button:focus{background:var(--soft);outline-offset:-2px}
+#options [aria-selected=true]{font-weight:700}
+#source{width:164px;text-align:left}
+#source::after{content:"⌄";float:right}
+/* 局部加载 soft-bobcat-43，全局加载 lucky-horse-98，许可见 crates/foundation/aether-ui/LOADER-LICENSE */
+#localRow{position:relative;min-height:140px}
+#localRow:has([aria-busy=true]){isolation:isolate}
+#local[aria-busy=true]{position:relative;z-index:2}
+#localMask{position:absolute;inset:0;background:color-mix(in srgb,var(--card) 88%, transparent);display:grid;place-content:center;justify-items:center;gap:12px}
+#localMask[hidden]{display:none}
+#busy{background:transparent;box-shadow:none;color:#f3f4f6;text-align:center}
+#busy .busy-loader{display:grid;place-items:center;padding:8px 0}
+#busy h2{text-align:center;color:#f3f4f6}
+#busy footer{justify-content:center}
+#busy footer button:first-child{margin-right:0}
+</style>
+<main>
+<header><div><h1>Aether UI · 交互预览</h1><p>仅使用模拟数据，刷新后恢复初始状态。</p></div>
+<select aria-label="强调色" id="palette"><option value="#9380ed">紫罗兰</option><option value="#5b9bf8">晴空蓝</option><option value="#4cc38a">薄荷绿</option><option value="#e5a055">琥珀金</option></select>
+<button id="dark" aria-pressed="false">深色模式</button></header>
+<nav role="tablist"><button role="tab" aria-selected="true">外观与交互</button><button role="tab" aria-selected="false" tabindex="-1">弹窗与反馈</button></nav>
+<section role="tabpanel">
+<article><div>任务栏材质<p>用左右方向键跳过暂不可用的选项，按 Tab 可单独移动焦点。</p></div>
+<div class="group"><button aria-pressed="true">透明</button><button disabled aria-pressed="false">模糊</button><button aria-pressed="false">亚克力</button></div></article>
+<article><div>目标屏幕<p>展开后使用上下键或 Home、End 预览，回车选择，Esc 取消。</p></div>
+<div><button id="source" aria-haspopup="listbox" aria-expanded="false" aria-controls="options">主屏幕</button>
+<div id="options" role="listbox" aria-label="目标屏幕" hidden></div></div></article>
+<article><div>智能场景 <button id="help" aria-label="智能场景说明" aria-describedby="hint">?</button>
+<aside role="tooltip" id="hint" hidden>窗口最大化时自动切换任务栏材质。按 Esc 关闭说明。</aside>
+<p>关闭后保留已选的场景设置。</p></div><button role="switch" aria-label="智能场景" aria-checked="true"></button></article>
+<article><div>最大化时切换材质<p id="reason">需要开启智能场景。</p></div><button role="switch" aria-label="最大化时切换材质" aria-checked="true"></button></article>
+<article><div>应用规则<p>选中输入框里的文字，查看不同强调色下的选区。</p></div>
+<input aria-label="应用规则" value="Code.exe"><button class="risk" id="remove">移除</button></article>
+</section>
+<section role="tabpanel" hidden>
+<article><div>恢复任务栏设置<p>长列表可滚动，标题与三个操作始终可见。</p></div><button class="risk" id="reset">恢复默认</button></article>
+<article><div>加载设置<p>加载期间拦截背景操作，按 Esc 提前返回。</p></div><button id="load">模拟加载</button></article>
+<article id="localRow"><div>刷新当前卡片<p>刷新时仍可操作其他卡片。</p></div><button id="local">刷新预览</button><div id="localMask" role="status" hidden><span class="blink-loader" aria-hidden="true"><span></span><span></span><span></span><span></span></span>正在刷新…</div></article>
+<article><div>操作提示<p>连续触发会重新计时，最后一次提示在 2.4 秒后消失。</p></div><button id="notify">模拟保存</button></article>
+</section>
+</main>
+<dialog id="review" aria-labelledby="title"><h2 id="title">恢复任务栏设置</h2>
+<div id="content" tabindex="0"></div>
+<footer><button autofocus>取消</button><button id="end">查看末项</button><button class="risk">恢复默认</button></footer></dialog>
+<dialog id="busy" aria-label="正在加载"><div class="busy-loader"><span class="flip" aria-hidden="true"></span></div><h2>正在加载设置…</h2><footer><button autofocus>取消</button></footer></dialog>
+<dialog aria-label="移除规则" id="removal"><h2>移除这条规则？</h2><footer><button autofocus>取消</button><button class="risk">移除</button></footer></dialog>
+<output></output>
+<script>
+const $ = s => document.querySelector(s), all = s => [...document.querySelectorAll(s)];
+$("#palette").onchange = e => document.body.style.setProperty("--accent",e.target.value);
+$("#dark").onclick = e => e.target.ariaPressed = String(document.body.classList.toggle("dark"));
+function navigate(selector, attr, change) {
+  const items = all(selector);
+  items.forEach((item,i) => {
+    item.onclick = () => {
+      items.forEach(el => el.setAttribute(attr, String(el === item)));
+      item.focus();
+      change?.(i);
+    };
+    item.onkeydown = e => {
+      const usable = items.filter(el => !el.disabled);
+      const at = usable.indexOf(item);
+      const next = {ArrowLeft:at-1, ArrowRight:at+1, Home:0, End:usable.length-1}[e.key];
+      if (next === undefined) return;
+      e.preventDefault();
+      usable[next]?.click();
+    };
+  });
+}
+navigate("nav button","aria-selected",i => {
+  all("section").forEach((el,j) => el.hidden = i !== j);
+  all("nav button").forEach((el,j) => el.tabIndex = i === j ? 0 : -1);
+  hide();
+});
+navigate(".group button","aria-pressed");
+const source=$("#source"), options=$("#options");
+function closeOptions(restore=true) {
+  options.hidden=true;
+  source.setAttribute("aria-expanded","false");
+  if(restore) source.focus();
+}
+function highlight(row) {
+  row.focus({preventScroll:true});
+  row.scrollIntoView({block:"nearest"});
+}
+for(let i=0;i<11;i++){
+  const row=document.createElement("button");
+  row.setAttribute("role","option");
+  row.setAttribute("aria-selected",String(i===0));
+  row.tabIndex=-1;
+  row.disabled=i===1 || i===7;
+  row.textContent=i===0 ? "主屏幕" : "显示器 "+(i+1)+(row.disabled?" · 离线":"");
+  row.onclick=()=>{
+    for(const item of options.children) item.setAttribute("aria-selected",String(item===row));
+    source.textContent=row.textContent;
+    closeOptions();
+  };
+  options.append(row);
+}
+source.onclick=()=>{
+  if(!options.hidden) return closeOptions();
+  options.hidden=false;
+  source.setAttribute("aria-expanded","true");
+  highlight(options.querySelector('[aria-selected=true]'));
+};
+options.onkeydown=e=>{
+  if(e.key==="Escape") return closeOptions();
+  const rows=all("#options button:enabled"), i=rows.indexOf(e.target);
+  const next={ArrowDown:i+1,ArrowUp:i-1,Home:0,End:rows.length-1}[e.key];
+  if(next===undefined) return;
+  e.preventDefault();
+  if(rows[next]) highlight(rows[next]);
+};
+document.addEventListener("focusin",e=>{
+  if(!source.parentElement.contains(e.target)) closeOptions(false);
+});
+document.addEventListener("pointerdown",e=>{
+  if(!source.parentElement.contains(e.target)) closeOptions(false);
+});
+const [scene,mode] = all("[role=switch]");
+function sync() {
+  mode.disabled = scene.ariaChecked !== "true";
+  $("#reason").hidden = !mode.disabled;
+}
+for (const sw of [scene,mode]) sw.onclick = () => { sw.ariaChecked = String(sw.ariaChecked !== "true"); sync(); };
+sync();
+const help = $("#help"), hint = $("#hint");
+function hide(){hint.hidden=true}
+help.onfocus = help.onmouseenter = help.onclick = () => hint.hidden=false;
+help.onblur = help.onmouseleave = hide;
+window.addEventListener("scroll",hide,true);
+document.addEventListener("keydown",e => { if(e.key==="Escape") hide(); });
+let timer, loading, localTimer, count=0;
+const local=$("#local");
+function endRefresh(){
+  clearTimeout(localTimer);
+  $("#localMask").hidden=true;
+  local.textContent="刷新预览";
+  local.removeAttribute("aria-busy");
+}
+local.onclick=()=>{
+  if(local.hasAttribute("aria-busy")) return endRefresh();
+  local.setAttribute("aria-busy","true");
+  $("#localMask").hidden=false;
+  local.textContent="取消";
+  localTimer=setTimeout(endRefresh,2400);
+};
+function toast(message){
+  clearTimeout(timer);
+  $("output").textContent=message;
+  timer=setTimeout(() => $("output").textContent="",2400);
+}
+$("#notify").onclick = () => toast("模拟保存完成 · " + ++count);
+const busy=$("#busy"), review=$("#review"), content=$("#content");
+$("#load").onclick = () => {
+  busy.showModal();
+  loading=setTimeout(() => {busy.close();toast("模拟加载完成")},2400);
+};
+busy.onclose = () => clearTimeout(loading);
+busy.querySelector("button").onclick = () => busy.close();
+$("#reset").onclick = () => {
+  content.replaceChildren(...Array.from({length:36},(_,i) => {
+    const row=document.createElement("div");
+    row.textContent=(i+1)+"　"+(i===9?"VeryLongApplicationName".repeat(5):"应用规则 "+(i+1))+".exe";
+    return row;
+  }));
+  review.showModal();
+  content.scrollTop=0;
+};
+$("#end").onclick = () => content.scrollTop=content.scrollHeight;
+review.querySelector("button").onclick = () => review.close();
+review.querySelector(".risk").onclick = () => {
+  review.close(); options.firstElementChild.click(); scene.ariaChecked=mode.ariaChecked="true";sync();
+  $(".group button").click(); $("input").value="Code.exe"; $("#remove").disabled=false;
+  toast("已恢复模拟设置");
+};
+$("#remove").onclick = () => {
+  $("#removal").showModal();
+};
+$("#removal button").onclick = () => $("#removal").close();
+$("#removal .risk").onclick = () => {
+  $("#removal").close(); $("input").value=""; $("input").focus(); $("#remove").disabled=true; toast("已移除模拟规则");
+};
+$("input").oninput = e => $("#remove").disabled=!e.target.value.trim();
+window.onpagehide=()=>{clearTimeout(timer);clearTimeout(loading);endRefresh()};
+if(location.hash==="#loading") {
+  $("nav button:last-child").click();
+  local.click();
+}
+</script>
+</html>

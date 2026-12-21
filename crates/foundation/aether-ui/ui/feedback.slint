@@ -1,3 +1,5 @@
+import { GlobalLoader, LocalLoader } from "local-loader.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { QuietButton } from "QuietButton.slint";
 
@@ -21,17 +23,48 @@ export component Modal inherits FocusScope {
     animate progress { duration: Theme.anim-duration; easing: ease-out; }
     enabled: opened;
     visible: opened || progress > 0;
+    focus-on-tab-navigation: false;
+    focus-on-click: false;
     forward-focus: cancel;
     changed opened => { if self.opened { cancel.focus(); root.presented(); } }
+    // 二级详情返回后恢复发起动作，不能重新执行 presented（可能覆盖表单草稿）。
+    private property <bool> inspecting: false;
+    changed enabled => {
+        if root.enabled && root.inspecting {
+            root.inspecting = false;
+            if secondary.visible { secondary.focus(); } else { cancel.focus(); }
+        }
+    }
+    changed visible => { if !root.visible { root.inspecting = false; } }
+    capture-key-pressed(e) => {
+        if !root.enabled || (e.repeat && e.text == Key.Escape) {
+            return accept;
+        }
+        return reject;
+    }
     key-pressed(e) => {
         if e.text == Key.Escape { root.dismissed(); return accept; }
         return reject;
     }
     Rectangle {
-        background: Theme.dialog-scrim;
+        background: root.confirm-label == "" ? Theme.card-shadow : Theme.dialog-scrim;
         opacity: root.progress;
         TouchArea { enabled: root.opened; }
     }
+    // Slint 的父 FocusScope 禁用不会隔离子项。用首尾两个焦点边界保留
+    // 表单内部原生 Tab 顺序，反向从首项回到最后一个可用动作。
+    FocusScope {
+        enabled: root.opened && root.enabled;
+        focus-on-click: false;
+        focus-gained => {
+            if submit.enabled { submit.focus(); }
+            else if secondary.enabled { secondary.focus(); }
+            else { cancel.focus(); }
+        }
+    }
+    // Slint 1.19 对不可聚焦项的程序化 focus 会顺序查找下一可用项。
+    // 以此作为表单第一项之前的起点，避免跳过插入的输入框。
+    before-content := FocusScope { enabled: false; }
     Rectangle {
         width: min(root.dialog-width, min(parent.width * 0.9, parent.width - 2 * Theme.overlay-padding));
         height: min(body.preferred-height, parent.height * 0.9);
@@ -50,20 +83,63 @@ export component Modal inherits FocusScope {
             padding: Theme.overlay-padding;
             spacing: Theme.item-gap;
             Text { text: root.heading; color: Theme.text-primary; font-size: Theme.heading-size; font-weight: 650; wrap: word-wrap; }
-            if root.message != "": Text { text: root.message; color: Theme.text-secondary; font-size: Theme.body-size; wrap: word-wrap; }
+            if root.message != "": FocusScope {
+                height: min(description.preferred-height, root.height * 0.4);
+                enabled: root.opened && root.enabled && overflow-height > 0px;
+                property <length> overflow-height: max(0px, description.preferred-height - self.height);
+                key-pressed(event) => {
+                    if event.text == Key.Home { message-scroll.content-y = 0px; }
+                    else if event.text == Key.End { message-scroll.content-y = -self.overflow-height; }
+                    else if event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.PageUp || event.text == Key.PageDown {
+                        let step = event.text == Key.UpArrow || event.text == Key.DownArrow ? Theme.row-height : self.height;
+                        let offset = event.text == Key.UpArrow || event.text == Key.PageUp ? step : -step;
+                        message-scroll.content-y = clamp(message-scroll.content-y + offset, -self.overflow-height, 0px);
+                    } else { return reject; }
+                    return accept;
+                }
+                Rectangle {
+                    border-width: parent.has-focus ? 1px : 0px;
+                    border-color: Theme.accent-text;
+                }
+                message-scroll := ScrollView {
+                    content-width: self.visible-width;
+                    content-height: description.preferred-height;
+                    description := Text {
+                        width: parent.visible-width;
+                        text: root.message;
+                        color: Theme.text-secondary;
+                        font-size: Theme.body-size;
+                        wrap: word-wrap;
+                    }
+                }
+            }
             @children
             HorizontalLayout {
-                spacing: Theme.item-gap;
-                Rectangle { horizontal-stretch: 1; }
-                cancel := QuietButton { label: root.cancel-label; activated => { root.dismissed(); } }
-                if root.secondary-label != "": QuietButton {
+                // 隐藏动作仍在焦点树中，间距只分配给实际显示的动作。
+                Rectangle { horizontal-stretch: root.danger && secondary.visible ? 0 : 1; }
+                cancel := QuietButton { enabled: root.opened && root.enabled; label: root.cancel-label; activated => { root.dismissed(); } }
+                Rectangle { width: secondary.visible ? Theme.item-gap : 0px; }
+                secondary := QuietButton {
+                    visible: root.secondary-label != "";
+                    enabled: root.opened && root.enabled && self.visible;
                     label: root.secondary-label;
                     danger: root.secondary-danger;
-                    activated => { root.secondary-activated(); }
+                    activated => { root.inspecting = root.danger; root.secondary-activated(); }
                 }
-                QuietButton { enabled: root.confirm-enabled; label: root.confirm-label; primary: !root.danger; danger: root.danger; activated => { root.confirmed(); } }
+                Rectangle { min-width: submit.visible ? Theme.item-gap : 0px; horizontal-stretch: root.danger && secondary.visible ? 1 : 0; }
+                submit := QuietButton {
+                    visible: root.confirm-label != "";
+                    enabled: root.opened && root.enabled && root.confirm-enabled && self.visible;
+                    label: root.confirm-label; primary: !root.danger; danger: root.danger;
+                    activated => { root.confirmed(); }
+                }
             }
         }
+    }
+    FocusScope {
+        enabled: root.opened && root.enabled;
+        focus-on-click: false;
+        focus-gained => { before-content.focus(); }
     }
 }
 
@@ -94,47 +170,63 @@ export component ScopedLoadingOverlay inherits Rectangle {
     visible: busy || progress > 0;
     opacity: progress;
     border-radius: radius;
-    background: Theme.dark-mode ? #141519A8 : #F8F9FCC4;
+    background: Theme.local-scrim;
     clip: true;
 
     TouchArea { enabled: root.busy; }
 
-    Rectangle {
-        width: min(parent.width - 28px, max(124px, pill-body.preferred-width + 28px));
-        height: pill-body.preferred-height;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: Theme.control-radius + 3px;
-        background: Theme.bg-card;
-        border-width: 1px;
-        border-color: Theme.border-subtle;
-        drop-shadow-color: Theme.card-shadow;
-        drop-shadow-offset-y: 4px;
-        drop-shadow-blur: 14px;
-
-        pill-body := VerticalLayout {
-            padding-left: 14px;
-            padding-right: 14px;
-            padding-top: 10px;
-            padding-bottom: 10px;
-            spacing: 7px;
-            Text {
-                text: root.message;
-                color: Theme.text-primary;
-                font-size: 12px;
-                font-weight: 500;
-                horizontal-alignment: center;
-                overflow: elide;
+    accessible-role: text;
+    accessible-label: root.message;
+    // 仅在本卡片忙碌时创建动画，卸载即停止订阅帧时钟。
+    private property <bool> compact: root.height < Theme.row-height * 1.5;
+    if root.busy && root.compact: HorizontalLayout {
+        alignment: center;
+        spacing: Theme.item-gap / 2;
+        LocalLoader { width: min(Theme.local-loader-size, root.height - 4px); height: self.width; y: (root.height - self.height) / 2; }
+        Text {
+            text: root.message; font-size: Theme.body-size; color: Theme.text-primary;
+            vertical-alignment: center; overflow: elide;
+        }
+    }
+    if root.busy && !root.compact: VerticalLayout {
+        alignment: center;
+        spacing: Theme.item-gap / 2;
+        Rectangle {
+            height: min(Theme.local-loader-size, max(0px, root.height - Theme.row-height / 2), root.width);
+            LocalLoader {
+                width: parent.height; height: self.width;
+                x: (parent.width - self.width) / 2;
             }
-            LoadingBar {
-                width: 88px;
-                active: root.busy;
-            }
+        }
+        Text {
+            text: root.message; color: Theme.text-primary;
+            font-size: Theme.body-size; horizontal-alignment: center;
+            overflow: elide;
         }
     }
 }
 
-export component LoadingOverlay inherits Rectangle {
+export component LoadingOverlay inherits FocusScope {
+    enabled: root.busy;
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    changed busy => {
+        if root.busy {
+            if root.cancellable { cancel.focus(); } else { root.focus(); }
+        }
+    }
+    capture-key-pressed(event) => {
+        if !root.busy { return reject; }
+        if event.text == Key.Escape {
+            if root.cancellable && !event.repeat { root.cancelled(); }
+            return accept;
+        }
+        return reject;
+    }
+    key-pressed(event) => {
+        if event.text == Key.Tab || event.text == Key.Backtab { return reject; }
+        return accept;
+    }
     in property <bool> busy;
     in property <string> message: "加载中…";
     in property <bool> cancellable;
@@ -143,39 +235,56 @@ export component LoadingOverlay inherits Rectangle {
     private property <float> fade: busy ? 1 : 0;
     animate fade { duration: Theme.anim-duration; easing: ease-out; }
     visible: busy || fade > 0;
-    opacity: fade;
-    background: Theme.drawer-scrim;
-    TouchArea { enabled: root.busy; }
+    FocusScope {
+        enabled: root.busy;
+        focus-on-click: false;
+        focus-gained => { if root.cancellable { cancel.focus(); } else { root.focus(); } }
+    }
     Rectangle {
-        width: min(Theme.dialog-width, parent.width - 2 * Theme.overlay-padding);
-        height: content.preferred-height;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2 + Theme.motion-offset * 0.5 * (1 - root.fade);
-        background: Theme.bg-card;
-        border-radius: Theme.dialog-radius;
-        border-width: 1px;
-        border-color: Theme.border-subtle;
-        drop-shadow-color: Theme.panel-shadow;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-blur: 24px;
-        content := VerticalLayout {
-            padding: Theme.overlay-padding;
-            spacing: Theme.item-gap;
-            Text {
-                text: root.message + (root.progress < 0 ? "" : "  " + round(min(1,root.progress)*100) + "%");
-                color: Theme.text-primary; font-size: Theme.body-size; wrap: word-wrap;
-            }
-            LoadingBar {
-                active: root.busy;
-                progress: root.progress;
-            }
-            HorizontalLayout {
+        opacity: root.fade;
+        background: Theme.drawer-scrim;
+        TouchArea { enabled: root.busy; }
+        Rectangle {
+            width: min(Theme.dialog-width, parent.width - 2 * Theme.overlay-padding);
+            height: content.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 + Theme.motion-offset * 0.5 * (1 - root.fade);
+            content := VerticalLayout {
+                padding: Theme.overlay-padding;
                 spacing: Theme.item-gap;
-                Rectangle { horizontal-stretch: 1; }
-                if root.cancellable: QuietButton { label: "取消"; activated => { root.cancelled(); } }
-                @children
+                if root.busy: Rectangle {
+                    height: Theme.loader-size;
+                    GlobalLoader {
+                        width: Theme.loader-size;
+                        height: Theme.loader-size;
+                        x: (parent.width - self.width) / 2;
+                    }
+                }
+                Text {
+                    text: root.message + (root.progress < 0 ? "" : "  " + round(min(1,root.progress)*100) + "%");
+                    color: #F3F4F6; font-size: Theme.body-size; wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                if root.progress >= 0: LoadingBar {
+                    active: root.busy;
+                    progress: root.progress;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: Theme.item-gap;
+                    cancel := QuietButton {
+                        visible: root.cancellable; enabled: root.busy && root.cancellable;
+                        label: "取消"; activated => { root.cancelled(); }
+                    }
+                    @children
+                }
             }
         }
+    }
+    FocusScope {
+        enabled: root.busy;
+        focus-on-click: false;
+        focus-gained => { if root.cancellable { cancel.focus(); } else { root.focus(); } }
     }
 }
 

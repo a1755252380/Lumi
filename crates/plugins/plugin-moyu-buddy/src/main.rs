@@ -1,15 +1,18 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod actions;
+mod body;
 mod camera;
 mod config;
 mod detector;
 mod embed;
 mod hotkeys;
 mod identity;
+mod priority;
 mod profiles;
 mod sface;
 mod state_machine;
+mod tracking;
 
 use std::{
     cell::RefCell,
@@ -344,7 +347,15 @@ fn run_plugin(
             thread::Builder::new()
                 .name("moyu-buddy-rpc".into())
                 .spawn(move || {
-                    run_rpc_loop(client, slot_rx, tx, ui_weak, live_weak, vis, live_vis, stop);
+                    run_rpc_loop(
+                        client,
+                        slot_rx,
+                        tx,
+                        ui_weak,
+                        live_weak,
+                        (vis, live_vis),
+                        stop,
+                    );
                 })?,
         )
     } else {
@@ -375,8 +386,7 @@ fn run_rpc_loop(
     cmd_tx: Sender<WorkerCommand>,
     ui_weak: Weak<MoyuPreviewWindow>,
     live_weak: Weak<LivePreviewWindow>,
-    preview_visible: Arc<AtomicBool>,
-    live_preview_visible: Arc<AtomicBool>,
+    (preview_visible, live_preview_visible): (Arc<AtomicBool>, Arc<AtomicBool>),
     shutdown_flag: Arc<AtomicBool>,
 ) {
     let mut revision = client.snapshot.config.revision;
@@ -659,21 +669,25 @@ fn run_guard_worker(
     let mut detector = CascadeDetector::new();
     let mut sm = MoyuStateMachine::new();
     let mut executor = BossActionExecutor::new(PREVIEW_WINDOW_TITLE);
-    let mut camera = CameraCapture::new(cfg.camera_index);
+    let mut camera = CameraCapture::new(cfg.camera_index, cfg.identity_enabled);
     let mut hotkeys: Option<GlobalHotkeyGuard> =
         cfg.enable_global_hotkeys.then(GlobalHotkeyGuard::start);
 
     let mut moyu_running_cached = false;
     let mut last_moyu_check = Instant::now() - Duration::from_secs(5);
-    let mut last_cam_retry = Instant::now() - Duration::from_secs(5);
+    let mut retry_at = Instant::now();
+    let mut retry_delay = Duration::from_secs(2);
     let mut last_slot_sent = Instant::now() - Duration::from_secs(5);
     let mut last_reaction = AmbientReaction::Watching;
     let mut last_state = GuardState::Watching;
+    let mut priority = priority::Priority::default();
+    let mut yielding = None;
     let mut camera_busy = false;
     let mut unavailable = false;
     let mut last_summary = String::new();
     let ui_busy = Arc::new(Mutex::new(false));
-    let identity_ready = |c: &MoyuConfig, backend: &str| c.identity_enabled && backend == "ONNX人脸";
+    let identity_ready =
+        |c: &MoyuConfig, backend: &str| c.identity_enabled && backend == "ONNX人脸";
     push_archive_snapshot(
         &ui_weak,
         identity.archive_snapshot(),
@@ -681,6 +695,7 @@ fn run_guard_worker(
         cfg.archive_enabled,
     );
     let mut last_archive_rev = identity.archive_rev();
+    let mut last_diagnostic = String::new();
 
     while !shutdown_flag.load(Ordering::Acquire) {
         let loop_start = Instant::now();
@@ -723,8 +738,10 @@ fn run_guard_worker(
                     unavailable = false;
                     detector.reset_motion();
                     sm.interrupted();
-                    if next_cfg.camera_index != cfg.camera_index {
-                        camera.set_index(next_cfg.camera_index);
+                    if next_cfg.camera_index != cfg.camera_index
+                        || next_cfg.identity_enabled != cfg.identity_enabled
+                    {
+                        camera.configure(next_cfg.camera_index, next_cfg.identity_enabled);
                     }
                     if next_cfg.enable_global_hotkeys != cfg.enable_global_hotkeys {
                         if next_cfg.enable_global_hotkeys {
@@ -814,6 +831,9 @@ fn run_guard_worker(
         }
         // 3. 禁用或暂停时释放摄像头、低频休眠（仅彻底关闭时清空待标记临时人物，暂停时保留以便在档案中心标记）
         if !cfg.enabled || sm.state == GuardState::Paused {
+            if yielding.take().is_some() {
+                unavailable = false;
+            }
             identity.suspend(!cfg.enabled);
             if identity.archive_rev() != last_archive_rev {
                 last_archive_rev = identity.archive_rev();
@@ -872,20 +892,45 @@ fn run_guard_worker(
             last_moyu_check = loop_start;
         }
 
-        // 5. 读取摄像头帧（若被会议软件占用则 2 秒退避重连）
-        let frame = if camera_busy && last_cam_retry.elapsed() < Duration::from_secs(2) {
+        // 5. 先检查系统与其他应用是否优先使用摄像头，避让期间不重试打开。
+        let reason = priority.reason(loop_start);
+        if reason != yielding || (reason.is_some() && !unavailable) {
+            yielding = reason;
+            if let Some(msg) = reason {
+                camera.release();
+                identity.suspend(false);
+                detector.reset_motion();
+                sm.interrupted();
+                unavailable = true;
+                show_unavailable(&ui_weak, &live_weak, false, msg);
+            } else {
+                camera_busy = false;
+            }
+        }
+        let frame = if yielding.is_some() {
+            camera_busy = true;
+            None
+        } else if camera_busy && loop_start < retry_at {
             None
         } else {
-            last_cam_retry = loop_start;
             match camera.read_frame() {
-                Ok(f) => {
+                Ok(None) => None,
+                Ok(Some(f)) => {
+                    retry_delay = Duration::from_secs(2);
                     unavailable = false;
                     camera_busy = false;
                     Some(f)
                 }
                 Err(_) => {
+                    retry_at = Instant::now() + retry_delay;
+                    retry_delay = (retry_delay * 2).min(Duration::from_secs(30));
                     if !camera_busy || !unavailable {
-                        show_unavailable(&ui_weak, &live_weak, false, "摄像头不可用，正在重试");
+                        show_unavailable(
+                            &ui_weak,
+                            &live_weak,
+                            false,
+                            "共享摄像头不可用 · 稍后自动重试",
+                        );
                     }
                     unavailable = true;
                     identity.reset();
@@ -906,21 +951,25 @@ fn run_guard_worker(
                 roi,
                 cfg.score_threshold,
                 MOTION_THRESHOLD,
-                if sm.hit_streak > 0 || identity.enrolling() {
+                if sm.hit_streak > 0 || identity.burst(loop_start) {
                     Duration::ZERO
                 } else if cfg.identity_enabled {
-                    Duration::from_millis(500)
+                    Duration::from_millis(200)
                 } else {
                     FORCE_L2_INTERVAL
                 },
                 loop_start,
             );
+            let enrolling_before = identity.enrolling();
             let decision =
                 if cfg.identity_enabled && analysis.fresh && detector.backend_name == "ONNX人脸" {
                     identity.evaluate(&captured, &analysis, cfg.archive_enabled, loop_start)
                 } else {
                     None
                 };
+            if enrolling_before && !identity.enrolling() && !identity.status.is_empty() {
+                show_toast(identity.status.clone());
+            }
             let identity_active = decision.is_some();
             let (threat, reason) =
                 decision.unwrap_or_else(|| evaluate_threat(&cfg, roi, &analysis));
@@ -928,7 +977,7 @@ fn run_guard_worker(
             let effective_threat = threat && (!cfg.only_when_moyu_running || moyu_running_cached);
 
             // 仅本人独处才允许身份模式自动恢复，空画面和丢帧都不能证明安全。
-            let ev = if identity_active
+            let ev = if (identity_active || enrolling_before)
                 && sm.state == GuardState::Triggered
                 && !identity.alone_confirmed()
             {
@@ -937,6 +986,9 @@ fn run_guard_worker(
             } else if analysis.fresh {
                 // 已确认高危人物或非身份模式沿用快触发；未知目标增加最短持续时间防抖。
                 let urgent = !identity_active || identity.danger;
+                if identity_active && let Some((hits, since)) = identity.evidence {
+                    sm.limit_streak(hits, since);
+                }
                 sm.update_with_urgency(effective_threat, urgent, &reason, &cfg, loop_start)
             } else {
                 if analysis.infer_ms > 0. {
@@ -945,6 +997,21 @@ fn run_guard_worker(
                 }
                 GuardEvent::None
             };
+            if cfg.dry_run
+                && identity_active
+                && analysis.fresh
+                && (last_diagnostic != identity.status || matches!(ev, GuardEvent::Trigger { .. }))
+            {
+                // 仅演习模式输出变化原因，无图像、特征向量或人物编号。
+                eprintln!(
+                    "望风演习 {} · {} · 命中 {} · 触发 {}",
+                    identity.status,
+                    identity.diagnostic,
+                    sm.hit_streak,
+                    matches!(ev, GuardEvent::Trigger { .. })
+                );
+                last_diagnostic.clone_from(&identity.status);
+            }
             match ev {
                 GuardEvent::Trigger { .. } => {
                     last_summary = execute_trigger(&mut executor, &cfg);
@@ -982,7 +1049,10 @@ fn run_guard_worker(
                 if can_push {
                     let enabled = cfg.identity_enabled && detector.backend_name == "ONNX人脸";
                     let archive_enabled = cfg.archive_enabled;
-                    let live_tags = identity.live_tags(&analysis, enabled);
+                    let mut live_tags = identity.live_tags(&analysis, enabled);
+                    if enabled {
+                        live_tags.extend(identity.body_tags(loop_start));
+                    }
                     draw_boxes_rgb(
                         &mut captured.rgb,
                         captured.width,
@@ -1046,7 +1116,11 @@ fn run_guard_worker(
                     } else {
                         status_title.clone()
                     };
-                    let hud_detail = live_detail.clone();
+                    let hud_detail = if enabled && !identity.diagnostic.is_empty() {
+                        identity.diagnostic.clone()
+                    } else {
+                        live_detail.clone()
+                    };
                     let archive_update = if identity.archive_rev() != last_archive_rev {
                         last_archive_rev = identity.archive_rev();
                         Some(identity.archive_snapshot())
@@ -1164,14 +1238,19 @@ fn run_guard_worker(
             last_slot_sent = loop_start;
         }
 
-        // 7. 动态帧率节流：静止时 5 FPS 极低占用，运动或预览打开时 15 FPS
+        // 7. 动态帧率节流：静止 5 FPS、预览 15 FPS、快速运动及核验期间最高 30 FPS
         let active = sm.hit_streak > 0
             || preview_visible.load(Ordering::Acquire)
             || live_preview_visible.load(Ordering::Acquire)
             || analysis_opt
                 .as_ref()
                 .is_some_and(|a| a.motion_ratio >= MOTION_THRESHOLD);
-        let budget = if active {
+        let budget = if (analysis_opt.is_none() && !camera_busy)
+            || identity.burst(loop_start)
+            || sm.hit_streak > 0
+        {
+            Duration::from_millis(33)
+        } else if active {
             Duration::from_millis(66)
         } else {
             Duration::from_millis(200)
@@ -1374,7 +1453,7 @@ fn build_slot_payload(
     let panel_detail = if !cfg.enabled {
         "在扩展中心开启后开始本地望风".into()
     } else if camera_busy {
-        "摄像头可能被会议软件占用，空闲后自动恢复".into()
+        "等待系统解锁或摄像头空闲，随后自动恢复".into()
     } else if state == GuardState::Triggered && !last_summary.is_empty() {
         format!("{last_summary} · 按 Ctrl+Shift+R 恢复")
     } else {

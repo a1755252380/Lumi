@@ -15,18 +15,21 @@ use windows::{
         Foundation::FILETIME,
         System::{
             DataExchange::{GetClipboardSequenceNumber, IsClipboardFormatAvailable},
-            Registry::{
-                HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_QWORD, RegCloseKey, RegEnumKeyExW,
-                RegGetValueW, RegOpenKeyExW,
-            },
             Threading::GetSystemTimes,
         },
         UI::{
             Shell::{QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME, SHQueryUserNotificationState},
-            WindowsAndMessaging::FindWindowW,
+            WindowsAndMessaging::{FindWindowW, IsWindowVisible},
         },
     },
-    core::{PCWSTR, PWSTR, w},
+    core::w,
+};
+
+#[cfg(test)]
+use lumi_core::capability_usage::is_ignored_capability_entry;
+use lumi_core::{
+    capability_usage::{active_camera_entry, microphone_active},
+    diag_log,
 };
 
 use super::{
@@ -109,23 +112,26 @@ impl SignalProbes {
                 }
             }
             self.dnd_enabled = sample_dnd_enabled();
-            self.camera_on = is_capability_active(
-                w!(
-                    r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam"
-                ),
-                IGNORED_CAMERA_PROCESSES,
-            );
-            self.mic_on = is_capability_active(
-                w!(
-                    r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
-                ),
-                IGNORED_MIC_PROCESSES,
-            );
+            let camera_hit = active_camera_entry(IGNORED_CAMERA_PROCESSES);
+            let next_camera_on = camera_hit.is_some();
+            if next_camera_on != self.camera_on {
+                self.camera_on = next_camera_on;
+                match camera_hit {
+                    Some(entry) => {
+                        diag_log::log_event("privacy_probe", &format!("camera_on=true entry={entry}"));
+                    }
+                    None => {
+                        diag_log::log_event("privacy_probe", "camera_on=false");
+                    }
+                }
+            }
+            self.mic_on = microphone_active(IGNORED_MIC_PROCESSES);
         }
 
         let auth_now = sample_auth_status();
         let auth_status = if auth_now != self.last_auth_status {
             self.last_auth_status = auth_now;
+            diag_log::log_event("privacy_probe", &format!("auth_status={auth_now:?}"));
             Some(auth_now)
         } else {
             None
@@ -216,9 +222,9 @@ fn sample_dnd_enabled() -> bool {
 }
 
 fn sample_auth_status() -> SystemAuthStatus {
-    // SAFETY: 仅查询是否存在系统凭据对话框顶层窗口。
+    // SAFETY: 仅查询系统凭据对话框顶层窗口是否存在且当前可见，避免隐藏的缓存宿主窗口误锁隐私态。
     let found = unsafe { FindWindowW(w!("Credential Dialog Xaml Host"), None) }
-        .is_ok_and(|hwnd| !hwnd.0.is_null());
+        .is_ok_and(|hwnd| !hwnd.0.is_null() && unsafe { IsWindowVisible(hwnd) }.as_bool());
     if found {
         SystemAuthStatus::Prompting
     } else {
@@ -256,107 +262,6 @@ const IGNORED_MIC_PROCESSES: &[&str] = &["hxn-srv-audio-engine.exe"];
 
 /// Lumi 自有放哨插件进程（仅用于摄像头隐私提示过滤，避免开启放哨时自身把小表情锁死在隐私保护态）。
 const IGNORED_CAMERA_PROCESSES: &[&str] = &["plugin-moyu-buddy.exe"];
-
-fn is_capability_active(base_subkey: PCWSTR, ignored_executables: &[&str]) -> bool {
-    is_capability_active_in_key(HKEY_CURRENT_USER, base_subkey, true, ignored_executables)
-}
-
-fn is_ignored_capability_entry(entry_name: &str, ignored_executables: &[&str]) -> bool {
-    if ignored_executables.is_empty() {
-        return false;
-    }
-    // ConsentStore\NonPackaged 下的子键使用 `#` 代替路径分隔符 `\`。
-    let leaf = entry_name
-        .rsplit(['#', '\\', '/'])
-        .next()
-        .unwrap_or(entry_name);
-    ignored_executables
-        .iter()
-        .any(|ignored| leaf.eq_ignore_ascii_case(ignored))
-}
-
-fn is_capability_active_in_key(
-    root: HKEY,
-    subkey: PCWSTR,
-    recurse_non_packaged: bool,
-    ignored_executables: &[&str],
-) -> bool {
-    let mut hkey = HKEY::default();
-    // SAFETY: 打开当前用户隐私授权注册表只读视图，并在返回前关闭句柄。
-    if unsafe { RegOpenKeyExW(root, subkey, 0, KEY_READ, &mut hkey) }.is_err() {
-        return false;
-    }
-
-    let mut active = false;
-    let mut index = 0u32;
-    let mut name_buf = [0u16; 256];
-    loop {
-        let mut name_len = name_buf.len() as u32;
-        let status = unsafe {
-            RegEnumKeyExW(
-                hkey,
-                index,
-                PWSTR(name_buf.as_mut_ptr()),
-                &mut name_len,
-                None,
-                PWSTR::null(),
-                None,
-                None,
-            )
-        };
-        if status.is_err() {
-            break;
-        }
-        index = index.saturating_add(1);
-        let child_name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
-        let child_w: Vec<u16> = child_name.encode_utf16().chain([0]).collect();
-
-        if recurse_non_packaged && child_name.eq_ignore_ascii_case("NonPackaged") {
-            if is_capability_active_in_key(
-                hkey,
-                PCWSTR(child_w.as_ptr()),
-                false,
-                ignored_executables,
-            ) {
-                active = true;
-                break;
-            }
-            continue;
-        }
-
-        if is_ignored_capability_entry(&child_name, ignored_executables) {
-            continue;
-        }
-
-        let start = read_reg_u64(hkey, PCWSTR(child_w.as_ptr()), w!("LastUsedTimeStart"));
-        let stop = read_reg_u64(hkey, PCWSTR(child_w.as_ptr()), w!("LastUsedTimeStop"));
-        if start.is_some_and(|v| v > 0) && stop == Some(0) {
-            active = true;
-            break;
-        }
-    }
-
-    let _ = unsafe { RegCloseKey(hkey) };
-    active
-}
-
-fn read_reg_u64(parent: HKEY, subkey: PCWSTR, value_name: PCWSTR) -> Option<u64> {
-    let mut value = 0u64;
-    let mut size = size_of::<u64>() as u32;
-    // SAFETY: 输出缓冲区严格匹配 u64 大小，且仅读取 REG_QWORD。
-    let res = unsafe {
-        RegGetValueW(
-            parent,
-            subkey,
-            value_name,
-            RRF_RT_REG_QWORD,
-            None,
-            Some((&mut value as *mut u64).cast()),
-            Some(&mut size),
-        )
-    };
-    (res.is_ok() && size == size_of::<u64>() as u32).then_some(value)
-}
 
 #[cfg(test)]
 mod tests {

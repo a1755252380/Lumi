@@ -23,12 +23,16 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
 fn mean(points: &[[f32; 2]; 5]) -> [f32; 2] {
     std::array::from_fn(|i| points.iter().map(|p| p[i]).sum::<f32>() / 5.)
 }
-pub const ALL_POSE_BUCKETS: [PoseBucket; 5] = [
+pub const ALL_POSE_BUCKETS: [PoseBucket; 9] = [
     PoseBucket::Center,
     PoseBucket::Left,
     PoseBucket::Right,
     PoseBucket::Up,
     PoseBucket::Down,
+    PoseBucket::LeftUp,
+    PoseBucket::RightUp,
+    PoseBucket::LeftDown,
+    PoseBucket::RightDown,
 ];
 
 /// 由 YuNet 五点关键点粗估人脸姿态桶，无需额外模型。
@@ -39,6 +43,10 @@ pub enum PoseBucket {
     Right,
     Up,
     Down,
+    LeftUp,
+    RightUp,
+    LeftDown,
+    RightDown,
 }
 
 impl PoseBucket {
@@ -49,6 +57,10 @@ impl PoseBucket {
             Self::Right => "右转",
             Self::Up => "抬头",
             Self::Down => "低头",
+            Self::LeftUp => "左上",
+            Self::RightUp => "右上",
+            Self::LeftDown => "左下",
+            Self::RightDown => "右下",
         }
     }
 }
@@ -65,7 +77,15 @@ pub fn estimate_pose_bucket(d: &Detection) -> PoseBucket {
     let yaw = (nose[0] - eye_mid_x) / eye_dist;
     let pitch = (nose[1] - eye_mid_y) / face_h;
 
-    if yaw < -0.18 {
+    if yaw < -0.18 && pitch < 0.44 {
+        PoseBucket::LeftUp
+    } else if yaw > 0.18 && pitch < 0.44 {
+        PoseBucket::RightUp
+    } else if yaw < -0.18 && pitch > 0.66 {
+        PoseBucket::LeftDown
+    } else if yaw > 0.18 && pitch > 0.66 {
+        PoseBucket::RightDown
+    } else if yaw < -0.18 {
         PoseBucket::Left
     } else if yaw > 0.18 {
         PoseBucket::Right
@@ -181,4 +201,26 @@ fn sface_embedded() {
         .unwrap()
         .unwrap();
     assert!((dot(&f, &f) - 1.).abs() < 1e-4);
+}
+
+#[test]
+fn nine_pose_grid_includes_diagonals() {
+    let mut seen = std::collections::HashSet::new();
+    for x in [-10., 0., 10.] {
+        for y in [-10., 0., 10.] {
+            let mut d = Detection {
+                x1: 0.,
+                y1: 0.,
+                x2: 1.,
+                y2: 1.,
+                points: TEMPLATE,
+                score: 1.,
+                in_roi: true,
+            };
+            d.points[2][0] += x;
+            d.points[2][1] += y;
+            seen.insert(estimate_pose_bucket(&d));
+        }
+    }
+    assert_eq!(seen.len(), 9);
 }

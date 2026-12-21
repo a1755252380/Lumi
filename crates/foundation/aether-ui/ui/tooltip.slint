@@ -40,24 +40,34 @@ export component HelpTooltip inherits Rectangle {
     height: 16px;
     border-radius: 8px;
     border-width: 1px;
-    border-color: touch.has-hover ? Theme.accent-primary : Theme.border-strong;
-    background: touch.has-hover ? Theme.accent-soft : Theme.bg-control;
+    border-color: (touch.has-hover || keyboard.has-focus) ? Theme.accent-primary : Theme.border-strong;
+    background: (touch.has-hover || keyboard.has-focus) ? Theme.accent-soft : Theme.bg-control;
     animate background, border-color { duration: Theme.anim-duration == 0ms ? 0ms : 120ms; }
-    accessible-role: AccessibleRole.text;
+    accessible-role: button;
     accessible-label: root.text;
 
+    function show-tip() {
+        TooltipHost.show(root.text, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+    }
+    function hide-tip() {
+        if TooltipHost.anchor-x == root.absolute-position.x && TooltipHost.anchor-y == root.absolute-position.y {
+            TooltipHost.hide(root.text);
+        }
+    }
+    accessible-action-default => { root.show-tip(); }
     private property <bool> hovered: touch.has-hover;
     changed hovered => {
-        if self.hovered && root.text != "" {
-            TooltipHost.show(
-                root.text,
-                root.absolute-position.x,
-                root.absolute-position.y,
-                root.width,
-                root.height
-            );
-        } else {
-            TooltipHost.hide(root.text);
+        if root.hovered { root.show-tip(); }
+        else if !keyboard.has-focus { root.hide-tip(); }
+    }
+    keyboard := FocusScope {
+        enabled: root.text != "";
+        focus-gained => { root.show-tip(); }
+        focus-lost => { root.hide-tip(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape && TooltipHost.open { TooltipHost.dismiss(); return accept; }
+            if event.text == Key.Return || event.text == " " { root.show-tip(); return accept; }
+            return reject;
         }
     }
 
@@ -65,7 +75,7 @@ export component HelpTooltip inherits Rectangle {
         width: parent.width;
         height: parent.height;
         text: "?";
-        color: touch.has-hover ? Theme.accent-text : Theme.text-muted;
+        color: (touch.has-hover || keyboard.has-focus) ? Theme.accent-text : Theme.text-muted;
         font-size: 10.5px;
         font-weight: 650;
         horizontal-alignment: center;
@@ -76,17 +86,9 @@ export component HelpTooltip inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
-            if TooltipHost.open && TooltipHost.text == root.text {
-                TooltipHost.dismiss();
-            } else if root.text != "" {
-                TooltipHost.show(
-                    root.text,
-                    root.absolute-position.x,
-                    root.absolute-position.y,
-                    root.width,
-                    root.height
-                );
-            }
+            if TooltipHost.open && TooltipHost.anchor-x == root.absolute-position.x && TooltipHost.anchor-y == root.absolute-position.y {
+                root.hide-tip();
+            } else { root.show-tip(); }
         }
     }
 }

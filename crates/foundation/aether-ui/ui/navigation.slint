@@ -2,6 +2,27 @@ import { Theme } from "theme.slint";
 
 export struct OptionItem { label: string, enabled: bool, selected: bool }
 
+// 分段控件与下拉菜单共用同一可用项查找规则，越界返回 -1。
+export component OptionNavigation inherits Rectangle {
+    in property <[OptionItem]> options;
+    callback found(int);
+    private property <int> candidate: -1;
+    private property <int> direction: 1;
+    // Slint 的绑定不能递归。只在需要跳过禁用项时继续查找，不启用轮询定时器。
+    public function seek(index: int, step: int) {
+        root.direction = step;
+        root.candidate = index;
+    }
+    changed candidate => {
+        let i = root.candidate;
+        if i < 0 { return; }
+        if i >= root.options.length { root.candidate = -1; return; }
+        if !root.options[i].enabled { root.candidate += root.direction; return; }
+        root.candidate = -1;
+        root.found(i);
+    }
+}
+
 export component JellyToggle inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> checked;
@@ -11,6 +32,7 @@ export component JellyToggle inherits Rectangle {
     min-height: 24px;
     preferred-height: 24px;
     horizontal-stretch: 0;
+    opacity: enabled ? 1 : 0.45;
     property <bool> pulse;
     changed checked => { root.pulse = Theme.anim-duration > 0ms; }
     Timer { interval: 95ms; running: root.pulse; triggered => { root.pulse = false; } }
@@ -27,6 +49,7 @@ export component JellyToggle inherits Rectangle {
         animate width, height { duration: Theme.anim-duration == 0ms ? 0ms : 115ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
     }
     accessible-role: checkbox;
+    accessible-enabled: root.enabled;
     accessible-label: label;
     accessible-checked: checked;
 
@@ -76,6 +99,12 @@ export component JellySegment inherits Rectangle {
     background: Theme.bg-control;
 
     property <bool> moving;
+    navigation := OptionNavigation {
+        options: root.options;
+        found(i) => {
+            if i != root.selected { root.moving = true; root.changed(i); }
+        }
+    }
     property <bool> pressed-any;
     property <length> cell-width: max(0px, self.width - 6px) / max(1, options.length);
     property <float> target: max(0, min(root.selected, root.options.length - 1));
@@ -140,8 +169,10 @@ export component JellySegment inherits Rectangle {
             text: option.label;
             horizontal-alignment: center;
             vertical-alignment: center;
-            color: !option.enabled ? Theme.text-muted : index == root.selected || segment-touch.has-hover ? Theme.text-primary : Theme.text-secondary;
-            font-weight: index == root.selected ? 600 : 400;
+            color: !option.enabled ? Theme.text-muted
+                : index == root.selected ? Theme.accent-text
+                : segment-touch.has-hover ? Theme.text-secondary : Theme.text-muted;
+            font-weight: index == root.selected ? 700 : 400;
             overflow: elide;
             font-size: root.inline-control ? 12px : 12.5px;
         }
@@ -150,11 +181,10 @@ export component JellySegment inherits Rectangle {
         focus := FocusScope {
             enabled: option.enabled;
             key-pressed(event) => {
-                if event.text == Key.LeftArrow || event.text == Key.RightArrow {
-                    let next = index + (event.text == Key.LeftArrow ? -1 : 1);
-                    if next >= 0 && next < root.options.length && root.options[next].enabled {
-                        root.moving = true; root.changed(next);
-                    }
+                if event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.Home || event.text == Key.End {
+                    let step = event.text == Key.LeftArrow || event.text == Key.End ? -1 : 1;
+                    let start = event.text == Key.Home ? 0 : event.text == Key.End ? root.options.length - 1 : index + step;
+                    navigation.seek(start, step);
                     return accept;
                 }
                 if event.text == Key.Return || event.text == " " {
@@ -320,8 +350,9 @@ export component SectionTabs inherits Rectangle {
             tab-focus := FocusScope {
                 enabled: root.enabled;
                 key-pressed(event) => {
-                    if event.text == Key.LeftArrow || event.text == Key.RightArrow {
-                        let next = index + (event.text == Key.LeftArrow ? -1 : 1);
+                    if event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.Home || event.text == Key.End {
+                        let next = event.text == Key.Home ? 0 : event.text == Key.End ? root.tabs.length - 1
+                            : index + (event.text == Key.LeftArrow ? -1 : 1);
                         if next >= 0 && next < root.tabs.length {
                             root.focus-target = next;
                             root.changed(next);
@@ -338,7 +369,7 @@ export component SectionTabs inherits Rectangle {
             tab-touch := TouchArea {
                 enabled: root.enabled;
                 mouse-cursor: pointer;
-                clicked => { root.changed(index); }
+                clicked => { tab-focus.focus(); root.changed(index); }
             }
         }
     }

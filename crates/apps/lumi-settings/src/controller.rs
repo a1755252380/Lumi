@@ -2433,6 +2433,9 @@ pub(crate) fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
 }
 
 #[cfg(test)]
+mod focus_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use lumi_core::display::PhysicalDisplay;

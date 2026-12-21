@@ -203,9 +203,9 @@ export component DesktopEditor inherits Window {
                 content-height: contents.preferred-height;
                 contents := VerticalLayout {spacing:Theme.item-gap;
                     if root.selected == -2: VerticalLayout {spacing:Theme.item-gap;
-                        HorizontalLayout {Caption{text:"使用副屏";} JellyToggle {checked:root.secondary;changed(v)=>{root.action("monitor",v?1:0);}}}
-                        HorizontalLayout {Caption{text:"全屏时暂停";} JellyToggle {checked:root.pause;changed(v)=>{root.action("pause",v?1:0);}}}
-                        HorizontalLayout {Caption{text:"避让灵动岛与 Dock";} JellyToggle {checked:root.avoid;changed(v)=>{root.action("avoid",v?1:0);}}}
+                        HorizontalLayout {Caption{text:"使用副屏";} JellyToggle {label:"使用副屏";checked:root.secondary;changed(v)=>{root.action("monitor",v?1:0);}}}
+                        HorizontalLayout {Caption{text:"全屏时暂停";} JellyToggle {label:"全屏时暂停";checked:root.pause;changed(v)=>{root.action("pause",v?1:0);}}}
+                        HorizontalLayout {Caption{text:"避让灵动岛与 Dock";} JellyToggle {label:"避让灵动岛与 Dock";checked:root.avoid;changed(v)=>{root.action("avoid",v?1:0);}}}
                         Caption{text:"任务栏工作区始终保留。副屏断开时临时回到主屏。";wrap:word-wrap;}
                     }
                     if root.selected >= 0: VerticalLayout {spacing:Theme.item-gap;
@@ -227,17 +227,17 @@ export component DesktopEditor inherits Window {
                         }
                         if root.selected==0: VerticalLayout {spacing:Theme.item-gap;
                             HorizontalLayout {min-height:32px;spacing:4px;for name[i] in ["极简大字","翻页双卡","玻璃胶囊"]:QuietButton {label:name; emphasized:root.clock-style==i;activated=>{root.action("clock",i);}}}
-                            HorizontalLayout {Caption{text:"显示秒数";} JellyToggle{checked:root.seconds;changed(v)=>{root.action("seconds",v?1:0);}}}
-                            HorizontalLayout {Caption{text:"显示日期与星期";} JellyToggle{checked:root.date-on;changed(v)=>{root.action("date",v?1:0);}}}
+                            HorizontalLayout {Caption{text:"显示秒数";} JellyToggle{label:"显示秒数";checked:root.seconds;changed(v)=>{root.action("seconds",v?1:0);}}}
+                            HorizontalLayout {Caption{text:"显示日期与星期";} JellyToggle{label:"显示日期与星期";checked:root.date-on;changed(v)=>{root.action("date",v?1:0);}}}
                         }
                         if root.selected==3: VerticalLayout {spacing:Theme.item-gap;
                             Caption{text:"倒数日标题和目标日期";}
-                            SettingInput {text<=>root.event-name;placeholder-text:"事件名称";edited(v)=>{root.action("event",0);}}
-                            SettingInput {text<=>root.event-date;placeholder-text:"YYYY-MM-DD";edited(v)=>{root.action("event",0);}}
+                            SettingInput {input-label:"事件名称";text<=>root.event-name;placeholder-text:"事件名称";edited(v)=>{root.action("event",0);}}
+                            SettingInput {input-label:"目标日期";text<=>root.event-date;placeholder-text:"YYYY-MM-DD";edited(v)=>{root.action("event",0);}}
                         }
                         if root.selected==7: VerticalLayout {spacing:Theme.item-gap;
-                            HorizontalLayout {Caption{text:"隐藏已完成";} JellyToggle{checked:root.hide-done;changed(v)=>{root.action("hide",v?1:0);}}}
-                            HorizontalLayout {spacing:6px;SettingInput{text<=>root.task-text;placeholder-text:"添加待办";accepted=>{root.action("add",0);}}
+                            HorizontalLayout {Caption{text:"隐藏已完成";} JellyToggle{label:"隐藏已完成";checked:root.hide-done;changed(v)=>{root.action("hide",v?1:0);}}}
+                            HorizontalLayout {spacing:6px;SettingInput{input-label:"添加待办";text<=>root.task-text;placeholder-text:"添加待办";accepted=>{root.action("add",0);}}
                             QuietButton {label:"添加";activated=>{root.action("add",0);}}}
                             for item[i] in root.tasks:HorizontalLayout {min-height:32px;spacing:4px;
                                 QuietButton {label:item.done?"✓":"○";activated=>{root.action("done",i);}}

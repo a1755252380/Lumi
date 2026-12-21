@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { OptionItem } from "navigation.slint";
+import { OptionItem, OptionNavigation } from "navigation.slint";
 import { Theme } from "theme.slint";
 
 export struct SettingSelectOption { label: string, value: int }
@@ -83,7 +83,9 @@ export component SettingSelect inherits Rectangle {
     in property <string> placeholder;
     in property <string> label;
     in property <bool> enabled: true;
-    out property <int> value: current-index < 0 ? -1 : model[current-index].value;
+    // 选项异步缩短时，越界读取会得到默认整数 0，而 0 可能是合法平台。
+    private property <bool> valid-index: current-index >= 0 && current-index < model.length;
+    out property <int> value: valid-index ? model[current-index].value : -1;
     in property <int> initial-index: -1;
     property <int> current-index: initial-index;
     callback selected(int);
@@ -91,8 +93,7 @@ export component SettingSelect inherits Rectangle {
     property <int> highlighted: -1;
     property <bool> popup-has-focus: false;
     property <length> row-height: 32px;
-    property <string> current-text: root.current-index < 0 || root.current-index >= root.model.length
-        ? root.placeholder : root.model[root.current-index].label;
+    property <string> current-text: root.valid-index ? root.model[root.current-index].label : root.placeholder;
 
     forward-focus: trigger;
     min-width: 120px;
@@ -117,7 +118,7 @@ export component SettingSelect inherits Rectangle {
 
     function open-menu() {
         if !root.enabled || root.model.length == 0 { return; }
-        root.highlighted = max(0, root.current-index);
+        root.highlighted = root.valid-index ? root.current-index : 0;
         menu.show();
     }
 
@@ -206,6 +207,11 @@ export component SettingSelect inherits Rectangle {
                 }
                 if event.text == Key.Return || event.text == " " {
                     root.choose(root.highlighted);
+                    return accept;
+                }
+                if event.text == Key.Home || event.text == Key.End {
+                    root.highlighted = event.text == Key.Home ? 0 : root.model.length - 1;
+                    self.reveal-highlight();
                     return accept;
                 }
                 if event.text == Key.UpArrow || event.text == Key.DownArrow {
@@ -439,10 +445,18 @@ export component OptionSelect inherits Rectangle {
     accessible-expanded: root.popup-has-focus;
     accessible-action-expand => { root.open-menu(); }
 
+    navigation := OptionNavigation {
+        options: root.options;
+        found(i) => {
+            if !root.enabled { return; }
+            root.highlighted = i;
+            if !root.popup-has-focus { menu.show(); }
+        }
+    }
     function open-menu() {
         if !root.enabled || root.options.length == 0 { return; }
-        root.highlighted = max(0, root.current-index);
-        menu.show();
+        let valid = root.current-index >= 0 && root.current-index < root.options.length && root.options[root.current-index].enabled;
+        navigation.seek(valid ? root.current-index : 0, 1);
     }
 
     function choose(index: int) {
@@ -507,6 +521,8 @@ export component OptionSelect inherits Rectangle {
                 if self.has-focus { self.reveal-highlight(); }
             }
 
+            property <int> cursor: root.highlighted;
+            changed cursor => { if self.has-focus { self.reveal-highlight(); } }
             function reveal-highlight() {
                 let stride = root.row-height + 2px;
                 let top = root.highlighted * stride;
@@ -529,9 +545,10 @@ export component OptionSelect inherits Rectangle {
                     root.choose(root.highlighted);
                     return accept;
                 }
-                if event.text == Key.UpArrow || event.text == Key.DownArrow {
-                    root.highlighted = clamp(root.highlighted + (event.text == Key.UpArrow ? -1 : 1), 0, root.options.length - 1);
-                    self.reveal-highlight();
+                if event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Home || event.text == Key.End {
+                    let step = event.text == Key.UpArrow || event.text == Key.End ? -1 : 1;
+                    let start = event.text == Key.Home ? 0 : event.text == Key.End ? root.options.length - 1 : root.highlighted + step;
+                    navigation.seek(start, step);
                     return accept;
                 }
                 return reject;

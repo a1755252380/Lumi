@@ -1,3 +1,4 @@
+@import url("local-loader.css");
 /* 对应 Aether UI 的 Theme 和导航尺寸 */
 :root {
   --canvas: #eef0f5;

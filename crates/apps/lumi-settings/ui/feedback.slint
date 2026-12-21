@@ -1,6 +1,7 @@
 import { Modal, LoadingOverlay, Drawer, StringSelect, Theme } from "../../../foundation/aether-ui/ui/index.slint";
 import { Settings } from "settings.slint";
 import { Extensions } from "pages/extensions.slint";
+import { ScrollView } from "std-widgets.slint";
 
 // 窗口根层统一管理遮罩。后台轮询不抢焦点，也不应导致原生子窗口反复脱离。
 export component SettingsFeedback inherits Rectangle {
@@ -23,22 +24,54 @@ export component SettingsFeedback inherits Rectangle {
         running: root.pending && !root.loading;
         triggered => { root.loading = root.pending; }
     }
-    out property <bool> covered: Extensions.overlay-kind != "" || Settings.confirm-command != "" || Settings.unsaved-open || Settings.appearance-open || loading;
+    out property <bool> covered: Settings.form-busy || Extensions.overlay-kind != "" || Settings.confirm-command != "" || Settings.unsaved-open || Settings.appearance-open || loading;
     changed covered => { if !root.covered { root.restored(); } }
     private property <int> mode;
     private property <int> accent;
+    private property <bool> inspecting-rules;
+    private property <bool> can-inspect: Settings.page == 3 && Settings.confirm-command == "reset-page"
+        && Settings.taskbar-rules.length > 0;
+    changed can-inspect => { if !root.can-inspect { root.inspecting-rules = false; } }
     Modal {
         opened: Settings.confirm-command != "";
+        enabled: self.opened && !root.inspecting-rules;
+        secondary-label: root.can-inspect ? "查看规则" : "";
+        secondary-activated => { root.inspecting-rules = true; }
         heading: Settings.confirm-title;
         message: Settings.confirm-message;
         danger: true;
         confirm-label: Settings.confirm-command == "delete-dock" ? "删除容器"
+            : Settings.confirm-command == "remove-taskbar-rule" ? "移除"
             : Settings.confirm-command == "ext-uninstall" ? "卸载插件"
             : Settings.confirm-command == "mail-remove" ? "解除关联"
             : Settings.confirm-command == "quota-remove" ? "移除数据源"
             : Settings.confirm-command == "forget-bond" ? "忘记" : Settings.confirm-command == "clear-local-preferences" ? "清除并关闭" : "恢复默认";
         dismissed => { Settings.confirm-command = ""; }
         confirmed => { root.confirmed(); }
+    }
+    // 详情只读，不覆盖父层确认命令，Esc 每次仅关闭一层。
+    Modal {
+        opened: root.inspecting-rules;
+        heading: "受影响的规则";
+        message: "恢复后将清除以下规则。";
+        cancel-label: "返回";
+        confirm-label: "";
+        dismissed => { root.inspecting-rules = false; }
+        ScrollView {
+            height: min(rules.preferred-height, root.height * 0.4);
+            content-width: self.visible-width;
+            content-height: rules.preferred-height;
+            rules := VerticalLayout {
+                width: parent.visible-width;
+                spacing: Theme.item-gap;
+                for rule in Settings.taskbar-rules: Text {
+                    text: rule.target;
+                    color: Theme.text-primary;
+                    font-size: Theme.body-size;
+                    wrap: word-wrap;
+                }
+            }
+        }
     }
     Modal {
         opened: Settings.unsaved-open;

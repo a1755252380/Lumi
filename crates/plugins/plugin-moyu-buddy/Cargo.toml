@@ -1,7 +1,7 @@
 [package]
 name = "plugin-moyu-buddy"
-version = "1.0.6"
-metadata.lumi.package-source = "caeaf3b475fa54a6399adf0f0cc125a02cb5391b59e7f8062c94e8f39dbffb04"
+version = "1.2.0"
+metadata.lumi.package-source = "93da7135176fb856ce43544657ae3407f36c66bf7647fa3a9074cf83a8290d8b"
 edition = "2024"
 description = "Lumi Sidecar 插件：摸鱼搭子（本地摄像头防偷窥望风、无痕隐身/最小化/关闭、精准静音、兜底工作软件与灵动岛小表情联动）"
 
@@ -16,9 +16,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 slint = { version = "1.9", features = ["raw-window-handle-06"] }
 raw-window-handle = "0.6"
-nokhwa = { version = "0.10.11", features = ["input-msmf"] }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "api-31"] }
 windows = { workspace = true, features = [
+    "Foundation_Collections", "Media_Capture_Frames", "Media_MediaProperties",
+    "Graphics_Imaging", "Storage_Streams", "Win32_System_WinRT",
+    "Win32_System_StationsAndDesktops", "Win32_System_RemoteDesktop", "Win32_Security",
     "Win32_Foundation",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",

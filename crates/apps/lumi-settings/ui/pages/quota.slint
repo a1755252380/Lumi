@@ -362,57 +362,61 @@ export component QuotaPage inherits VerticalLayout {
         for account[index] in Settings.quota-accounts: VerticalLayout {
             spacing: 6px;
             if index > 0: Rectangle { height: 1px; background: Theme.border-subtle; }
-            HorizontalLayout {
-                spacing: 10px;
-                VerticalLayout {
-                    alignment: center;
-                    ProviderLogo {
-                        provider-id: account.provider-id;
-                        brand-color: account.brand-color;
-                        box-size: 28px;
-                        icon-size: 16px;
-                        box-radius: 8px;
+            Rectangle {
+                height: max(Theme.row-height, account-row.preferred-height);
+                account-row := HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        ProviderLogo {
+                            provider-id: account.provider-id;
+                            brand-color: account.brand-color;
+                            box-size: 28px;
+                            icon-size: 16px;
+                            box-radius: 8px;
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: account.label + "  (" + account.provider + ")";
+                            color: Theme.text-primary;
+                            font-size: 13px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        if account.detail != "": Text {
+                            text: account.detail;
+                            color: Theme.text-secondary;
+                            font-size: 11.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        QuietButton {
+                            label: "刷新";
+                            width: self.min-width;
+                            height: 28px;
+                            enabled: Settings.fields[0].on && !account.busy;
+                            activated => { Settings.refresh-quota-account(index); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        QuietButton {
+                            label: "移除";
+                            danger: true;
+                            width: self.min-width;
+                            height: 28px;
+                            enabled: !account.busy;
+                            activated => { Settings.confirm("quota-remove", "移除数据源", "确定移除「" + account.label + "」？", index); }
+                        }
                     }
                 }
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 2px;
-                    Text {
-                        text: account.label + "  (" + account.provider + ")";
-                        color: Theme.text-primary;
-                        font-size: 13px;
-                        font-weight: 600;
-                        wrap: word-wrap;
-                    }
-                    if account.detail != "": Text {
-                        text: account.detail;
-                        color: Theme.text-secondary;
-                        font-size: 11.5px;
-                        wrap: word-wrap;
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    QuietButton {
-                        label: account.busy ? "刷新中…" : "刷新";
-                        width: self.min-width;
-                        height: 28px;
-                        enabled: Settings.fields[0].on && !account.busy;
-                        activated => { Settings.refresh-quota-account(index); }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    QuietButton {
-                        label: "移除";
-                        danger: true;
-                        width: self.min-width;
-                        height: 28px;
-                        enabled: !account.busy;
-                        activated => { Settings.confirm("quota-remove", "移除数据源", "确定移除「" + account.label + "」？", index); }
-                    }
-                }
+                ScopedLoadingOverlay { busy: account.busy; message: "正在刷新额度…"; radius: Theme.control-radius; }
             }
         }
     }

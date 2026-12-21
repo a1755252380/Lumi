@@ -4,6 +4,17 @@ import { OptionSelect } from "../setting-select.slint";
 import { Settings } from "../settings.slint";
 import { Theme } from "../theme.slint";
 
+// 只在本窗口内保存触发点。规则列表由 Rust 重新生成，不能保留旧行的控件引用。
+export global TaskbarFocus {
+    in-out property <string> origin;
+    in-out property <int> rule-index;
+    in-out property <bool> returning;
+    public function clear() {
+        self.returning = false;
+        self.origin = "";
+    }
+}
+
 component TaskbarMaterialCard inherits FieldCard {
     in property <int> index;
     in property <string> heading;
@@ -71,7 +82,7 @@ component RuleEditor inherits FieldCard {
         padding: Theme.row-inset;
         spacing: Theme.item-gap;
         Text { text: Settings.fields[8].heading; color: Theme.text-primary; font-size: Theme.body-size; }
-        for rule in Settings.taskbar-rules: HorizontalLayout {
+        for rule[index] in Settings.taskbar-rules: HorizontalLayout {
             spacing: Theme.item-gap;
             Text {
                 text: rule.target;
@@ -86,7 +97,21 @@ component RuleEditor inherits FieldCard {
                 current-index: rule.mode;
                 selected(index) => { Settings.taskbar-rule(rule.target, index); }
             }
-            QuietButton { label: "移除"; activated => { Settings.taskbar-rule(rule.target, -1); } }
+            QuietButton {
+                label: "移除";
+                accessible-label: "移除 " + rule.target;
+                property <bool> requested: TaskbarFocus.returning && TaskbarFocus.origin == "rule"
+                    && index == min(TaskbarFocus.rule-index, Settings.taskbar-rules.length - 1);
+                // 重建的行可能在返回请求发出后才挂载。
+                init => { if self.requested { self.focus(); TaskbarFocus.clear(); } }
+                changed requested => { if self.requested { self.focus(); TaskbarFocus.clear(); } }
+                activated => {
+                    TaskbarFocus.origin = "rule";
+                    TaskbarFocus.rule-index = index;
+                    Settings.confirm-for("remove-taskbar-rule", "移除这条规则？",
+                        rule.target + " 将改为跟随任务栏设置。", rule.target);
+                }
+            }
         }
         HorizontalLayout {
             spacing: Theme.item-gap;
@@ -101,7 +126,13 @@ component RuleEditor inherits FieldCard {
                 current-index: root.mode;
                 selected(index) => { root.mode = index; }
             }
-            QuietButton { label: "添加"; activated => { root.add-rule(); } }
+            QuietButton {
+                label: "添加";
+                property <bool> requested: TaskbarFocus.returning && TaskbarFocus.origin == "rule"
+                    && Settings.taskbar-rules.length == 0;
+                changed requested => { if self.requested { self.focus(); TaskbarFocus.clear(); } }
+                activated => { root.add-rule(); }
+            }
         }
     }
 }
@@ -375,6 +406,9 @@ export component TaskbarSystemPage inherits VerticalLayout {
             alignment: center;
             padding-bottom: Theme.item-gap / 2;
             reset-button := QuietButton {
+                property <bool> requested: TaskbarFocus.returning && (TaskbarFocus.origin == "section"
+                    || (TaskbarFocus.origin == "rule" && (root.tab != 0 || !Settings.fields[4].on)));
+                changed requested => { if self.requested { self.focus(); TaskbarFocus.clear(); } }
                 label: "恢复本分区默认";
                 ghost: true;
                 label-visible: false;
@@ -402,6 +436,7 @@ export component TaskbarSystemPage inherits VerticalLayout {
                     }
                 }
                 activated => {
+                    TaskbarFocus.origin = "section";
                     Settings.confirm("reset-taskbar-section", "恢复当前分区",
                         root.tab == 0 ? "恢复外观设置并清除自定义应用规则，保留其他分区。"
                             : "仅恢复当前分区的设置，保留其他分区。", root.tab);
