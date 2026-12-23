@@ -1,4 +1,4 @@
-import { Modal, Theme } from "@aether-ui";
+import { Modal, Theme, CompactButton, CompactToggle, CompactSegment, OutlinedCard, WindowCloseButton, DotGrip, IntervalBar, PanelToast } from "@aether-ui";
 import { ScrollView, TextEdit } from "std-widgets.slint";
 
 export struct TimeBar {label:string, start:float, span:float, duration:string, failed:bool}
@@ -23,204 +23,17 @@ export struct StartupItemModel {
     included: bool,
 }
 
-global LumiTheme {
-    in-out property <bool> dark-mode: true;
-    in-out property <int> accent-index: 0;
-
-    out property <color> bg-canvas: dark-mode ? #141519 : #EEF0F5;
-    out property <color> bg-card: dark-mode ? #202128 : #F8F9FC;
-    out property <color> bg-card-hover: dark-mode ? #282A34 : #E6E9F0;
-    out property <color> bg-control: dark-mode ? #16171D : #E3E6EE;
-    out property <color> border-subtle: #80809420;
-    out property <color> border-strong: #80809436;
-    out property <color> text-primary: dark-mode ? #F3F4F6 : #18181B;
-    out property <color> text-secondary: dark-mode ? #A1A1AE : #52525B;
-    out property <color> text-muted: dark-mode ? #858694 : #676D77;
-    out property <[color]> accent-palette: [#9380ED, #5B9BF8, #4CC38A, #E5A055];
-    out property <color> accent-primary: accent-palette[max(0, min(3, accent-index))];
-    out property <color> accent-hover: accent-primary.brighter(0.08);
-    out property <color> accent-soft: accent-primary.transparentize(0.84);
-    out property <color> accent-text: dark-mode ? accent-primary.brighter(0.18) : accent-primary.darker(0.37);
-    out property <color> card-shadow: dark-mode ? #00000054 : #0F172A16;
-    out property <color> panel-shadow: dark-mode ? #00000080 : #0F172A25;
-    out property <color> danger: #EF5350;
-}
-
-component LumiButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> enabled: true;
-    in property <bool> emphasized: false;
-    in property <bool> soft: false;
-    in property <bool> danger: false;
-    in property <bool> ghost: false;
-    in property <bool> compact: false;
-    callback activated;
-
-    min-width: compact ? max(28px, caption.preferred-width + 12px) : max(52px, caption.preferred-width + 16px);
-    height: 28px;
-    horizontal-stretch: 0;
-    vertical-stretch: 0;
-
-    Rectangle {
-        width: parent.width - (area.pressed && root.enabled ? 3px : 0px);
-        height: parent.height - (area.pressed && root.enabled ? 2px : 0px);
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: 9px;
-        border-width: root.soft ? 1px : 0px;
-        border-color: root.soft ? LumiTheme.accent-primary.transparentize(0.65) : transparent;
-        background: !root.enabled
-            ? (root.ghost ? transparent : LumiTheme.bg-control)
-            : root.ghost ? (area.has-hover ? LumiTheme.bg-card-hover : transparent)
-            : root.danger ? LumiTheme.danger.transparentize(area.has-hover ? 0.78 : 0.86)
-            : root.emphasized ? (area.has-hover ? LumiTheme.accent-hover : LumiTheme.accent-primary)
-            : root.soft ? (area.has-hover ? LumiTheme.accent-primary.transparentize(0.76) : LumiTheme.accent-soft)
-            : (area.has-hover ? LumiTheme.bg-card-hover : LumiTheme.bg-control);
-        drop-shadow-color: root.ghost || root.soft || !root.enabled || area.pressed ? transparent : LumiTheme.card-shadow;
-        drop-shadow-offset-y: 2px;
-        drop-shadow-blur: 6px;
-        animate width, height { duration: 160ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
-    }
-
-    caption := Text {
-        x: root.compact ? 6px : 8px;
-        width: parent.width - (root.compact ? 12px : 16px);
-        height: parent.height;
-        text: root.label;
-        color: !root.enabled
-            ? LumiTheme.text-muted
-            : root.danger ? LumiTheme.danger
-            : root.emphasized ? #FFFFFF
-            : root.soft ? LumiTheme.accent-text
-            : root.ghost ? LumiTheme.text-secondary
-            : LumiTheme.text-primary;
-        font-size: 12px;
-        font-weight: root.emphasized || root.soft ? 600 : 450;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
-    area := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.activated(); }
-    }
-}
-
-component LumiToggle inherits Rectangle {
-    in property <bool> checked;
-    in property <bool> enabled: true;
-    callback toggled(bool);
-
-    width: 40px;
-    height: 22px;
-    horizontal-stretch: 0;
-    vertical-stretch: 0;
-    opacity: enabled ? 1.0 : 0.45;
-
-    Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: 11px;
-        background: root.checked ? LumiTheme.accent-primary : LumiTheme.bg-control;
-        animate background { duration: 180ms; }
-    }
-
-    Rectangle {
-        width: area.pressed && root.enabled ? 20px : 16px;
-        height: area.pressed && root.enabled ? 14px : 16px;
-        x: root.checked ? parent.width - self.width - 3px : 3px;
-        y: (parent.height - self.height) / 2;
-        border-radius: self.height / 2;
-        background: #FFFFFF;
-        drop-shadow-color: LumiTheme.card-shadow;
-        drop-shadow-offset-y: 1px;
-        drop-shadow-blur: 4px;
-        animate x, width, height { duration: 200ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
-    }
-
-    area := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.toggled(!root.checked); }
-    }
-}
-
-component LumiSegment inherits Rectangle {
-    in property <[string]> labels;
-    in property <int> selected: 0;
-    in property <bool> enabled: true;
-    callback changed(int);
-
-    height: 32px;
-    border-radius: 10px;
-    background: LumiTheme.bg-control;
-    property <length> cell-width: max(0px, self.width - 6px) / max(1, labels.length);
-    property <float> clamped: max(0, min(root.selected, root.labels.length - 1));
-
-    Rectangle {
-        x: 3px + root.clamped * root.cell-width;
-        y: 3px;
-        width: root.cell-width;
-        height: parent.height - 6px;
-        border-radius: 8px;
-        background: LumiTheme.bg-card;
-        border-width: 1px;
-        border-color: LumiTheme.border-subtle;
-        drop-shadow-color: LumiTheme.card-shadow;
-        drop-shadow-offset-y: 1px;
-        drop-shadow-blur: 6px;
-        animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-    }
-
-    for label[idx] in root.labels: Rectangle {
-        x: 3px + idx * root.cell-width;
-        y: 0px;
-        width: root.cell-width;
-        height: parent.height;
-        Text {
-            width: parent.width;
-            height: parent.height;
-            text: label;
-            font-size: 12px;
-            font-weight: idx == root.selected ? 600 : 400;
-            color: !root.enabled
-                ? LumiTheme.text-muted
-                : (idx == root.selected || seg-touch.has-hover ? LumiTheme.text-primary : LumiTheme.text-secondary);
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-        seg-touch := TouchArea {
-            enabled: root.enabled;
-            mouse-cursor: root.enabled ? pointer : default;
-            clicked => { root.changed(idx); }
-        }
-    }
-}
-
-component LumiCard inherits Rectangle {
-    vertical-stretch: 0;
-    border-radius: 15px;
-    background: LumiTheme.bg-card;
-    border-width: 1px;
-    border-color: LumiTheme.border-subtle;
-    drop-shadow-color: LumiTheme.card-shadow;
-    drop-shadow-offset-y: 4px;
-    drop-shadow-blur: 13px;
-}
-
 export component ManagerWindow inherits Window {
     title: "Lumi 序曲 · 启动顺序与备份管理";
     no-frame: true;
     preferred-width: 880px;
     preferred-height: 640px;
     default-font-family: "MiSans";
-    background: LumiTheme.bg-canvas;
+    background: Theme.bg-canvas;
 
     in property <bool> embedded: false;
-    in-out property <bool> dark-mode <=> LumiTheme.dark-mode;
-    in-out property <int> accent-index <=> LumiTheme.accent-index;
+    in-out property <bool> dark-mode: true;
+    in-out property <int> accent-index: 0;
     in property <[StartupItemModel]> items: [];
     in property <string> backup-status: "暂无备份（首次接管前自动创建）";
     in property <string> toast-text: "";
@@ -254,9 +67,9 @@ export component ManagerWindow inherits Window {
     callback request-removal(string, string);
     callback resolve-removal(bool);
     in property <string> removal-message;
-    init => { Theme.dark-mode = root.dark-mode; Theme.accent-index = root.accent-index; }
+    init => { Theme.dark-mode = root.dark-mode; Theme.accent-index = max(0, min(3, root.accent-index)); }
     changed dark-mode => { Theme.dark-mode = root.dark-mode; }
-    changed accent-index => { Theme.accent-index = root.accent-index; }
+    changed accent-index => { Theme.accent-index = max(0, min(3, root.accent-index)); }
     callback preview-test(string);
     callback execute-test();
     callback open-rules(string);
@@ -298,10 +111,10 @@ export component ManagerWindow inherits Window {
     Rectangle {
         width: parent.width;
         height: parent.height;
-        background: LumiTheme.bg-canvas;
-        border-radius: root.embedded ? 0px : 16px;
+        background: Theme.bg-canvas;
+        border-radius: root.embedded ? 0px : Theme.dialog-radius;
         border-width: root.embedded ? 0px : 1px;
-        border-color: LumiTheme.border-subtle;
+        border-color: Theme.border-subtle;
         clip: true;
 
         VerticalLayout {
@@ -327,38 +140,20 @@ export component ManagerWindow inherits Window {
                     alignment: space-between;
                     Text {
                         text: "序曲 · 管理面板";
-                        font-size: 13.5px;
+                        font-size: Theme.item-size;
                         font-weight: 600;
-                        color: LumiTheme.text-primary;
+                        color: Theme.text-primary;
                         vertical-alignment: center;
                     }
                     VerticalLayout {
                         alignment: center;
-                        Rectangle {
-                            width: 28px;
-                            height: 24px;
-                            border-radius: 7px;
-                            background: close-touch.has-hover ? #EF4444 : transparent;
-                            Text {
-                                width: parent.width;
-                                height: parent.height;
-                                text: "×";
-                                font-size: 16px;
-                                color: close-touch.has-hover ? #FFFFFF : LumiTheme.text-secondary;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                            close-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.close-window(); }
-                            }
-                        }
+                        WindowCloseButton { clicked => { root.close-window(); } }
                     }
                 }
             }
 
             // 顶部总览与备份操作卡片
-            LumiCard {
+            OutlinedCard {
                 VerticalLayout {
                     HorizontalLayout {
                         padding-left: 16px;
@@ -374,14 +169,14 @@ export component ManagerWindow inherits Window {
                             horizontal-stretch: 1;
                             Text {
                                 text: root.managing ? "管理启动项" : "启动顺序";
-                                font-size: 14px;
+                                font-size: Theme.subtitle-size;
                                 font-weight: 600;
-                                color: LumiTheme.text-primary;
+                                color: Theme.text-primary;
                             }
                             Text {
                                 text: root.managing ? "移出列表不删除原文件" : "开启由 Lumi 接管，关闭恢复原启动项";
-                                font-size: 12px;
-                                color: LumiTheme.text-secondary;
+                                font-size: Theme.caption-size;
+                                color: Theme.text-secondary;
                                 overflow: elide;
                             }
                         }
@@ -390,7 +185,7 @@ export component ManagerWindow inherits Window {
                             alignment: end;
                             if root.running: VerticalLayout {
                                 alignment: center;
-                                LumiButton {
+                                CompactButton {
                                     label: root.paused ? "继续" : "暂停";
                                     emphasized: true;
                                     activated => { root.pause(); }
@@ -398,7 +193,7 @@ export component ManagerWindow inherits Window {
                             }
                             if root.running: VerticalLayout {
                                 alignment: center;
-                                LumiButton {
+                                CompactButton {
                                     label: "中止";
                                     danger: true;
                                     activated => { root.abort(); }
@@ -406,7 +201,7 @@ export component ManagerWindow inherits Window {
                             }
                             if !root.show-detail && !root.managing: VerticalLayout {
                                 alignment: center;
-                                LumiButton {
+                                CompactButton {
                                     label: "＋ 添加应用";
                                     emphasized: true;
                                     enabled: !root.running;
@@ -415,7 +210,7 @@ export component ManagerWindow inherits Window {
                             }
                             if !root.show-detail: VerticalLayout {
                                 alignment: center;
-                                LumiButton {
+                                CompactButton {
                                     label: root.managing ? "返回列表" : root.tools-open ? "收起" : "更多";
                                     soft: root.tools-open;
                                     activated => {
@@ -428,7 +223,7 @@ export component ManagerWindow inherits Window {
                     }
                     if root.tools-open && !root.show-detail: Rectangle {
                         height: 1px;
-                        background: @linear-gradient(0deg, transparent 0%, LumiTheme.border-subtle 12%, LumiTheme.border-subtle 88%, transparent 100%);
+                        background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
                     }
 
                     if root.tools-open && !root.show-detail: HorizontalLayout {
@@ -441,8 +236,8 @@ export component ManagerWindow inherits Window {
 
                         Text {
                             text: root.backup-status;
-                            font-size: 12px;
-                            color: LumiTheme.accent-text;
+                            font-size: Theme.caption-size;
+                            color: Theme.accent-text;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                             overflow: elide;
@@ -450,28 +245,28 @@ export component ManagerWindow inherits Window {
 
                         HorizontalLayout {
                             spacing: 6px;
-                            LumiButton {
+                            CompactButton {
                                 label: "导出计划";
                                 ghost: true;
                                 enabled: !root.running;
                                 activated => { root.export-plan(); }
                             }
-                            LumiButton {
+                            CompactButton {
                                 label: "导入计划";
                                 ghost: true;
                                 enabled: !root.running;
                                 activated => { root.can-restore = false; root.import-plan(); }
                             }
-                            LumiButton {
+                            CompactButton {
                                 label: "立即备份";
                                 activated => { root.backup-now-clicked(); }
                             }
-                            LumiButton {
+                            CompactButton {
                                 label: "备份历史";
                                 enabled: !root.running;
                                 activated => { root.can-restore = false; root.browse(0); }
                             }
-                            LumiButton {
+                            CompactButton {
                                 label: "全部还原";
                                 danger: true;
                                 enabled: !root.running;
@@ -484,16 +279,16 @@ export component ManagerWindow inherits Window {
 
             if root.tools-open && !root.show-detail: HorizontalLayout {
                 spacing: 6px;
-                LumiButton { label: "重新扫描"; enabled: !root.running; activated => { root.rescan-clicked(); } }
-                LumiButton {
+                CompactButton { label: "重新扫描"; enabled: !root.running; activated => { root.rescan-clicked(); } }
+                CompactButton {
                     label: "管理启动项";
                     enabled: !root.running;
                     activated => { root.tools-open = false; root.managing = true; root.pending-id = ""; root.rescan-clicked(); }
                 }
-                LumiButton { label: "启动记录"; activated => { root.can-restore = false; root.history-clicked(); } }
+                CompactButton { label: "启动记录"; activated => { root.can-restore = false; root.history-clicked(); } }
                 Rectangle { horizontal-stretch: 1; }
-                LumiButton { label: "检查当前场景"; activated => { root.self-check-clicked(); } }
-                LumiButton { label: "试运行当前场景"; enabled: !root.running; activated => { root.preview-test(""); } }
+                CompactButton { label: "检查当前场景"; activated => { root.self-check-clicked(); } }
+                CompactButton { label: "试运行当前场景"; enabled: !root.running; activated => { root.preview-test(""); } }
             }
 
             // 场景切换与详情导航条
@@ -501,7 +296,7 @@ export component ManagerWindow inherits Window {
                 spacing: 10px;
                 if !root.show-detail: VerticalLayout {
                     alignment: center;
-                    LumiSegment {
+                    CompactSegment {
                         width: 300px;
                         labels: ["日常", "工作", "游戏", "节能", "自定义"];
                         selected: root.scene;
@@ -511,15 +306,15 @@ export component ManagerWindow inherits Window {
                 }
                 if !root.show-detail: Text {
                     text: root.managing ? "仅清理未接管的失效项" : "拖动排序，同阶段依次启动";
-                    font-size: 11.5px;
-                    color: LumiTheme.text-muted;
+                    font-size: Theme.detail-size;
+                    color: Theme.text-muted;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                     overflow: elide;
                 }
                 if root.show-detail: VerticalLayout {
                     alignment: center;
-                    LumiButton {
+                    CompactButton {
                         label: "← 返回队列";
                         activated => { root.show-detail = false; root.can-restore = false; }
                     }
@@ -528,7 +323,7 @@ export component ManagerWindow inherits Window {
                     spacing: 6px;
                     VerticalLayout {
                         alignment: center;
-                        LumiButton {
+                        CompactButton {
                             label: "较新";
                             enabled: root.page > 0;
                             activated => { root.can-restore = false; root.browse(root.page - 1); }
@@ -536,14 +331,14 @@ export component ManagerWindow inherits Window {
                     }
                     Text {
                         text: (root.page + 1) + " / " + root.page-count;
-                        font-size: 12px;
+                        font-size: Theme.caption-size;
                         font-family: "Cascadia Mono";
-                        color: LumiTheme.text-secondary;
+                        color: Theme.text-secondary;
                         vertical-alignment: center;
                     }
                     VerticalLayout {
                         alignment: center;
-                        LumiButton {
+                        CompactButton {
                             label: "较早";
                             enabled: root.page + 1 < root.page-count;
                             activated => { root.can-restore = false; root.browse(root.page + 1); }
@@ -551,7 +346,7 @@ export component ManagerWindow inherits Window {
                     }
                     VerticalLayout {
                         alignment: center;
-                        LumiButton {
+                        CompactButton {
                             label: "确认恢复";
                             emphasized: true;
                             enabled: root.can-restore && !root.running;
@@ -559,33 +354,33 @@ export component ManagerWindow inherits Window {
                         }
                     }
                 }
-                if root.show-detail && root.confirm-test: LumiButton {
+                if root.show-detail && root.confirm-test: CompactButton {
                     label: "确认真实启动"; danger: true; enabled: !root.running;
                     activated => {root.execute-test();}
                 }
                 if root.show-detail: Rectangle { horizontal-stretch: 1; }
-                if !root.show-detail && !root.managing: LumiButton {
+                if !root.show-detail && !root.managing: CompactButton {
                     label: "模拟演练";
                     enabled: !root.running;
                     activated => { root.simulate-clicked(); }
                 }
             }
 
-            if root.show-detail && root.editing != "": LumiCard {
+            if root.show-detail && root.editing != "": OutlinedCard {
                 vertical-stretch: 1;
                 VerticalLayout {
                     padding: 12px; spacing: 10px;
-                    Text {text: root.rule-name + " · 延迟结束后判断以下条件"; overflow: elide; color: LumiTheme.text-primary; }
+                    Text {text: root.rule-name + " · 延迟结束后判断以下条件"; overflow: elide; color: Theme.text-primary; }
                     HorizontalLayout {
                         spacing: 6px;
-                        LumiButton { label: root.any-rule ? "任一满足 OR" : "全部满足 AND"; emphasized: true; activated => {root.rule(root.editing,"any");} }
-                        LumiButton { label: "已联网"; soft: root.net-rule; activated => {root.rule(root.editing,"network");} }
-                        LumiButton { label: "低负载"; soft: root.idle-rule; activated => {root.rule(root.editing,"idle");} }
-                        LumiButton { label: "上一进程"; soft: root.prev-rule; activated => {root.rule(root.editing,"previous");} }
+                        CompactButton { label: root.any-rule ? "任一满足 OR" : "全部满足 AND"; emphasized: true; activated => {root.rule(root.editing,"any");} }
+                        CompactButton { label: "已联网"; soft: root.net-rule; activated => {root.rule(root.editing,"network");} }
+                        CompactButton { label: "低负载"; soft: root.idle-rule; activated => {root.rule(root.editing,"idle");} }
+                        CompactButton { label: "上一进程"; soft: root.prev-rule; activated => {root.rule(root.editing,"previous");} }
                         Rectangle {horizontal-stretch:1;}
-                        LumiButton { label: "清空条件"; ghost:true; activated => {root.rule(root.editing,"reset");} }
+                        CompactButton { label: "清空条件"; ghost:true; activated => {root.rule(root.editing,"reset");} }
                     }
-                    Text {text: root.candidates.length == 0 ? "请先将依赖应用排在当前项之前" : "等待以下进程（可多选）"; color: LumiTheme.text-muted;}
+                    Text {text: root.candidates.length == 0 ? "请先将依赖应用排在当前项之前" : "等待以下进程（可多选）"; color: Theme.text-muted;}
                     ScrollView {
                         vertical-stretch:1;
                         content-width:self.visible-width;
@@ -593,18 +388,18 @@ export component ManagerWindow inherits Window {
                         deps := VerticalLayout {
                             width:parent.visible-width; height:self.preferred-height; spacing:6px;
                             for dep in root.candidates: HorizontalLayout {
-                                Text {text:dep.name; overflow:elide; color:LumiTheme.text-primary; vertical-alignment:center; horizontal-stretch:1;}
-                                LumiButton { label: dep.checked ? "已选择" : "选择"; soft:dep.checked; activated => {root.rule(root.editing,dep.id);} }
+                                Text {text:dep.name; overflow:elide; color:Theme.text-primary; vertical-alignment:center; horizontal-stretch:1;}
+                                CompactButton { label: dep.checked ? "已选择" : "选择"; soft:dep.checked; activated => {root.rule(root.editing,dep.id);} }
                             }
                         }
                     }
                 }
             }
-            if root.show-detail && root.editing == "" && root.timeline.length > 0: LumiCard {
+            if root.show-detail && root.editing == "" && root.timeline.length > 0: OutlinedCard {
                 height: min(150px, 38px + root.timeline.length * 24px);
                 VerticalLayout {
                     padding:8px;
-                    Text {text:"最近一次 · 等待与派发时间轴"; color:LumiTheme.text-primary; height:22px;}
+                    Text {text:"最近一次 · 等待与派发时间轴"; color:Theme.text-primary; height:22px;}
                     ScrollView {
                         content-width:self.visible-width;
                         content-height:bars.preferred-height;
@@ -612,19 +407,24 @@ export component ManagerWindow inherits Window {
                             width:parent.visible-width; height:self.preferred-height;
                             for bar in root.timeline: HorizontalLayout {
                                 height:24px;spacing:8px;
-                                Text {width:150px;text:bar.label;overflow:elide;color:LumiTheme.text-secondary;vertical-alignment:center;}
+                                Text {width:150px;text:bar.label;overflow:elide;color:Theme.text-secondary;vertical-alignment:center;}
                                 Rectangle {
                                     horizontal-stretch:1;clip:true;
-                                    Rectangle {y:7px;height:10px;width:parent.width;background:LumiTheme.bg-control;border-radius:5px;}
-                                    Rectangle {y:7px;height:10px;x:min(parent.width - 3px,parent.width * bar.start);width:max(3px,parent.width * bar.span);border-radius:5px;background:bar.failed ? LumiTheme.danger : LumiTheme.accent-primary;}
+                                    IntervalBar {
+                                        width: parent.width;
+                                        y: 7px;
+                                        start: bar.start;
+                                        span: bar.span;
+                                        fill: bar.failed ? Theme.danger : Theme.accent-primary;
+                                    }
                                 }
-                                Text {width:86px;text:bar.duration;color:LumiTheme.text-primary;vertical-alignment:center;horizontal-alignment:right;}
+                                Text {width:86px;text:bar.duration;color:Theme.text-primary;vertical-alignment:center;horizontal-alignment:right;}
                             }
                         }
                     }
                 }
             }
-            if root.show-detail && root.editing == "": LumiCard {
+            if root.show-detail && root.editing == "": OutlinedCard {
                 vertical-stretch: 1;
                 VerticalLayout {
                     padding: 12px;
@@ -640,7 +440,7 @@ export component ManagerWindow inherits Window {
             // 编辑区独立于滚动列表，保持拖动落点计算所用的卡片高度不变。
             if !root.show-detail && root.selected-id != "": VerticalLayout {
                 for app[k] in root.items: VerticalLayout {
-                    if app.id == root.selected-id && !app.protected: LumiCard {
+                    if app.id == root.selected-id && !app.protected: OutlinedCard {
                         VerticalLayout {
                             padding: 12px;
                             spacing: 8px;
@@ -652,27 +452,27 @@ export component ManagerWindow inherits Window {
                                     overflow: elide;
                                     horizontal-stretch: 1;
                                     vertical-alignment: center;
-                                    color: LumiTheme.text-primary;
+                                    color: Theme.text-primary;
                                 }
-                                if app.managed: LumiButton {
+                                if app.managed: CompactButton {
                                     label: app.included ? "在当前场景跳过" : "在当前场景启动";
                                     enabled: !root.running;
                                     activated => { root.membership(k); }
                                 }
-                                LumiButton { label: "检查启动条件"; ghost: true; activated => { root.test-item(k); } }
-                                LumiButton { label: "试运行此应用"; enabled: !root.running; activated => { root.preview-test(app.id); } }
-                                LumiButton { label: "完成"; emphasized: true; activated => { root.selected-id = ""; } }
+                                CompactButton { label: "检查启动条件"; ghost: true; activated => { root.test-item(k); } }
+                                CompactButton { label: "试运行此应用"; enabled: !root.running; activated => { root.preview-test(app.id); } }
+                                CompactButton { label: "完成"; emphasized: true; activated => { root.selected-id = ""; } }
                             }
                             HorizontalLayout {
                                 spacing: 6px;
-                                LumiButton { label: "切换阶段 · " + app.stage; enabled: !root.running; activated => { root.cycle-stage(k); } }
-                                LumiButton { label: "上移"; enabled: !root.running; activated => { root.move-up(k); } }
-                                LumiButton { label: "下移"; enabled: !root.running; activated => { root.move-down(k); } }
+                                CompactButton { label: "切换阶段 · " + app.stage; enabled: !root.running; activated => { root.cycle-stage(k); } }
+                                CompactButton { label: "上移"; enabled: !root.running; activated => { root.move-up(k); } }
+                                CompactButton { label: "下移"; enabled: !root.running; activated => { root.move-down(k); } }
                                 Rectangle { horizontal-stretch: 1; }
-                                LumiButton { label: "−"; compact: true; enabled: !root.running && app.delay-secs > 0; activated => { root.adjust-delay(k, -1); } }
-                                Text { text: "延迟 " + app.delay-secs + " 秒"; color: LumiTheme.text-primary; vertical-alignment: center; }
-                                LumiButton { label: "+"; compact: true; enabled: !root.running; activated => { root.adjust-delay(k, 1); } }
-                                LumiButton { label: "启动条件 · " + app.condition-label; enabled: !root.running; activated => { root.open-rules(app.id); } }
+                                CompactButton { label: "−"; compact: true; enabled: !root.running && app.delay-secs > 0; activated => { root.adjust-delay(k, -1); } }
+                                Text { text: "延迟 " + app.delay-secs + " 秒"; color: Theme.text-primary; vertical-alignment: center; }
+                                CompactButton { label: "+"; compact: true; enabled: !root.running; activated => { root.adjust-delay(k, 1); } }
+                                CompactButton { label: "启动条件 · " + app.condition-label; enabled: !root.running; activated => { root.open-rules(app.id); } }
                             }
                         }
                     }
@@ -692,26 +492,26 @@ export component ManagerWindow inherits Window {
                     for item[idx] in root.items: VerticalLayout {
                         if item.group-title != "": Text {
                             text: item.group-title;
-                            color: LumiTheme.accent-text;
+                            color: Theme.accent-text;
                             height: 26px;
                             font-weight: 600;
-                            font-size: 12px;
+                            font-size: Theme.caption-size;
                         }
-                        LumiCard {
+                        OutlinedCard {
                         height: 66px;
                         property <bool> is-dragging: root.drag-from == idx;
                         property <bool> is-drop-above: root.drag-from >= 0 && root.drag-to == idx && root.drag-to < root.drag-from;
                         property <bool> is-drop-below: root.drag-from >= 0 && root.drag-to == idx && root.drag-to > root.drag-from;
-                        background: self.is-dragging ? LumiTheme.accent-soft : LumiTheme.bg-card;
+                        background: self.is-dragging ? Theme.accent-soft : Theme.bg-card;
                         border-color: self.is-dragging
-                            ? LumiTheme.accent-primary
+                            ? Theme.accent-primary
                             : item.managed
-                                ? LumiTheme.accent-primary.transparentize(0.55)
-                                : LumiTheme.border-subtle;
+                                ? Theme.accent-primary.transparentize(0.55)
+                                : Theme.border-subtle;
                         opacity: self.is-dragging ? 0.82 : 1.0;
 
                         if !root.managing && item.managed && item.included && (idx == 0 || root.items[idx - 1].stage != item.stage): Rectangle {
-                            x:0px;y:12px;width:4px;height:42px;border-radius:2px;background:LumiTheme.accent-primary;
+                            x:0px;y:12px;width:4px;height:42px;border-radius:Theme.indicator-radius;background:Theme.accent-primary;
                         }
                         // 拖拽目标插入指示线
                         if self.is-drop-above: Rectangle {
@@ -719,16 +519,16 @@ export component ManagerWindow inherits Window {
                             y: -6px;
                             width: parent.width - 24px;
                             height: 3px;
-                            border-radius: 1.5px;
-                            background: LumiTheme.accent-primary;
+                            border-radius: Theme.dot-radius;
+                            background: Theme.accent-primary;
                         }
                         if self.is-drop-below: Rectangle {
                             x: 12px;
                             y: parent.height + 3px;
                             width: parent.width - 24px;
                             height: 3px;
-                            border-radius: 1.5px;
-                            background: LumiTheme.accent-primary;
+                            border-radius: Theme.dot-radius;
+                            background: Theme.accent-primary;
                         }
 
                         HorizontalLayout {
@@ -740,21 +540,8 @@ export component ManagerWindow inherits Window {
                             if !root.managing: Rectangle {
                                 width: 16px;
                                 height: parent.height;
-                                if !item.protected: VerticalLayout {
-                                    alignment: center;
-                                    spacing: 3px;
-                                    for _ in 3: HorizontalLayout {
-                                        alignment: center;
-                                        spacing: 3px;
-                                        Rectangle {
-                                            width: 3px; height: 3px; border-radius: 1.5px;
-                                            background: handle-touch.has-hover || root.drag-from == idx ? LumiTheme.accent-text : LumiTheme.text-muted;
-                                        }
-                                        Rectangle {
-                                            width: 3px; height: 3px; border-radius: 1.5px;
-                                            background: handle-touch.has-hover || root.drag-from == idx ? LumiTheme.accent-text : LumiTheme.text-muted;
-                                        }
-                                    }
+                                if !item.protected: DotGrip {
+                                    highlighted: handle-touch.has-hover || root.drag-from == idx;
                                 }
                                 handle-touch := TouchArea {
                                     enabled: !root.managing && !item.protected && !root.running;
@@ -781,7 +568,7 @@ export component ManagerWindow inherits Window {
 
                             if !root.managing: VerticalLayout {
                                 alignment: center;
-                                LumiToggle {
+                                CompactToggle {
                                     checked: item.managed;
                                     enabled: !root.running && (!item.protected || item.managed);
                                     toggled(on) => { root.toggle-managed(idx, on); }
@@ -819,9 +606,9 @@ export component ManagerWindow inherits Window {
                                         spacing: 8px;
                                         Text {
                                             text: root.managing && item.registry-name != item.name ? item.name + " (" + item.registry-name + ")" : item.name;
-                                            font-size: 13.5px;
+                                            font-size: Theme.item-size;
                                             font-weight: 600;
-                                            color: item.protected ? LumiTheme.text-muted : LumiTheme.text-primary;
+                                            color: item.protected ? Theme.text-muted : Theme.text-primary;
                                             vertical-alignment: center;
                                             overflow: elide;
                                         }
@@ -830,14 +617,14 @@ export component ManagerWindow inherits Window {
                                             Rectangle {
                                                 width: prot-lbl.preferred-width + 12px;
                                                 height: 18px;
-                                                border-radius: 9px;
-                                                background: LumiTheme.bg-control;
+                                                border-radius: Theme.control-radius;
+                                                background: Theme.bg-control;
                                                 prot-lbl := Text {
                                                     width: parent.width;
                                                     height: parent.height;
                                                     text: "已保护";
-                                                    font-size: 10.5px;
-                                                    color: LumiTheme.text-muted;
+                                                    font-size: Theme.badge-size;
+                                                    color: Theme.text-muted;
                                                     horizontal-alignment: center;
                                                     vertical-alignment: center;
                                                 }
@@ -849,8 +636,8 @@ export component ManagerWindow inherits Window {
                                         text: (item.missing ? "程序缺失 · " : "") + item.status
                                             + (root.managing ? " · " + item.source-label + " · " + item.path
                                                 : item.managed && item.included ? (item.delay-secs == 0 ? "" : " · 延迟 " + item.delay-secs + " 秒") + (item.condition-label == "固定延迟" ? "" : " · " + item.condition-label) : " · " + item.tier-label);
-                                        font-size: 11.5px;
-                                        color: LumiTheme.text-muted;
+                                        font-size: Theme.detail-size;
+                                        color: Theme.text-muted;
                                         overflow: elide;
                                     }
                                 }
@@ -858,7 +645,7 @@ export component ManagerWindow inherits Window {
 
                             if root.managing && item.manual: VerticalLayout {
                                 alignment:center;
-                                LumiButton {label:"移出队列";danger:true;enabled:!root.running && root.removal-message == "";
+                                CompactButton {label:"移出队列";danger:true;enabled:!root.running && root.removal-message == "";
                                     activated => { root.request-removal(item.id, item.name); }
                                 }
                             }
@@ -867,7 +654,7 @@ export component ManagerWindow inherits Window {
                                 alignment: center;
                                 if root.pending-id == item.id && root.pending-path == item.path: VerticalLayout {
                                     alignment: center;
-                                    LumiButton {
+                                    CompactButton {
                                         label: "确认删除注册项";
                                         enabled: !root.running;
                                         danger: true;
@@ -879,7 +666,7 @@ export component ManagerWindow inherits Window {
                                 }
                                 VerticalLayout {
                                     alignment: center;
-                                    LumiButton {
+                                    CompactButton {
                                         label: root.pending-id == item.id ? "取消" : "清理";
                                         danger: root.pending-id != item.id;
                                         enabled: !root.running;
@@ -892,7 +679,7 @@ export component ManagerWindow inherits Window {
                             }
                             if !root.managing: VerticalLayout {
                                 alignment: center;
-                                LumiButton {
+                                CompactButton {
                                     label: item.protected ? "检查启动条件" : root.selected-id == item.id ? "收起" : "设置";
                                     soft: root.selected-id == item.id;
                                     activated => {
@@ -912,30 +699,11 @@ export component ManagerWindow inherits Window {
         }
 
         // Lumi 风格底部浮动轻量提示气泡（单次定时器自动消失）
-        if root.toast-visible && root.toast-text != "": Rectangle {
+        if root.toast-visible && root.toast-text != "": PanelToast {
             x: (parent.width - self.width) / 2;
             y: parent.height - self.height - 20px;
-            width: min(parent.width - 48px, toast-label.preferred-width + 32px);
-            height: 34px;
-            border-radius: 17px;
-            background: LumiTheme.bg-card;
-            border-width: 1px;
-            border-color: LumiTheme.border-strong;
-            drop-shadow-color: LumiTheme.panel-shadow;
-            drop-shadow-offset-y: 4px;
-            drop-shadow-blur: 16px;
-
-            toast-label := Text {
-                x: 16px;
-                width: parent.width - 32px;
-                height: parent.height;
-                text: root.toast-text;
-                color: LumiTheme.text-primary;
-                font-size: 12px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                overflow: elide;
-            }
+            available-width: parent.width - 48px;
+            message: root.toast-text;
         }
     }
     // 独立窗口与旧宿主由本地弹窗处理，新宿主接管时整个子窗口隐藏。

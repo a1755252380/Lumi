@@ -1,4 +1,4 @@
-import { Theme } from "@aether-ui";
+import { Theme, PanelButton } from "@aether-ui";
 
 export struct ArchivePersonItem {
     id: int,
@@ -17,40 +17,6 @@ export struct FaceOverlay {
     h: float,
     label: string,
     kind: int,
-}
-
-component ActionPill inherits Rectangle {
-    in property <string> text;
-    in property <bool> primary: false;
-    in property <bool> danger: false;
-    callback clicked();
-
-    height: 32px;
-    border-radius: 9px;
-    border-width: primary ? 0px : 1px;
-    border-color: danger ? #ef444455 : Theme.border-strong;
-    background: primary ? (ta.pressed ? Theme.accent-primary.darker(0.15) : ta.has-hover ? Theme.accent-hover : Theme.accent-primary)
-        : danger ? (ta.pressed ? #ef444444 : ta.has-hover ? #ef444430 : #ef44441a)
-        : (ta.pressed ? Theme.bg-card-hover : ta.has-hover ? Theme.bg-card-hover : Theme.bg-card);
-
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        alignment: center;
-        Text {
-            text: root.text;
-            font-family: "MiSans";
-            font-size: 12px;
-            font-weight: primary ? 600 : 500;
-            color: primary ? #ffffff : danger ? Theme.danger : Theme.text-primary;
-            vertical-alignment: center;
-        }
-    }
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
 }
 
 export component MoyuPreviewWindow inherits Window {
@@ -128,7 +94,7 @@ export component MoyuPreviewWindow inherits Window {
         // 顶部状态与模拟 Lumi 小表情栏
         Rectangle {
             height: 68px;
-            border-radius: 14px;
+            border-radius: Theme.tile-radius;
             background: is-triggered ? (Theme.dark-mode ? #3b141a : #fee2e2) : Theme.bg-card;
             border-width: 1px;
             border-color: is-triggered ? #f8717166 : Theme.border-subtle;
@@ -146,7 +112,7 @@ export component MoyuPreviewWindow inherits Window {
                     Text {
                         text: "摸鱼搭子 · " + root.status-title;
                         font-family: "MiSans";
-                        font-size: 16px;
+                        font-size: Theme.section-title-size;
                         font-weight: 700;
                         color: Theme.text-primary;
                         overflow: elide;
@@ -154,7 +120,7 @@ export component MoyuPreviewWindow inherits Window {
                     Text {
                         text: root.status-detail;
                         font-family: "MiSans";
-                        font-size: 12px;
+                        font-size: Theme.caption-size;
                         color: Theme.text-secondary;
                         overflow: elide;
                     }
@@ -166,7 +132,7 @@ export component MoyuPreviewWindow inherits Window {
                     Rectangle {
                         width: 224px;
                         height: 46px;
-                        border-radius: 12px;
+                        border-radius: Theme.preview-radius;
                         background: Theme.bg-control;
                         border-width: 1.5px;
                         border-color: root.face-accent;
@@ -183,7 +149,7 @@ export component MoyuPreviewWindow inherits Window {
                                 Rectangle {
                                     width: 12px;
                                     height: 12px;
-                                    border-radius: 6px;
+                                    border-radius: Theme.chip-radius;
                                     background: root.face-accent;
                                 }
                             }
@@ -194,14 +160,14 @@ export component MoyuPreviewWindow inherits Window {
                                 Text {
                                     text: "Lumi 表情 · " + root.face-key;
                                     font-family: "MiSans";
-                                    font-size: 11px;
+                                    font-size: Theme.hint-size;
                                     font-weight: 600;
                                     color: root.face-accent;
                                 }
                                 Text {
                                     text: root.face-desc;
                                     font-family: "MiSans";
-                                    font-size: 12px;
+                                    font-size: Theme.caption-size;
                                     color: Theme.text-primary;
                                 }
                             }
@@ -215,8 +181,8 @@ export component MoyuPreviewWindow inherits Window {
             height: 32px;
             spacing: 8px;
             Text { text: root.identity-info; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-            if root.identity-enabled && root.has-frame && !root.is-paused && !root.owner-enrolled: ActionPill { width: 88px; primary: true; text: "录入本人"; clicked => { root.identity-action("enroll", 0); } }
-            ActionPill {
+            if root.identity-enabled && root.has-frame && !root.is-paused && !root.owner-enrolled: PanelButton { width: 88px; primary: true; text: "录入本人"; clicked => { root.identity-action("enroll", 0); } }
+            PanelButton {
                 width: 108px;
                 text: (root.owner-enrolled || root.archive-people.length > 0)
                     ? "档案中心 (" + ((root.owner-enrolled ? 1 : 0) + root.archive-people.length) + ")"
@@ -233,7 +199,7 @@ export component MoyuPreviewWindow inherits Window {
         // 中央摄像头画布（支持鼠标左键拖拽画 ROI 警戒区）
         canvas := Rectangle {
             vertical-stretch: 1;
-            border-radius: 14px;
+            border-radius: Theme.tile-radius;
             background: #0d1017;
             border-width: 1px;
             border-color: #ffffff14;
@@ -256,7 +222,7 @@ export component MoyuPreviewWindow inherits Window {
                     height: 22px;
                     x: Math.clamp(tag.x * parent.width, 4px, Math.max(4px, parent.width - self.width - 4px));
                     y: Math.max(4px, tag.y * parent.height - 24px);
-                    border-radius: 6px;
+                    border-radius: Theme.chip-radius;
                     background: tag.kind == 1 ? #16a34ae0
                         : tag.kind == 2 ? #d97706e0
                         : tag.kind == 3 ? #dc2626e0
@@ -267,7 +233,7 @@ export component MoyuPreviewWindow inherits Window {
                         Text {
                             text: tag.label;
                             font-family: "MiSans";
-                            font-size: 11px;
+                            font-size: Theme.hint-size;
                             font-weight: 600;
                             color: #ffffff;
                             vertical-alignment: center;
@@ -282,7 +248,7 @@ export component MoyuPreviewWindow inherits Window {
                 y: 12px;
                 width: Math.min(parent.width - 24px, hud-row.preferred-width);
                 height: 44px;
-                border-radius: 10px;
+                border-radius: Theme.field-radius;
                 background: #0f172acc;
                 border-width: 1px;
                 border-color: #ffffff22;
@@ -297,7 +263,7 @@ export component MoyuPreviewWindow inherits Window {
                         Rectangle {
                             width: 8px;
                             height: 8px;
-                            border-radius: 4px;
+                            border-radius: Theme.tag-radius;
                             background: root.face-accent;
                         }
                     }
@@ -308,14 +274,14 @@ export component MoyuPreviewWindow inherits Window {
                         Text {
                             text: root.hud-title;
                             font-family: "MiSans";
-                            font-size: 12px;
+                            font-size: Theme.caption-size;
                             font-weight: 600;
                             color: #f8fafc;
                         }
                         if root.hud-detail != "": Text {
                             text: root.hud-detail;
                             font-family: "MiSans";
-                            font-size: 10.5px;
+                            font-size: Theme.badge-size;
                             color: #cbd5e1;
                         }
                     }
@@ -329,14 +295,14 @@ export component MoyuPreviewWindow inherits Window {
                     text: root.is-paused ? "已暂停望风" : "等待本地摄像头画面…";
                     horizontal-alignment: center;
                     font-family: "MiSans";
-                    font-size: 15px;
+                    font-size: Theme.heading-size;
                     color: #94a3b8;
                 }
                 Text {
                     text: "画面仅在本机处理，身份特征按需加密保存；若被会议软件占用将自动避让。";
                     horizontal-alignment: center;
                     font-family: "MiSans";
-                    font-size: 12px;
+                    font-size: Theme.caption-size;
                     color: #64748b;
                 }
             }
@@ -390,20 +356,20 @@ export component MoyuPreviewWindow inherits Window {
 
             HorizontalLayout {
                 spacing: 8px;
-                ActionPill {
+                PanelButton {
                     text: "全屏警戒";
                     clicked => { root.reset-roi(); }
                 }
-                ActionPill {
+                PanelButton {
                     text: root.is-paused ? "继续放哨" : "暂停放哨";
                     clicked => { root.toggle-pause(); }
                 }
-                ActionPill {
+                PanelButton {
                     text: "测试切屏";
                     danger: true;
                     clicked => { root.test-boss(); }
                 }
-                ActionPill {
+                PanelButton {
                     text: "恢复原样";
                     primary: true;
                     clicked => { root.restore-scene(); }
@@ -416,16 +382,16 @@ export component MoyuPreviewWindow inherits Window {
                 Text {
                     text: "鼠标拖拽画警戒区 · 全局热键 Ctrl+Shift+B 切屏 / R 恢复 / P 暂停";
                     font-family: "MiSans";
-                    font-size: 11px;
+                    font-size: Theme.hint-size;
                     color: Theme.text-muted;
                     vertical-alignment: center;
                 }
-                ActionPill {
+                PanelButton {
                     text: root.live-preview-open ? "关闭预览窗" : "实时预览窗";
                     primary: !root.live-preview-open;
                     clicked => { root.toggle-live-preview(); }
                 }
-                if !root.embedded: ActionPill {
+                if !root.embedded: PanelButton {
                     text: "隐藏窗口";
                     clicked => { root.hide-preview(); }
                 }
@@ -453,8 +419,8 @@ export component MoyuPreviewWindow inherits Window {
             border-width: 1px;
             border-color: Theme.border-strong;
             drop-shadow-color: Theme.panel-shadow;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: Theme.panel-shadow-y;
+            drop-shadow-blur: Theme.panel-blur;
             clip: true;
 
             // 拦截弹窗内部点击，避免误触遮罩关闭
@@ -475,21 +441,21 @@ export component MoyuPreviewWindow inherits Window {
                         Text {
                             text: "档案中心";
                             font-family: "MiSans";
-                            font-size: 16px;
+                            font-size: Theme.section-title-size;
                             font-weight: 700;
                             color: Theme.text-primary;
                         }
                         Text {
                             text: "特征仅在本机 DPAPI 加密保存，人物缩略图仅驻留本次会话内存";
                             font-family: "MiSans";
-                            font-size: 11px;
+                            font-size: Theme.hint-size;
                             color: Theme.text-secondary;
                             overflow: elide;
                         }
                     }
                     VerticalLayout {
                         alignment: center;
-                        ActionPill {
+                        PanelButton {
                             width: 64px;
                             height: 28px;
                             text: "关闭";
@@ -501,7 +467,7 @@ export component MoyuPreviewWindow inherits Window {
                 // 本人档案卡片
                 Rectangle {
                     height: 76px;
-                    border-radius: 12px;
+                    border-radius: Theme.preview-radius;
                     background: Theme.bg-control;
                     border-width: 1px;
                     border-color: root.owner-enrolled ? #4ade8055 : Theme.border-subtle;
@@ -516,7 +482,7 @@ export component MoyuPreviewWindow inherits Window {
                             Rectangle {
                                 width: 52px;
                                 height: 52px;
-                                border-radius: 10px;
+                                border-radius: Theme.field-radius;
                                 background: root.owner-enrolled ? #16a34a26 : Theme.bg-card;
                                 border-width: 1px;
                                 border-color: root.owner-enrolled ? #4ade8066 : Theme.border-subtle;
@@ -533,7 +499,7 @@ export component MoyuPreviewWindow inherits Window {
                                     height: 100%;
                                     text: root.owner-enrolled ? "本人" : "未录";
                                     font-family: "MiSans";
-                                    font-size: 13px;
+                                    font-size: Theme.body-size;
                                     font-weight: 700;
                                     color: root.owner-enrolled ? #4ade80 : Theme.text-muted;
                                     horizontal-alignment: center;
@@ -552,14 +518,14 @@ export component MoyuPreviewWindow inherits Window {
                                 Text {
                                     text: "本人档案";
                                     font-family: "MiSans";
-                                    font-size: 14px;
+                                    font-size: Theme.subtitle-size;
                                     font-weight: 650;
                                     color: Theme.text-primary;
                                     vertical-alignment: center;
                                 }
                                 Rectangle {
                                     height: 20px;
-                                    border-radius: 6px;
+                                    border-radius: Theme.chip-radius;
                                     background: root.owner-enrolled ? #16a34a26 : Theme.bg-card;
                                     border-width: 1px;
                                     border-color: root.owner-enrolled ? #4ade8066 : Theme.border-subtle;
@@ -569,7 +535,7 @@ export component MoyuPreviewWindow inherits Window {
                                         Text {
                                             text: root.owner-enrolled ? "已录入" : "未录入";
                                             font-family: "MiSans";
-                                            font-size: 11px;
+                                            font-size: Theme.hint-size;
                                             font-weight: 600;
                                             color: root.owner-enrolled ? #22c55e : Theme.text-muted;
                                             vertical-alignment: center;
@@ -582,7 +548,7 @@ export component MoyuPreviewWindow inherits Window {
                                     ? "已存本人特征 " + root.owner-anchor-count + "/24 组 · 自动适应 " + root.owner-pool-count + "/12"
                                     : "尚未录入本人特征，录入后可识别本人放行并区分他人";
                                 font-family: "MiSans";
-                                font-size: 12px;
+                                font-size: Theme.caption-size;
                                 color: Theme.text-secondary;
                                 overflow: elide;
                             }
@@ -590,7 +556,7 @@ export component MoyuPreviewWindow inherits Window {
 
                         if !root.owner-enrolled && root.identity-enabled && root.has-frame && !root.is-paused: VerticalLayout {
                             alignment: center;
-                            ActionPill {
+                            PanelButton {
                                 width: 84px;
                                 height: 30px;
                                 primary: true;
@@ -603,7 +569,7 @@ export component MoyuPreviewWindow inherits Window {
                         }
                         if root.owner-enrolled && root.identity-enabled && root.has-frame && !root.is-paused && root.owner-anchor-count < 24: VerticalLayout {
                             alignment: center;
-                            ActionPill {
+                            PanelButton {
                                 width: 82px;
                                 height: 30px;
                                 primary: true;
@@ -616,7 +582,7 @@ export component MoyuPreviewWindow inherits Window {
                         }
                         if root.owner-enrolled && root.owner-pool-count > 0: VerticalLayout {
                             alignment: center;
-                            ActionPill {
+                            PanelButton {
                                 width: 82px;
                                 height: 30px;
                                 text: "回退学习";
@@ -625,7 +591,7 @@ export component MoyuPreviewWindow inherits Window {
                         }
                         if root.owner-enrolled && root.identity-enabled && root.has-frame && !root.is-paused: VerticalLayout {
                             alignment: center;
-                            ActionPill {
+                            PanelButton {
                                 width: 82px;
                                 height: 30px;
                                 text: "重新录入";
@@ -645,7 +611,7 @@ export component MoyuPreviewWindow inherits Window {
                     Text {
                         text: "已识别人物 (" + root.archive-people.length + ")";
                         font-family: "MiSans";
-                        font-size: 12.5px;
+                        font-size: Theme.field-size;
                         font-weight: 600;
                         color: Theme.text-secondary;
                         vertical-alignment: center;
@@ -658,7 +624,7 @@ export component MoyuPreviewWindow inherits Window {
                                 ? "未开启「人物归档」，可在参数配置中开启自动收录陌生人"
                                 : "异常/陌生人脸自动收入待标记，标记为安全后下次不再切屏";
                         font-family: "MiSans";
-                        font-size: 11px;
+                        font-size: Theme.hint-size;
                         color: Theme.text-muted;
                         vertical-alignment: center;
                     }
@@ -667,7 +633,7 @@ export component MoyuPreviewWindow inherits Window {
                 // 人物数据可滚动列表
                 Rectangle {
                     vertical-stretch: 1;
-                    border-radius: 12px;
+                    border-radius: Theme.preview-radius;
                     background: Theme.bg-control;
                     border-width: 1px;
                     border-color: Theme.border-subtle;
@@ -680,7 +646,7 @@ export component MoyuPreviewWindow inherits Window {
                             text: root.owner-enrolled ? "暂无其他人物记录" : "暂无人物数据";
                             horizontal-alignment: center;
                             font-family: "MiSans";
-                            font-size: 13px;
+                            font-size: Theme.body-size;
                             font-weight: 600;
                             color: Theme.text-secondary;
                         }
@@ -688,7 +654,7 @@ export component MoyuPreviewWindow inherits Window {
                             text: "开启「人物归档」后，镜头中出现的非本人人脸会自动收录于此，方便分级管理";
                             horizontal-alignment: center;
                             font-family: "MiSans";
-                            font-size: 11.5px;
+                            font-size: Theme.detail-size;
                             color: Theme.text-muted;
                         }
                     }
@@ -706,7 +672,7 @@ export component MoyuPreviewWindow inherits Window {
 
                             for item in root.archive-people: Rectangle {
                                 height: 64px;
-                                border-radius: 10px;
+                                border-radius: Theme.field-radius;
                                 background: Theme.bg-card;
                                 border-width: 1px;
                                 border-color: Theme.border-subtle;
@@ -721,7 +687,7 @@ export component MoyuPreviewWindow inherits Window {
                                         Rectangle {
                                             width: 44px;
                                             height: 44px;
-                                            border-radius: 8px;
+                                            border-radius: Theme.thumb-radius;
                                             background: Theme.bg-control;
                                             border-width: 1px;
                                             border-color: Theme.border-subtle;
@@ -737,7 +703,7 @@ export component MoyuPreviewWindow inherits Window {
                                                 height: 100%;
                                                 text: "#" + item.id;
                                                 font-family: "MiSans";
-                                                font-size: 12px;
+                                                font-size: Theme.caption-size;
                                                 font-weight: 600;
                                                 color: Theme.text-muted;
                                                 horizontal-alignment: center;
@@ -756,14 +722,14 @@ export component MoyuPreviewWindow inherits Window {
                                             Text {
                                                 text: item.name;
                                                 font-family: "MiSans";
-                                                font-size: 13px;
+                                                font-size: Theme.body-size;
                                                 font-weight: 600;
                                                 color: Theme.text-primary;
                                                 vertical-alignment: center;
                                             }
                                             Rectangle {
                                                 height: 18px;
-                                                border-radius: 5px;
+                                                border-radius: Theme.track-radius;
                                                 background: item.risk-key == "danger" ? #ef444424
                                                     : item.risk-key == "alert" ? #f59e0b24
                                                     : item.risk-key == "safe" ? #22c55e24
@@ -774,7 +740,7 @@ export component MoyuPreviewWindow inherits Window {
                                                     Text {
                                                         text: item.risk-label;
                                                         font-family: "MiSans";
-                                                        font-size: 10.5px;
+                                                        font-size: Theme.badge-size;
                                                         font-weight: 600;
                                                         color: item.risk-key == "danger" ? #ef4444
                                                             : item.risk-key == "alert" ? #f59e0b
@@ -788,7 +754,7 @@ export component MoyuPreviewWindow inherits Window {
                                         Text {
                                             text: item.subtitle;
                                             font-family: "MiSans";
-                                            font-size: 11px;
+                                            font-size: Theme.hint-size;
                                             color: Theme.text-muted;
                                             overflow: elide;
                                         }
@@ -798,7 +764,7 @@ export component MoyuPreviewWindow inherits Window {
                                         spacing: 5px;
                                         if root.owner-enrolled: VerticalLayout {
                                             alignment: center;
-                                            ActionPill {
+                                            PanelButton {
                                                 width: 68px;
                                                 height: 28px;
                                                 text: "归为本人";
@@ -814,7 +780,7 @@ export component MoyuPreviewWindow inherits Window {
                                             { label: "安全", key: "safe" },
                                         ]: VerticalLayout {
                                             alignment: center;
-                                            ActionPill {
+                                            PanelButton {
                                                 width: 50px;
                                                 height: 28px;
                                                 text: op.label;
@@ -827,7 +793,7 @@ export component MoyuPreviewWindow inherits Window {
                                         }
                                         VerticalLayout {
                                             alignment: center;
-                                            ActionPill {
+                                            PanelButton {
                                                 width: 54px;
                                                 height: 28px;
                                                 text: root.deleting == item.id ? "确认" : "删除";
@@ -857,7 +823,7 @@ export component MoyuPreviewWindow inherits Window {
                     if root.confirming: Text {
                         text: "将删除本人、学习样本与全部人物特征，确定清空？";
                         font-family: "MiSans";
-                        font-size: 12px;
+                        font-size: Theme.caption-size;
                         color: Theme.danger;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
@@ -865,7 +831,7 @@ export component MoyuPreviewWindow inherits Window {
                     }
                     if root.confirming: VerticalLayout {
                         alignment: center;
-                        ActionPill {
+                        PanelButton {
                             width: 68px;
                             height: 30px;
                             text: "取消";
@@ -876,7 +842,7 @@ export component MoyuPreviewWindow inherits Window {
 
                     VerticalLayout {
                         alignment: center;
-                        ActionPill {
+                        PanelButton {
                             width: 86px;
                             height: 30px;
                             danger: true;
@@ -902,13 +868,13 @@ export component MoyuPreviewWindow inherits Window {
         height: 34px;
         x: parent.width - self.width - 24px;
         y: parent.height - self.height - 68px;
-        border-radius: 10px;
+        border-radius: Theme.field-radius;
         background: #0f172ae6;
         border-width: 1px;
         border-color: #38bdf866;
         drop-shadow-color: Theme.panel-shadow;
-        drop-shadow-offset-y: 4px;
-        drop-shadow-blur: 12px;
+        drop-shadow-offset-y: Theme.card-shadow-y;
+        drop-shadow-blur: Theme.hint-blur;
         clip: true;
 
         toast-row := HorizontalLayout {
@@ -917,7 +883,7 @@ export component MoyuPreviewWindow inherits Window {
             Text {
                 text: root.toast-text;
                 font-family: "MiSans";
-                font-size: 12px;
+                font-size: Theme.caption-size;
                 color: #e0f2fe;
                 vertical-alignment: center;
                 overflow: elide;
@@ -967,7 +933,7 @@ export component LivePreviewWindow inherits Window {
         // 顶部精简状态与控制条
         Rectangle {
             height: 40px;
-            border-radius: 10px;
+            border-radius: Theme.field-radius;
             background: root.is-triggered ? (Theme.dark-mode ? #3b141a : #fee2e2) : Theme.bg-card;
             border-width: 1px;
             border-color: root.is-triggered ? #f8717166 : Theme.border-subtle;
@@ -982,7 +948,7 @@ export component LivePreviewWindow inherits Window {
                     Rectangle {
                         width: 8px;
                         height: 8px;
-                        border-radius: 4px;
+                        border-radius: Theme.tag-radius;
                         background: root.face-accent;
                     }
                 }
@@ -993,7 +959,7 @@ export component LivePreviewWindow inherits Window {
                     Text {
                         text: root.status-title;
                         font-family: "MiSans";
-                        font-size: 12px;
+                        font-size: Theme.caption-size;
                         font-weight: 650;
                         color: Theme.text-primary;
                         overflow: elide;
@@ -1001,7 +967,7 @@ export component LivePreviewWindow inherits Window {
                     Text {
                         text: root.status-detail;
                         font-family: "MiSans";
-                        font-size: 10.5px;
+                        font-size: Theme.badge-size;
                         color: Theme.text-secondary;
                         overflow: elide;
                     }
@@ -1009,7 +975,7 @@ export component LivePreviewWindow inherits Window {
 
                 VerticalLayout {
                     alignment: center;
-                    ActionPill {
+                    PanelButton {
                         height: 26px;
                         text: root.pinned ? "已置顶" : "置顶";
                         primary: root.pinned;
@@ -1021,7 +987,7 @@ export component LivePreviewWindow inherits Window {
                 }
                 VerticalLayout {
                     alignment: center;
-                    ActionPill {
+                    PanelButton {
                         height: 26px;
                         text: root.is-paused ? "继续" : "暂停";
                         clicked => { root.toggle-pause(); }
@@ -1029,7 +995,7 @@ export component LivePreviewWindow inherits Window {
                 }
                 VerticalLayout {
                     alignment: center;
-                    ActionPill {
+                    PanelButton {
                         height: 26px;
                         text: "恢复";
                         clicked => { root.restore-scene(); }
@@ -1041,7 +1007,7 @@ export component LivePreviewWindow inherits Window {
         // 实时摄像头画面
         Rectangle {
             vertical-stretch: 1;
-            border-radius: 12px;
+            border-radius: Theme.preview-radius;
             background: #0d1017;
             border-width: 1px;
             border-color: Theme.border-subtle;
@@ -1063,7 +1029,7 @@ export component LivePreviewWindow inherits Window {
                     height: 20px;
                     x: Math.clamp(tag.x * parent.width, 4px, Math.max(4px, parent.width - self.width - 4px));
                     y: Math.max(4px, tag.y * parent.height - 22px);
-                    border-radius: 5px;
+                    border-radius: Theme.track-radius;
                     background: tag.kind == 1 ? #16a34ae0
                         : tag.kind == 2 ? #d97706e0
                         : tag.kind == 3 ? #dc2626e0
@@ -1074,7 +1040,7 @@ export component LivePreviewWindow inherits Window {
                         Text {
                             text: tag.label;
                             font-family: "MiSans";
-                            font-size: 10px;
+                            font-size: Theme.marker-size;
                             font-weight: 600;
                             color: #ffffff;
                             vertical-alignment: center;
@@ -1088,7 +1054,7 @@ export component LivePreviewWindow inherits Window {
                 y: 8px;
                 width: Math.min(parent.width - 16px, live-hud-row.preferred-width);
                 height: 36px;
-                border-radius: 8px;
+                border-radius: Theme.thumb-radius;
                 background: #0f172acc;
                 border-width: 1px;
                 border-color: #ffffff22;
@@ -1101,7 +1067,7 @@ export component LivePreviewWindow inherits Window {
                         Rectangle {
                             width: 7px;
                             height: 7px;
-                            border-radius: 3.5px;
+                            border-radius: Theme.marker-radius;
                             background: root.face-accent;
                         }
                     }
@@ -1110,14 +1076,14 @@ export component LivePreviewWindow inherits Window {
                         Text {
                             text: root.hud-title;
                             font-family: "MiSans";
-                            font-size: 11px;
+                            font-size: Theme.hint-size;
                             font-weight: 600;
                             color: #f8fafc;
                         }
                         if root.hud-detail != "": Text {
                             text: root.hud-detail;
                             font-family: "MiSans";
-                            font-size: 9.5px;
+                            font-size: Theme.micro-size;
                             color: #cbd5e1;
                         }
                     }
@@ -1131,14 +1097,14 @@ export component LivePreviewWindow inherits Window {
                     text: root.is-paused ? "已暂停望风" : "等待本地摄像头画面…";
                     horizontal-alignment: center;
                     font-family: "MiSans";
-                    font-size: 13px;
+                    font-size: Theme.body-size;
                     color: #94a3b8;
                 }
                 Text {
                     text: "画面仅本地实时处理，不落盘";
                     horizontal-alignment: center;
                     font-family: "MiSans";
-                    font-size: 11px;
+                    font-size: Theme.hint-size;
                     color: #64748b;
                 }
             }

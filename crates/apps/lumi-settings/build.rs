@@ -14,15 +14,17 @@ fn main() {
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
     println!("cargo:rustc-env=LUMI_APP_VERSION={version}");
     embed_windows_resources(&version);
-    slint_build::compile("ui/main.slint").expect("compile the Settings Center UI");
+    let config = slint_build::CompilerConfiguration::new()
+        .with_library_paths([("aether-ui".into(), aether_ui::library_path())].into());
+    slint_build::compile_with_config("ui/main.slint", config)
+        .expect("compile the Settings Center UI");
 }
 
 /// 为独立进程 `lumi-settings.exe` 嵌入与主程序一致的图标、DPI 清单及版本信息。
 fn embed_windows_resources(version: &str) {
-    let workspace_root = Path::new(
-        &env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set"),
-    )
-    .join("../../..");
+    let workspace_root =
+        Path::new(&env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set"))
+            .join("../../..");
     for file in [
         "../../../scripts/windows/app.rc",
         "../../../scripts/windows/app.manifest",
@@ -58,7 +60,10 @@ fn embed_windows_resources(version: &str) {
         .expect("launch Windows resource compiler");
     assert!(status.success(), "rc.exe failed with {status}");
     println!("cargo:rustc-link-arg-bin=lumi-settings=/MANIFEST:NO");
-    println!("cargo:rustc-link-arg-bin=lumi-settings={}", output.display());
+    println!(
+        "cargo:rustc-link-arg-bin=lumi-settings={}",
+        output.display()
+    );
 }
 
 fn read_root_version(path: &str) -> Option<String> {

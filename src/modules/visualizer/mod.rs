@@ -1,3 +1,5 @@
+mod editor;
+
 use std::time::Instant;
 
 use lumi_core::{config::{AppConfig, Visualizer}, display::to_pixels};
@@ -21,6 +23,9 @@ pub(crate) const SPECTRUM_IDLE_TIMER: usize = 14;
 
 #[derive(Default)]
 pub struct DesktopSpectrum {
+    editor: editor::Editor,
+    quiet_since: Option<Instant>,
+    next_audio_frame: Option<Instant>,
     pub state: VisualizerState,
     pub window: Option<OverlayWindow>,
     pub tick: Option<Instant>,
@@ -30,6 +35,62 @@ pub struct DesktopSpectrum {
 }
 
 impl DesktopSpectrum {
+    // 音频事件可能成批到达；过载时只合成最新状态，给宿主输入消息留出时间。
+    pub(crate) fn audio_frame_due(&self, now: Instant) -> bool {
+        self.next_audio_frame.is_none_or(|next| now >= next)
+    }
+
+    pub(crate) fn hide_tools(&mut self) {
+        self.editor.hide();
+        self.drag = None;
+    }
+
+    pub(crate) fn poll_tools(
+        &mut self,
+        monitor: HMONITOR,
+        config: &Visualizer,
+        light: bool,
+    ) -> Option<Visualizer> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, ReleaseCapture};
+        if self.drag.is_some() && unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } < 0 {
+            self.cancel_drag();
+            let _ = unsafe { ReleaseCapture() };
+        }
+        // 静音隐退模式下可能尚未创建频谱窗口；按当前显示器计算落位以允许悬停呼出面板。
+        let placement = match self.placement {
+            Some(placement) => placement,
+            None => {
+                let placement = SpectrumPlacement::for_monitor(monitor, config).ok()?;
+                self.placement = Some(placement);
+                placement
+            }
+        };
+        let hwnd = self.window.as_ref().map(|window| window.hwnd());
+        self.editor
+            .poll(placement, hwnd, config, light, self.drag.is_some())
+    }
+
+    pub(crate) fn editing(&self) -> bool {
+        self.editor.open || self.drag.is_some()
+    }
+
+    pub(crate) fn tools_visible(&self) -> bool {
+        self.editor.visible()
+    }
+
+    // 短暂断流不销毁窗口，编辑期间始终保留可操作的预览。
+    pub(crate) fn visible_at(&mut self, breathing: bool, now: Instant) -> bool {
+        if self.state.active || breathing || self.editing() {
+            self.quiet_since = None;
+            return true;
+        }
+        let Some(start) = self.quiet_since.or_else(|| self.window.as_ref().map(|_| now)) else {
+            return false;
+        };
+        self.quiet_since = Some(start);
+        now.duration_since(start).as_millis() < 900
+    }
+
     pub fn draw(
         &mut self,
         host: HWND,
@@ -39,6 +100,7 @@ impl DesktopSpectrum {
         island: Option<&mut OverlayWindow>,
         light_mode: bool,
     ) -> WinResult<()> {
+        let started = Instant::now();
         let unlocked = config.visualizer.can_edit_layout();
         if self.placement.is_none() {
             let placement = SpectrumPlacement::for_monitor(monitor, &config.visualizer)?;
@@ -58,7 +120,11 @@ impl DesktopSpectrum {
                 // Display affinity requires a top-level HWND.
                 window.capture_excluded(true)?;
             }
-            attach_to_desktop(window.hwnd(), unlocked)?;
+            if config.visualizer.topmost {
+                window.set_topmost(true)?;
+            } else {
+                attach_to_desktop(window.hwnd(), unlocked)?;
+            }
             self.window = Some(window);
         }
 
@@ -69,8 +135,14 @@ impl DesktopSpectrum {
         let window = self.window.as_mut().unwrap();
         let draw = |window: &mut OverlayWindow, device: &Device| {
             window.draw(device, |canvas, width, height| {
-                draw_visualizer(canvas, width, height, &self.state, &config.visualizer, light_mode)?;
-                if unlocked {
+                if let Some(start) = self.quiet_since {
+                    let mut faded = config.visualizer.clone();
+                    faded.opacity *= ((0.9 - start.elapsed().as_secs_f32()) / 0.25).clamp(0., 1.);
+                    draw_visualizer(canvas, width, height, &self.state, &faded, light_mode)?;
+                } else {
+                    draw_visualizer(canvas, width, height, &self.state, &config.visualizer, light_mode)?;
+                }
+                if unlocked && (self.editor.visible() || self.drag.is_some()) {
                     draw_drag_frame(canvas, width, height)?;
                 }
                 Ok(())
@@ -89,6 +161,14 @@ impl DesktopSpectrum {
             draw(window, device)?;
         }
         window.set_visible(true);
+        if self.state.active && config.visualizer.bar_count > 64 {
+            use std::time::Duration;
+            let cost = started.elapsed();
+            let interval = (cost * 2).clamp(Duration::from_millis(12), Duration::from_millis(50));
+            self.next_audio_frame = Some(started + interval);
+        } else {
+            self.next_audio_frame = None;
+        }
         Ok(())
     }
 
@@ -286,7 +366,16 @@ impl SpectrumDrag {
         let start = self.start;
         let area = placement.work;
         if self.horizontal == ResizeEdge::None && self.vertical == ResizeEdge::None {
-            return placement.at(start.left + delta.x, start.top + delta.y);
+            let threshold = to_pixels(8., placement.dpi);
+            let snap = |v: i32, min: i32, max: i32| {
+                [min, min + (max - min) / 2, max].into_iter()
+                    .find(|target| (v - target).abs() <= threshold).unwrap_or(v)
+            };
+            let (w, h) = dimensions(start);
+            return placement.at(
+                snap(start.left + delta.x, area.left, area.right - w),
+                snap(start.top + delta.y, area.top, area.bottom - h),
+            );
         }
         let (left, right) = self.horizontal.resize(start.left, start.right, delta.x,
             area.left, area.right, to_pixels(100.0, placement.dpi).max(1));
@@ -304,6 +393,20 @@ fn dimensions(bounds: RECT) -> (i32, i32) {
 mod tests {
     use super::*;
     use lumi_core::config::SpectrumSizeMode;
+
+    #[test]
+    fn drag_snaps_to_center_and_edges_but_not_outside_threshold() {
+        let work = RECT { left: -1200, top: 0, right: 0, bottom: 900 };
+        let p = SpectrumPlacement::for_config(work, work, 96, &Visualizer::default());
+        let drag = SpectrumDrag {
+            start: p.bounds, offset: POINT::default(),
+            horizontal: ResizeEdge::None, vertical: ResizeEdge::None, active: true,
+        };
+        assert_eq!(drag.bounds(p, POINT { x: 7, y: -6 }), p.bounds);
+        let moved = drag.bounds(p, POINT { x: 12, y: 350 });
+        assert_eq!(moved.left, p.bounds.left + 12);
+        assert_eq!(moved.bottom, work.bottom);
+    }
 
     #[test]
     fn screen_width_modes_preserve_height_and_vertical_position() {

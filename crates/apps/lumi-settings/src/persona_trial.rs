@@ -1,6 +1,6 @@
 //! 试聊仅属于当前编辑器。后台线程只读请求快照，不能直接提交会话。
 use super::*;
-use lumi_core::{ai::post_messages, persona::Channel};
+use lumi_core::{ai::AiService, persona::Channel};
 use std::sync::{Arc, Mutex};
 
 use crate::chat_request::send;
@@ -231,11 +231,11 @@ pub(super) fn action(ctl: &Controller, ui: &SettingsCenter, state: &Shared, stop
     let task = std::thread::Builder::new().spawn(move || {
         let result = send(&system, &history, &question, |messages| {
             let selected = ai.for_task(lumi_core::config::AiTask::Persona)?;
-            let (url, model, key) = crate::bubble_ai_tools::validate_credentials(&selected)?;
+            let service = AiService::from_selected(&selected)?;
             if session.lock().unwrap().generation != id {
                 return Err("已停止等待".into());
             }
-            post_messages(&url, &key, &model, messages, 200, 30000)
+            service.send_reserved(messages, 200, 30000, 0.85)
                 .map_err(|_| "试聊失败，请检查人格 AI 服务后重试".to_string())
         });
         let _ = slint::invoke_from_event_loop(move || {

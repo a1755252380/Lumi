@@ -72,6 +72,23 @@ pub(super) fn sync(ui: &SettingsCenter, cfg: &Island) {
         .chain(BUBBLE_AI_PRESETS.iter().map(|p| p.label.into()))
         .collect();
     sync_vec_model(s.get_service_names(), labels, |m| s.set_service_names(m));
+    let routes = std::iter::once("跟随默认渠道".into())
+        .chain(BUBBLE_AI_PRESETS.iter().map(|preset| {
+            let profile = ai.profile_for(preset.id);
+            let model = if profile.model.trim().is_empty() {
+                preset.default_model
+            } else {
+                profile.model.trim()
+            };
+            let name = preset.label.split('（').next().unwrap_or(preset.label);
+            if profile.api_key.trim().is_empty() {
+                format!("{name} · 未配置").into()
+            } else {
+                format!("{name} · {model}").into()
+            }
+        }))
+        .collect();
+    sync_vec_model(s.get_ai_route_names(), routes, |m| s.set_ai_route_names(m));
     let index = |id: &str| {
         BUBBLE_AI_PRESETS
             .iter()

@@ -41,6 +41,7 @@ export global Theme {
     out property <color> text-secondary: dark-mode ? #A1A1AE : #52525B;
     out property <color> text-muted: dark-mode ? #858694 : #676D77;
     out property <[color]> accent-palette: [#9380ED, #5B9BF8, #4CC38A, #E5A055];
+    out property <[color]> accent-ink-palette: [#FFFFFF, #FFFFFF, #17112C, #17112C];
     out property <color> accent-primary: accent-palette[accent-index];
     out property <color> accent-hover: accent-primary.brighter(0.08);
     out property <color> accent-soft: accent-primary.transparentize(0.84);
@@ -53,17 +54,16 @@ export global Theme {
     ];
     out property <[brush]> dock-material-previews: [
         @linear-gradient(135deg, dark-mode ? #FFFFFF14 : #0F172A12 0%, dark-mode ? #FFFFFF06 : #0F172A06 100%),
-        @linear-gradient(135deg, dark-mode ? #FFFFFF38 : #FFFFFFE0 0%, dark-mode ? #FFFFFF10 : #CBD5E166 100%),
-        @linear-gradient(135deg, #2A2C38 0%, #1D1F29 100%),
-        @linear-gradient(135deg, #323544 0%, #232530 100%),
-        @linear-gradient(135deg, #9380ED6B 0%, #5B9BF847 100%),
-        @linear-gradient(135deg, #4CC38A59 0%, #9380ED59 100%),
-        @linear-gradient(135deg, #252732 0%, #181A22 100%)
+        @linear-gradient(145deg, dark-mode ? #FFFFFF29 : #FFFFFF94 0%, dark-mode ? #0F172A57 : #F1F5F95C 100%),
+        dark-mode ? #181C26CC : #F6F8FBD6,
+        @linear-gradient(155deg, dark-mode ? #323741 : #E5E8ED 0%, dark-mode ? #171A21 : #BEC4CE 100%),
+        dark-mode ? #1E1E1C : #F4F2EC,
+        transparent
     ];
     out property <color> visual-card-bg: dark-mode ? #24262F : #FFFFFF;
     out property <color> visual-card-hover: dark-mode ? #2B2D38 : #F1F3F9;
     out property <color> accent-glow: accent-primary.transparentize(0.76);
-    out property <color> accent-ink: #17112C;
+    out property <color> accent-ink: accent-ink-palette[accent-index];
     out property <color> card-shadow: dark-mode ? #00000054 : #0F172A16;
     out property <color> groove-shadow: dark-mode ? #00000065 : #0F172A22;
     out property <color> local-scrim: bg-card.with-alpha(0.88);
@@ -91,4 +91,52 @@ export global Theme {
     out property <color> mock-win-bg: dark-mode ? #1B202C : #FFFFFF;
     out property <color> mock-win-bar: dark-mode ? #232A3A : #F1F5F9;
     out property <color> mascot-warm: dark-mode ? #FF8270 : #FF6B57;
+
+    // 面板细分尺寸，沿用既有布局的逻辑像素值。
+    out property <length> micro-size: 9.5px;
+    out property <length> marker-size: 10px;
+    out property <length> badge-size: 10.5px;
+    out property <length> hint-size: 11px;
+    out property <length> detail-size: 11.5px;
+    out property <length> caption-size: 12px;
+    out property <length> field-size: 12.5px;
+    out property <length> item-size: 13.5px;
+    out property <length> subtitle-size: 14px;
+    out property <length> section-title-size: 16px;
+    out property <length> panel-title-size: 18px;
+    out property <length> dot-radius: 1.5px;
+    out property <length> indicator-radius: 2px;
+    out property <length> marker-radius: 3.5px;
+    out property <length> tag-radius: 4px;
+    out property <length> track-radius: 5px;
+    out property <length> chip-radius: 6px;
+    out property <length> badge-radius: 7px;
+    out property <length> thumb-radius: 8px;
+    out property <length> field-radius: 10px;
+    out property <length> switch-radius: 11px;
+    out property <length> preview-radius: 12px;
+    out property <length> tile-radius: 14px;
+    out property <length> thumb-blur: 4px;
+    out property <length> button-blur: 6px;
+    out property <length> tile-blur: 8px;
+    out property <length> hint-blur: 12px;
+    out property <length> card-blur: 13px;
+    out property <length> selected-blur: 14px;
+    out property <length> toast-blur: 16px;
+    out property <length> panel-blur: 24px;
+    out property <length> thumb-shadow-y: 1px;
+    out property <length> button-shadow-y: 2px;
+    out property <length> card-shadow-y: 4px;
+    out property <length> panel-shadow-y: 8px;
+    out property <color> close-hover: #EF4444;
+    out property <color> border-emphasis: #80809438;
+    out property <color> violet-hover: #A391F7;
+    out property <color> violet-soft: #9380ED29;
+    out property <color> violet-text: dark-mode ? #B4A5F8 : #6B57D1;
+    out property <color> violet-glow: #9380ED3D;
+    out property <color> bg-subtle: dark-mode ? #282A33 : #ECEFF6;
+    out property <color> border-faint: dark-mode ? #ffffff12 : #00000010;
+    out property <color> text-bright: dark-mode ? #F2F4F8 : #181B22;
+    out property <color> text-subdued: dark-mode ? #8F95A6 : #636B7E;
+    out property <color> amber: #E5A055;
 }

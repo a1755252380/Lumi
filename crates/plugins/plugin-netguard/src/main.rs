@@ -5,6 +5,7 @@ mod embed;
 mod firewall;
 mod github;
 mod monitor;
+mod native_view;
 mod storage;
 
 use std::cell::RefCell;
@@ -27,7 +28,7 @@ use serde_json::{Value, json};
 use slint::{CloseRequestResponse, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::config::NetGuardConfig;
-use crate::embed::EmbedController;
+use lumi_sdk::panel::EmbedController;
 use crate::firewall::FirewallOp;
 use crate::monitor::{
     BlockedLogStore, BlockedRequestRecord, MonitorController, format_local_time, load_logs,
@@ -56,6 +57,7 @@ struct ThemeChangedPayload {
 
 enum HostNotify {
     Overlay(rpc::PanelOverlay),
+    RenderPanel(rpc::PanelView),
     RefreshSlots,
     PushNotice { title: String, detail: String },
 }
@@ -69,6 +71,7 @@ struct SharedState {
     log_filter_app_id: String,
     last_alert_at: HashMap<String, u64>,
     anchor: Option<AnchorPayload>,
+    native: native_view::NativePanelState,
 }
 
 thread_local! {
@@ -109,6 +112,7 @@ fn main() -> io::Result<()> {
         log_filter_app_id: String::new(),
         last_alert_at: HashMap::new(),
         anchor: None,
+        native: native_view::NativePanelState::default(),
     }));
 
     // 创建无边框 Slint 窗口（默认隐藏，收到 panel.embed 或 open_panel 时显示）
@@ -120,7 +124,7 @@ fn main() -> io::Result<()> {
     let ui_weak_close = ui.as_weak();
     ui.window().on_close_requested(move || {
         if let Some(win) = ui_weak_close.upgrade() {
-            EMBED_CTRL.with(|c| c.borrow_mut().detach(&win));
+            EMBED_CTRL.with(|c| c.borrow().detach(&win));
         }
         CloseRequestResponse::HideWindow
     });
@@ -146,10 +150,33 @@ fn main() -> io::Result<()> {
         });
     }
 
+    let (notify_tx, notify_rx) = mpsc::channel::<HostNotify>();
+
+    // 若宿主原生面板当前活跃，则构建并推送最新视图快照。
+    let push_native_view = {
+        let shared = Arc::clone(&shared);
+        let notify_tx = notify_tx.clone();
+        move || {
+            let mut g = shared.lock().unwrap();
+            if g.native.active {
+                let view = native_view::build_panel_view(&mut g, now_epoch_secs());
+                let _ = notify_tx.send(HostNotify::RenderPanel(view));
+            }
+        }
+    };
+
     // 可重置单次定时器：2.4 秒后自动隐藏 Toast（Timer 仅在主线程访问）
     let show_toast = {
         let ui_weak = ui.as_weak();
+        let shared = Arc::clone(&shared);
+        let push_native = push_native_view.clone();
         move |msg: String| {
+            {
+                let mut g = shared.lock().unwrap();
+                g.native.toast_seq = g.native.toast_seq.saturating_add(1);
+                g.native.toast_message = msg.clone();
+            }
+            push_native();
             let ui_weak = ui_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(win) = ui_weak.upgrade() {
@@ -168,14 +195,19 @@ fn main() -> io::Result<()> {
         }
     };
 
-    let (notify_tx, notify_rx) = mpsc::channel::<HostNotify>();
-
     // 仅嵌入时才上报，脱离窗口后仍发关闭通知，防止宿主一直等待。
     let overlay_tx = notify_tx.clone();
     let panel = ui.as_weak();
+    let busy_shared = Arc::clone(&shared);
+    let busy_push_native = push_native_view.clone();
     let sequence = std::cell::Cell::new(0u64);
     let active_overlay = std::cell::Cell::new(None);
     ui.on_report_busy(move |busy| {
+        {
+            let mut g = busy_shared.lock().unwrap();
+            g.native.busy = busy;
+        }
+        busy_push_native();
         if busy && panel.upgrade().is_some_and(|win| win.get_embedded()) {
             sequence.set(sequence.get() + 1);
             active_overlay.set(Some(sequence.get()));
@@ -198,7 +230,9 @@ fn main() -> io::Result<()> {
     let sync_ui_list = {
         let ui_weak = ui.as_weak();
         let shared = Arc::clone(&shared);
+        let push_native = push_native_view.clone();
         move || {
+            push_native();
             let (items, log_items, allow_mins, mon_active, total_blocked, filter_name) = {
                 let guard = shared.lock().unwrap();
                 let now = now_epoch_secs();
@@ -267,14 +301,25 @@ fn main() -> io::Result<()> {
     // 绑定 UI 回调：浏览 EXE
     {
         let ui_weak = ui.as_weak();
+        let shared = Arc::clone(&shared);
+        let push_native = push_native_view.clone();
         ui.on_browse_exe(move || {
             let ui_weak = ui_weak.clone();
+            let shared = Arc::clone(&shared);
+            let push_native = push_native.clone();
             thread::spawn(move || {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("可执行文件", &["exe"])
                     .pick_file()
                 {
                     let p = path.display().to_string();
+                    {
+                        let mut g = shared.lock().unwrap();
+                        g.native.patch_seq = g.native.patch_seq.saturating_add(1);
+                        g.native.patch_values.clear();
+                        g.native.patch_values.insert("exe_path".into(), p.clone());
+                    }
+                    push_native();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_weak.upgrade() {
                             win.set_input_exe_path(SharedString::from(p));
@@ -361,6 +406,14 @@ fn main() -> io::Result<()> {
                             let _ = save_store(g.data_dir.as_ref(), &g.store);
                         }
                         let _ = notify_tx.send(HostNotify::RefreshSlots);
+                        {
+                            let mut g = shared.lock().unwrap();
+                            g.native.patch_seq = g.native.patch_seq.saturating_add(1);
+                            g.native.patch_values.clear();
+                            g.native.patch_values.insert("exe_path".into(), String::new());
+                            g.native.patch_values.insert("github_repo".into(), String::new());
+                            g.native.patch_values.insert("current_version".into(), String::new());
+                        }
                         sync_ui();
                         let _ = slint::invoke_from_event_loop({
                             let ui_weak = ui_weak.clone();
@@ -679,6 +732,7 @@ fn main() -> io::Result<()> {
             {
                 let mut g = shared.lock().unwrap();
                 g.log_filter_app_id = app_id.to_string();
+                g.native.tab = 1;
             }
             sync_ui();
             let ui_weak = ui_weak.clone();
@@ -746,6 +800,9 @@ fn main() -> io::Result<()> {
                 match evt {
                     HostNotify::Overlay(overlay) => {
                         let _ = client.notify(rpc::PANEL_OVERLAY, json!(overlay));
+                    }
+                    HostNotify::RenderPanel(view) => {
+                        let _ = client.notify(rpc::PANEL_RENDER, json!(view));
                     }
                     HostNotify::RefreshSlots => {
                         let _ = push_slots(&mut client, &shared_ipc, &mut temp_slot_active);
@@ -817,7 +874,7 @@ fn main() -> io::Result<()> {
                     let ui_w = ui_weak_ipc.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = ui_w.upgrade() {
-                            EMBED_CTRL.with(|c| c.borrow_mut().detach(&win));
+                            EMBED_CTRL.with(|c| c.borrow().detach(&win));
                         }
                         let _ = slint::quit_event_loop();
                     });
@@ -858,6 +915,92 @@ fn main() -> io::Result<()> {
                         }
                     }
                 }
+                rpc::PANEL_MOUNT => {
+                    if let Ok(req) = serde_json::from_value::<rpc::PanelMount>(msg.params) {
+                        let view = {
+                            let mut g = shared_ipc.lock().unwrap();
+                            g.native.active = req.active;
+                            req.active.then(|| native_view::build_panel_view(&mut g, now_epoch_secs()))
+                        };
+                        if let Some(view) = view {
+                            let _ = client.notify(rpc::PANEL_RENDER, json!(view));
+                        }
+                    }
+                }
+                rpc::PANEL_EVENT => {
+                    if let Ok(ev) = serde_json::from_value::<rpc::PanelEvent>(msg.params) {
+                        if ev.valid() {
+                            match ev.action.as_str() {
+                                "tab_rules" | "tab_logs" => {
+                                    let next_tab = if ev.action == "tab_logs" { 1 } else { 0 };
+                                    let view = {
+                                        let mut g = shared_ipc.lock().unwrap();
+                                        g.native.tab = next_tab;
+                                        g.native.active.then(|| native_view::build_panel_view(&mut g, now_epoch_secs()))
+                                    };
+                                    if let Some(view) = view {
+                                        let _ = client.notify(rpc::PANEL_RENDER, json!(view));
+                                    }
+                                }
+                                "open_release" => {
+                                    let url = {
+                                        let g = shared_ipc.lock().unwrap();
+                                        g.store
+                                            .apps
+                                            .iter()
+                                            .find(|a| a.id == ev.target_id)
+                                            .map(|a| a.release_url.clone())
+                                            .unwrap_or_default()
+                                    };
+                                    if url.starts_with("https://") || url.starts_with("http://") {
+                                        let _ = open_url_in_browser(&url);
+                                    }
+                                }
+                                _ => {
+                                    let ui_w = ui_weak_ipc.clone();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        let Some(win) = ui_w.upgrade() else { return };
+                                        match ev.action.as_str() {
+                                            "browse_exe" => win.invoke_browse_exe(),
+                                            "add_rule" => {
+                                                let exe = ev.inputs.get("exe_path").cloned().unwrap_or_default();
+                                                let repo = ev.inputs.get("github_repo").cloned().unwrap_or_default();
+                                                let ver = ev.inputs.get("current_version").cloned().unwrap_or_default();
+                                                win.invoke_add_rule(exe.into(), repo.into(), ver.into());
+                                            }
+                                            "temp_allow" => win.invoke_temp_allow(ev.target_id.into()),
+                                            "relock_rule" => win.invoke_relock_rule(ev.target_id.into()),
+                                            "relock_all" => win.invoke_relock_all(),
+                                            "remove_rule" => win.invoke_remove_rule(ev.target_id.into()),
+                                            "check_update" => win.invoke_check_update(ev.target_id.into()),
+                                            "check_all_updates" => win.invoke_check_all_updates(),
+                                            "toggle_monitor" => win.invoke_toggle_monitor(),
+                                            "view_app_logs" => win.invoke_view_app_logs(ev.target_id.into()),
+                                            "clear_log_filter" => win.invoke_clear_log_filter(),
+                                            "clear_logs" => win.invoke_clear_logs(),
+                                            _ => {}
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                rpc::PANEL_OPEN_STANDALONE => {
+                    let anchor = shared_ipc.lock().ok().and_then(|g| g.anchor.clone());
+                    let ui_w = ui_weak_ipc.clone();
+                    sync_ipc();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = ui_w.upgrade() {
+                            EMBED_CTRL.with(|c| c.borrow().detach(&win));
+                            win.set_embedded(false);
+                            if let Some(a) = anchor {
+                                position_near_anchor(&win, &a);
+                            }
+                            let _ = win.show();
+                        }
+                    });
+                }
                 rpc::PANEL_EMBED => {
                     if let Ok(req) = serde_json::from_value::<rpc::PanelEmbed>(msg.params) {
                         let ui_w = ui_weak_ipc.clone();
@@ -869,18 +1012,11 @@ fn main() -> io::Result<()> {
                                 if req.visible && req.parent_hwnd != 0 {
                                     win.set_embedded(true);
                                     EMBED_CTRL.with(|c| {
-                                        c.borrow_mut().attach(
-                                            &win,
-                                            req.parent_hwnd as isize,
-                                            req.x,
-                                            req.y,
-                                            req.width,
-                                            req.height,
-                                        );
+                                        c.borrow().attach(&win, req, move |win| win.set_embedded(false));
                                     });
                                 } else {
                                     win.set_embedded(false);
-                                    EMBED_CTRL.with(|c| c.borrow_mut().detach(&win));
+                                    EMBED_CTRL.with(|c| c.borrow().detach(&win));
                                 }
                             }
                         });
@@ -923,17 +1059,10 @@ fn main() -> io::Result<()> {
                                 sync_ipc();
                                 let _ = slint::invoke_from_event_loop(move || {
                                     if let Some(win) = ui_w.upgrade() {
-                                        let brought_host = EMBED_CTRL.with(|c| {
-                                            let ctrl = c.borrow();
-                                            if ctrl.is_embedded() && win.window().is_visible() {
-                                                ctrl.bring_host_to_front()
-                                            } else {
-                                                false
-                                            }
-                                        });
+                                        let brought_host = EMBED_CTRL.with(|c| c.borrow().bring_host_to_front());
                                         if !brought_host {
                                             win.set_embedded(false);
-                                            EMBED_CTRL.with(|c| c.borrow_mut().detach(&win));
+                                            EMBED_CTRL.with(|c| c.borrow().detach(&win));
                                             if let Some(a) = anchor {
                                                 position_near_anchor(&win, &a);
                                             }

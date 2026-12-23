@@ -146,13 +146,15 @@ export component Modal inherits FocusScope {
 export component LoadingBar inherits Rectangle {
     in property <bool> active: true;
     in property <float> progress: -1;
-    height: Theme.item-gap / 3;
-    background: Theme.accent-soft;
+    in property <length> bar-height: Theme.item-gap / 3;
+    in property <brush> track-color: Theme.accent-soft;
+    height: root.bar-height;
+    background: root.track-color;
     border-radius: self.height / 2;
     clip: true;
     private property <bool> moving: root.active && root.progress < 0 && Theme.anim-duration > 0ms;
     Rectangle {
-        background: Theme.accent-primary;
+        background: @linear-gradient(90deg, Theme.accent-primary 0%, Theme.accent-primary.brighter(0.22) 100%);
         border-radius: parent.border-radius;
         height: parent.height;
         width: parent.width * (root.progress < 0 ? 0.28 : clamp(root.progress, 0, 1));
@@ -262,12 +264,14 @@ export component LoadingOverlay inherits FocusScope {
                 }
                 Text {
                     text: root.message + (root.progress < 0 ? "" : "  " + round(min(1,root.progress)*100) + "%");
-                    color: #F3F4F6; font-size: Theme.body-size; wrap: word-wrap;
+                    color: #F3F4F6; font-size: Theme.body-size; font-weight: 600; wrap: word-wrap;
                     horizontal-alignment: center;
                 }
                 if root.progress >= 0: LoadingBar {
                     active: root.busy;
                     progress: root.progress;
+                    bar-height: 8px;
+                    track-color: #FFFFFF38;
                 }
                 HorizontalLayout {
                     alignment: center;

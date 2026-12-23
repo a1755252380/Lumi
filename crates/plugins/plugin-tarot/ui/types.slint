@@ -1,0 +1,63 @@
+export struct DustParticle {
+    x-pct: float,
+    y-pct: float,
+    radius: float,
+    alpha: float,
+}
+
+export struct ShuffleCardItem {
+    offset-x: float,
+    offset-y: float,
+    angle: float,
+    scale: float,
+    glow: bool,
+}
+
+export struct TableCardItem {
+    deck-index: int,
+    row: int,
+    col: int,
+    x-px: float,
+    y-px: float,
+    rot-deg: float,
+    scale: float,
+    opacity: float,
+    drawn: bool,
+    hovered: bool,
+}
+
+export struct TrailSparkItem {
+    x-px: float,
+    y-px: float,
+    alpha: float,
+    scale: float,
+}
+
+export struct SlotCardItem {
+    slot-index: int,
+    slot-label: string,
+    filled: bool,
+    flipped: bool,
+    // 0.0 (back) -> 0.5 (edge-on) -> 1.0 (front)
+    flip-progress: float,
+    // 0.0 -> 1.0 gold light sweep across front
+    sweep-progress: float,
+    // 0.0 -> 1.0 landing bounce & ripple
+    land-scale: float,
+    ripple-progress: float,
+    // Card metadata
+    num: string,
+    cn-name: string,
+    en-name: string,
+    elem: string,
+    reversed: bool,
+    art: image,
+}
+
+export struct ReadingCardItem {
+    cn-name: string,
+    orient-text: string,
+    slot-badge: string,
+    keywords: string,
+    insight: string,
+}

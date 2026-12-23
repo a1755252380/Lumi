@@ -1,0 +1,360 @@
+import { Theme } from "theme.slint";
+import { HorizontalBox } from "std-widgets.slint";
+
+export component CompactButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> emphasized: false;
+    in property <bool> soft: false;
+    in property <bool> danger: false;
+    in property <bool> ghost: false;
+    in property <bool> compact: false;
+    callback activated;
+
+    min-width: compact ? max(28px, caption.preferred-width + 12px) : max(52px, caption.preferred-width + 16px);
+    height: 28px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+
+    Rectangle {
+        width: parent.width - (area.pressed && root.enabled ? 3px : 0px);
+        height: parent.height - (area.pressed && root.enabled ? 2px : 0px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.control-radius;
+        border-width: root.soft ? 1px : 0px;
+        border-color: root.soft ? Theme.accent-primary.transparentize(0.65) : transparent;
+        background: !root.enabled
+            ? (root.ghost ? transparent : Theme.bg-control)
+            : root.ghost ? (area.has-hover ? Theme.bg-card-hover : transparent)
+            : root.danger ? Theme.danger.transparentize(area.has-hover ? 0.78 : 0.86)
+            : root.emphasized ? (area.has-hover ? Theme.accent-hover : Theme.accent-primary)
+            : root.soft ? (area.has-hover ? Theme.accent-primary.transparentize(0.76) : Theme.accent-soft)
+            : (area.has-hover ? Theme.bg-card-hover : Theme.bg-control);
+        drop-shadow-color: root.ghost || root.soft || !root.enabled || area.pressed ? transparent : Theme.card-shadow;
+        drop-shadow-offset-y: Theme.button-shadow-y;
+        drop-shadow-blur: Theme.button-blur;
+        animate width, height { duration: 160ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    }
+
+    caption := Text {
+        x: root.compact ? 6px : 8px;
+        width: parent.width - (root.compact ? 12px : 16px);
+        height: parent.height;
+        text: root.label;
+        color: !root.enabled
+            ? Theme.text-muted
+            : root.danger ? Theme.danger
+            : root.emphasized ? #FFFFFF
+            : root.soft ? Theme.accent-text
+            : root.ghost ? Theme.text-secondary
+            : Theme.text-primary;
+        font-size: Theme.caption-size;
+        font-weight: root.emphasized || root.soft ? 600 : 450;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.activated(); }
+    }
+}
+
+export component CompactToggle inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    width: 40px;
+    height: 22px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    opacity: enabled ? 1.0 : 0.45;
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.switch-radius;
+        background: root.checked ? Theme.accent-primary : Theme.bg-control;
+        animate background { duration: 180ms; }
+    }
+
+    Rectangle {
+        width: area.pressed && root.enabled ? 20px : 16px;
+        height: area.pressed && root.enabled ? 14px : 16px;
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.height / 2;
+        background: #FFFFFF;
+        drop-shadow-color: Theme.card-shadow;
+        drop-shadow-offset-y: Theme.thumb-shadow-y;
+        drop-shadow-blur: Theme.thumb-blur;
+        animate x, width, height { duration: 200ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    }
+
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+export component CompactSegment inherits Rectangle {
+    in property <[string]> labels;
+    in property <int> selected: 0;
+    in property <bool> enabled: true;
+    callback changed(int);
+
+    height: 32px;
+    border-radius: Theme.field-radius;
+    background: Theme.bg-control;
+    property <length> cell-width: max(0px, self.width - 6px) / max(1, labels.length);
+    property <float> clamped: max(0, min(root.selected, root.labels.length - 1));
+
+    Rectangle {
+        x: 3px + root.clamped * root.cell-width;
+        y: 3px;
+        width: root.cell-width;
+        height: parent.height - 6px;
+        border-radius: Theme.thumb-radius;
+        background: Theme.bg-card;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        drop-shadow-color: Theme.card-shadow;
+        drop-shadow-offset-y: Theme.thumb-shadow-y;
+        drop-shadow-blur: Theme.button-blur;
+        animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    }
+
+    for label[idx] in root.labels: Rectangle {
+        x: 3px + idx * root.cell-width;
+        y: 0px;
+        width: root.cell-width;
+        height: parent.height;
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: label;
+            font-size: Theme.caption-size;
+            font-weight: idx == root.selected ? 600 : 400;
+            color: !root.enabled
+                ? Theme.text-muted
+                : (idx == root.selected || seg-touch.has-hover ? Theme.text-primary : Theme.text-secondary);
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        seg-touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => { root.changed(idx); }
+        }
+    }
+}
+
+export component WindowCloseButton inherits Rectangle {
+    callback clicked;
+    width: 28px;
+    height: 24px;
+    border-radius: Theme.badge-radius;
+    background: close-touch.has-hover ? Theme.close-hover : transparent;
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: "×";
+        font-size: Theme.section-title-size;
+        color: close-touch.has-hover ? #FFFFFF : Theme.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    close-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component DotGrip inherits Rectangle {
+    in property <bool> highlighted;
+    VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        for _ in 3: HorizontalLayout {
+            alignment: center;
+            spacing: 3px;
+            Rectangle {
+                width: 3px; height: 3px; border-radius: Theme.dot-radius;
+                background: root.highlighted ? Theme.accent-text : Theme.text-muted;
+            }
+            Rectangle {
+                width: 3px; height: 3px; border-radius: Theme.dot-radius;
+                background: root.highlighted ? Theme.accent-text : Theme.text-muted;
+            }
+        }
+    }
+}
+
+export component SelectableButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    min-width: caption.preferred-width + 24px;
+    height: 32px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: focus;
+
+    Rectangle {
+        width: parent.width - (input.pressed ? 3px : 0px);
+        height: parent.height - (input.pressed ? 2px : 0px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.control-radius;
+        border-width: root.active && !root.primary ? 1px : (focus.has-focus ? 1px : 0px);
+        border-color: root.active || focus.has-focus ? Theme.violet : Theme.border-subtle;
+        background: !root.enabled ? Theme.bg-control
+            : root.primary ? (input.has-hover ? Theme.violet-hover : Theme.violet)
+            : root.active ? Theme.violet-soft
+            : (input.has-hover ? Theme.bg-card-hover : Theme.bg-control);
+        drop-shadow-color: !root.enabled || input.pressed ? transparent
+            : root.primary ? Theme.violet-glow : Theme.card-shadow;
+        drop-shadow-offset-y: Theme.button-shadow-y;
+        drop-shadow-blur: Theme.button-blur;
+        animate width, height { duration: 140ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+        animate background, border-color { duration: 150ms; }
+    }
+
+    caption := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        font-size: Theme.field-size;
+        font-weight: root.primary || root.active ? 600 : 500;
+        color: !root.enabled ? Theme.text-muted
+            : root.primary ? #FFFFFF
+            : root.active ? Theme.violet-text
+            : Theme.text-primary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    input := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component CountButton inherits Rectangle {
+    in property <string> label;
+    callback clicked;
+    border-radius: Theme.badge-radius;
+    background: #ef444422;
+    HorizontalBox {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        Text {
+            text: root.label;
+            font-family: "MiSans";
+            font-size: Theme.hint-size;
+            font-weight: 600;
+            color: #ef4444;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// 两种密度沿用既有面板的配色、点击区域和按压反馈。
+export component PanelButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> dense: false;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: dense ? 30px : 32px;
+    border-radius: Theme.control-radius;
+    border-width: primary ? 0px : 1px;
+    border-color: danger ? (dense ? #ef444440 : #ef444455)
+        : dense ? (Theme.dark-mode ? #ffffff18 : #00000014) : Theme.border-strong;
+    background: !enabled ? (Theme.dark-mode ? #2a2c35 : #e2e5ed)
+        : primary ? (ta.pressed ? Theme.accent-primary.darker(0.15) : ta.has-hover ? Theme.accent-hover : Theme.accent-primary)
+        : danger ? (dense ? (ta.pressed ? #ef444438 : ta.has-hover ? #ef444426 : #ef444416)
+                          : (ta.pressed ? #ef444444 : ta.has-hover ? #ef444430 : #ef44441a))
+        : !dense ? (ta.pressed || ta.has-hover ? Theme.bg-card-hover : Theme.bg-card)
+        : ta.pressed ? (Theme.dark-mode ? #343744 : #d8dde8)
+        : ta.has-hover ? (Theme.dark-mode ? #2c2f3b : #e6eaf2) : (Theme.dark-mode ? #252731 : #eff1f7);
+
+    HorizontalLayout {
+        padding-left: root.dense ? 12px : 14px;
+        padding-right: root.dense ? 12px : 14px;
+        alignment: center;
+        Text {
+            text: root.text;
+            font-family: "MiSans";
+            font-size: Theme.caption-size;
+            font-weight: root.primary ? 600 : 500;
+            color: !root.enabled ? (Theme.dark-mode ? #666a78 : #9ba1b0)
+                : root.primary ? #ffffff
+                : root.danger ? (root.dense ? #ef4444 : Theme.danger)
+                : root.dense ? (Theme.dark-mode ? #e6e8f0 : #1e222d) : Theme.text-primary;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// 显隐和自动关闭由现有 Rust 单次计时器管理，避免第二个计时器提前关闭新提示。
+export component PanelToast inherits Rectangle {
+    in property <string> message;
+    in property <length> available-width;
+    width: min(available-width, caption.preferred-width + 32px);
+    height: 34px;
+    border-radius: self.height / 2;
+    background: Theme.bg-card;
+    border-width: 1px;
+    border-color: Theme.border-strong;
+    drop-shadow-color: Theme.panel-shadow;
+    drop-shadow-offset-y: Theme.card-shadow-y;
+    drop-shadow-blur: Theme.toast-blur;
+
+    caption := Text {
+        x: 16px;
+        width: parent.width - 32px;
+        height: parent.height;
+        text: root.message;
+        color: Theme.text-primary;
+        font-size: Theme.caption-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}

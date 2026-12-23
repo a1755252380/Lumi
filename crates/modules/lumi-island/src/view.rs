@@ -94,6 +94,8 @@ struct Palette {
     ink: D2D1_COLOR_F,
     ink80: D2D1_COLOR_F,
     muted: D2D1_COLOR_F,
+    status_text: D2D1_COLOR_F,
+    battery_alert_text: D2D1_COLOR_F,
     subtle: D2D1_COLOR_F,
     divider: D2D1_COLOR_F,
     chip: D2D1_COLOR_F,
@@ -131,6 +133,8 @@ impl Palette {
             ink: lerp_color(from.ink, to.ink, t),
             ink80: lerp_color(from.ink80, to.ink80, t),
             muted: lerp_color(from.muted, to.muted, t),
+            status_text: lerp_color(from.status_text, to.status_text, t),
+            battery_alert_text: lerp_color(from.battery_alert_text, to.battery_alert_text, t),
             subtle: lerp_color(from.subtle, to.subtle, t),
             divider: lerp_color(from.divider, to.divider, t),
             chip: lerp_color(from.chip, to.chip, t),
@@ -155,6 +159,8 @@ impl Palette {
                 ink: rgb(0x18, 0x18, 0x1b),
                 ink80: rgba(0.094, 0.094, 0.106, 0.82),
                 muted: rgba(0.094, 0.094, 0.106, 0.54),
+                status_text: rgba(0.094, 0.094, 0.106, 0.68),
+                battery_alert_text: rgb(0x9f, 0x12, 0x39),
                 subtle: rgba(0.094, 0.094, 0.106, 0.30),
                 divider: rgba(0.059, 0.090, 0.165, 0.07),
                 chip: rgb(0xf3, 0xf4, 0xf6),
@@ -175,6 +181,8 @@ impl Palette {
                 ink: rgb(0xf8, 0xfa, 0xfc),
                 ink80: rgba(0.973, 0.980, 0.988, 0.84),
                 muted: rgba(0.973, 0.980, 0.988, 0.58),
+                status_text: rgba(0.973, 0.980, 0.988, 0.58),
+                battery_alert_text: rgb(0xfb, 0x71, 0x85),
                 subtle: rgba(0.973, 0.980, 0.988, 0.34),
                 divider: rgba(1.0, 1.0, 1.0, 0.08),
                 chip: rgba(1.0, 1.0, 1.0, 0.068),
@@ -422,7 +430,12 @@ pub fn hit_test(width: f32, height: f32, x: f32, y: f32, state: &IslandState) ->
     if state.presentation.squeeze.is_some() {
         return Some(IslandHit::ToggleExpand);
     }
-    if state.mode() != IslandMode::Expanded || content_alphas(height, state).1 <= 0.0 {
+    let (compact_alpha, expanded_alpha) = content_alphas(height, state);
+    if state.mode() != IslandMode::Expanded || expanded_alpha <= 0.0 {
+        // 收起时目标模式先于画面改变。紧凑控件尚未出现前，只允许反向展开。
+        if compact_alpha <= 0.0 && matches!(state.mode(), IslandMode::Idle | IslandMode::Peek) {
+            return Some(IslandHit::ToggleExpand);
+        }
         if state.quick_music_visible() && width - 2.0 * notch_ear(width, height, state) >= 232.0 {
             let right = width - notch_ear(width, height, state) - 14.0;
             if let Some((_, hit)) = quick_transport(right, height.min(36.0) / 2.0)
@@ -830,6 +843,16 @@ fn draw_content(
         };
         canvas.solid_round_rect(rounded(shadow, radius + spread * 0.35), shadow_color)?;
     }
+    // 贴屏边的圆角移到画布外，填充和玻璃描边共用边界，避免在刘海内再画一层胶囊。
+    let mut shell = rect(ear, 0.0, width - ear, height);
+    if config.style == "notch" {
+        match state.edge() {
+            DockEdge::Top => shell.top = -radius,
+            DockEdge::Bottom => shell.bottom = height + radius,
+            DockEdge::Left => shell.left = -radius,
+            DockEdge::Right => shell.right = width + radius,
+        }
+    }
     let draw_shell = |fill: D2D1_COLOR_F| -> Result<()> {
         let skin = config.material_skin.as_str();
         let effective_fill = match skin {
@@ -840,24 +863,20 @@ fn draw_content(
         if ear > 0.0 {
             canvas.fill_notch_with_ears(width, height, ear, radius, effective_fill)?;
         } else {
-            let mut bounds = rect(0.0, 0.0, width, height);
-            if config.style == "notch" {
-                match state.edge() {
-                    DockEdge::Top => bounds.top = -radius,
-                    DockEdge::Bottom => bounds.bottom = height + radius,
-                    DockEdge::Left => bounds.left = -radius,
-                    DockEdge::Right => bounds.right = width + radius,
-                }
-            }
-            canvas.solid_round_rect(rounded(bounds, radius), effective_fill)?;
+            canvas.solid_round_rect(rounded(shell, radius), effective_fill)?;
         }
         if skin == "liquid_glass" {
-            let rim_bounds = rect(ear + 0.75, 0.75, (width - ear - 0.75).max(ear + 1.0), (height - 0.75).max(1.0));
-            let rim_dir = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            let rim_bounds = rect(
+                shell.left + 0.75,
+                shell.top + 0.75,
+                shell.right - 0.75,
+                shell.bottom - 0.75,
+            );
+            let mut rim_dir = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: D2D_POINT_2F { x: rim_bounds.left, y: rim_bounds.top },
                 endPoint: D2D_POINT_2F { x: rim_bounds.right, y: rim_bounds.bottom },
             };
-            let rim = if state.light_mode {
+            let mut rim = if state.light_mode {
                 [
                     D2D1_GRADIENT_STOP { position: 0.0, color: rgba(1.0, 1.0, 1.0, 0.78) },
                     D2D1_GRADIENT_STOP { position: 0.5, color: rgba(0.85, 0.90, 0.96, 0.25) },
@@ -870,7 +889,18 @@ fn draw_content(
                     D2D1_GRADIENT_STOP { position: 1.0, color: rgba(0.22, 0.74, 0.97, 0.34) },
                 ]
             };
-            canvas.stroke_linear_round_rect(rounded(rim_bounds, (radius - 0.75).max(2.0)), rim_dir, &rim, 1.0)?;
+            let mut rim_radius = radius;
+            if ear > 0.0 {
+                // 反向弧耳在 ear 以下才接上直边。高光从接点渐入，不在弧耳上切出竖线。
+                rim_radius = radius.min(height - ear).min(width * 0.5 - ear);
+                rim_dir.startPoint = D2D_POINT_2F { x: 0.0, y: ear };
+                rim_dir.endPoint = D2D_POINT_2F { x: 0.0, y: height };
+                rim[0].color.a = 0.0;
+            }
+            let shape = rounded(rim_bounds, (rim_radius - 0.75).max(0.0));
+            canvas.with_clip(rect(0.0, 0.0, width, height), || {
+                canvas.stroke_linear_round_rect(shape, rim_dir, &rim, 1.0)
+            })?;
         } else if skin == "aurora_bar" {
             let strip = rect(ear + 10.0, (height - 2.6).max(0.0), (width - ear - 10.0).max(ear + 12.0), height);
             let dir = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
@@ -1535,7 +1565,8 @@ fn draw_robot(canvas: &Canvas, x: f32, y: f32, state: &IslandState, palette: &Pa
                 None => draw_procedural(out_dy, out_alpha)?,
             }
 
-            let in_p = ((t - 0.10) / 0.90).clamp(0.0, 1.0);
+            let start = crate::robot::RobotAnimator::FACE_FADE_IN_START;
+            let in_p = ((t - start) / (1.0 - start)).clamp(0.0, 1.0);
             let in_alpha = 1.0 - (1.0 - in_p).powi(2);
             let s = 1.0 - in_p;
             let in_scale = (1.0 - s * s * (2.6 * s - 1.6)).clamp(0.74, 1.12);
@@ -1734,6 +1765,14 @@ fn toast_text(state: &IslandState) -> Option<Cow<'_, str>> {
     state.toast.as_ref().map(|toast| {
         if toast.detail.is_empty() {
             Cow::Borrowed(toast.title.as_str())
+        } else if toast.title == "外设电量低"
+            && let Some((name, percent)) = toast.detail.rsplit_once(" · ")
+            && percent
+                .strip_suffix('%')
+                .is_some_and(|n| n.parse::<u8>().is_ok_and(|v| v <= 100))
+        {
+            // 只调整紧凑单行，长设备名省略时仍能读到电量，历史详情保持原文。
+            Cow::Owned(format!("{} · {percent} · {name}", toast.title))
         } else {
             Cow::Owned(format!("{} · {}", toast.title, toast.detail))
         }
@@ -1768,7 +1807,11 @@ fn draw_peek(
     if let Some(toast) = &state.toast {
         canvas.with_jelly_transform(robot_x, y, 0.82, 0.82, 0.0, 0.0, || draw_robot(canvas, robot_x, y, state, palette))?;
         stars(canvas, robot_x, y, state)?;
-        let text_color = if toast.title == "外设电量低" { palette.rose } else { palette.ink };
+        let text_color = if toast.title == "外设电量低" {
+            palette.battery_alert_text
+        } else {
+            palette.ink
+        };
         let text = toast_text(state).unwrap_or_default();
         return canvas.label_left(&text, rect(content_after_robot, 0.0, right, body.bottom), compact_font, text_color);
     }
@@ -2816,7 +2859,7 @@ fn draw_lyrics(
         if let Some(line) = current {
             canvas.label_left(line, center, 13.5, palette.ink)?;
         } else if next.is_none() {
-            canvas.label_left_regular("暂无歌词", center, 11.5, palette.muted)?;
+            canvas.label_left_regular("暂无歌词", center, 11.5, palette.status_text)?;
         }
         if let Some(line) = next {
             canvas.label_left_regular(
@@ -2865,7 +2908,7 @@ fn draw_lyrics(
                 "暂无歌词",
                 rect(area.left, y - 10.0, area.right, y + 10.0),
                 11.5,
-                palette.muted,
+                palette.status_text,
             )?;
         }
         if let Some(line) = next {
@@ -3181,6 +3224,46 @@ mod tests {
     use super::*;
     use lumi_core::event::{MediaProgress, MediaSessionInfo};
 
+    #[test]
+    fn compact_battery_keeps_percent_before_long_device_name() {
+        let mut state = IslandState::new(&Island::default());
+        let detail = "Studio Wireless · Headphones Pro Max · 15%";
+        state.show_toast(crate::IslandToast {
+            title: "外设电量低".into(),
+            detail: detail.into(),
+            expires_at: Instant::now() + std::time::Duration::from_secs(3),
+        });
+        assert_eq!(
+            toast_text(&state).as_deref(),
+            Some("外设电量低 · 15% · Studio Wireless · Headphones Pro Max")
+        );
+        assert_eq!(state.toast.as_ref().unwrap().detail, detail);
+        state.toast.as_mut().unwrap().title = "其他通知".into();
+        assert_eq!(toast_text(&state).unwrap(), format!("其他通知 · {detail}"));
+    }
+
+    #[test]
+    fn glass_notch_has_no_inner_rim_along_screen_edge() {
+        use lumi_render::offscreen::OffscreenSurface;
+        let cfg = Island {
+            material_skin: "liquid_glass".into(),
+            ..Island::default()
+        };
+        let mut state = IslandState::new(&cfg);
+        state.set_light_mode(false, false);
+        let surface = OffscreenSurface::new(144, 36).unwrap();
+        let mut pixels = vec![0; 144 * 36 * 4];
+        surface
+            .draw_rgba(96, &mut pixels, |canvas| {
+                draw_content(canvas, 144.0, 36.0, &state, &cfg)
+            })
+            .unwrap();
+        // 刘海贴屏处应是一片连续底色，旧的胶囊高光会穿过这一带。
+        for row in pixels.as_chunks::<{ 144 * 4 }>().0.iter().take(2) {
+            assert!(row[40 * 4..104 * 4].iter().step_by(4).all(|&r| r < 35));
+        }
+    }
+
     fn device(flow: AudioFlow, id: &str) -> AudioEndpoint {
         AudioEndpoint {
             id: id.into(),
@@ -3348,6 +3431,21 @@ mod tests {
         assert_eq!(hit(&state), Some(IslandHit::MediaPlayPause));
         state.update_hover(false, now + dwell, dwell);
         assert_eq!(state.mode(), IslandMode::Idle);
+    }
+
+    #[test]
+    fn collapsing_panel_does_not_activate_invisible_compact_actions() {
+        let mut state = IslandState::new(&Island::default());
+        state.set_mode(IslandMode::Expanded);
+        state.advance(std::time::Duration::from_secs(1));
+        state.set_mode(IslandMode::Peek);
+        let hit = |state: &IslandState| {
+            let (w, h) = state.current_size_dips();
+            hit_test(w, h, 40.0, 18.0, state)
+        };
+        assert_eq!(hit(&state), Some(IslandHit::ToggleExpand));
+        state.advance(std::time::Duration::from_secs(1));
+        assert_eq!(hit(&state), Some(IslandHit::PokeRobot));
     }
 
     #[test]

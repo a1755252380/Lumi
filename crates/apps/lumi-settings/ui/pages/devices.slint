@@ -1,8 +1,10 @@
-import { FieldList, FieldCard } from "../fields.slint";
+import {
+    Card as FieldCard, QuietButton, OrderArrowButton, DragGripIcon, SettingCard,
+    JellyToggle, JellySegment, Theme
+} from "@aether-ui";
+import { FieldList } from "../fields.slint";
 import { SettingsDrawerForm } from "../overlays.slint";
-import { QuietButton, OrderArrowButton, DragGripIcon, SettingCard, JellyToggle, JellySegment } from "../components.slint";
 import { Settings, WirelessDeviceRow, SupportedDeviceRow } from "../settings.slint";
-import { Theme } from "../theme.slint";
 
 component WirelessDeviceCard inherits Rectangle {
     in property <WirelessDeviceRow> device;

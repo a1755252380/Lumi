@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'none'">
+<title>Lumi · 默认渠道诊断预览</title>
+<link rel="stylesheet" href="style.css">
+<style>
+html,body.dark{min-width:0;width:100%;display:block;overflow:auto;height:auto;background:var(--canvas);color:var(--ink);font:13px/1.6 "Microsoft YaHei UI",sans-serif}
+main{max-width:850px;margin:8vh auto;padding:var(--gap)}
+section{background:var(--card);padding:var(--inset);border-radius:var(--radius)}
+header,footer{padding:0;height:auto;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+button,select{border:1px solid var(--accent);border-radius:8px;background:var(--control);color:inherit;font:inherit;padding:5px 10px}
+button:enabled{cursor:pointer}button:hover{background:var(--soft)}
+footer,output{color:var(--sub);margin-top:14px}output{position:static;background:none;padding:0;box-shadow:none;display:block;white-space:pre-line}output:empty{display:none}
+</style>
+<body class="dark">
+<main>
+<section>
+<header>默认渠道诊断<button id="test">测试连接</button></header>
+<output aria-live="polite"></output>
+</section>
+<footer>原型预览 · 模拟智谱 GLM-4.7-Flash，不访问网络
+<select aria-label="模拟结果"><option>模型繁忙</option><option>额度耗尽</option><option>密钥无效</option><option>DNS 失败</option><option>连接成功</option></select></footer>
+</main>
+<script src="ai-diagnostics.js"></script>
+</body></html>

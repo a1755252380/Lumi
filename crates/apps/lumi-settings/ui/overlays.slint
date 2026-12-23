@@ -1,8 +1,8 @@
-import { SettingsDrawer } from "../../../foundation/aether-ui/ui/SettingsDrawer.slint";
-export { SettingsDrawer }
-import { ScrollView, TextEdit } from "std-widgets.slint";
-import { QuietButton } from "components.slint";
-import { Theme } from "theme.slint";
+import { ProgressBar, QuietButton, Theme } from "@aether-ui";
+import { ScrollView } from "std-widgets.slint";
+import { DeviceAuditRow } from "settings.slint";
+
+export { Drawer as SettingsDrawer } from "@aether-ui";
 
 export component SettingsDrawerForm inherits VerticalLayout {
     in property <string> submit-label;
@@ -61,15 +61,22 @@ export component SettingsDrawerForm inherits VerticalLayout {
     }
 }
 
-export component SettingsLogWindow inherits FocusScope {
+// 大型只读查看类 Modal 外壳（日志、设备占用等），统一标题栏、操作按钮尺寸与 90% 宽高上限。
+component ViewerModalShell inherits FocusScope {
     in property <bool> opened;
-    in property <string> log-text;
+    in property <string> heading;
+    in property <bool> expanded;
+    in property <bool> copy-enabled: true;
+    in property <string> refresh-label: "刷新";
+    in property <bool> refresh-enabled: true;
+    in property <bool> show-folder: false;
     callback dismissed;
+    callback copied;
+    callback folder-opened;
     callback refreshed;
-    private property <bool> expanded;
+    callback toggle-expanded;
     private property <float> progress: opened ? 1 : 0;
     animate progress { duration: Theme.anim-duration; easing: ease-out; }
-    changed opened => { if !self.opened { root.expanded = false; } }
     enabled: self.opened;
     visible: self.opened || progress > 0;
     forward-focus: close-button;
@@ -78,6 +85,8 @@ export component SettingsLogWindow inherits FocusScope {
         return reject;
     }
     Rectangle {
+        width: parent.width;
+        height: parent.height;
         background: Theme.dialog-scrim;
         opacity: root.progress;
         TouchArea { enabled: root.opened; clicked => { root.dismissed(); } }
@@ -88,44 +97,411 @@ export component SettingsLogWindow inherits FocusScope {
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2 + Theme.motion-offset * (1 - root.progress);
         opacity: root.progress;
-        background: Theme.bg-canvas;
+        background: Theme.bg-card;
         border-radius: Theme.panel-radius;
         border-width: 1px;
         border-color: Theme.border-subtle;
         drop-shadow-color: Theme.panel-shadow;
-        drop-shadow-blur: 26px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-blur: 28px;
         clip: true;
         TouchArea {}
         VerticalLayout {
+            width: parent.width;
+            height: parent.height;
             Rectangle {
-                height: 44px;
+                height: 52px;
                 background: Theme.bg-sidebar;
                 HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 12px;
+                    padding-left: Theme.overlay-padding;
+                    padding-right: 14px;
                     spacing: 8px;
-                    Rectangle { width: 16px; height: 16px; border-radius: 5px; background: Theme.accent-primary; }
                     Text {
-                        text: "Lumi 运行日志";
+                        text: root.heading;
                         color: Theme.text-primary;
-                        font-size: 13px;
+                        font-size: Theme.heading-size;
                         font-weight: 650;
                         vertical-alignment: center;
+                        overflow: elide;
                         horizontal-stretch: 1;
                     }
-                    QuietButton { label: "刷新"; width: self.min-width; activated => { root.refreshed(); } }
-                    QuietButton { label: root.expanded ? "还原" : "最大化"; width: self.min-width; activated => { root.expanded = !root.expanded; } }
-                    close-button := QuietButton { label: "关闭"; width: self.min-width; activated => { root.dismissed(); } }
+                    VerticalLayout {
+                        alignment: center;
+                        QuietButton {
+                            label: "复制";
+                            width: self.min-width;
+                            height: 28px;
+                            enabled: root.copy-enabled;
+                            activated => { root.copied(); }
+                        }
+                    }
+                    if root.show-folder: VerticalLayout {
+                        alignment: center;
+                        QuietButton {
+                            label: "打开目录";
+                            width: self.min-width;
+                            height: 28px;
+                            activated => { root.folder-opened(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        QuietButton {
+                            label: root.refresh-label;
+                            width: self.min-width;
+                            height: 28px;
+                            enabled: root.refresh-enabled;
+                            activated => { root.refreshed(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        QuietButton {
+                            label: root.expanded ? "还原" : "最大化";
+                            width: self.min-width;
+                            height: 28px;
+                            activated => { root.toggle-expanded(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        close-button := QuietButton {
+                            label: "关闭";
+                            width: self.min-width;
+                            height: 28px;
+                            activated => { root.dismissed(); }
+                        }
+                    }
                 }
             }
             Rectangle { height: 1px; background: Theme.border-subtle; }
-            VerticalLayout {
-                padding: 16px;
-                TextEdit {
-                    text: root.log-text;
-                    read-only: true;
-                    font-family: "Cascadia Mono";
-                    font-size: 12px;
+            @children
+        }
+    }
+}
+
+export component SettingsLogWindow inherits FocusScope {
+    in property <bool> opened;
+    in property <string> log-text;
+    in property <string> active-source: "diag";
+    in property <string> meta-text;
+    callback dismissed;
+    callback refreshed;
+    callback source-selected(string);
+    callback copied;
+    callback folder-opened;
+    private property <bool> expanded;
+    changed opened => {
+        if self.opened { shell.focus(); }
+        else { root.expanded = false; }
+    }
+    enabled: self.opened;
+    visible: shell.visible;
+    forward-focus: shell;
+    shell := ViewerModalShell {
+        width: root.width;
+        height: root.height;
+        opened: root.opened;
+        heading: "Lumi 诊断日志";
+        expanded: root.expanded;
+        show-folder: true;
+        dismissed => { root.dismissed(); }
+        copied => { root.copied(); }
+        folder-opened => { root.folder-opened(); }
+        refreshed => { root.refreshed(); }
+        toggle-expanded => { root.expanded = !root.expanded; }
+        Rectangle {
+            height: 46px;
+            background: Theme.bg-card;
+            HorizontalLayout {
+                padding-left: Theme.overlay-padding;
+                padding-right: Theme.overlay-padding;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "诊断日志";
+                        width: self.min-width;
+                        height: 28px;
+                        emphasized: root.active-source == "diag";
+                        activated => { root.source-selected("diag"); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "崩溃日志";
+                        width: self.min-width;
+                        height: 28px;
+                        emphasized: root.active-source == "crash";
+                        activated => { root.source-selected("crash"); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "歌词/音乐";
+                        width: self.min-width;
+                        height: 28px;
+                        emphasized: root.active-source == "lyrics";
+                        activated => { root.source-selected("lyrics"); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "曲库缺失";
+                        width: self.min-width;
+                        height: 28px;
+                        emphasized: root.active-source == "gaps";
+                        activated => { root.source-selected("gaps"); }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: root.meta-text;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                    overflow: elide;
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border-subtle; }
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding: 16px;
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.bg-canvas;
+                border-radius: Theme.control-radius;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                clip: true;
+                log-scroll := ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, log-content.preferred-height);
+                    log-content := VerticalLayout {
+                        width: log-scroll.visible-width;
+                        padding: 14px;
+                        // 使用 Theme 语义色驱动的只读 TextInput，避免 std-widgets TextEdit 跟随系统主题出现浅底白字。
+                        TextInput {
+                            width: parent.width - 28px;
+                            text: root.log-text;
+                            read-only: true;
+                            single-line: false;
+                            wrap: word-wrap;
+                            color: Theme.text-primary;
+                            selection-background-color: Theme.accent-soft;
+                            selection-foreground-color: Theme.text-primary;
+                            font-family: "Cascadia Mono";
+                            font-size: 12px;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DeviceAuditWindow inherits FocusScope {
+    in property <bool> opened;
+    in property <bool> loading;
+    in property <string> active-filter: "all";
+    in property <string> meta-text;
+    in property <string> empty-text;
+    in property <[DeviceAuditRow]> rows;
+    callback dismissed;
+    callback refreshed;
+    callback filter-selected(string);
+    callback copied;
+    private property <bool> expanded;
+    changed opened => {
+        if self.opened { shell.focus(); }
+        else { root.expanded = false; }
+    }
+    enabled: self.opened;
+    visible: shell.visible;
+    forward-focus: shell;
+    shell := ViewerModalShell {
+        width: root.width;
+        height: root.height;
+        opened: root.opened;
+        heading: "设备占用查看";
+        expanded: root.expanded;
+        copy-enabled: !root.loading && root.rows.length > 0;
+        refresh-label: root.loading ? "检索中…" : "刷新";
+        refresh-enabled: !root.loading;
+        dismissed => { root.dismissed(); }
+        copied => { root.copied(); }
+        refreshed => { root.refreshed(); }
+        toggle-expanded => { root.expanded = !root.expanded; }
+        Rectangle {
+            height: 46px;
+            background: Theme.bg-card;
+            HorizontalLayout {
+                padding-left: Theme.overlay-padding;
+                padding-right: Theme.overlay-padding;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "全部";
+                        width: self.min-width;
+                        height: 28px;
+                        emphasized: root.active-filter == "all";
+                        activated => { root.filter-selected("all"); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "摄像头";
+                        width: self.min-width;
+                        height: 28px;
+                        emphasized: root.active-filter == "webcam";
+                        activated => { root.filter-selected("webcam"); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "麦克风";
+                        width: self.min-width;
+                        height: 28px;
+                        emphasized: root.active-filter == "microphone";
+                        activated => { root.filter-selected("microphone"); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "位置";
+                        width: self.min-width;
+                        height: 28px;
+                        emphasized: root.active-filter == "location";
+                        activated => { root.filter-selected("location"); }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: root.meta-text;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                    overflow: elide;
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.border-subtle; }
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.bg-canvas;
+            if root.loading || root.rows.length == 0: VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                alignment: center;
+                padding: 32px;
+                Text {
+                    text: root.empty-text;
+                    color: Theme.text-muted;
+                    font-size: 12.5px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+            if !root.loading && root.rows.length > 0: ScrollView {
+                width: parent.width;
+                height: parent.height;
+                content-width: self.visible-width;
+                content-height: audit-list.preferred-height;
+                audit-list := VerticalLayout {
+                    width: parent.visible-width;
+                    padding: 16px;
+                    spacing: 10px;
+                    for row in root.rows: Rectangle {
+                        border-radius: 10px;
+                        background: Theme.bg-card;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        VerticalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            padding-top: 12px;
+                            padding-bottom: 12px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Rectangle {
+                                    width: device-label.preferred-width + 14px;
+                                    height: 22px;
+                                    border-radius: 11px;
+                                    background: Theme.accent-soft;
+                                    device-label := Text {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: row.device;
+                                        color: Theme.accent-text;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Text {
+                                    text: row.app-name;
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                Rectangle {
+                                    width: tag-label.preferred-width + 12px;
+                                    height: 20px;
+                                    border-radius: 10px;
+                                    background: Theme.bg-sidebar;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+                                    tag-label := Text {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: row.tag;
+                                        color: Theme.text-secondary;
+                                        font-size: 10.5px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 14px;
+                                Text {
+                                    text: "开始：" + row.started-at;
+                                    color: Theme.text-muted;
+                                    font-size: 11.5px;
+                                }
+                                Text {
+                                    text: "已持续：" + row.duration;
+                                    color: Theme.text-muted;
+                                    font-size: 11.5px;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Text {
+                                text: row.app-path;
+                                color: Theme.text-muted;
+                                font-family: "Cascadia Mono";
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -261,21 +637,7 @@ export component AppUpdateCard inherits VerticalLayout {
                     color: Theme.accent-text;
                 }
             }
-            if root.downloading: Rectangle {
-                height: 6px;
-                border-radius: 3px;
-                background: Theme.border-subtle;
-                clip: true;
-                Rectangle {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width * max(0.04, min(1.0, root.progress));
-                    height: parent.height;
-                    border-radius: 3px;
-                    background: Theme.accent-primary;
-                    animate width { duration: Theme.anim-duration == 0ms ? 0ms : 160ms; easing: ease-out; }
-                }
-            }
+            if root.downloading: ProgressBar { progress: root.progress; }
         }
         HorizontalLayout {
             spacing: 8px;

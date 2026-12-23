@@ -19,6 +19,7 @@ on:
           - notify
           - startup
           - netguard
+          - tarot
       tag_name:
         description: "Release tag (e.g. plugins-v20261212 or plugins-wallpaper-v1.0.3)"
         required: true

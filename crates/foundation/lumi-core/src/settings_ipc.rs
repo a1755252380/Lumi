@@ -20,6 +20,12 @@ pub const SETTINGS_CLASS: PCWSTR = w!("Lumi.Settings");
 pub const SETTINGS_TITLE: PCWSTR = w!("Lumi 设置中心");
 pub const SETTINGS_MESSAGE_CLASS: PCWSTR = w!("Lumi.Settings.Host");
 pub const OPEN_SALARY_SETTINGS: PCWSTR = w!("Lumi.Settings.OpenSalary");
+/// 独立轻量桌面组件属性浮窗（无需进入全屏桌面编辑模式）。
+pub const WIDGET_PANEL_TITLE: PCWSTR = w!("Lumi · 组件属性");
+pub const WIDGET_PANEL_MUTEX: PCWSTR = w!("Local\\Lumi.WidgetPanel.Singleton");
+pub const WIDGET_PANEL_MESSAGE_CLASS: PCWSTR = w!("Lumi.WidgetPanel.Host");
+/// wParam = 组件索引 (0..COUNT)，lParam = (anchor_x as u16) | ((anchor_y as u16) << 16)（虚拟桌面物理坐标，有符号 16 位）。
+pub const OPEN_WIDGET_PANEL: PCWSTR = w!("Lumi.WidgetPanel.Open");
 /// 仅传递打开窗口的意图，消息参数不携带任何会话数据。
 pub const CHAT_OPEN: PCWSTR = w!("Lumi.Companion.Open");
 /// 布局消息仅携带几何信息。低 10 位保持原有 DPI，旧宿主未传尺寸时使用原型默认值。

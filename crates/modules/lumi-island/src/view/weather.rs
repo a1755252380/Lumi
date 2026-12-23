@@ -242,7 +242,7 @@ pub(super) fn draw(
         } else {
             "天气监控已关闭（可在设置中心开启）"
         };
-        return canvas.label(label, area, 12.0, palette.muted);
+        return canvas.label(label, area, 12.0, palette.status_text);
     };
     if let Some(error) = weather
         .error
@@ -251,7 +251,7 @@ pub(super) fn draw(
     {
         canvas.solid_round_rect(rounded(area, 12.0), card_fill(state.light_mode))?;
         canvas.stroke_round_rect(rounded(area, 12.0), card_border(state.light_mode), 1.0)?;
-        return canvas.label(error, area, 12.0, palette.muted);
+        return canvas.label(error, area, 12.0, palette.status_text);
     }
 
     let layout = WeatherLayout::compute(area, weather.slots.len().max(1));

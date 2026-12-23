@@ -1,0 +1,544 @@
+import { Theme } from "../../../crates/foundation/aether-ui/ui/theme.slint";
+export { Theme }
+
+// V3 频谱专用材质，沿用系统主题，局部切换不改变设置中心。
+global Glass {
+    out property <color> surface: Theme.dark-mode ? #151926e8 : #f8fafceb;
+    out property <color> elevated: Theme.dark-mode ? #1e2336f2 : #fffffff5;
+    out property <color> line: Theme.dark-mode ? #ffffff22 : #0f172a1c;
+    out property <color> shine: Theme.dark-mode ? #ffffff29 : #fffffff2;
+    out property <color> ink: Theme.dark-mode ? #fffffff0 : #0f172aeb;
+    out property <color> secondary: Theme.dark-mode ? #ffffff9e : #0f172a94;
+    out property <color> muted: Theme.dark-mode ? #ffffff61 : #0f172a61;
+    out property <color> pill: Theme.dark-mode ? #ffffff13 : #0f172a0f;
+    out property <color> hover: Theme.dark-mode ? #ffffff21 : #0f172a1b;
+    out property <color> fill: Theme.dark-mode ? #7c8cff52 : #5b6bff38;
+    out property <color> tile: Theme.dark-mode ? #ffffff29 : #ffffffeb;
+    out property <color> accent: Theme.dark-mode ? #7c8cff : #5b6bff;
+    out property <color> tip-bg: Theme.dark-mode ? #10131ff0 : #0f172ae8;
+    out property <color> tip-ink: #fffffff5;
+    out property <color> danger: #ef4444cc;
+    out property <length> small: 10.5px;
+    out property <length> body: 12px;
+    out property <duration> fade: 180ms;
+}
+
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> hint;
+    in property <bool> selected;
+    in property <string> label;
+    in property <length> icon-size: 15px;
+    callback fire();
+    callback hover-changed(bool);
+    width: 30px; height: 30px;
+    accessible-role: button;
+    accessible-label: hint;
+    accessible-action-default => { root.fire(); }
+    border-radius: 9px;
+    background: label != "" ? Glass.pill : selected ? Glass.fill : area.has-hover ? Glass.hover : transparent;
+    animate background { duration: Glass.fade; }
+    Image {
+        x: root.label == "" ? (parent.width - self.width) / 2 : 8px;
+        width: root.icon-size; height: root.icon-size;
+        source: root.icon;
+        colorize: root.label != "" || area.has-hover ? Glass.ink : root.selected ? Glass.accent : Glass.secondary;
+        transform-scale: area.pressed ? 0.9 : 1;
+    }
+    if label != "": Text {
+        x: 24px; text: root.label; font-size: 11px; color: Glass.ink;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.fire(); }
+        changed has-hover => { root.hover-changed(self.has-hover); }
+    }
+}
+
+component Scrub inherits Rectangle {
+    in property <string> label;
+    in property <int> value;
+    in property <int> low;
+    in property <int> high;
+    in property <int> reset;
+    in property <bool> slider;
+    in property <bool> has-icon: true;
+    in property <image> icon;
+    in property <bool> percent;
+    in property <bool> raw-value;
+    in property <color> fill-color: Glass.fill;
+    out property <bool> peeking: peek && area.pressed;
+    out property <bool> dragging: area.pressed;
+    out property <bool> typing: entry.has-focus;
+    callback edit(int);
+    callback hover-changed(bool);
+    property <bool> peek;
+    property <int> start;
+    property <bool> editing;
+    height: slider ? 34px : 28px;
+    border-radius: slider ? 11px : 8px;
+    background: peeking ? Glass.elevated : area.has-hover ? Glass.hover : Glass.pill;
+    clip: true;
+    accessible-role: AccessibleRole.slider;
+    accessible-label: percent ? "不透明度" : label;
+    accessible-value: value;
+    Timer {
+        interval: 150ms;
+        running: root.slider && area.pressed && !root.peek;
+        triggered => { root.peek = true; }
+    }
+    if slider: Rectangle {
+        x: 0px;
+        width: max(0px, min(root.width, root.width * (root.value - root.low) / (root.high - root.low)));
+        border-top-right-radius: 4px; border-bottom-right-radius: 4px;
+        background: root.fill-color;
+        animate width { duration: 50ms; }
+    }
+    if (percent || slider) && root.has-icon: Image {
+        x: root.slider ? 11px : 9px; width: 13px; height: 13px;
+        source: root.icon; colorize: Glass.ink;
+    }
+    Text {
+        x: root.slider ? (root.has-icon ? 30px : 11px) : 9px;
+        text: root.label; color: root.slider ? Glass.ink : Glass.muted;
+        font-size: root.slider ? Glass.body : Glass.small; font-weight: 600;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 0px; width: parent.width - 9px;
+        text: root.raw-value ? root.value :
+            root.slider ? (root.percent ? root.value + "%" : round((root.value - root.low) * 100 / (root.high - root.low)) + "%") :
+            root.value + (root.percent ? " %" : "");
+        horizontal-alignment: right; vertical-alignment: center;
+        color: Glass.ink; font-size: root.slider ? 11px : Glass.body; font-weight: 600;
+        opacity: !root.slider || area.has-hover || area.pressed || root.percent ? 1 : 0;
+        animate opacity { duration: Glass.fade; }
+    }
+    area := TouchArea {
+        mouse-cursor: ew-resize;
+        changed has-hover => { root.hover-changed(self.has-hover); }
+        changed pressed => { if !self.pressed { root.peek = false; } }
+        function update() {
+            let v = root.slider ? root.low + (root.high - root.low) * self.mouse-x / self.width
+                : root.start + (self.mouse-x - self.pressed-x) / 1px;
+            root.edit(round(clamp(v, root.low, root.high)));
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.start = root.value;
+                if root.slider { self.update(); }
+            }
+        }
+        moved => { if self.pressed { self.update(); } }
+        double-clicked => { root.edit(root.reset); }
+        clicked => {
+            if !root.slider && abs(self.mouse-x - self.pressed-x) < 2px {
+                root.editing = true;
+                entry.text = root.value;
+                entry.focus();
+                entry.select-all();
+            }
+        }
+    }
+    Rectangle {
+        visible: root.editing;
+        background: entry.has-focus ? Theme.bg-control : transparent;
+        border-radius: Theme.control-radius;
+        entry := TextInput {
+            input-type: number;
+            changed has-focus => { if !self.has-focus { root.editing = false; } }
+            key-pressed(e) => {
+                if e.text == Key.Escape { self.clear-focus(); return accept; }
+                return reject;
+            }
+            opacity: self.has-focus ? 1 : 0;
+            color: Theme.text-primary;
+            font-size: Theme.body-size;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accepted => {
+                if self.text.is-float() { root.edit(round(clamp(self.text.to-float(), root.low, root.high))); }
+                self.clear-focus();
+            }
+        }
+    }
+}
+
+export component SpectrumTools inherits Window {
+    title: "Lumi · 频谱";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    in property <bool> expanded;
+    changed expanded => {
+        if !self.expanded {
+            root.tip-visible = false;
+            root.mixing = false;
+        }
+    }
+    in property <bool> fading;
+    in property <bool> locked;
+    in property <bool> flipped;
+    in property <bool> pinned;
+    in property <bool> hide-quiet;
+    in property <bool> full;
+    in property <int> style-id;
+    in property <int> palette-id;
+    in property <color> custom;
+    in-out property <string> hex-text: "#9380ED";
+    in-out property <bool> color-invalid;
+    changed hex-text => {
+        if !color-input.has-focus {
+            color-input.text = root.hex-text;
+        }
+    }
+    property <bool> mixing;
+    in property <int> damping;
+    in property <int> gain;
+    in property <int> alpha;
+    in property <int> w;
+    in property <int> h;
+    callback action(string, int);
+    callback set-color(string);
+    in-out property <int> first;
+
+    // 悬浮提示状态（统一在最顶层绘制，避免被子容器裁切）
+    property <bool> tip-visible;
+    property <string> tip-text;
+    property <length> tip-x;
+    property <length> tip-y;
+    function show-tip(on: bool, text: string, cx: length, y: length) {
+        if on {
+            root.tip-text = text;
+            root.tip-x = cx;
+            root.tip-y = y;
+            root.tip-visible = true;
+        } else if root.tip-text == text {
+            root.tip-visible = false;
+        }
+    }
+
+    property <bool> interacting:
+        damping-control.dragging || gain-control.dragging || alpha-control.dragging
+        || red-control.dragging || green-control.dragging || blue-control.dragging
+        || w-control.dragging || h-control.dragging
+        || w-control.typing || h-control.typing
+        || color-input.has-focus;
+    changed interacting => { root.action("interacting", self.interacting ? 1 : 0); }
+
+    property <bool> peek: damping-control.peeking || gain-control.peeking || alpha-control.peeking;
+    changed peek => { root.action("material", root.peek ? 0 : 1); }
+    width: expanded ? 788px : 70px;
+    height: expanded ? 167px : 34px;
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.action("close", 0); return accept; }
+            if e.text == "l" || e.text == "L" { root.action("lock", 0); return accept; }
+            return reject;
+        }
+    }
+    Rectangle {
+        border-radius: root.expanded ? 20px : 10px;
+        background: Glass.surface;
+        border-width: 1px;
+        border-color: Glass.line;
+        inner-shadow-color: Glass.shine;
+        inner-shadow-offset-y: 1px;
+        inner-shadow-blur: 1px;
+        opacity: root.peek || root.fading ? 0 : 1;
+        animate opacity { duration: Glass.fade; }
+    }
+    if !root.expanded: Rectangle {
+        IconButton { x: 2px; icon: @image-url("icons/settings.svg"); hint: "打开频谱工具栏"; fire => { root.action("open", 0); } }
+        IconButton { x: 38px; icon: root.locked ? @image-url("icons/lock.svg") : @image-url("icons/unlock.svg"); hint: root.locked ? "解锁" : "锁定"; selected: root.locked; fire => { root.action("lock", 0); } }
+    }
+    Rectangle {
+        visible: root.expanded;
+        x: 14px; y: 12px; width: 760px; height: 143px;
+        opacity: root.fading ? 0 : 1;
+        animate opacity { duration: 220ms; }
+
+        // 第 1 行：全部 9 种样式平铺展示 + 右侧快捷操作
+        Rectangle {
+            x: 0px; y: 0px; width: 760px; height: 50px;
+            opacity: root.peek ? 0.3 : 1;
+            animate opacity { duration: Glass.fade; }
+            Rectangle {
+                x: 0px; width: 616px; height: 50px;
+                background: Glass.pill; border-radius: 14px; clip: true;
+                Rectangle {
+                    x: 4px; width: 608px; height: 44px;
+                    Rectangle {
+                        x: root.style-id * 68px; width: 64px; height: 44px;
+                        background: Glass.tile; border-radius: 11px;
+                        inner-shadow-color: Glass.shine; inner-shadow-offset-y: 1px; inner-shadow-blur: 1px;
+                        drop-shadow-color: #00000024; drop-shadow-blur: 10px; drop-shadow-offset-y: 2px;
+                        animate x { duration: 420ms; easing: cubic-bezier(0.34,1.56,0.64,1); }
+                    }
+                    for caption[i] in ["极光纱幕","液态时间线","镜湖声影","微光地平线","声学等高线","琉璃悬浮光柱","苍穹极镜","蝶翼声波","悬镜音弦"]: Rectangle {
+                        x: i * 68px; width: 64px; height: 44px;
+                        accessible-role: button; accessible-label: caption;
+                        accessible-action-default => { root.action("style", i); }
+                        property <color> tint: i == root.style-id || area.has-hover ? Glass.ink : Glass.secondary;
+                        Image {
+                            y: 7px; width: 22px; height: 13px;
+                            source: [@image-url("icons/aurora.svg"), @image-url("icons/liquid.svg"),
+                                @image-url("icons/mirror.svg"), @image-url("icons/horizon.svg"),
+                                @image-url("icons/contours.svg"), @image-url("icons/bars.svg"),
+                                @image-url("icons/sky.svg"), @image-url("icons/wings.svg"), @image-url("icons/strings.svg")][i];
+                            colorize: parent.tint;
+                        }
+                        Text {
+                            y: 22px; height: 15px; width: parent.width;
+                            text: caption; color: parent.tint;
+                            horizontal-alignment: center; vertical-alignment: center;
+                            font-size: i == 5 ? 10px : Glass.small; font-weight: i == root.style-id ? 600 : 400;
+                        }
+                        area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.action("style", i); }
+                        }
+                    }
+                }
+            }
+            IconButton {
+                x: 632px;
+                icon: root.locked ? @image-url("icons/lock.svg") : @image-url("icons/unlock.svg");
+                hint: root.locked ? "解锁位置与尺寸" : "锁定并穿透";
+                selected: root.locked;
+                fire => { root.action("lock", 0); }
+                hover-changed(on) => { root.show-tip(on, root.locked ? "解锁位置与尺寸" : "锁定并穿透", 661px, 50px); }
+            }
+            IconButton {
+                x: 664px;
+                icon: @image-url("icons/quiet.svg");
+                hint: root.hide-quiet ? "静音隐退：已开启（静音自动隐藏）" : "静音隐退：已关闭（保持呼吸）";
+                selected: root.hide-quiet;
+                fire => { root.action("quiet", 0); }
+                hover-changed(on) => { root.show-tip(on, root.hide-quiet ? "静音自动隐藏（点击恢复呼吸）" : "静音保持呼吸（点击自动隐藏）", 693px, 50px); }
+            }
+            IconButton {
+                x: 696px;
+                icon: Theme.dark-mode ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
+                hint: Theme.dark-mode ? "切换为浅色面板" : "切换为深色面板";
+                fire => { Theme.dark-mode = !Theme.dark-mode; root.action("material", 1); }
+                hover-changed(on) => { root.show-tip(on, Theme.dark-mode ? "切换浅色面板" : "切换深色面板", 725px, 50px); }
+            }
+            IconButton {
+                x: 728px;
+                icon: @image-url("icons/close.svg");
+                hint: "关闭面板 (Esc)";
+                fire => { root.action("close", 0); }
+                hover-changed(on) => { root.show-tip(on, "关闭面板", 750px, 50px); }
+            }
+        }
+
+        // 第 2 行（常规）：阻尼 / 灵敏度 / 配色球
+        Rectangle {
+            x: 0px; y: 60px; height: 34px; width: parent.width;
+            visible: !root.mixing;
+            damping-control := Scrub {
+                x: 0px; width: 290px; slider: true; icon: @image-url("icons/damping.svg"); label: "阻尼";
+                value: root.damping; low: 5; high: 22; reset: 11;
+                opacity: gain-control.peeking || alpha-control.peeking ? 0.3 : 1;
+                edit(v) => { root.action("damping", v); }
+            }
+            gain-control := Scrub {
+                x: 300px; width: 290px; slider: true; icon: @image-url("icons/gain.svg"); label: "灵敏度";
+                value: root.gain; low: 50; high: 250; reset: 125;
+                opacity: damping-control.peeking || alpha-control.peeking ? 0.3 : 1;
+                edit(v) => { root.action("gain", v); }
+            }
+            for name[i] in ["跟随封面","极光渐变","纯白","自定义颜色"]: Rectangle {
+                x: 610px + i * 38px; width: 28px; height: 34px;
+                accessible-role: button; accessible-label: name;
+                opacity: root.peek ? 0.3 : 1;
+                Rectangle {
+                    border-radius: 15px; width: 29px; height: 29px;
+                    border-width: root.palette-id == [6, 2, -2, -1][i] ? 1.8px : 0px;
+                    border-color: Glass.ink;
+                }
+                Rectangle {
+                    width: 22px; height: 22px; border-radius: 11px;
+                    background: i == 0 ? @linear-gradient(45deg, #38bdf8, #a855f7, #ec4899) :
+                        i == 1 ? @linear-gradient(135deg, #6366f1, #38bdf8) :
+                        i == 2 ? @linear-gradient(135deg, #ffffff, #cbd5e1) :
+                        root.palette-id == -1 ? root.custom : Glass.pill;
+                    if i == 0: Rectangle {
+                        border-radius: 11px;
+                        background: @linear-gradient(140deg, #6366f1, #6366f100 55%, #38bdf8bb);
+                    }
+                    if i == 3: Text { text: "+"; color: Glass.secondary; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => { root.show-tip(self.has-hover, name, 638px + i * 38px, 44px); }
+                    clicked => {
+                        if i == 3 {
+                            root.mixing = true;
+                            root.tip-visible = false;
+                        }
+                        else if i == 2 { root.action("white", 0); }
+                        else { root.action("palette", i == 0 ? 6 : 2); }
+                    }
+                }
+            }
+        }
+
+        // 第 2 行（自定义调色）：静态 RGB 滑块（避免动态数组重建中断拖拽）+ 色号输入框
+        Rectangle {
+            x: 0px; y: 60px; width: parent.width; height: 34px;
+            visible: root.mixing;
+            red-control := Scrub {
+                x: 0px; width: 174px;
+                label: "红"; has-icon: false; raw-value: true; slider: true;
+                fill-color: #ef444466;
+                low: 0; high: 255; reset: 147;
+                value: root.custom.red;
+                edit(v) => { root.action("red", v); }
+            }
+            green-control := Scrub {
+                x: 182px; width: 174px;
+                label: "绿"; has-icon: false; raw-value: true; slider: true;
+                fill-color: #22c55e66;
+                low: 0; high: 255; reset: 128;
+                value: root.custom.green;
+                edit(v) => { root.action("green", v); }
+            }
+            blue-control := Scrub {
+                x: 364px; width: 174px;
+                label: "蓝"; has-icon: false; raw-value: true; slider: true;
+                fill-color: #3b82f666;
+                low: 0; high: 255; reset: 237;
+                value: root.custom.blue;
+                edit(v) => { root.action("blue", v); }
+            }
+            Rectangle {
+                x: 546px; y: 0px; width: 34px; height: 34px;
+                border-radius: 10px;
+                border-width: 1px; border-color: Glass.line;
+                background: root.custom;
+            }
+            Rectangle {
+                x: 588px; y: 0px; width: 134px; height: 34px;
+                border-radius: 10px;
+                background: color-input.has-focus ? Glass.elevated : Glass.pill;
+                border-width: 1px;
+                border-color: root.color-invalid ? Glass.danger : color-input.has-focus ? Glass.accent : Glass.line;
+                color-input := TextInput {
+                    x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
+                    text: root.hex-text;
+                    color: Glass.ink;
+                    font-size: 11.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    single-line: true;
+                    edited => { root.color-invalid = false; }
+                    accepted => {
+                        root.set-color(self.text);
+                        self.clear-focus();
+                    }
+                    changed has-focus => {
+                        if !self.has-focus {
+                            if self.text != root.hex-text {
+                                root.set-color(self.text);
+                            }
+                        }
+                    }
+                    key-pressed(e) => {
+                        if e.text == Key.Escape {
+                            self.text = root.hex-text;
+                            root.color-invalid = false;
+                            self.clear-focus();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+            IconButton {
+                x: 730px; y: 2px;
+                icon: @image-url("icons/close.svg");
+                hint: "返回";
+                fire => { root.mixing = false; root.tip-visible = false; }
+                hover-changed(on) => { root.show-tip(on, "返回", 750px, 44px); }
+            }
+        }
+
+        Rectangle {
+            x: 0px; y: 104px; height: 1px; width: parent.width;
+            background: Glass.line; opacity: root.peek ? 0.3 : 1;
+        }
+
+        // 第 3 行：宽高 / 对齐与全宽 / 翻转 / 填充式不透明度滑块 / 层级切换
+        Rectangle {
+            x: 0px; y: 115px; width: parent.width; height: 28px;
+            opacity: root.peek ? 0.3 : 1;
+            animate opacity { duration: Glass.fade; }
+            w-control := Scrub { x: 0px; width: 92px; label: "W"; value: root.w; low: 100; high: 16384; reset: 480; edit(v) => { root.action("width", v); } }
+            h-control := Scrub { x: 100px; width: 88px; label: "H"; value: root.h; low: 40; high: 8192; reset: 190; edit(v) => { root.action("height", v); } }
+            for pos in [204px, 372px]: Rectangle { x: pos; height: 16px; width: 1px; background: Glass.line; }
+            for hint[i] in ["居中","贴底","贴顶","全宽"]: IconButton {
+                x: 222px + 34px * i; width: 30px; height: 28px; icon-size: 14px;
+                icon: [@image-url("icons/center.svg"), @image-url("icons/bottom.svg"), @image-url("icons/top.svg"), @image-url("icons/full.svg")][i];
+                hint: i == 3 && root.full ? "还原宽度" : hint;
+                selected: i == 3 && root.full;
+                fire => { root.action(["center","bottom","top","full"][i], 0); }
+                hover-changed(on) => {
+                    root.show-tip(on, i == 3 && root.full ? "还原宽度" : hint, 251px + 34px * i, 96px);
+                }
+            }
+            IconButton {
+                x: 390px; width: 30px; height: 28px; icon-size: 14px;
+                icon: @image-url("icons/flip.svg");
+                selected: root.flipped;
+                hint: root.flipped ? "取消垂直翻转" : "垂直翻转";
+                fire => { root.action("flip", 0); }
+                hover-changed(on) => { root.show-tip(on, root.flipped ? "取消垂直翻转" : "垂直翻转", 419px, 96px); }
+            }
+            alpha-control := Scrub {
+                x: 428px; width: 236px; height: 28px;
+                slider: true; percent: true;
+                icon: @image-url("icons/opacity.svg");
+                label: "不透明度";
+                value: root.alpha; low: 20; high: 100; reset: 92;
+                edit(v) => { root.action("alpha", v); }
+                hover-changed(on) => { root.show-tip(on, "拖动调整不透明度（双击重置）", 560px, 96px); }
+            }
+            IconButton {
+                x: 676px; width: 84px; height: 28px; icon-size: 12px;
+                icon: @image-url("icons/layers.svg");
+                hint: root.pinned ? "当前置顶，点击切换桌面层" : "当前桌面层，点击切换置顶";
+                label: root.pinned ? "置顶" : "桌面";
+                fire => { root.action("pin", 0); }
+                hover-changed(on) => { root.show-tip(on, root.pinned ? "切换至桌面层" : "切换至置顶层", 726px, 96px); }
+            }
+        }
+    }
+
+    // 顶层悬浮提示框（始终在窗口内居中显示，不被裁切）
+    if root.expanded && root.tip-visible && root.tip-text != "": Rectangle {
+        property <length> bubble-w: max(52px, tip-label.preferred-width + 18px);
+        x: clamp(root.tip-x - self.bubble-w / 2, 10px, root.width - self.bubble-w - 10px);
+        y: clamp(root.tip-y, 6px, root.height - 28px);
+        width: self.bubble-w;
+        height: 22px;
+        border-radius: 7px;
+        background: Glass.tip-bg;
+        border-width: 1px;
+        border-color: #ffffff24;
+        drop-shadow-color: #00000040;
+        drop-shadow-blur: 8px;
+        drop-shadow-offset-y: 2px;
+        tip-label := Text {
+            text: root.tip-text;
+            color: Glass.tip-ink;
+            font-size: 10.5px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}

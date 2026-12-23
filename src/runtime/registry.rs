@@ -92,4 +92,19 @@ impl ModuleRegistry {
         }
         animating
     }
+
+    pub fn dispatch_window_message(
+        &mut self,
+        message: u32,
+        wparam: windows::Win32::Foundation::WPARAM,
+        lparam: windows::Win32::Foundation::LPARAM,
+        ctx: &mut RuntimeContext<'_>,
+    ) -> bool {
+        for feature in &mut self.features {
+            if feature.on_window_message(message, wparam, lparam, ctx) {
+                return true;
+            }
+        }
+        false
+    }
 }

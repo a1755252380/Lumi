@@ -124,6 +124,8 @@ pub struct Manifest {
     pub sidebar_icon: Option<String>,
     #[serde(default)]
     pub slots: Vec<SlotSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub desktop_widgets: Vec<crate::desktop_widget::DesktopWidgetSpec>,
     #[serde(default)]
     pub settings_schema: Vec<SettingField>,
 }
@@ -311,6 +313,14 @@ impl Manifest {
         {
             return Err(invalid("persona-binding requires a sidecar plugin"));
         }
+        if self.kind != PluginKind::Sidecar
+            && self
+                .capabilities
+                .iter()
+                .any(|name| name == crate::rpc::AI_GENERATE_CAPABILITY)
+        {
+            return Err(invalid("ai-generate requires a sidecar plugin"));
+        }
         if let Some(icon) = &self.icon {
             if icon.key.len() > 64 {
                 return Err(invalid("invalid icon.key length"));
@@ -328,6 +338,24 @@ impl Manifest {
             if let Some(accent) = &icon.accent {
                 if !is_valid_hex_color(accent) {
                     return Err(invalid("invalid icon.accent hex color"));
+                }
+            }
+        }
+        if !self.desktop_widgets.is_empty() {
+            if !self
+                .capabilities
+                .iter()
+                .any(|cap| cap == crate::desktop_widget::DESKTOP_WIDGET_CAPABILITY)
+            {
+                return Err(invalid("desktop_widgets requires desktop-widget capability"));
+            }
+            if self.desktop_widgets.len() > crate::desktop_widget::MAX_DESKTOP_WIDGETS {
+                return Err(invalid("too many desktop_widgets declarations"));
+            }
+            let mut widget_ids = BTreeSet::new();
+            for spec in &self.desktop_widgets {
+                if !spec.valid() || !widget_ids.insert(&spec.id) {
+                    return Err(invalid("invalid or duplicate desktop_widget declaration"));
                 }
             }
         }

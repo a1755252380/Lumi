@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "startup",
   "name": "序曲",
-  "version": "2.1.3",
+  "version": "2.1.5",
   "kind": "sidecar",
   "runtime": "Sidecar",
   "entry": "plugin-startup.exe",
@@ -25,7 +25,8 @@
   },
   "capabilities": [
     "sidecar-anchor",
-    "settings-sidebar"
+    "settings-sidebar",
+    "standalone-window"
   ],
   "sidebar_icon": "M 13 2 L 4 14 H 11 L 10 22 L 20 10 H 13 Z",
   "slots": [

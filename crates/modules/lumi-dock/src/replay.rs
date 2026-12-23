@@ -80,6 +80,36 @@ fn native_hover_name_render() {
 }
 
 #[test]
+fn widget_release_requires_an_uncancelled_press_on_the_same_item() {
+    let displays = topology();
+    let monitor = primary_monitor(&displays).unwrap();
+    let mut config = DockBarConfig::default();
+    config.containers[0].items = vec![DockItemConfig::Widget {
+        kind: DockWidgetKind::MiniAudio,
+        path: None,
+    }];
+    let mut bar = DockBar::new(HWND::default(), &config, monitor, DropQueue::default()).unwrap();
+    bar.reveal.snap(1.0);
+    bar.update_window_bounds().unwrap();
+    bar.update_hit_regions(&bar.frame(), bar.window.dpi());
+    let item = bar._subclass.state.hit_regions.borrow()[0];
+    let client = POINT {
+        x: (item.left + item.right) / 2,
+        y: (item.top + item.bottom) / 2,
+    };
+    let hit = Some((0, Some(0)));
+    let press = |bar: &mut DockBar| bar.begin_drag(POINT::default(), client, false);
+    press(&mut bar);
+    assert!(bar.take_widget_click(hit));
+    assert!(!bar.take_widget_click(hit));
+    press(&mut bar);
+    assert!(!bar.take_widget_click(Some((0, Some(1)))));
+    press(&mut bar);
+    bar.cancel_drag().unwrap();
+    assert!(!bar.take_widget_click(hit));
+}
+
+#[test]
 fn dock_native_gap_hit_test_preserves_drop_area() {
     let displays = topology();
     let monitor = primary_monitor(&displays).unwrap();
@@ -367,7 +397,21 @@ fn native_edit_round_trip() {
     let path = dir.join("config.toml");
     let mut config = AppConfig::default();
     config.dock.enabled = true;
-    config.dock.bars = vec![DockBarConfig::default()];
+    let mut source = DockBarConfig::default();
+    source.containers[0].items.clear();
+    source.containers[0].pin("source.exe".into());
+    let mut target = source.clone();
+    target.id = "second".into();
+    target.show_hover_name = false;
+    target.click_through_gaps = false;
+    target.edge = if source.edge == DockEdge::Top {
+        DockEdge::Bottom
+    } else {
+        DockEdge::Top
+    };
+    target.containers[0].items.clear();
+    target.containers[0].pin("target.exe".into());
+    config.dock.bars = vec![source, target];
     config.save(&path).unwrap();
     let host = OverlayWindow::new(
         HWND::default(),
@@ -387,14 +431,7 @@ fn native_edit_round_trip() {
         .placements
         .push(lumi_core::config::DockPlacement::from(&original));
     edited.icon_size = 64.0;
-    for expected in [edited, original] {
-        let runtime = manager.runtime.as_mut().unwrap();
-        let updates = if runtime.undo.is_empty() {
-            vec![expected.clone()]
-        } else {
-            runtime.undo.clone()
-        };
-        runtime.submit(&path, updates);
+    let wait_for_save = |manager: &mut DockManager, config: &AppConfig| {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut msg = MSG::default();
         loop {
@@ -415,12 +452,249 @@ fn native_edit_round_trip() {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(manager.message(&msg, &path, &config).unwrap());
+        assert!(manager.message(&msg, &path, config).unwrap());
+    };
+    for expected in [edited, original] {
+        let runtime = manager.runtime.as_mut().unwrap();
+        let updates = if runtime.undo.is_empty() {
+            vec![expected.clone()]
+        } else {
+            runtime.undo.clone()
+        };
+        runtime.submit(&path, updates);
+        wait_for_save(&mut manager, &config);
         assert_eq!(manager.take_bar_update().unwrap(), expected);
         assert_eq!(manager.runtime.as_ref().unwrap().bars[0].config, expected);
         config = AppConfig::load(&path).unwrap();
         assert_eq!(config.dock.bars[0], expected);
     }
+    // 模拟快速跨栏，按下和松手之间没有收到移动消息。
+    let runtime = manager.runtime.as_mut().unwrap();
+    let center = |bar: &mut DockBar| {
+        bar.shown = true;
+        bar.reveal_requested = true;
+        bar.reveal.snap(1.0);
+        bar.update_window_bounds().unwrap();
+        let ([left, top], scale) = bar.layout_transform();
+        let [x, y] = bar.layout.item_center(0, 0);
+        POINT {
+            x: (left + x * scale).round() as i32,
+            y: (top + y * scale).round() as i32,
+        }
+    };
+    let start = center(&mut runtime.bars[0]);
+    let end = center(&mut runtime.bars[1]);
+    let hwnd = runtime.bars[0].window.hwnd();
+    // 先走捕获丢失路径，确认随后的松手不会提交编辑。
+    let before = std::fs::read(AppConfig::dock_bar_path(&path, &config.dock.bars[0].id)).unwrap();
+    for (message, point) in [
+        (POINTER_DOWN, start),
+        (POINTER_DRAG, end),
+        (OVERLAY_CAPTURE_LOST, end),
+        (POINTER_UP, end),
+    ] {
+        let msg = MSG {
+            message,
+            wParam: WPARAM(hwnd.0 as usize),
+            lParam: pack_point(point),
+            ..Default::default()
+        };
+        assert!(runtime.handle(&msg, &path, &config).unwrap());
+        if message == POINTER_DRAG {
+            assert!(
+                runtime.bars[0]
+                    .drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.active)
+            );
+        }
+    }
+    assert!(runtime.pending_edit.is_none() && runtime.bars[0].drag.is_none());
+    assert_eq!(runtime.bars[0].config, config.dock.bars[0]);
+    assert_eq!(
+        std::fs::read(AppConfig::dock_bar_path(&path, &config.dock.bars[0].id)).unwrap(),
+        before
+    );
+    // 取消后图标从拖放位置回弹，等动画归位再从原中心开始第二次手势。
+    for _ in 0..120 {
+        runtime.bars[0].step(Duration::from_millis(16));
+    }
+    assert!(!runtime.bars[0].layout.active());
+    let start = center(&mut runtime.bars[0]);
+    let end = center(&mut runtime.bars[1]);
+    for (message, point) in [(POINTER_DOWN, start), (POINTER_UP, end)] {
+        let msg = MSG {
+            message,
+            wParam: WPARAM(hwnd.0 as usize),
+            lParam: pack_point(point),
+            ..Default::default()
+        };
+        assert!(runtime.handle(&msg, &path, &config).unwrap());
+    }
+    assert!(runtime.pending_edit.is_some());
+    wait_for_save(&mut manager, &config);
+    let saved = AppConfig::load(&path).unwrap();
+    assert!(saved.dock.bars[0].click_through_gaps);
+    assert!(saved.dock.bars[0].show_hover_name);
+    assert!(!saved.dock.bars[1].click_through_gaps);
+    assert!(!saved.dock.bars[1].show_hover_name);
+    assert!(saved.dock.bars[0].containers[0].items.is_empty());
+    assert!(
+        saved.dock.bars[1].containers[0]
+            .items
+            .contains(&config.dock.bars[0].containers[0].items[0])
+    );
     manager.disable();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "需要 Windows 桌面，循环创建并销毁双栏和后台服务"]
+fn native_dock_lifecycle() {
+    let host = OverlayWindow::new(
+        HWND::default(),
+        RECT {
+            left: 0,
+            top: 0,
+            right: 2,
+            bottom: 2,
+        },
+    )
+    .unwrap();
+    let mut config = AppConfig::default();
+    config.dock.enabled = true;
+    let mut first = DockBarConfig::default();
+    first.containers[0].pin("explorer.exe".into());
+    let mut second = first.clone();
+    second.id = "secondary".into();
+    second.edge = DockEdge::Right;
+    second.click_through_gaps = false;
+    config.dock.bars = vec![first, second];
+    let mut manager = DockManager::new(host.hwnd());
+    let displays = topology();
+    for cycle in 1..=20 {
+        manager.configure(&config).unwrap();
+        let runtime = manager.runtime.as_mut().unwrap();
+        assert_eq!(runtime.bars.len(), 2);
+        assert!(runtime.icons.is_some() && runtime.tracker.is_some());
+        let windows: Vec<_> = runtime
+            .bars
+            .iter_mut()
+            .map(|bar| {
+                bar.reveal.snap(1.0);
+                bar.shown = true;
+                bar.reveal_requested = true;
+                bar.update_hit_regions(&bar.frame(), bar.window.dpi());
+                assert!(!bar._subclass.state.hit_regions.borrow().is_empty());
+                bar.finish_exit();
+                assert!(!bar.animating());
+                assert!(bar._subclass.state.hit_regions.borrow().is_empty());
+                bar.window.hwnd()
+            })
+            .collect();
+        manager.disable();
+        assert!(manager.runtime.is_none() && manager.frame_handle().is_none());
+        for hwnd in windows {
+            // 只检查本轮创建的窗口，防止禁用后保留透明命中区。
+            assert!(!unsafe { IsWindow(hwnd) }.as_bool());
+        }
+        assert!(same_display_layout(&displays, &topology()));
+        std::thread::sleep(Duration::from_millis(100));
+        println!("cycle {cycle} stopped");
+    }
+}
+
+#[test]
+#[ignore = "需要 Direct3D 硬件设备，在隐藏窗口提交七种材质和两种主题"]
+fn native_material_matrix() {
+    use lumi_core::config::DockMaterial::*;
+    let monitors = topology();
+    let monitor = primary_monitor(&monitors).unwrap();
+    let device = Device::new().unwrap();
+    let mut config = DockBarConfig::default();
+    config.containers[0].pin("sample.exe".into());
+    let mut bar = DockBar::new(HWND::default(), &config, monitor, DropQueue::default()).unwrap();
+    bar.reveal.snap(1.0);
+    let widgets = Widgets::default();
+    for material in [
+        Transparent,
+        AppleGlass,
+        ModularPills,
+        FrostedIsland,
+        PrismGlass,
+        AmbientAura,
+        MultiGrid,
+    ] {
+        bar.config.containers[0].material = material;
+        bar.rebuild();
+        bar.reposition().unwrap();
+        let [x, y] = bar.layout.item_center(0, 0);
+        for light in [false, true] {
+            for real_backdrop_blur in [false, true] {
+                bar.window
+                    .draw(&device, |canvas, _, _| {
+                        bar.layout.draw(
+                            canvas,
+                            &mut DrawData {
+                                light,
+                                real_backdrop_blur,
+                                glass_refraction: true,
+                                reveal_alpha: 1.0,
+                                resizing: None,
+                                hover: Some((0, Some(0))),
+                                dragging: None,
+                                icons: &mut None,
+                                windows: &[],
+                                widgets: &widgets,
+                            },
+                        )
+                    })
+                    .unwrap();
+                assert_eq!(bar.layout.hit(x, y), Some((0, Some(0))));
+            }
+        }
+    }
+}
+
+#[test]
+fn mixed_dpi_reconnect_keeps_saved_floating_layout() {
+    let mut primary = primary_monitor(&topology()).unwrap().clone();
+    primary.primary = true;
+    primary.physical_displays.clear();
+    let mut external = primary.clone();
+    external.primary = false;
+    external.work = RECT {
+        left: -2560,
+        top: -300,
+        right: 0,
+        bottom: 1100,
+    };
+    external.area = external.work;
+    external
+        .physical_displays
+        .push(lumi_core::display::PhysicalDisplay {
+            id: "external".into(),
+            name: "secondary".into(),
+        });
+    let config = DockBarConfig {
+        edge: DockEdge::Floating,
+        position: Some([250.0, 180.0]),
+        fallback_primary: true,
+        monitor_device_id: Some("external".into()),
+        ..Default::default()
+    };
+    let place = |displays: &[Monitor]| {
+        let screen = choose_monitor(displays, &config).unwrap();
+        let rect = place_bar(&config, screen.work, [360.0, 64.0], screen.dpi);
+        assert_eq!(intersection(rect, screen.work), Some(rect));
+        rect
+    };
+    for dpi in [96, 120, 144, 192] {
+        external.dpi = dpi;
+        let before = place(&[primary.clone(), external.clone()]);
+        assert_eq!(before.left, external.work.left + to_pixels(250.0, dpi));
+        assert_eq!(before.top, external.work.top + to_pixels(180.0, dpi));
+        assert_ne!(place(std::slice::from_ref(&primary)), before);
+        assert_eq!(place(&[external.clone(), primary.clone()]), before);
+    }
 }

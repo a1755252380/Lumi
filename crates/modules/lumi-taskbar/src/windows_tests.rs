@@ -386,3 +386,35 @@ fn live_taskbar_snapshot() {
     // SAFETY: 当前线程创建的测试窗口已经解除钩子。
     unsafe { DestroyWindow(host).unwrap() };
 }
+
+#[test]
+fn effects_reconfigure_is_incremental_and_stops_cleanly_when_disabled() {
+    let host = message_window();
+    let mut cfg = Taskbar {
+        enabled: true,
+        desktop_mode: "normal".into(),
+        maximized_mode: "normal".into(),
+        info_widget_enabled: true,
+        info_widget_refresh_ms: 1500,
+        ..Default::default()
+    };
+    let mut effects = effects::Effects::start(host, &cfg, true, false).unwrap();
+    assert!(effects.has_worker());
+    assert!(effects.has_timer());
+    // 微调不透明度与采样间隔应原地更新，不销毁重建实例或重启定时器。
+    cfg.tint_opacity = 65;
+    cfg.info_widget_refresh_ms = 2000;
+    effects.reconfigure(&cfg, true, true);
+    assert!(effects.has_worker());
+    assert!(effects.has_timer());
+    // 关闭信息组件并仅保留原生模式后，工作线程与定时器均应释放。
+    cfg.info_widget_enabled = false;
+    effects.reconfigure(&cfg, true, false);
+    assert!(!effects.has_worker());
+    assert!(!effects.has_timer());
+    drop(effects);
+    unsafe {
+        assert!(KillTimer(host, 44).is_err());
+        DestroyWindow(host).unwrap();
+    }
+}

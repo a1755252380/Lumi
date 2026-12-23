@@ -1,0 +1,117 @@
+import { Theme } from "theme.slint";
+import { JellyToggle } from "navigation.slint";
+
+export component CardSurface inherits Rectangle {
+    border-radius: Theme.card-radius;
+    background: Theme.bg-card;
+    drop-shadow-color: Theme.card-shadow;
+    drop-shadow-offset-y: Theme.card-shadow-y;
+    drop-shadow-blur: Theme.card-blur;
+}
+
+// 自由定位的内容不能套用 Card 的纵向布局。
+export component OutlinedCard inherits CardSurface {
+    vertical-stretch: 0;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+}
+
+export component FlatCard inherits Rectangle {
+    background: Theme.bg-card;
+    border-radius: Theme.card-radius;
+    border-width: 1px;
+    border-color: Theme.border-faint;
+}
+
+export component Card inherits CardSurface {
+    VerticalLayout { @children }
+}
+
+export component SettingCard inherits Rectangle {
+    in property <string> heading;
+    in property <string> description;
+    in property <bool> inline-control: false;
+    in property <bool> checked;
+    callback toggled(bool);
+    border-radius: Theme.card-radius;
+    background: Theme.bg-card;
+    drop-shadow-color: Theme.card-shadow;
+    drop-shadow-offset-y: Theme.card-shadow-y;
+    drop-shadow-blur: Theme.card-blur;
+    VerticalLayout {
+        padding-top: 16px;
+        padding-bottom: 16px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 9px;
+        VerticalLayout {
+            spacing: 4px;
+            padding-right: root.inline-control ? 70px : 0px;
+            Text { text: root.heading; color: Theme.text-primary; font-size: Theme.heading-size; font-weight: 600; wrap: word-wrap; }
+            if root.description != "": Text {
+                text: root.description;
+                color: Theme.text-secondary;
+                font-size: Theme.caption-size;
+                wrap: word-wrap;
+            }
+        }
+        @children
+    }
+    if root.inline-control: JellyToggle {
+        x: parent.width - self.width - 18px;
+        y: (parent.height - self.height) / 2;
+        checked: root.checked;
+        label: root.heading;
+        changed(on) => { root.toggled(on); }
+    }
+}
+
+export component VisualCard inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback activated;
+
+    forward-focus: card-focus;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+
+    Rectangle {
+        width: parent.width - (card-touch.pressed ? 3px : 0px);
+        height: parent.height - (card-touch.pressed ? 2px : 0px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.preview-radius;
+        border-width: root.active ? 1.5px : (card-focus.has-focus ? 1px : 1px);
+        border-color: root.active ? Theme.accent-primary
+            : (card-focus.has-focus ? Theme.accent-text : Theme.border-subtle);
+        background: !root.enabled ? Theme.bg-control
+            : root.active ? Theme.accent-soft
+            : (card-touch.has-hover ? Theme.visual-card-hover : Theme.visual-card-bg);
+        drop-shadow-color: !root.enabled || card-touch.pressed ? transparent
+            : (root.active ? Theme.accent-glow : Theme.card-shadow);
+        drop-shadow-offset-y: root.active ? Theme.card-shadow-y : Theme.button-shadow-y;
+        drop-shadow-blur: root.active ? Theme.selected-blur : 7px;
+        animate width, height { duration: Theme.anim-duration == 0ms ? 0ms : 150ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+        animate background, border-color { duration: Theme.anim-duration == 0ms ? 0ms : 160ms; }
+    }
+
+    @children
+
+    card-focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.activated();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    card-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.activated(); }
+    }
+}

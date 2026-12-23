@@ -100,6 +100,7 @@ struct WindowInput {
     events: HWND,
     screen_hit_bounds: RefCell<Option<Vec<RECT>>>,
     clear_black: bool,
+    background: bool,
 }
 
 struct Surface {
@@ -181,6 +182,7 @@ impl OverlayWindow {
             events,
             screen_hit_bounds: RefCell::new(None),
             clear_black: with_redirection,
+            background,
         });
         let redirection_style = if with_redirection {
             WINDOW_EX_STYLE(0)
@@ -646,6 +648,22 @@ unsafe extern "system" fn window_proc(
                     );
                 }
                 return LRESULT(0);
+            }
+            WM_WINDOWPOSCHANGING => {
+                // 桌面背景层非置顶窗口严禁被系统擅自提到 HWND_TOP / HWND_NOTOPMOST，
+                // 避免打开文件夹或切换前景应用时瞬间穿透到其他软件最上层并闪白框。
+                if input.is_some_and(|i| i.background) {
+                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                    if ex & WS_EX_TOPMOST.0 == 0 {
+                        let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+                        if (wp.flags.0 & SWP_NOZORDER.0) == 0
+                            && (wp.hwndInsertAfter == HWND_TOP
+                                || wp.hwndInsertAfter == HWND_NOTOPMOST)
+                        {
+                            wp.flags |= SWP_NOZORDER;
+                        }
+                    }
+                }
             }
             WM_CAPTURECHANGED => {
                 if !events.is_invalid() {

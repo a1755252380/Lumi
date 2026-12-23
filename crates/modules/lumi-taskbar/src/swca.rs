@@ -119,21 +119,8 @@ impl Backend for Swca {
         {
             return Some(false);
         }
-        if style.mode == TaskbarMode::Mica {
-            use windows::Win32::Graphics::Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DwmGetWindowAttribute};
-            let mut backdrop = 0i32;
-            // SAFETY: 此 DWM 属性的输出为 32 位枚举。
-            unsafe {
-                DwmGetWindowAttribute(
-                    window.hwnd,
-                    DWMWA_SYSTEMBACKDROP_TYPE,
-                    (&raw mut backdrop).cast(),
-                    size_of::<i32>() as u32,
-                )
-            }
-            .ok()?;
-            return Some(backdrop == 2);
-        }
+        // Explorer 任务栏属于跨进程窗口，DWMWA_SYSTEMBACKDROP_TYPE 在 Win11 下不支持跨进程写入，
+        // 云母外观回退为 SWCA 亚克力参数，此处仅校验 SWCA 读回即可避免误判重刷。
         Some(true)
     }
 
@@ -153,16 +140,19 @@ impl Backend for Swca {
         let should_reset_backdrop =
             style.mode == TaskbarMode::Normal || self.mica_windows.remove(&key);
         if style.mode == TaskbarMode::Mica {
-            self.mica_windows.insert(key);
             let backdrop: i32 = 2;
-            let _ = unsafe {
+            if unsafe {
                 windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
                     window.hwnd,
                     windows::Win32::Graphics::Dwm::DWMWA_SYSTEMBACKDROP_TYPE,
                     (&raw const backdrop).cast(),
                     size_of::<i32>() as u32,
                 )
-            };
+            }
+            .is_ok()
+            {
+                self.mica_windows.insert(key);
+            }
         } else if should_reset_backdrop {
             let backdrop: i32 = 0;
             let _ = unsafe {

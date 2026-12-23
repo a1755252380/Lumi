@@ -1,9 +1,10 @@
+import {
+    SettingSelect, Card as FieldCard, QuietButton, SettingCard, SettingInput,
+    JellyToggle, JellySegment, ScopedLoadingOverlay, Theme
+} from "@aether-ui";
 import { SettingsDrawerForm } from "../overlays.slint";
-import { SettingSelect } from "../setting-select.slint";
-import { FieldCard, FieldList } from "../fields.slint";
-import { QuietButton, SettingCard, SettingInput, JellyToggle, JellySegment, ScopedLoadingOverlay } from "../components.slint";
+import { FieldList } from "../fields.slint";
 import { QuotaGroupRow, QuotaRingItem, Settings } from "../settings.slint";
-import { Theme } from "../theme.slint";
 
 component ConcentricRing inherits Rectangle {
     in property <float> radius;

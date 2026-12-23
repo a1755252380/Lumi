@@ -1,0 +1,251 @@
+import { Theme } from "theme.slint";
+import { OptionItem, OptionNavigation } from "navigation.slint";
+
+// 标题栏专用双层导航 Tab 切换栏（参照 title_jellysegment.html）：
+// - 独立轨道容器（14px 圆角、4px 内边距、浅/深色柔和底槽）
+// - 主题色果冻滑块（10px 圆角、双边弹性拉伸回弹 + 主题色柔和投影）
+// - 内容自适应宽度，窄窗口时自动启用横向滚动与左右边缘渐隐遮罩
+export component TitleTabBar inherits Rectangle {
+    in property <[OptionItem]> options;
+    in property <int> selected: 0;
+    callback changed(int);
+
+    height: 44px;
+    preferred-width: track-layout.preferred-width + 8px;
+    vertical-stretch: 0;
+    horizontal-stretch: 0;
+    border-radius: 14px;
+    background: Theme.dark-mode ? #FFFFFF0F : #0F172A0D;
+    drop-shadow-color: Theme.dark-mode ? #00000050 : #0F172A12;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-blur: 8px;
+
+    private property <length> scroll-x: 0px;
+    private property <length> max-scroll: max(0px, track-layout.preferred-width + 8px - root.width);
+    private property <length> active-left: 4px;
+    private property <length> active-width: 0px;
+    private property <length> last-left: 4px;
+    private property <bool> moving-right: true;
+    private property <bool> moving: false;
+    private property <bool> pressed-any: false;
+    private property <int> focus-target: -1;
+
+    animate scroll-x {
+        duration: Theme.anim-duration == 0ms ? 0ms : 260ms;
+        easing: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    changed max-scroll => {
+        if root.scroll-x > root.max-scroll {
+            root.scroll-x = root.max-scroll;
+        }
+    }
+
+    function scroll-to-tab(item-x: length, item-w: length) {
+        if root.max-scroll <= 0px {
+            root.scroll-x = 0px;
+            return;
+        }
+        // 将选中项尽量保持在视口中间附近，并夹紧在可滚动范围内。
+        let desired = item-x + item-w / 2 - root.width / 2;
+        root.scroll-x = max(0px, min(root.max-scroll, desired));
+    }
+
+    // 双边独立弹性插值：复刻 cubic-bezier(0.34, 1.56, 0.64, 1) 的果冻领先/拖尾回弹效果
+    private property <length> goal-left: root.active-left;
+    private property <length> goal-right: root.active-left + root.active-width;
+    private property <length> bar-left: root.goal-left;
+    private property <length> bar-right: root.goal-right;
+    animate bar-left {
+        duration: Theme.anim-duration == 0ms ? 0ms : (root.moving-right ? 310ms : 200ms);
+        easing: root.moving-right ? cubic-bezier(0.34, 1.56, 0.64, 1) : cubic-bezier(0.22, 1.24, 0.36, 1);
+    }
+    animate bar-right {
+        duration: Theme.anim-duration == 0ms ? 0ms : (root.moving-right ? 200ms : 310ms);
+        easing: root.moving-right ? cubic-bezier(0.22, 1.24, 0.36, 1) : cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+
+    private property <length> bar-width: max(0px, root.bar-right - root.bar-left);
+    private property <float> stretch: root.active-width > 0px
+        ? min(0.28, max(0, (root.bar-width - root.active-width) / root.active-width))
+        : 0;
+    private property <float> press-scale: root.pressed-any ? 0.96 : 1.0;
+    private property <float> scale-y: max(0.88, 1.0 - root.stretch * 0.34) * root.press-scale;
+
+    navigation := OptionNavigation {
+        options: root.options;
+        found(i) => {
+            if i != root.selected {
+                root.moving = true;
+                root.focus-target = i;
+                root.changed(i);
+            }
+        }
+    }
+
+    // 内层裁切容器：保留外层柔和外阴影，内部裁切滚动视图、顶部内阴影与边缘渐隐遮罩
+    clip-area := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: parent.border-radius;
+        clip: true;
+
+        // 顶部柔和内阴影（模拟凹槽质感，替代边框）
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 8px;
+            background: @linear-gradient(
+                180deg,
+                Theme.dark-mode ? #00000033 : #0F172A0E 0%,
+                transparent 100%
+            );
+        }
+
+        // 滚动视口内容层（同时处理滚轮横向滚动）
+        viewport := Rectangle {
+        x: -root.scroll-x;
+        y: 0px;
+        width: max(root.width, track-layout.preferred-width + 8px);
+        height: 44px;
+
+        // 主题色果冻滑块（无边框，使用柔和主题色外阴影区分层次）
+        if root.active-width > 0px && root.selected >= 0 && root.selected < root.options.length: Rectangle {
+            width: root.bar-width * root.press-scale;
+            height: 34px * root.scale-y;
+            x: root.bar-left + (root.bar-width - self.width) / 2;
+            y: 4px + (34px - self.height) / 2;
+            border-radius: 10px;
+            background: @linear-gradient(135deg, Theme.accent-primary.brighter(0.10) 0%, Theme.accent-primary 100%);
+            drop-shadow-color: Theme.accent-primary.with-alpha(Theme.dark-mode ? 0.50 : 0.36);
+            drop-shadow-offset-y: 3px;
+            drop-shadow-blur: 10px;
+            animate height { duration: Theme.anim-duration == 0ms ? 0ms : 110ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        }
+
+        track-layout := HorizontalLayout {
+            x: 4px;
+            y: 0px;
+            height: 44px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: 2px;
+
+            for option[index] in root.options: tab-item := Rectangle {
+                property <bool> active: index == root.selected;
+                function sync-bounds() {
+                    if self.active && self.width > 0px {
+                        let abs-x = 4px + self.x;
+                        root.moving-right = abs-x >= root.last-left;
+                        root.last-left = abs-x;
+                        root.active-left = abs-x;
+                        root.active-width = self.width;
+                        root.scroll-to-tab(abs-x, self.width);
+                    }
+                }
+                init => { self.sync-bounds(); }
+                changed active => {
+                    self.sync-bounds();
+                    if self.active && root.moving {
+                        tab-focus.focus();
+                        root.moving = false;
+                    }
+                }
+                changed x => { self.sync-bounds(); }
+                changed width => { self.sync-bounds(); }
+
+                property <bool> focus-requested: root.focus-target == index;
+                changed focus-requested => {
+                    if self.focus-requested {
+                        tab-focus.focus();
+                        root.focus-target = -1;
+                    }
+                }
+
+                width: caption.preferred-width + 26px;
+                height: 34px;
+                border-radius: 10px;
+                background: !self.active && option.enabled && tab-touch.has-hover
+                    ? (Theme.dark-mode ? #FFFFFF0D : #0F172A0A)
+                    : transparent;
+                animate background { duration: Theme.anim-duration == 0ms ? 0ms : 160ms; }
+                accessible-role: tab;
+                accessible-label: option.label;
+                accessible-enabled: option.enabled;
+                accessible-checked: self.active;
+
+                caption := Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: option.label;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    color: !option.enabled ? Theme.text-muted.with-alpha(0.55)
+                        : tab-item.active ? #FFFFFF
+                        : tab-touch.has-hover ? Theme.text-primary
+                        : Theme.text-secondary;
+                    font-size: 13px;
+                    font-weight: tab-item.active ? 650 : 500;
+                }
+
+                tab-focus := FocusScope {
+                    enabled: option.enabled;
+                    key-pressed(event) => {
+                        if event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.Home || event.text == Key.End {
+                            let step = event.text == Key.LeftArrow || event.text == Key.End ? -1 : 1;
+                            let start = event.text == Key.Home ? 0 : event.text == Key.End ? root.options.length - 1 : index + step;
+                            navigation.seek(start, step);
+                            return accept;
+                        }
+                        if event.text == Key.Return || event.text == " " {
+                            root.changed(index);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+
+                tab-touch := TouchArea {
+                    enabled: option.enabled;
+                    mouse-cursor: pointer;
+                    changed pressed => {
+                        if tab-item.active {
+                            root.pressed-any = self.pressed;
+                        }
+                    }
+                    scroll-event(event) => {
+                        if root.max-scroll > 0px {
+                            let delta = event.delta-x != 0px ? event.delta-x : event.delta-y;
+                            root.scroll-x = max(0px, min(root.max-scroll, root.scroll-x - delta));
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    clicked => {
+                        tab-focus.focus();
+                        root.changed(index);
+                    }
+                }
+            }
+        }
+    }
+
+    // 横向溢出时左右边缘渐隐遮罩
+    if root.scroll-x > 2px: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 34px;
+        height: parent.height;
+        background: @linear-gradient(90deg, root.mask-color 20%, transparent 100%);
+    }
+    if root.max-scroll > 0px && root.scroll-x < root.max-scroll - 2px: Rectangle {
+        x: parent.width - self.width;
+        y: 0px;
+        width: 34px;
+        height: parent.height;
+        background: @linear-gradient(270deg, root.mask-color 20%, transparent 100%);
+    }
+    }
+    private property <color> mask-color: Theme.dark-mode ? #242529 : #E9EBF0;
+}

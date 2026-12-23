@@ -1,6 +1,5 @@
-import { SettingSelectOption } from "setting-select.slint";
+import { SettingSelectOption, OptionItem } from "@aether-ui";
 export { SettingSelectOption }
-import { OptionItem } from "components.slint";
 
 export struct FacePreview { name: string, artwork: image }
 export struct TaskbarRule { target: string, mode: int }
@@ -110,6 +109,10 @@ export struct BubblePoolRow {
     text: string,
     remaining: string,
 }
+export struct AiGrantRow {
+    plugin-id: string, fingerprint: string, label: string, detail: string,
+    route: int, pending: bool, day: string, rpm: string, active: bool, ready: bool, allowed: bool,
+}
 export struct BubbleProviderItem {
     id: string,
     label: string,
@@ -128,12 +131,29 @@ export struct WeatherCityOption {
     admin1: string,
     country: string,
 }
+export struct DeviceAuditRow {
+    device: string,
+    device-kind: string,
+    app-name: string,
+    app-path: string,
+    tag: string,
+    started-at: string,
+    duration: string,
+}
 
 export global Settings {
     in-out property <int> page;
     in-out property <string> drawer;
     in-out property <bool> diagnostics-open;
     in property <string> diagnostics-text;
+    in-out property <string> diagnostics-source: "diag";
+    in property <string> diagnostics-meta;
+    in-out property <bool> device-audit-open;
+    in-out property <string> device-audit-filter: "all";
+    in property <bool> device-audit-loading;
+    in property <string> device-audit-meta;
+    in property <string> device-audit-empty-text;
+    in property <[DeviceAuditRow]> device-audit-rows;
     in-out property <string> confirm-command;
     in-out property <string> confirm-title;
     in-out property <string> confirm-message;
@@ -194,6 +214,7 @@ export global Settings {
     in property <bool> active-theme-modified;
     in property <bool> theme-can-undo;
     in property <bool> widgets-enabled;
+    in property <bool> widgets-ambient;
     in property <[bool]> widget-switches;
     in property <[string]> widget-names;
     callback edit-desktop();
@@ -314,6 +335,8 @@ export global Settings {
     callback taskbar-text(int, string);
     in-out property <[TaskbarRule]> taskbar-rules;
     in-out property <int> taskbar-tab;
+    in-out property <color> taskbar-tint-color: #181818;
+    in-out property <color> taskbar-gradient-end-color: #2B4C7E;
     callback taskbar-rule(string, int) -> bool;
     callback reset-section(int);
     callback reset-taskbar-section(int);
@@ -411,6 +434,18 @@ export global Settings {
     in property <int> live-route;
     in property <int> persona-route;
     in property <bool> service-warning;
+    in property <[AiGrantRow]> ai-grants;
+    in property <string> ai-today: "正在读取今日用量…";
+    in property <string> ai-breakdown;
+    in property <string> ai-policy-note;
+    in property <bool> ai-policy-busy;
+    in-out property <bool> ai-editor-open;
+    in-out property <AiGrantRow> ai-draft;
+    in-out property <int> ai-route;
+    in property <[string]> ai-route-names;
+    in-out property <string> ai-day;
+    in-out property <string> ai-rpm;
+    callback ai-policy(string, string, string);
     callback service-route(int, int);
     in property <bool> lively;
     in property <bool> encounters;

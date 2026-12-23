@@ -32,7 +32,7 @@ fn taskbar_confirmation_traps_focus_and_restores_trigger() {
     ui.show().unwrap();
     ui.window()
         .dispatch_event(WindowEvent::WindowActiveChanged(true));
-    for (width, height, x, y) in [(860, 610, 761., 345.), (1420, 860, 1340., 297.)] {
+    for (width, height, x, y) in [(860, 610, 761., 345.), (1420, 860, 1340., 345.)] {
         window.set_size(slint::PhysicalSize::new(width, height));
         let frame = || {
             slint::platform::update_timers_and_animations();
@@ -109,7 +109,7 @@ fn taskbar_confirmation_traps_focus_and_restores_trigger() {
         }]));
         frame();
         if width == 860 {
-            click(770., 75.);
+            click(669., 26.);
         } else {
             click(1210., 26.);
         }
@@ -167,7 +167,7 @@ fn taskbar_confirmation_traps_focus_and_restores_trigger() {
                 super::tests::capture_persona_frame("focus-list", width, 1500, &buffer);
             };
             draw();
-            click(1350., 1102.);
+            click(1350., 1150.);
             for target in ["code.exe", "other.exe"] {
                 assert_eq!(settings.get_confirm_target(), target);
                 press(Key::Tab);

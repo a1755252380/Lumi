@@ -1,8 +1,7 @@
-import { StringSelect } from "../setting-select.slint";
-import { QuietButton, JellyToggle, VisualCard, LiveStage, SectionTabs } from "../components.slint";
-import { FieldCard, FieldRow } from "../fields.slint";
+import { StringSelect, QuietButton, JellyToggle, VisualCard, SectionTabs, Card as FieldCard, Theme } from "@aether-ui";
+import { LiveStage } from "../components.slint";
+import { FieldRow } from "../fields.slint";
 import { Settings, DockCanvasItem } from "../settings.slint";
-import { Theme } from "../theme.slint";
 
 component DockPreviewPill inherits Rectangle {
     in property <DockCanvasItem> item;
@@ -418,8 +417,8 @@ component DockMaterialCard inherits FieldCard {
         }
         for row in 2: HorizontalLayout {
             spacing: 10px;
-            for column in 4: Rectangle {
-                property <int> option-idx: row * 4 + column;
+            for column in 3: Rectangle {
+                property <int> option-idx: row * 3 + column;
                 horizontal-stretch: 1;
                 height: 76px;
                 if option-idx < Settings.fields[1].options.length: VisualCard {
@@ -436,7 +435,7 @@ component DockMaterialCard inherits FieldCard {
                         height: 32px;
                         border-radius: 8px;
                         border-width: 1px;
-                        border-color: Theme.border-subtle;
+                        border-color: option-idx == 5 ? transparent : Theme.border-subtle;
                         background: Theme.dock-material-previews[option-idx];
                     }
                     Text {
@@ -460,7 +459,7 @@ export component DockPage inherits VerticalLayout {
     spacing: Theme.section-gap;
     private property <int> tab: Settings.dock-tab;
     private property <bool> is-floating: Settings.fields.length > 2 && Settings.fields[2].value == 4;
-    private property <bool> has-material-surface: Settings.fields.length > 1 && Settings.fields[1].value != 0;
+    private property <bool> has-material-surface: Settings.fields.length > 1 && Settings.fields[1].value != 0 && Settings.fields[1].value != 5;
     private property <bool> supports-edge-hint: !root.is-floating || (Settings.fields.length > 4 && Settings.fields[4].value > 0);
 
     DockLayoutCanvas {}

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lumi_core::{
     display::to_pixels,
@@ -20,7 +20,7 @@ pub const DEFAULT_BUBBLE_DURATION_SECS: f32 = 2.4;
 pub const MIN_BUBBLE_DURATION_SECS: f32 = 1.6;
 pub const MAX_BUBBLE_DURATION_SECS: f32 = 3.0;
 const EXIT_DURATION_SECS: f32 = 0.16;
-const RESUME_MIN_SECS: f32 = 0.45;
+const RESUME_MIN: Duration = Duration::from_millis(450);
 
 const SHADOW_PAD_X: f32 = 20.0;
 const SHADOW_PAD_TOP: f32 = 18.0;
@@ -311,17 +311,34 @@ struct ActiveBubble {
     copy_text: Option<String>,
     tag: Option<String>,
     style_override: Option<BubbleStyle>,
-    remaining_secs: f32,
-    elapsed_secs: f32,
+    // 静态气泡会停帧，阅读时间和首秒保护不能按动画帧累计。
+    expires_at: Instant,
+    protected_until: Instant,
+}
+
+#[derive(Clone, Copy)]
+struct BubblePose {
+    alpha: f32,
+    scale: f32,
+    travel: f32,
+}
+
+impl BubblePose {
+    const START: Self = Self {
+        alpha: 0.0,
+        scale: 0.86,
+        travel: 7.0,
+    };
 }
 
 /// 无缝话泡状态机：管理优先级仲裁、弹簧入场、悬停冻结、自动消失与干脆退场。
 pub struct BubbleState {
     active: Option<ActiveBubble>,
+    origin: BubblePose,
     appear: JellySpring,
     exiting: bool,
     exit_progress: f32,
-    hovered: bool,
+    hovered_at: Option<Instant>,
     pause_alpha: f32,
     emit_pulse: f32,
 }
@@ -330,10 +347,11 @@ impl Default for BubbleState {
     fn default() -> Self {
         Self {
             active: None,
+            origin: BubblePose::START,
             appear: JellySpring::new(0.0, 22.0, 0.72, 0.002),
             exiting: false,
             exit_progress: 0.0,
-            hovered: false,
+            hovered_at: None,
             pause_alpha: 0.0,
             emit_pulse: 0.0,
         }
@@ -341,50 +359,74 @@ impl Default for BubbleState {
 }
 
 impl BubbleState {
+    // 入场与退场都从切换前的可见帧插值。退场采用二次缓动，不能用线性进度倒推透明度。
+    fn pose(&self) -> BubblePose {
+        let p = self.appear.position();
+        let remaining = 1.0 - p.clamp(0.0, 1.0);
+        let mut pose = BubblePose {
+            alpha: self.origin.alpha + (1.0 - self.origin.alpha) * p.clamp(0.0, 1.0),
+            scale: (self.origin.scale + (1.0 - self.origin.scale) * p).clamp(0.84, 1.06),
+            travel: self.origin.travel * remaining,
+        };
+        if self.exiting {
+            let fade = (1.0 - self.exit_progress).powi(2);
+            pose.alpha *= fade;
+            pose.scale -= (pose.scale - 0.93).max(0.0) * (1.0 - fade);
+        }
+        pose
+    }
+
     /// 提交气泡请求：遵循优先级与信息价值仲裁，支持悬停保护、同内容平滑续期及退场打断无缝反向回弹。
     pub fn show(&mut self, request: BubbleRequest) -> bool {
+        self.show_at(request, Instant::now())
+    }
+
+    fn show_at(&mut self, request: BubbleRequest, now: Instant) -> bool {
         let trimmed = request.text.trim();
         if trimmed.is_empty() {
             return false;
         }
         let duration = request
             .duration_secs
+            .filter(|secs| secs.is_finite())
             .unwrap_or(DEFAULT_BUBBLE_DURATION_SECS)
             .clamp(MIN_BUBBLE_DURATION_SECS, MAX_BUBBLE_DURATION_SECS);
+        let expires_at = now + Duration::from_millis((duration * 1000.0).round() as u64);
         if !self.exiting
             && let Some(current) = &mut self.active
+            && (self.hovered_at.is_some() || now < current.expires_at)
         {
             if current.priority > request.priority {
                 return false;
             }
             // 用户正在悬停阅读时，仅严格更高优先级消息可打断，避免同级消息抢走视线。
-            if self.hovered && request.priority <= current.priority {
+            if self.hovered_at.is_some() && request.priority <= current.priority {
                 return false;
             }
             // 同优先级下，刚展示不足 1 秒的高价值消息（如系统/插件）不被低价值通道覆写。
             if request.priority == current.priority
                 && current.channel.rank() > request.channel.rank()
-                && current.elapsed_secs < 1.0
+                && now < current.protected_until
             {
                 return false;
             }
             // 相同内容重复到达时仅平滑续期，不重新弹跳闪烁。
             if current.text == trimmed && current.channel == request.channel {
-                current.remaining_secs = duration;
+                current.expires_at = expires_at;
                 current.tone = request.tone;
                 current.priority = request.priority;
+                current.copy_text = request.copy_text;
+                current.tag = request.tag;
+                current.style_override = request.style_override;
                 return true;
             }
         }
         // 若正在退场或替换活跃气泡，从当前可见比例无缝反向回弹，避免归零跳闪。
-        let start_scale = if self.active.is_some() {
-            if self.exiting {
-                (1.0 - self.exit_progress).clamp(0.15, 1.0)
-            } else {
-                self.appear.position().clamp(0.2, 1.0)
-            }
+        let replacing = self.active.is_some();
+        self.origin = if replacing {
+            self.pose()
         } else {
-            0.0
+            BubblePose::START
         };
         self.active = Some(ActiveBubble {
             text: trimmed.to_owned(),
@@ -394,16 +436,16 @@ impl BubbleState {
             copy_text: request.copy_text,
             tag: request.tag,
             style_override: request.style_override,
-            remaining_secs: duration,
-            elapsed_secs: 0.0,
+            expires_at,
+            protected_until: now + Duration::from_secs(1),
         });
         self.exiting = false;
         self.exit_progress = 0.0;
-        self.hovered = false;
+        self.hovered_at = None;
         self.pause_alpha = 0.0;
-        self.appear = JellySpring::new(start_scale, 22.0, 0.72, 0.002);
+        self.appear = JellySpring::new(0.0, 22.0, 0.72, 0.002);
         self.appear.target(1.0);
-        self.appear.impulse(if start_scale > 0.0 { 1.4 } else { 2.8 });
+        self.appear.impulse(if replacing { 1.4 } else { 2.8 });
         self.emit_pulse = 1.0;
         true
     }
@@ -417,7 +459,7 @@ impl BubbleState {
             self.active = None;
             self.exiting = false;
             self.exit_progress = 0.0;
-            self.hovered = false;
+            self.hovered_at = None;
             self.pause_alpha = 0.0;
             self.emit_pulse = 0.0;
             return true;
@@ -427,29 +469,41 @@ impl BubbleState {
         }
         self.exiting = true;
         self.exit_progress = 0.0;
-        self.hovered = false;
+        self.hovered_at = None;
         true
     }
 
     /// 鼠标悬停时冻结倒计时并亮起底部细提示条；移开后恢复倒计时（至少留 0.45s 缓冲）。
     pub fn set_hovered(&mut self, hovered: bool) -> bool {
-        if self.active.is_none() || self.exiting || self.hovered == hovered {
+        self.set_hovered_at(hovered, Instant::now())
+    }
+
+    fn set_hovered_at(&mut self, hovered: bool, now: Instant) -> bool {
+        let Some(active) = &mut self.active else {
+            return false;
+        };
+        if self.exiting || self.hovered_at.is_some() == hovered {
             return false;
         }
-        self.hovered = hovered;
-        if !hovered
-            && let Some(active) = &mut self.active
-        {
-            active.remaining_secs = active.remaining_secs.max(RESUME_MIN_SECS);
+        if hovered {
+            if now >= active.expires_at {
+                return false;
+            }
+            self.hovered_at = Some(now);
+        } else if let Some(start) = self.hovered_at.take() {
+            // 只冻结悬停区间，停帧期间已经读过的时间不再补回。
+            let paused = now.saturating_duration_since(start);
+            active.expires_at = (active.expires_at + paused).max(now + RESUME_MIN);
+            active.protected_until += paused;
         }
         true
     }
 
     /// 推进动效与倒计时；返回本帧是否产生视觉变化。
     pub fn advance(&mut self, dt: Duration) -> bool {
-        let Some(active) = &mut self.active else {
+        if self.active.is_none() {
             return false;
-        };
+        }
         let dt_secs = dt.as_secs_f32().clamp(0.0, 0.08);
         let mut changed = false;
 
@@ -465,7 +519,7 @@ impl BubbleState {
                 self.active = None;
                 self.exiting = false;
                 self.exit_progress = 0.0;
-                self.hovered = false;
+                self.hovered_at = None;
                 self.pause_alpha = 0.0;
             }
             return changed;
@@ -477,7 +531,7 @@ impl BubbleState {
             changed = true;
         }
 
-        let target_pause = if self.hovered { 1.0 } else { 0.0 };
+        let target_pause = if self.hovered_at.is_some() { 1.0 } else { 0.0 };
         if (self.pause_alpha - target_pause).abs() > 0.005 {
             let step = (dt_secs * 6.5).min(1.0);
             self.pause_alpha += (target_pause - self.pause_alpha) * step;
@@ -487,26 +541,18 @@ impl BubbleState {
             changed = true;
         }
 
-        if !self.hovered {
-            active.elapsed_secs += dt_secs;
-            active.remaining_secs = (active.remaining_secs - dt_secs).max(0.0);
-            if active.remaining_secs <= 0.0 {
-                self.exiting = true;
-                self.exit_progress = 0.0;
-                changed = true;
-            }
-        }
-        changed
+        self.expire_if_due() || changed
     }
 
     /// 定时器到期触发退场（用于静态等待期间零帧率唤醒）。
     pub fn expire_if_due(&mut self) -> bool {
-        if self.active.is_some() && !self.exiting && !self.hovered {
-            self.exiting = true;
-            self.exit_progress = 0.0;
-            return true;
-        }
-        false
+        self.expire_at(Instant::now())
+    }
+
+    fn expire_at(&mut self, now: Instant) -> bool {
+        self.hovered_at.is_none()
+            && self.active.as_ref().is_some_and(|a| now >= a.expires_at)
+            && self.dismiss(false)
     }
 
     pub fn is_visible(&self) -> bool {
@@ -518,7 +564,7 @@ impl BubbleState {
         if self.active.is_none() {
             return false;
         }
-        let target_pause = if self.hovered { 1.0 } else { 0.0 };
+        let target_pause = if self.hovered_at.is_some() { 1.0 } else { 0.0 };
         self.exiting
             || self.appear.is_active()
             || self.emit_pulse > 0.0
@@ -527,11 +573,16 @@ impl BubbleState {
 
     /// 返回静态倒计时剩余毫秒数（用于挂载单次 Win32 定时器）；悬停或退场中返回 `None`。
     pub fn pending_timeout_ms(&self) -> Option<u32> {
+        self.pending_timeout_ms_at(Instant::now())
+    }
+
+    fn pending_timeout_ms_at(&self, now: Instant) -> Option<u32> {
         let active = self.active.as_ref()?;
-        if self.exiting || self.hovered {
+        if self.exiting || self.hovered_at.is_some() {
             return None;
         }
-        Some((active.remaining_secs * 1000.0).ceil().max(16.0) as u32)
+        let remaining = active.expires_at.saturating_duration_since(now);
+        Some(remaining.as_nanos().div_ceil(1_000_000).max(16) as u32)
     }
 
     pub fn active_text(&self) -> Option<&str> {
@@ -767,27 +818,17 @@ pub fn draw_bubble(
         .dot_color(light_mode)
         .unwrap_or_else(|| if light_mode { rgba(0x0e, 0xa5, 0xe9, 0.92) } else { rgba(0x38, 0xbd, 0xf8, 0.95) });
 
-    let (alpha, scale, offset_x, offset_y) = if state.exiting {
-        let t = state.exit_progress.clamp(0.0, 1.0);
-        let ease = 1.0 - (1.0 - t) * (1.0 - t);
-        (1.0 - ease, 1.0 - 0.07 * ease, 0.0, 0.0)
-    } else {
-        let p = state.appear.position();
-        let a = p.clamp(0.0, 1.0);
-        let s = if style == BubbleStyle::AirMist {
-            1.0
-        } else {
-            (0.86 + 0.14 * p).clamp(0.84, 1.06)
-        };
-        let travel = (1.0 - p.clamp(0.0, 1.0)) * 7.0;
-        let (ox, oy) = match (style, tail) {
-            (BubbleStyle::AirMist, _) => (0.0, travel * 0.6),
-            (_, BubbleTail::TopLeft | BubbleTail::TopRight | BubbleTail::None) => (0.0, -travel),
-            (_, BubbleTail::BottomLeft | BubbleTail::BottomRight) => (0.0, travel),
-            (_, BubbleTail::SideLeft) => (-travel, 0.0),
-            (_, BubbleTail::SideRight) => (travel, 0.0),
-        };
-        (a, s, ox, oy)
+    let BubblePose {
+        alpha,
+        scale,
+        travel,
+    } = state.pose();
+    let (offset_x, offset_y) = match (style, tail) {
+        (BubbleStyle::AirMist, _) => (0.0, travel * 0.6),
+        (_, BubbleTail::TopLeft | BubbleTail::TopRight | BubbleTail::None) => (0.0, -travel),
+        (_, BubbleTail::BottomLeft | BubbleTail::BottomRight) => (0.0, travel),
+        (_, BubbleTail::SideLeft) => (-travel, 0.0),
+        (_, BubbleTail::SideRight) => (travel, 0.0),
     };
 
     let fill = if light_mode {
@@ -936,7 +977,10 @@ pub fn draw_bubble(
                             right: body.right - 12.0,
                             bottom: body.bottom,
                         };
-                        let tag_ink = D2D1_COLOR_F { a: 0.48, ..ink };
+                        let tag_ink = D2D1_COLOR_F {
+                            a: if light_mode { 0.64 } else { 0.48 },
+                            ..ink
+                        };
                         canvas.with_font_family(font_family, || {
                             canvas.label_left(&active.text, main_rect, font_size, ink)?;
                             canvas.label_right(tag, tag_rect, (font_size - 2.0).max(9.5), tag_ink)
@@ -1138,28 +1182,132 @@ mod tests {
     use super::*;
 
     #[test]
+    fn interrupted_bubble_keeps_visible_pixels_until_next_frame() {
+        let surface = lumi_render::offscreen::OffscreenSurface::new(240, 96).unwrap();
+        let render = |state: &BubbleState, style| {
+            let mut pixels = vec![0; 240 * 96 * 4];
+            surface
+                .draw_rgba(96, &mut pixels, |canvas| {
+                    draw_bubble(
+                        canvas,
+                        240.0,
+                        96.0,
+                        state,
+                        style,
+                        BubbleTail::TopLeft,
+                        false,
+                        12.5,
+                        None,
+                    )
+                    .map(|_| ())
+                })
+                .unwrap();
+            pixels
+        };
+        for style in [
+            BubbleStyle::Seamless,
+            BubbleStyle::LinearBar,
+            BubbleStyle::SidePill,
+            BubbleStyle::AirMist,
+        ] {
+            let mut state = BubbleState::default();
+            state.show(BubbleRequest::system("蓝牙已连接"));
+            state.advance(Duration::from_millis(32));
+            let entering = render(&state, style);
+            assert!(entering.iter().any(|&v| v > 0));
+            assert!(state.dismiss(false));
+            assert!(entering == render(&state, style), "关闭首帧发生跳变");
+            state.advance(Duration::from_millis(80));
+            let exiting = render(&state, style);
+            assert!(state.show(BubbleRequest::system("蓝牙已连接")));
+            assert!(exiting == render(&state, style), "反向首帧发生跳变");
+        }
+    }
+
+    #[test]
+    fn idle_hover_resumes_only_unread_time() {
+        let mut state = BubbleState::default();
+        let start = Instant::now();
+        state.show_at(BubbleRequest::system("A"), start);
+        let hover = start + Duration::from_millis(1584);
+        let resume = hover + Duration::from_secs(5);
+        assert!(state.set_hovered_at(true, hover));
+        assert!(!state.expire_at(resume));
+        assert!(state.set_hovered_at(false, resume));
+        assert_eq!(state.pending_timeout_ms_at(resume), Some(816));
+        let late = resume + Duration::from_millis(800);
+        assert!(state.set_hovered_at(true, late));
+        assert!(state.set_hovered_at(false, late));
+        assert_eq!(state.pending_timeout_ms_at(late), Some(450));
+    }
+
+    #[test]
+    fn idle_protection_expires_without_frames() {
+        for ms in [999, 1000, 1001] {
+            let mut state = BubbleState::default();
+            let start = Instant::now();
+            state.show_at(BubbleRequest::system("A"), start);
+            let now = start + Duration::from_millis(ms);
+            assert_eq!(
+                state.show_at(BubbleRequest::companion("B"), now),
+                ms >= 1000
+            );
+        }
+    }
+
+    #[test]
+    fn renewal_replaces_payload_and_ignores_early_timer() {
+        let mut state = BubbleState::default();
+        let start = Instant::now();
+        state.show_at(BubbleRequest::system("A").with_copy_text("old"), start);
+        let renewed = start + Duration::from_secs(1);
+        let request = BubbleRequest::system("A")
+            .with_copy_text("new")
+            .with_tag("new tag")
+            .with_style(BubbleStyle::Seamless);
+        assert!(state.show_at(request, renewed));
+        assert_eq!(state.active_copy_text(), Some("new"));
+        let active = state.active.as_ref().unwrap();
+        assert_eq!(active.tag.as_deref(), Some("new tag"));
+        assert_eq!(active.style_override, Some(BubbleStyle::Seamless));
+        let old_deadline = start + Duration::from_millis(2400);
+        assert!(!state.expire_at(old_deadline));
+        assert_eq!(state.pending_timeout_ms_at(old_deadline), Some(1000));
+        assert!(state.expire_at(renewed + Duration::from_millis(2400)));
+    }
+
+    #[test]
     fn bubble_respects_priority_and_clamps_duration() {
         let mut state = BubbleState::default();
-        assert!(state.show(
-            BubbleRequest::companion("喝口水")
-                .with_priority(ReactionPriority::Ambient)
-                .with_duration_secs(10.0)
-        ));
-        assert_eq!(state.pending_timeout_ms(), Some(3000));
+        let now = Instant::now();
+        assert!(
+            state.show_at(
+                BubbleRequest::companion("喝口水")
+                    .with_priority(ReactionPriority::Ambient)
+                    .with_duration_secs(10.0),
+                now
+            )
+        );
+        assert_eq!(state.pending_timeout_ms_at(now), Some(3000));
 
         // 高优可打断低优
-        assert!(state.show(
-            BubbleRequest::system("断网了!")
-                .with_priority(ReactionPriority::Alert)
-                .with_duration_secs(0.5)
-        ));
+        assert!(
+            state.show_at(
+                BubbleRequest::system("断网了!")
+                    .with_priority(ReactionPriority::Alert)
+                    .with_duration_secs(0.5),
+                now
+            )
+        );
         assert_eq!(state.active_text(), Some("断网了!"));
-        assert_eq!(state.pending_timeout_ms(), Some(1600));
+        assert_eq!(state.pending_timeout_ms_at(now), Some(1600));
 
         // 低优不覆盖活跃高优
-        assert!(!state.show(
-            BubbleRequest::companion("低优闲聊").with_priority(ReactionPriority::Ambient)
-        ));
+        assert!(
+            !state.show(
+                BubbleRequest::companion("低优闲聊").with_priority(ReactionPriority::Ambient)
+            )
+        );
         assert_eq!(state.active_text(), Some("断网了!"));
     }
 
@@ -1195,30 +1343,36 @@ mod tests {
     fn arbitration_protects_hovered_and_higher_value_channel_and_reverses_exit_smoothly() {
         let mut state = BubbleState::default();
         // 1. 同优先级下，刚展示的 System 消息不被 Companion 顶掉
-        assert!(state.show(BubbleRequest::system("蓝牙已连接")));
-        assert!(!state.show(BubbleRequest::companion("喝口水吧")));
+        let start = Instant::now();
+        assert!(state.show_at(BubbleRequest::system("蓝牙已连接"), start));
+        assert!(!state.show_at(BubbleRequest::companion("喝口水吧"), start));
         assert_eq!(state.active_text(), Some("蓝牙已连接"));
 
         // 超过 1 秒阅读保护期后允许同级更新
-        for _ in 0..22 {
-            state.advance(Duration::from_millis(50));
-        }
-        assert!(state.show(BubbleRequest::companion("喝口水吧")));
+        let now = start + Duration::from_millis(1100);
+        assert!(state.show_at(BubbleRequest::companion("喝口水吧"), now));
         assert_eq!(state.active_text(), Some("喝口水吧"));
 
         // 2. 悬停阅读期间，同级不打断，严格更高优先级可打断
-        assert!(state.set_hovered(true));
-        assert!(!state.show(BubbleRequest::system("同级不抢焦点")));
+        assert!(state.set_hovered_at(true, now));
+        assert!(!state.show_at(BubbleRequest::system("同级不抢焦点"), now));
         assert_eq!(state.active_text(), Some("喝口水吧"));
-        assert!(state.show(
-            BubbleRequest::system("电量不足").with_priority(ReactionPriority::Alert)
+        assert!(state.show_at(
+            BubbleRequest::system("电量不足").with_priority(ReactionPriority::Alert),
+            now
         ));
         assert_eq!(state.active_text(), Some("电量不足"));
 
         // 3. 退场中途被打断时从当前可见度无缝反向回弹，不归零跳闪
+        for _ in 0..30 {
+            state.advance(Duration::from_millis(16));
+        }
         assert!(state.dismiss(false));
-        state.advance(Duration::from_millis(80)); // 退场约 50%
-        assert!(state.show(BubbleRequest::system("已恢复充电")));
-        assert!(state.appear.position() >= 0.35);
+        state.advance(Duration::from_millis(80));
+        let before = state.pose();
+        assert!((before.alpha - 0.25).abs() < 0.001);
+        assert!(state.show_at(BubbleRequest::system("已恢复充电"), now));
+        assert_eq!(state.pose().alpha, before.alpha);
+        assert_eq!(state.pose().scale, before.scale);
     }
 }

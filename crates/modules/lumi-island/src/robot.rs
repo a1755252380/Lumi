@@ -155,6 +155,9 @@ impl Default for RobotAnimator {
 }
 
 impl RobotAnimator {
+    // 与绘制端共享淡入起点，尚不可见的目标不能成为下一次切换的离场表情。
+    pub(crate) const FACE_FADE_IN_START: f32 = 0.10;
+
     pub(crate) fn configure(&mut self, config: &Island) {
         self.expressions = config.robot_expressions;
         self.gestures = config.robot_gestures;
@@ -521,10 +524,12 @@ impl RobotAnimator {
         if active_expr != self.last_expression {
             self.gesture_time = 0.0;
             if self.motion && self.climb_timer.is_none() {
-                self.prev_expression = self.last_expression;
-                self.transition_t = 0.0;
-                self.transition_active = true;
-                self.stretch.impulse(4.2);
+                if !self.transition_active || self.transition_t > Self::FACE_FADE_IN_START {
+                    self.prev_expression = self.last_expression;
+                    self.transition_t = 0.0;
+                    self.transition_active = true;
+                    self.stretch.impulse(4.2);
+                }
             } else {
                 self.prev_expression = None;
                 self.transition_t = 1.0;
@@ -737,6 +742,30 @@ impl RobotAnimator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_face_does_not_flash_an_unseen_expression() {
+        let mut robot = RobotAnimator::default();
+        let mut step = |face, ms| {
+            robot.update(
+                Duration::from_millis(ms),
+                RobotMood::Face(face),
+                0.0,
+                0.0,
+                0.0,
+            );
+            robot.expression_transition()
+        };
+        step(Expression::Happy, 1500);
+        let before = step(Expression::Sad, 16);
+        let after = step(Expression::Notify, 0);
+        assert_eq!(before.0, Some(Expression::Happy));
+        assert_eq!(after, (before.0, Some(Expression::Notify), before.2));
+        assert_eq!(
+            step(Expression::Notify, 240),
+            (None, Some(Expression::Notify), 1.0)
+        );
+    }
 
     #[test]
     fn entrance_and_blink_return_to_idle_without_a_frame_ticker() {

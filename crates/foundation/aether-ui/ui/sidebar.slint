@@ -53,7 +53,7 @@ export component SidebarItem inherits Rectangle {
     accessible-role: button;
     accessible-label: root.active ? root.label + "，当前页" : root.label;
     accessible-enabled: root.enabled;
-    property <color> ink: root.active ? Theme.accent-text : (nav-touch.has-hover ? Theme.text-primary : Theme.text-secondary);
+    property <color> ink: root.active ? Theme.accent-text : (nav-touch.has-hover ? Theme.text-primary : Theme.text-muted);
     Path {
         x: 12px; y: 11px; width: 16px; height: 16px;
         viewbox-width: 24; viewbox-height: 24;
@@ -61,8 +61,9 @@ export component SidebarItem inherits Rectangle {
     }
     Text {
         x: 36px; width: parent.width - 46px; height: parent.height;
-        text: root.label; color: parent.ink; font-size: 13px;
-        font-weight: root.active ? 650 : 500;
+        text: root.label; color: parent.ink;
+        font-size: root.active ? 14px : 12.5px;
+        font-weight: root.active ? 700 : 400;
         vertical-alignment: center; overflow: elide;
     }
     nav-focus := FocusScope {

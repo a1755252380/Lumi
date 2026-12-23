@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>插件 AI 权限 · 模拟数据</title>
+<link rel="stylesheet" href="style.css">
+<style>
+html,body.dark{min-width:0;display:block;height:auto;overflow:auto;background:var(--canvas);color:var(--ink);font:13px/1.6 "Microsoft YaHei UI",sans-serif}
+main{max-width:820px;margin:20px auto;padding:0 18px;gap:var(--inset)}
+section,dialog{background:var(--card);padding:var(--inset);border-radius:var(--radius);color:inherit;border:0}
+button,select,input{background:var(--control);border:1px solid var(--line);border-radius:8px;color:inherit;padding:6px 10px;font:inherit}
+button:enabled{cursor:pointer}button:hover{background:var(--soft)}form,label{display:grid;gap:8px}
+div{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+p,small{color:var(--sub);font-size:inherit;margin:6px 0}dialog{width:min(440px,90%)}dialog::backdrop{background:#0008}button:last-child{border-color:var(--accent)}
+</style>
+<body class="dark"><main>
+<section><div><span id="total">今日用量 · 约 1,520 Token</span><button id="refresh">刷新</button></div><p>陪伴聊天 800　气泡 300　插件 <span id="usage">420</span>　其他 0</p><small>北京时间每日 08:00 重置。最多同时生成 4 个请求，插件最多占 2 个。</small></section>
+<section><strong>插件 AI 权限</strong><p id="note" role="status"></p>
+<div><span id="name">塔罗牌 · 已授权</span><div><button id="stop">停用</button><button id="test">测试连接</button><button id="edit">设置</button><button id="revoke">撤销</button></div></div>
+<p id="detail"></p><p id="stats"></p>
+<small>测试使用已保存的渠道并计入插件限额。停用会停止整个插件并撤销授权。</small></section>
+</main>
+<dialog><form><strong>塔罗牌 · AI 调用设置</strong><small>插件内容会发送到所选渠道的已保存模型，可能产生费用。</small>
+<label>模型渠道<select><option>跟随默认渠道</option><option>智谱 · GLM-4.7-Flash</option><option>DeepSeek · deepseek-chat</option></select></label>
+<label>每日 Token 上限<input type="number" required min="1" max="10000000"></label>
+<label>每分钟最多调用次数<input type="number" required min="1" max="60"></label>
+<div><button type="button" id="cancel">取消</button><button>保存</button></div></form></dialog>
+<script src="plugin-ai.js"></script></body></html>

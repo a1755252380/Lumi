@@ -1,4 +1,4 @@
-import { Theme, StringSelect } from "@aether-ui";
+import { Theme, StringSelect, SelectableButton, CardSurface, PanelToast } from "@aether-ui";
 import { ScrollView } from "std-widgets.slint";
 
 export struct WallpaperItem {
@@ -7,109 +7,21 @@ export struct WallpaperItem {
     preview: image,
 }
 
-global Palette {
-    in property <bool> light;
-    out property <color> canvas: light ? #EEF0F5 : #141519;
-    out property <color> surface: light ? #F8F9FC : #202128;
-    out property <color> hover: light ? #E6E9F0 : #282A34;
-    out property <color> control: light ? #E3E6EE : #16171D;
-    out property <color> line: #80809420;
-    out property <color> line-strong: #80809438;
-    out property <color> text: light ? #18181B : #F3F4F6;
-    out property <color> secondary: light ? #52525B : #A1A1AE;
-    out property <color> muted: light ? #676D77 : #858694;
-    out property <color> accent: #9380ED;
-    out property <color> accent-hover: #A391F7;
-    out property <color> accent-soft: #9380ED29;
-    out property <color> accent-text: light ? #6B57D1 : #B4A5F8;
-    out property <color> accent-glow: #9380ED3D;
-    out property <color> card-shadow: light ? #0F172A16 : #00000054;
-    out property <color> panel-shadow: light ? #0F172A25 : #00000080;
-}
-
-component Action inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
-    in property <bool> primary: false;
-    in property <bool> enabled: true;
-    callback clicked();
-
-    min-width: caption.preferred-width + 24px;
-    height: 32px;
-    horizontal-stretch: 0;
-    vertical-stretch: 0;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.clicked(); } }
-    forward-focus: focus;
-
-    Rectangle {
-        width: parent.width - (input.pressed ? 3px : 0px);
-        height: parent.height - (input.pressed ? 2px : 0px);
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: 9px;
-        border-width: root.active && !root.primary ? 1px : (focus.has-focus ? 1px : 0px);
-        border-color: root.active || focus.has-focus ? Palette.accent : Palette.line;
-        background: !root.enabled ? Palette.control
-            : root.primary ? (input.has-hover ? Palette.accent-hover : Palette.accent)
-            : root.active ? Palette.accent-soft
-            : (input.has-hover ? Palette.hover : Palette.control);
-        drop-shadow-color: !root.enabled || input.pressed ? transparent
-            : root.primary ? Palette.accent-glow : Palette.card-shadow;
-        drop-shadow-offset-y: 2px;
-        drop-shadow-blur: 6px;
-        animate width, height { duration: 140ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
-        animate background, border-color { duration: 150ms; }
-    }
-
-    caption := Text {
-        width: parent.width;
-        height: parent.height;
-        text: root.label;
-        font-size: 12.5px;
-        font-weight: root.primary || root.active ? 600 : 500;
-        color: !root.enabled ? Palette.muted
-            : root.primary ? #FFFFFF
-            : root.active ? Palette.accent-text
-            : Palette.text;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    focus := FocusScope {
-        enabled: root.enabled;
-        key-pressed(event) => {
-            if event.text == " " || event.text == Key.Return {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-    input := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
-    }
-}
-
 component WallpaperCard inherits Rectangle {
     in property <WallpaperItem> item;
     in property <bool> active;
     callback clicked();
 
-    border-radius: 14px;
+    border-radius: Theme.tile-radius;
     border-width: root.active ? 1.5px : 1px;
-    border-color: root.active ? Palette.accent
-        : (input.has-hover || focus.has-focus ? Palette.line-strong : Palette.line);
-    background: root.active ? Palette.accent-soft
-        : (input.has-hover ? Palette.hover : Palette.surface);
+    border-color: root.active ? Theme.violet
+        : (input.has-hover || focus.has-focus ? Theme.border-emphasis : Theme.border-subtle);
+    background: root.active ? Theme.violet-soft
+        : (input.has-hover ? Theme.bg-card-hover : Theme.bg-card);
     drop-shadow-color: input.pressed ? transparent
-        : root.active ? Palette.accent-glow : Palette.card-shadow;
-    drop-shadow-offset-y: root.active ? 4px : 2px;
-    drop-shadow-blur: root.active ? 14px : 8px;
+        : root.active ? Theme.violet-glow : Theme.card-shadow;
+    drop-shadow-offset-y: root.active ? Theme.card-shadow-y : Theme.button-shadow-y;
+    drop-shadow-blur: root.active ? Theme.selected-blur : Theme.tile-blur;
     animate background, border-color { duration: 160ms; }
 
     accessible-role: button;
@@ -122,15 +34,15 @@ component WallpaperCard inherits Rectangle {
         spacing: 6px;
         Rectangle {
             vertical-stretch: 1;
-            border-radius: 10px;
-            background: Palette.control;
+            border-radius: Theme.field-radius;
+            background: Theme.bg-control;
             clip: true;
             if root.item.preview.width == 0 : Text {
                 width: parent.width;
                 height: parent.height;
                 text: "暂无预览";
-                font-size: 12px;
-                color: Palette.muted;
+                font-size: Theme.caption-size;
+                color: Theme.text-muted;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -148,15 +60,15 @@ component WallpaperCard inherits Rectangle {
             spacing: 2px;
             Text {
                 text: root.item.title;
-                color: root.active ? Palette.accent-text : Palette.text;
-                font-size: 12.5px;
+                color: root.active ? Theme.violet-text : Theme.text-primary;
+                font-size: Theme.field-size;
                 font-weight: 600;
                 overflow: elide;
             }
             Text {
                 text: root.active ? root.item.subtitle + " · 最近选择" : root.item.subtitle;
-                color: root.active ? Palette.accent : Palette.muted;
-                font-size: 11px;
+                color: root.active ? Theme.violet : Theme.text-muted;
+                font-size: Theme.hint-size;
                 overflow: elide;
             }
         }
@@ -185,7 +97,7 @@ export component AppWindow inherits Window {
     min-width: 480px;
     min-height: 360px;
     default-font-family: "MiSans";
-    background: Palette.canvas;
+    background: Theme.bg-canvas;
 
     in-out property <bool> is-light: false;
     in-out property <bool> we-running: false;
@@ -214,7 +126,7 @@ export component AppWindow inherits Window {
         root.status-tip-changed();
     }
     init => { Theme.dark-mode = !root.is-light; }
-    changed is-light => { Palette.light = root.is-light; Theme.dark-mode = !root.is-light; }
+    changed is-light => { Theme.dark-mode = !root.is-light; }
     property <int> rows: Math.floor((root.wallpapers.length + root.columns - 1) / root.columns);
     property <int> columns: self.width >= 1080px ? 4 : self.width >= 740px ? 3 : self.width >= 480px ? 2 : 1;
     property <length> card-height: 280px;
@@ -224,13 +136,9 @@ export component AppWindow inherits Window {
         spacing: 14px;
 
         // Top Header & Target Selector Card
-        Rectangle {
+        CardSurface {
             vertical-stretch: 0;
-            border-radius: 15px;
-            background: Palette.surface;
-            drop-shadow-color: Palette.card-shadow;
-            drop-shadow-offset-y: 4px;
-            drop-shadow-blur: 13px;
+            border-radius: Theme.card-radius;
 
             VerticalLayout {
                 padding: 14px;
@@ -243,20 +151,20 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                         alignment: center;
                         spacing: 3px;
-                        Text { text: "壁纸库"; color: Palette.text; font-size: 18px; font-weight: 700; }
+                        Text { text: "壁纸库"; color: Theme.text-primary; font-size: Theme.panel-title-size; font-weight: 700; }
                         Text {
                             text: (root.we-running ? "Wallpaper Engine" : "Windows 静态壁纸") + " · " + root.wallpapers.length + " 张";
-                            color: Palette.muted;
-                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                            font-size: Theme.detail-size;
                         }
                     }
                     VerticalLayout {
                         alignment: center;
-                        Action { label: "刷新"; clicked => { root.refresh-list(); } }
+                        SelectableButton { label: "刷新"; clicked => { root.refresh-list(); } }
                     }
                     VerticalLayout {
                         alignment: center;
-                        Action {
+                        SelectableButton {
                             label: "下一张";
                             primary: true;
                             enabled: root.we-running || root.wallpapers.length > 0;
@@ -267,12 +175,12 @@ export component AppWindow inherits Window {
 
                 Rectangle {
                     height: 1px;
-                    background: @linear-gradient(0deg, transparent 0%, Palette.line 12%, Palette.line 88%, transparent 100%);
+                    background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
                 }
 
                 HorizontalLayout {
                     spacing: 10px;
-                    Text { text: "应用到"; color: Palette.secondary; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
+                    Text { text: "应用到"; color: Theme.text-secondary; font-size: Theme.field-size; font-weight: 500; vertical-alignment: center; }
                     if root.targets.length > 1 : VerticalLayout {
                         alignment: center;
                         horizontal-stretch: 1;
@@ -287,8 +195,8 @@ export component AppWindow inherits Window {
                         text: root.targets.length == 1 ? root.targets[0] : "未检测到显示器";
                         horizontal-stretch: 1;
                         vertical-alignment: center;
-                        color: Palette.muted;
-                        font-size: 12.5px;
+                        color: Theme.text-muted;
+                        font-size: Theme.field-size;
                     }
                 }
             }
@@ -302,10 +210,10 @@ export component AppWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 text: "当前目录没有可用壁纸";
-                color: Palette.muted;
+                color: Theme.text-muted;
                 horizontal-alignment: center;
                 vertical-alignment: center;
-                font-size: 13.5px;
+                font-size: Theme.item-size;
             }
             if root.wallpapers.length > 0 : ScrollView {
                 content-width: self.visible-width;
@@ -336,13 +244,9 @@ export component AppWindow inherits Window {
         }
 
         // Bottom Controls Bar
-        Rectangle {
+        CardSurface {
             height: 48px;
-            border-radius: 14px;
-            background: Palette.surface;
-            drop-shadow-color: Palette.card-shadow;
-            drop-shadow-offset-y: 4px;
-            drop-shadow-blur: 13px;
+            border-radius: Theme.tile-radius;
 
             HorizontalLayout {
                 padding-left: 12px;
@@ -351,7 +255,7 @@ export component AppWindow inherits Window {
                 alignment: start;
                 if root.we-running : VerticalLayout {
                     alignment: center;
-                    Action {
+                    SelectableButton {
                         label: root.we-paused ? "恢复渲染" : "暂停渲染";
                         active: root.we-paused;
                         clicked => { root.toggle-we-pause(); }
@@ -359,7 +263,7 @@ export component AppWindow inherits Window {
                 }
                 if root.we-running : VerticalLayout {
                     alignment: center;
-                    Action {
+                    SelectableButton {
                         label: root.we-muted ? "取消静音" : "壁纸静音";
                         active: root.we-muted;
                         clicked => { root.toggle-we-mute(); }
@@ -367,7 +271,7 @@ export component AppWindow inherits Window {
                 }
                 if root.we-running : VerticalLayout {
                     alignment: center;
-                    Action {
+                    SelectableButton {
                         label: "音乐时静音";
                         active: root.auto-mute-on-music;
                         clicked => { root.toggle-auto-mute(); }
@@ -375,7 +279,7 @@ export component AppWindow inherits Window {
                 }
                 VerticalLayout {
                     alignment: center;
-                    Action {
+                    SelectableButton {
                         label: "灵动岛取色";
                         active: root.auto-theme-from-wallpaper;
                         clicked => { root.toggle-auto-theme(); }
@@ -386,28 +290,12 @@ export component AppWindow inherits Window {
     }
 
     // Floating Toast Pill
-    if root.status-tip != "": Rectangle {
+    if root.status-tip != "": PanelToast {
         x: (parent.width - self.width) / 2;
         y: parent.height - self.height - 74px;
-        width: min(parent.width - 48px, tip-text.preferred-width + 32px);
+        available-width: parent.width - 48px;
+        message: root.status-tip;
         height: 32px;
-        border-radius: 16px;
-        background: Palette.surface;
-        border-width: 1px;
-        border-color: Palette.line-strong;
-        drop-shadow-color: Palette.panel-shadow;
-        drop-shadow-offset-y: 4px;
-        drop-shadow-blur: 16px;
-        tip-text := Text {
-            x: 16px;
-            width: parent.width - 32px;
-            height: parent.height;
-            text: root.status-tip;
-            color: Palette.text;
-            font-size: 12px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-        }
+        border-color: Theme.border-emphasis;
     }
 }

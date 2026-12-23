@@ -62,7 +62,8 @@ pub enum TaskbarContext {
 /// 采样当前桌面壁纸底部区域的平均色（返回 0x00BBGGRR），仅在开启壁纸取色时按需调用。
 pub(crate) fn sample_wallpaper_bgr() -> Option<u32> {
     use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<(String, Option<u32>)>> = OnceLock::new();
+    type Stamp = Option<(std::time::SystemTime, u64)>;
+    static CACHE: OnceLock<Mutex<(String, Stamp, Option<u32>)>> = OnceLock::new();
     let mut buf = [0u16; 520];
     // SAFETY: SPI_GETDESKWALLPAPER 只读当前桌面壁纸路径。
     let ok = unsafe {
@@ -82,11 +83,16 @@ pub(crate) fn sample_wallpaper_bgr() -> Option<u32> {
     if path.is_empty() {
         return None;
     }
-    let cache = CACHE.get_or_init(|| Mutex::new((String::new(), None)));
+    // Windows 切换壁纸时常复用固定 TranscodedWallpaper 路径，需同时核对修改时间与文件长度。
+    let stamp: Stamp = std::fs::metadata(&path)
+        .ok()
+        .and_then(|meta| meta.modified().ok().map(|m| (m, meta.len())));
+    let cache = CACHE.get_or_init(|| Mutex::new((String::new(), None, None)));
     if let Ok(guard) = cache.lock()
         && guard.0 == path
+        && guard.1 == stamp
     {
-        return guard.1;
+        return guard.2;
     }
     let sampled = image::open(&path).ok().map(|img| {
         let rgb = img.thumbnail(64, 64).to_rgb8();
@@ -111,7 +117,7 @@ pub(crate) fn sample_wallpaper_bgr() -> Option<u32> {
         (b << 16) | (g << 8) | r
     });
     if let Ok(mut guard) = cache.lock() {
-        *guard = (path, sampled);
+        *guard = (path, stamp, sampled);
     }
     sampled
 }
@@ -155,22 +161,18 @@ impl Policy {
     }
 
     pub fn new_for_theme(config: &Taskbar, game_mode_suspend: bool, light: bool) -> Self {
-        let desktop: TaskbarMode = if config.separate_theme_modes
-            && light
-            && config.light_desktop_mode != "inherit"
-        {
-            config.light_desktop_mode.as_str().into()
-        } else {
-            config.desktop_mode.as_str().into()
-        };
-        let maximized: TaskbarMode = if config.separate_theme_modes
-            && light
-            && config.light_maximized_mode != "inherit"
-        {
-            config.light_maximized_mode.as_str().into()
-        } else {
-            config.maximized_mode.as_str().into()
-        };
+        let desktop: TaskbarMode =
+            if config.separate_theme_modes && light && config.light_desktop_mode != "inherit" {
+                config.light_desktop_mode.as_str().into()
+            } else {
+                config.desktop_mode.as_str().into()
+            };
+        let maximized: TaskbarMode =
+            if config.separate_theme_modes && light && config.light_maximized_mode != "inherit" {
+                config.light_maximized_mode.as_str().into()
+            } else {
+                config.maximized_mode.as_str().into()
+            };
         let alpha = (config.tint_opacity.min(100) * 255 + 50) / 100;
         let tint = if config.wallpaper_tint {
             sample_wallpaper_bgr().map(|bgr| (alpha << 24) | bgr)
@@ -238,9 +240,10 @@ impl Policy {
         }
         if battery_saver {
             return match mode {
-                TaskbarMode::Acrylic | TaskbarMode::Blur | TaskbarMode::Mica | TaskbarMode::Gradient => {
-                    TaskbarMode::Solid
-                }
+                TaskbarMode::Acrylic
+                | TaskbarMode::Blur
+                | TaskbarMode::Mica
+                | TaskbarMode::Gradient => TaskbarMode::Solid,
                 _ => mode,
             };
         }
@@ -335,8 +338,7 @@ impl Policy {
                 } else if !self.smart || self.rules.is_empty() {
                     self.resolve(scene)
                 } else {
-                    let monitor =
-                        unsafe { MonitorFromWindow(bar.hwnd, MONITOR_DEFAULTTONEAREST) };
+                    let monitor = unsafe { MonitorFromWindow(bar.hwnd, MONITOR_DEFAULTTONEAREST) };
                     let display = lumi_core::display::monitor_info(monitor)
                         .map(|info| info.name.trim_start_matches(r"\\.\").to_ascii_lowercase());
                     let current = app

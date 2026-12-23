@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "salary",
   "name": "碎银几两",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "kind": "data",
   "runtime": "Data",
   "entry": "plugin-salary.exe",

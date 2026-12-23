@@ -11,5 +11,9 @@ fn main() {
         lumi_settings::run_chat_singleton();
         return;
     }
+    if std::env::args().any(|arg| arg == "--widget-panel") {
+        lumi_settings::run_widget_panel_singleton();
+        return;
+    }
     lumi_settings::run_settings();
 }

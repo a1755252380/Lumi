@@ -53,12 +53,21 @@ use crate::{
 };
 const FEATURE_TICK_TIMER: usize = 31;
 
-fn sync_feature_tick_timer(host: HWND, config: &AppConfig, current_ms: &mut Option<u32>) {
-    let desired = if config.aesthetics.ambient_particles != "off" {
+fn sync_feature_tick_timer(
+    host: HWND,
+    config: &AppConfig,
+    animating: bool,
+    current_ms: &mut Option<u32>,
+) {
+    let has_widgets = config.widgets.enabled && config.widgets.slots().contains(&true);
+    let desired = if animating {
+        Some(16)
+    } else if config.aesthetics.ambient_particles != "off" {
         Some(33)
-    } else if config.widgets.enabled && config.widgets.clock_enabled && config.widgets.clock_show_seconds {
-        Some(500)
-    } else if (config.widgets.enabled && config.widgets.switches().contains(&true)) || config.aesthetics.auto_day_night_theme {
+    } else if has_widgets {
+        // 空闲时仅做微秒级桌面指针命中检测（无脏位不重绘），保证悬停/按压与静默环境态即时响应。
+        Some(45)
+    } else if config.aesthetics.auto_day_night_theme {
         Some(1000)
     } else {
         None
@@ -168,6 +177,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         AppConfig::default()
     });
     lumi_core::proxy::set_follow_system(config.general.follow_system_proxy);
+    let mut widget_writes = crate::host::config_store::WidgetWrites::default();
     let mut config_file = ConfigFile {
         persisted: config.clone(),
         pending: None,
@@ -251,7 +261,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     );
     scene.configure_dock(&config);
     services.reload_packs(&config, &path, events.thread);
-    scene.state.set_light_mode(services.light_mode(&config), false);
+    scene.set_light_mode(services.light_mode(&config), false);
     let mut hotkeys = Hotkeys::new(host.0);
     hotkeys.register(&config);
     let mut lyrics = Lyrics::default();
@@ -275,7 +285,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         };
         registry.on_config(&config, None, &mut ctx);
     }
-    sync_feature_tick_timer(host.0, &config, &mut feature_tick_ms);
+    sync_feature_tick_timer(host.0, &config, false, &mut feature_tick_ms);
 
     let mut available_update: Option<String> = None;
     let (update_tx, update_rx) = mpsc::channel::<String>();
@@ -660,7 +670,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         LumiEvent::WallpaperApplied { id, title, light } => {
                             config.wallpaper.last_wallpaper_id = id;
                             config.wallpaper.theme_override = light;
-                            scene.state.set_light_mode(services.light_mode(&config), true);
+                            scene.set_light_mode(services.light_mode(&config), true);
                             save_now = !config_file.schedule(host.0);
                             if save_now {
                                 config_file.pending = Some(Instant::now());
@@ -680,8 +690,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         LumiEvent::WallpaperThemeChanged(override_light) => {
                             config.wallpaper.theme_override = override_light;
                             let next_light = services.light_mode(&config);
-                            if scene.state.set_light_mode(next_light, true) {
+                            if scene.set_light_mode(next_light, true) {
                                 redraw |= config.island.enabled;
+                            }
+                        }
+                        LumiEvent::DesktopWidgetsUpdated(widgets) => {
+                            if config.widgets != *widgets {
+                                let old = std::mem::replace(&mut config.widgets, *widgets);
+                                widget_writes.submit(&path, &events, old, config.widgets.clone());
                             }
                         }
                         _ => {}
@@ -789,7 +805,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             SPECTRUM_EVENT => {
                 match services.loopback.as_ref().and_then(SpectrumCapture::take) {
                     Some(LumiEvent::SpectrumReady(bars)) => {
-                        if config.widgets.enabled && config.widgets.lyric_card_enabled {
+                        if config.widgets.enabled && config.widgets.shows(1) {
                             let mut ctx = RuntimeContext {
                                 host: host.0,
                                 config: &config,
@@ -803,7 +819,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         scene.update_spectrum(host.0, &config, bars)?;
                     }
                     Some(LumiEvent::SpectrumIdle) => {
-                        if config.widgets.enabled && config.widgets.lyric_card_enabled {
+                        if config.widgets.enabled && config.widgets.shows(1) {
                             let mut ctx = RuntimeContext {
                                 host: host.0,
                                 config: &config,
@@ -822,8 +838,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
             WM_TIMER if message.hwnd == host.0 => match message.wParam.0 {
                 crate::modules::visualizer::SPECTRUM_IDLE_TIMER => {
-                    scene.tick_spectrum_idle(host.0, &config);
-                    None
+                    scene.tick_spectrum_idle(host.0, &config).map(|visualizer| {
+                        let mut updated = config.clone();
+                        updated.visualizer = visualizer;
+                        local_edit = true;
+                        LumiEvent::ConfigReloaded(Box::new(updated))
+                    })
                 }
                 FEATURE_TICK_TIMER => {
                     let mut ctx = RuntimeContext {
@@ -832,7 +852,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         config_path: &path,
                         events: &events,
                     };
-                    let _ = registry.tick_features(Instant::now(), &mut ctx);
+                    let animating = registry.tick_features(Instant::now(), &mut ctx);
+                    sync_feature_tick_timer(host.0, &config, animating, &mut feature_tick_ms);
                     None
                 }
                 ROBOT_ACTIVITY_TIMER => {
@@ -855,7 +876,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                             services.devices = None;
                             services.configure_devices(&config, None, &events, &path);
                         }
-                        scene.state.set_light_mode(services.light_mode(&config), true);
+                        scene.set_light_mode(services.light_mode(&config), true);
                         scene.sync_dock(&config);
                         scene.redraw(host.0, &config.island)?;
                     }
@@ -883,7 +904,21 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
                 RELOAD_TIMER => {
                     let _ = unsafe { KillTimer(host.0, RELOAD_TIMER) };
-                    config_file.reload(&path)
+                    match widget_writes.ready(&path, &events) {
+                        Ok(true) => config_file.reload(&path),
+                        Ok(false) => {
+                            set_timer(host.0, RELOAD_TIMER, hot_reload::DEBOUNCE.as_millis() as u32)?;
+                            None
+                        }
+                        Err(()) => {
+                            let _ = tray.show_toast("Lumi 微光", "组件布局保存失败，已恢复上次保存的布局。");
+                            config_file.reload(&path).or_else(|| {
+                                let mut restored = config.clone();
+                                restored.widgets = config_file.persisted.widgets.clone();
+                                Some(LumiEvent::ConfigReloaded(Box::new(restored)))
+                            })
+                        }
+                    }
                 }
                 SETTINGS_SAVE_TIMER => {
                     save_now = config_file
@@ -968,7 +1003,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                             eprintln!("Unable to update the tray icon: {error}");
                         }
                     }
-                    scene.state.set_light_mode(services.light_mode(&config), true);
+                    scene.set_light_mode(services.light_mode(&config), true);
                 }
                 if message.message == SETTINGS_CHANGED {
                     taskbar.configure(
@@ -994,7 +1029,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     scene.set_visibility(host.0, &config, show_windows, foreground)?;
                 } else {
                     scene.update_foreground_geometry(host.0, &config, foreground)?;
-                    scene.pin_desktop_spectrum(config.visualizer.can_edit_layout());
+                    if !config.visualizer.topmost {
+                        scene.pin_desktop_spectrum(config.visualizer.can_edit_layout());
+                    }
                     scene.sync_dock(&config);
                 }
                 None
@@ -1388,6 +1425,27 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
                 None
             }
+            OVERLAY_MOUSE_PRESS
+            | OVERLAY_MOUSE_MOVE
+            | OVERLAY_MOUSE_CLICK
+            | OVERLAY_MOUSE_RCLICK
+            | OVERLAY_MOUSE_LEAVE
+            | OVERLAY_CAPTURE_LOST
+            | OVERLAY_DPI_CHANGED => {
+                let mut ctx = RuntimeContext {
+                    host: host.0,
+                    config: &config,
+                    config_path: &path,
+                    events: &events,
+                };
+                registry.dispatch_window_message(
+                    message.message,
+                    message.wParam,
+                    message.lParam,
+                    &mut ctx,
+                );
+                None
+            }
             id if chat_dock != 0 && id == chat_dock && message.hwnd == host.0 => {
                 if message.wParam.0 == lumi_core::settings_ipc::CHAT_DOCK_RELEASE {
                     crate::modules::chat::undock(&mut scene, host.0, &config.island)?;
@@ -1577,7 +1635,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     services.reload_packs(&updated, &path, events.thread);
                     services.devices = None;
                 }
-                scene.state.set_light_mode(services.light_mode(&updated), true);
+                scene.set_light_mode(services.light_mode(&updated), true);
                 if !updated.devices.enabled {
                     scene.state.update_wireless_devices(Vec::new());
                 }
@@ -1627,7 +1685,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     };
                     registry.on_config(&updated, Some(&config), &mut ctx);
                 }
-                sync_feature_tick_timer(host.0, &updated, &mut feature_tick_ms);
+                sync_feature_tick_timer(host.0, &updated, false, &mut feature_tick_ms);
                 let island_skin_changed = config.island.material_skin != updated.island.material_skin
                     || config.island.face_skin != updated.island.face_skin;
                 services.configure_mail_quota(&updated, Some(&config), events.thread);
@@ -1701,13 +1759,30 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             registry.dispatch_action(&ModuleAction::RefreshMailbox(account), &mut ctx);
             scene.redraw(host.0, &config.island)?;
         }
-        services.sync_loopback(&scene, &config, &events);
+        if services.sync_loopback(&scene, &config, &events) {
+            // 最后一个消费者关闭或进入全屏暂停时，立即清理各消费端残留帧。
+            if config.widgets.enabled && config.widgets.shows(1) {
+                let mut ctx = RuntimeContext {
+                    host: host.0,
+                    config: &config,
+                    config_path: &path,
+                    events: &events,
+                };
+                registry.dispatch_event(&LumiEvent::SpectrumIdle, &mut ctx);
+            }
+            scene.state.audio_energy = 0.0;
+            scene.dock.on_spectrum(None);
+            scene.idle_spectrum(host.0, &config)?;
+        }
         let media_playing = scene.state.media.as_ref().is_some_and(|m| m.is_playing);
         if media_playing != last_media_playing {
             last_media_playing = media_playing;
             services.broadcast_media_playing(media_playing);
         }
         scene.sync_companion_timer(host.0)?;
+    }
+    if let Err(error) = widget_writes.finish(&path) {
+        eprintln!("Unable to save widget layout before exit: {error}");
     }
     if let Err(error) = config_file.flush(host.0, &path, &config) {
         eprintln!("Unable to save Lumi settings before exit: {error}");
@@ -1729,7 +1804,7 @@ fn sync_dev_plugins(
                 HostPluginEvent::WallpaperThemeHint { light } => {
                     services.wallpaper_theme_hint = light;
                     let next_light = services.light_mode(config);
-                    if scene.state.set_light_mode(next_light, true) {
+                    if scene.set_light_mode(next_light, true) {
                         services.broadcast_theme(next_light);
                         redraw |= config.island.enabled;
                     }
@@ -1739,7 +1814,7 @@ fn sync_dev_plugins(
                         services.wallpaper_theme_hint = light;
                     }
                     let next_light = services.light_mode(config);
-                    if scene.state.set_light_mode(next_light, true) {
+                    if scene.set_light_mode(next_light, true) {
                         services.broadcast_theme(next_light);
                     }
                     if scene.island_allowed {

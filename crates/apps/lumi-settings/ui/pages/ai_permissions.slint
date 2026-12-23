@@ -1,0 +1,110 @@
+import { Theme, StringSelect, QuietButton, SettingInput, Card as FieldCard } from "@aether-ui";
+import { Settings } from "../settings.slint";
+
+component Label inherits Text {
+    color: Theme.text-primary;
+    font-size: Theme.body-size;
+    vertical-alignment: center;
+    wrap: word-wrap;
+}
+
+export component AiPermissions inherits VerticalLayout {
+    spacing: Theme.section-gap;
+    init => { Settings.ai-policy("list", "", ""); }
+    FieldCard {
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: Theme.item-gap;
+            HorizontalLayout {
+                Label { text: Settings.ai-today; horizontal-stretch: 1; }
+                QuietButton { label: "刷新"; enabled: !Settings.ai-policy-busy; activated => { Settings.ai-policy("list", "", ""); } }
+            }
+            if Settings.ai-breakdown != "": Label { text: Settings.ai-breakdown; }
+            Label { text: "北京时间每日 08:00 重置。最多同时生成 4 个请求，插件最多占 2 个，优先保障陪伴聊天。"; color: Theme.text-secondary; }
+        }
+    }
+    FieldCard {
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: Theme.item-gap;
+            Label { text: "插件 AI 权限"; }
+            if Settings.ai-policy-note != "": Label { text: Settings.ai-policy-note; color: Theme.text-secondary; }
+            for plugin in Settings.ai-grants: VerticalLayout {
+                spacing: Theme.item-gap;
+                HorizontalLayout {
+                    spacing: Theme.item-gap;
+                    Label { horizontal-stretch: 1; text: plugin.label + (plugin.allowed ? " · 已授权" : " · 未授权"); }
+                    QuietButton {
+                        label: plugin.active ? "停用" : "启用"; enabled: !Settings.ai-policy-busy;
+                        activated => { Settings.ai-policy(plugin.active ? "stop" : "start", plugin.plugin-id, plugin.fingerprint); }
+                    }
+                    QuietButton {
+                        label: plugin.pending ? "测试中…" : "测试连接";
+                        enabled: plugin.ready && plugin.allowed && !plugin.pending && !Settings.ai-policy-busy;
+                        activated => { Settings.ai-policy("test",plugin.plugin-id,plugin.fingerprint); }
+                    }
+                    QuietButton {
+                        label: plugin.allowed ? "设置" : "授权"; primary: !plugin.allowed;
+                        enabled: plugin.ready && !Settings.ai-policy-busy;
+                        activated => {
+                            Settings.ai-draft = plugin;
+                            Settings.ai-day = plugin.day;
+                            Settings.ai-rpm = plugin.rpm;
+                            Settings.ai-route = plugin.route;
+                            Settings.ai-editor-open = true;
+                        }
+                    }
+                    if plugin.allowed: QuietButton {
+                        label: "撤销"; enabled: !Settings.ai-policy-busy;
+                        activated => { Settings.ai-policy("revoke", plugin.plugin-id, plugin.fingerprint); }
+                    }
+                }
+                Label { text: (plugin.allowed ? Settings.ai-route-names[plugin.route] + " · " : "") + plugin.detail; color: Theme.text-secondary; }
+            }
+            Label { text: "测试使用已保存的渠道并计入插件限额。停用会停止整个插件并撤销授权。"; color: Theme.text-secondary; }
+        }
+    }
+}
+
+export component AiGrantDialog inherits FocusScope {
+    init => { root.focus(); }
+    key-pressed(event) => {
+        if event.text == Key.Escape && !Settings.ai-policy-busy { Settings.ai-editor-open = false; return accept; }
+        return reject;
+    }
+    Rectangle {
+        background: Theme.dialog-scrim;
+        TouchArea { clicked => { if !Settings.ai-policy-busy { Settings.ai-editor-open = false; } } }
+    }
+    Rectangle {
+        width: min(440px, parent.width - 2 * Theme.body-inset);
+        height: form.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.bg-card;
+        border-radius: Theme.panel-radius;
+        TouchArea {}
+        form := VerticalLayout {
+            padding: Theme.overlay-padding;
+            spacing: Theme.item-gap;
+            Label { text: Settings.ai-draft.label + (Settings.ai-draft.allowed ? " · AI 调用设置" : " · 授权 AI 调用"); font-size: Theme.heading-size; }
+            Label { text: Settings.ai-draft.plugin-id; color: Theme.text-secondary; }
+            Label { text: "插件内容会发送到所选渠道的已保存模型，可能产生费用。撤销后停止交付，已发请求仍可能计费。"; }
+            Label { text: "模型渠道"; }
+            StringSelect { label: "模型渠道"; model: Settings.ai-route-names; current-index: Settings.ai-route;
+                selected(index, _) => { Settings.ai-route = index; } }
+            Label { text: "每日 Token 上限（1 至 10,000,000）"; }
+            SettingInput { input-label: "每日 Token 上限"; input-type: InputType.number; text <=> Settings.ai-day; }
+            Label { text: "每分钟最多调用次数（1 至 60）"; }
+            SettingInput { input-label: "每分钟调用次数"; input-type: InputType.number; text <=> Settings.ai-rpm; }
+            HorizontalLayout {
+                alignment: end; spacing: Theme.item-gap;
+                QuietButton { label: "取消"; enabled: !Settings.ai-policy-busy; activated => { Settings.ai-editor-open = false; } }
+                QuietButton {
+                    label: Settings.ai-draft.allowed ? "保存" : "确认授权"; primary: true; enabled: !Settings.ai-policy-busy;
+                    activated => { Settings.ai-policy("save", Settings.ai-draft.plugin-id, Settings.ai-draft.fingerprint); }
+                }
+            }
+        }
+    }
+}

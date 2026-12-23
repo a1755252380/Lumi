@@ -267,7 +267,7 @@ impl State {
                 field.kind = 3;
                 field.key = binding.read(config, dock).as_str().into();
             }
-            Control::OpenDiagnostics => field.kind = 4,
+            Control::OpenDiagnostics | Control::OpenDeviceAudit => field.kind = 4,
             Control::OpenDataDirectory => {
                 field.kind = 4;
                 field.description = AppConfig::data_dir().display().to_string().into();
@@ -294,6 +294,7 @@ pub struct Controller {
     island_preview: RefCell<Option<crate::island_preview::IslandPreview>>,
     start: Instant,
     desktop: RefCell<Option<widget_editor::Session>>,
+    desktop_restore: RefCell<Option<(lumi_core::config::DesktopWidgets, lumi_core::config::DesktopWidgets)>>,
     desktop_start: Timer,
     form_timer: Timer,
     save_timer: Timer,
@@ -351,6 +352,7 @@ impl Controller {
             path, ipc, preview: RefCell::default(), start: Instant::now(),
             island_preview: RefCell::default(),
             desktop: RefCell::default(),
+            desktop_restore: RefCell::default(),
             desktop_start:Timer::default(),
             form_timer: Timer::default(),
             save_timer: Timer::default(), reload_timer: Timer::default(),
@@ -428,6 +430,8 @@ impl Controller {
                 } else if page == crate::pages::EXTENSIONS_TAB {
                     extensions.invoke_request("close".into(), "".into());
                     extensions.invoke_request("list".into(), "".into());
+                } else if page == crate::pages::CHAT_TAB {
+                    ui.global::<crate::ChatState>().invoke_action("reload".into());
                 }
                 ctl.sync_frame_timer(&ui);
             }
@@ -1057,6 +1061,11 @@ impl Controller {
                 self.action(ui, "diagnostics");
                 return;
             }
+            Control::OpenDeviceAudit => {
+                drop(state);
+                self.action(ui, "device-audit");
+                return;
+            }
             Control::OpenDataDirectory => {
                 drop(state);
                 self.action(ui, "directory");
@@ -1419,6 +1428,36 @@ impl Controller {
                 }
             }
             "diagnostics" => crate::diagnostics::open(ui),
+            "diagnostics-refresh" => crate::diagnostics::refresh(ui),
+            action if action.starts_with("diagnostics-tab:") => {
+                crate::diagnostics::select(ui, &action["diagnostics-tab:".len()..]);
+            }
+            "diagnostics-copy" => {
+                if crate::diagnostics::copy(ui) {
+                    self.status(ui, "已复制当前日志内容。");
+                } else {
+                    self.status(ui, "无法复制到剪贴板。");
+                }
+            }
+            "diagnostics-open-dir" => {
+                if crate::diagnostics::open_dir(ui) {
+                    self.status(ui, "已打开诊断日志目录。");
+                } else {
+                    self.status(ui, "无法打开诊断日志目录。");
+                }
+            }
+            "device-audit" => crate::device_audit::open(ui),
+            "device-audit-refresh" => crate::device_audit::refresh(ui),
+            action if action.starts_with("device-audit-tab:") => {
+                crate::device_audit::select(ui, &action["device-audit-tab:".len()..]);
+            }
+            "device-audit-copy" => {
+                if crate::device_audit::copy(ui) {
+                    self.status(ui, "已复制当前设备占用结果。");
+                } else {
+                    self.status(ui, "当前没有可复制的设备占用记录。");
+                }
+            }
             "ext-open-dir" => {
                 let directory = AppConfig::data_dir().join("plugins");
                 if std::fs::create_dir_all(&directory).is_ok() && native::open_path(&directory) {
@@ -1528,6 +1567,10 @@ impl Controller {
         settings.set_heading(tab.title.into());
         settings.set_description(tab.description.into());
         if state.page == 3 {
+            let [tr, tg, tb] = parse_spectrum_hex(&state.file.config.taskbar.tint_hex).unwrap_or([0x18, 0x18, 0x18]);
+            settings.set_taskbar_tint_color(slint::Color::from_rgb_u8(tr, tg, tb));
+            let [gr, gg, gb] = parse_spectrum_hex(&state.file.config.taskbar.gradient_end_hex).unwrap_or([0x2B, 0x4C, 0x7E]);
+            settings.set_taskbar_gradient_end_color(slint::Color::from_rgb_u8(gr, gg, gb));
             let rules = state.file.config.taskbar.validated_rules().unwrap_or_default();
             settings.set_taskbar_rules(model(rules.into_iter().filter_map(|(key, value)| {
                 Some(crate::TaskbarRule {
@@ -1766,28 +1809,44 @@ impl Controller {
         settings.on_bubble_ai_test(move || {
             let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
             let settings = ui.global::<Settings>();
-            if settings.get_bubble_ai_testing() || settings.get_bubble_ai_refilling() {
+            if settings.get_bubble_ai_testing()
+                || settings.get_bubble_ai_refilling()
+                || settings.get_bubble_ai_fetching_models()
+                || settings.get_channel_dirty()
+            {
                 return;
             }
             let bubble_ai = ctl.state.borrow().file.config.island.bubble_ai.clone();
             settings.set_bubble_ai_testing(true);
-            settings.set_bubble_ai_status("正在测试模型渠道连通性…".into());
+            settings.set_bubble_ai_status("正在检查渠道配置…".into());
             let weak_cb = weak.clone();
-            std::thread::spawn(move || {
-                let result = crate::bubble_ai_tools::test_connection(&bubble_ai);
+            // 切换渠道会清空状态，过期的进度和结果均不能覆盖新渠道。
+            let task = std::thread::Builder::new().spawn(move || {
+                let progress = weak_cb.clone();
+                let result = crate::bubble_ai_tools::test_connection(&bubble_ai, move || {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = progress.upgrade() {
+                            let settings = ui.global::<Settings>();
+                            if !settings.get_bubble_ai_status().is_empty() {
+                                settings.set_bubble_ai_status("配置完整，正在请求模型…".into());
+                            }
+                        }
+                    });
+                });
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak_cb.upgrade() {
                         let settings = ui.global::<Settings>();
                         settings.set_bubble_ai_testing(false);
-                        let msg = match result {
-                            Ok(ok) => ok,
-                            Err(err) => format!("测试失败：{err}"),
-                        };
-                        settings.set_bubble_ai_status(msg.as_str().into());
-                        settings.invoke_notify_status(msg.as_str().into());
+                        if !settings.get_bubble_ai_status().is_empty() {
+                            settings.set_bubble_ai_status(result.unwrap_or_else(|err| err).into());
+                        }
                     }
                 });
             });
+            if task.is_err() {
+                settings.set_bubble_ai_testing(false);
+                settings.set_bubble_ai_status("无法启动测试，请稍后重试".into());
+            }
         });
 
         let ctl = Rc::downgrade(self);
@@ -2059,6 +2118,7 @@ impl Controller {
         settings.set_theme_can_undo(self.theme_undo.borrow().is_some());
         let w = &state.file.config.widgets;
         settings.set_widgets_enabled(w.enabled);
+        settings.set_widgets_ambient(w.ambient);
         settings.set_widget_switches(slint::ModelRc::from(w.switches().as_slice()));
         let names = lumi_core::desktop_layout::NAMES.map(slint::SharedString::from);
         settings.set_widget_names(slint::ModelRc::from(names.as_slice()));

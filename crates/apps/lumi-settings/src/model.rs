@@ -201,8 +201,10 @@ impl Edit {
             }
             Change::DesktopEdit(ref draft) => config.widgets.clone_from(draft),
             Change::ToggleQuickWidget { kind, on } => {
-                if kind == 8 {
+                if kind == lumi_core::desktop_layout::COUNT {
                     config.widgets.enabled = on;
+                } else if kind == lumi_core::desktop_layout::COUNT + 1 {
+                    config.widgets.ambient = on;
                 } else {
                     config.widgets.toggle(kind, on);
                 }
@@ -349,14 +351,17 @@ impl ConfigFile {
         if self.edits.is_empty() {
             return Ok(false);
         }
+        let _guard = crate::widget_edit::write_guard(path)?;
         let changed = match AppConfig::load(path) {
-            // 整份桌面草稿不可重放到另一版组件配置上，其他模块的更新仍可合并。
-            Ok(disk) if disk.widgets != self.persisted.widgets
-                && self.edits.iter().any(|e| matches!(e.change, Change::DesktopEdit(_))) =>
-            {
-                return Err(io::Error::other("桌面组件配置发生冲突").into());
+            Ok(disk) => {
+                // 先按字段检查冲突，再重放其他模块编辑，避免整份草稿覆盖并发修改。
+                let widgets = if self.edits.iter().any(|e| matches!(e.change, Change::DesktopEdit(_))) {
+                    Some(crate::widget_edit::merge(&self.persisted.widgets,&self.config.widgets,&disk.widgets)?)
+                } else { None };
+                let changed = self.accept_external(disk);
+                if let Some(merged) = widgets { self.config.widgets = merged; }
+                changed
             }
-            Ok(disk) => self.accept_external(disk),
             Err(error) if error.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotFound) => false,
             Err(error) => return Err(error),
         };
@@ -450,7 +455,27 @@ mod tests {
         Edit::new(&config, 0, Change::ToggleQuickWidget { kind: 0, on: true }).apply(&mut config);
         assert!(config.widgets.clock_enabled);
         Edit::new(&config, 0, Change::ToggleQuickWidget { kind: 8, on: true }).apply(&mut config);
+        assert!(config.widgets.companion_enabled);
+        Edit::new(
+            &config,
+            0,
+            Change::ToggleQuickWidget {
+                kind: lumi_core::desktop_layout::COUNT,
+                on: true,
+            },
+        )
+        .apply(&mut config);
         assert!(config.widgets.enabled && config.widgets.clock_enabled);
+        Edit::new(
+            &config,
+            0,
+            Change::ToggleQuickWidget {
+                kind: lumi_core::desktop_layout::COUNT + 1,
+                on: true,
+            },
+        )
+        .apply(&mut config);
+        assert!(config.widgets.ambient);
         Edit::new(&config, 0, Change::ToggleQuickWidget { kind: 0, on: false }).apply(&mut config);
         assert!(config.widgets.enabled && !config.widgets.clock_enabled);
     }

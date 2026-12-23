@@ -17,6 +17,23 @@ Slint Sidecar 可选用 [Aether UI 组件包](AETHER_UI.md) 作为构建依赖�
 
 ---
 
+### 1.1 多形态展示能力（原生面板 / 独立窗口 / 桌面组件）
+
+Lumi 插件支持在同一套独立进程业务状态上，按需声明并组合多种展示形态（均通过 `manifest.json` 的 `capabilities` 可选开启，100% 向后兼容旧插件）：
+
+| 展示形态 | 能力声明与 RPC 契约 | 入口与默认行为 | 职责与退出 |
+| --- | --- | --- | --- |
+| **宿主原生管理面板（推荐）** | 能力 `native-panel`；RPC `panel.mount`、`panel.render`（`PanelView`）、`panel.event`（`PanelEvent`） | 配合 `settings-sidebar` 在设置中心独立页展示。参考 [静界](../crates/plugins/plugin-netguard/src/native_view.rs) | 插件推送强类型结构化视图（支持顶栏、`Form`、`List`+`JellyToggle`+底部翻页、`Timeline` 区间条、`Detail` 只读详情、局部 `ScopedLoadingOverlay` 与 `input_patch` 防草稿覆盖），设置中心直接用 Aether UI 原生渲染，无 HWND 嵌入风险 |
+| **HWND 嵌入管理面板（特殊界面）** | `panel.embed`，统一使用 `lumi_sdk::panel::EmbedController` | 仅用于需要实时视频流（如摸鱼搭子）或自定义指针拖拽排序（如序曲）的 Sidecar | 宿主提供父窗口、物理像素范围和主题；`EmbedController` 负责核验父子关系、去除任务栏样式并在首次显示后复核 |
+| **独立顶层窗口** | 能力 `standalone-window`；RPC `panel.open_standalone`（宿主→插件）、`panel.standalone_closed`（插件→宿主） | 有独立页的插件在顶栏右侧显示「独立窗口 ↗」；无独立页的插件在扩展中心详情弹窗操作区显示「独立窗口 ↗」 | Sidecar 管理顶层窗口、DPI 与关闭；`panel.embed` 插件切出独立窗后设置中心展示「收回至设置中心」引导卡，用户关闭独立窗后上报 `panel.standalone_closed` 自动收回；关闭设置中心不影响已独立的窗口 |
+| **桌面小组件（协议底座已就绪）** | 能力 `desktop-widget`；清单 `desktop_widgets: Vec<DesktopWidgetSpec>`；RPC `widget.upsert`、`widget.remove`、`widget.action` | 轻量数据插件与 Sidecar 均可声明（最多 8 个模板：`metric` / `status` / `progress` / `list`），数据与视图解耦 | 插件只推送 `WidgetUpdate`（上限受 64 KiB 帧与字段校验约束）；宿主 [desktop_widgets](../src/modules/desktop_widgets/mod.rs) 统一负责绘制、位置、缩放、多屏恢复与全屏暂停，**自动联动主题中心的明暗模式、统一材质、透明度与强调色**；停止/崩溃时自动清理缓存 |
+
+**接入边界**
+
+- 数据与视图分离。插件的业务状态由 Rust 管理，独立窗口、管理面板与桌面组件共享同一状态；轻量数据插件使用 `native-panel` 或 `desktop-widget` 无需引入 GUI 依赖。
+- 样式按「实例覆盖 > 插件语义色调建议（`PanelTone`） > 宿主主题中心默认」取值，切换主题包不覆盖插件布局和个人数据。
+- 禁用、崩溃或卸载时宿主立即清理缓存的 `PanelView` 与 `WidgetUpdate`，重连后拒绝旧进程迟到更新。
+
 ## 2. 目录结构与文件规范
 
 ### 2.1 源码目录布局
@@ -193,36 +210,108 @@ crates/plugins/plugin-<id>/
 
 > **重要约束（不再具备配置抽屉 / 弹窗）**：插件开启 `settings-sidebar` 融入侧边栏后，不受「配置项 ≤ 8 项用抽屉、> 8 项用 Modal 弹窗」的标准约束；扩展中心（「已安装」与「插件市场」列表）将**隐藏该插件的「配置」按钮并禁用配置抽屉/弹窗**，所有配置与管理操作统一在侧边栏独立页中完成。
 
-#### 带嵌入式管理面板的 Sidecar 插件
+#### 方案 A（推荐）：宿主原生渲染管理面板（`native-panel`）
 
-[序曲清单](../crates/plugins/plugin-startup/manifest.json) 同时声明了 `sidecar-anchor` 和 `settings-sidebar`。下面仅展示与管理面板接入相关的字段：
+适合绝大多数非高频视频流的管理面板（如列表、卡片、开关、表单、日志、时间轴、详情页等）。声明 `"native-panel"` 后，插件无需在设置中心创建或嵌入 HWND，设置中心直接使用 Aether UI 原生渲染，彻底消除跨进程窗口脱离、遮挡和任务栏重复图标问题（参考 [静界清单](../crates/plugins/plugin-netguard/manifest.json) 与 [native_view.rs](../crates/plugins/plugin-netguard/src/native_view.rs)）：
 
 ```json
 {
-  "capabilities": ["sidecar-anchor", "settings-sidebar"],
-  "slots": [
+  "capabilities": ["settings-sidebar", "native-panel", "standalone-window"]
+}
+```
+
+1. **纯数据无 GUI 依赖**：协议结构体位于 `lumi_sdk::native_panel`（并在 `lumi_sdk::rpc` 重导出），轻量数据插件与 Sidecar 均可使用。
+2. **生命周期与增量渲染**：
+   - 进入插件管理面板时，宿主下发 `panel.mount`（`PanelMount { active: true }`）；离开、切至参数配置、最小化或关闭设置中心时下发 `active: false`。
+   - 插件仅在 `active == true` 时推送 `panel.render`（`PanelView`），每次内容变更单调递增 `revision`，设置中心按 `since_revision` 跳过无变化重绘。
+3. **支持区块与交互能力**：
+   - `toolbar_left` / `toolbar_right`（最多各 6 个按钮）、`banner` 说明行、`busy` + `busy_message`（宿主自动叠加 Aether UI `ScopedLoadingOverlay`）。
+   - `PanelSection::Form`（最多 4 行内联表单，支持 `require_non_empty` 本地即时启停提交按钮；插件需要回写/清空输入框时通过递增 `input_patch.seq` 下发，普通轮询绝不覆盖用户正在输入的草稿）。
+   - `PanelSection::List`（标准/紧凑卡片列表，最多 80 条；支持徽章、高亮边框、`CountButton` 计数跳转、`JellyToggle` 行开关、行尾操作按钮与底部 `footer_action` 翻页）。
+   - `PanelSection::Timeline`（复用 Aether UI `IntervalBar` 的时间轴区间条，最多 40 条）与 `PanelSection::Detail`（只读等宽详情卡片，最多 4096 字符）。
+   - `toast` 通过递增 `toast.seq` 接入设置中心自带的自动消失状态气泡。
+4. **安全边界**：所有动作 ID、表单键必须符合 `valid_id`；外部链接等敏感操作不得经协议透传任意 URL，必须传业务 `target_id` 由插件查自身已校验数据再执行。
+
+#### 方案 B（仅限特殊界面）：HWND 嵌入管理面板（`panel.embed`）
+
+仅用于包含摄像头实时视频流（如 [摸鱼搭子](../crates/plugins/plugin-moyu-buddy/src/main.rs)）或自定义指针拖拽排序（如 [序曲](../crates/plugins/plugin-startup/src/main.rs)）的 Sidecar。声明 `settings-sidebar` + `mode: "grid"` / `action: "open_panel"` 插槽且**不声明** `native-panel` 时，设置中心走 `panel.embed`：
+
+1. **强制复用 `lumi_sdk::panel::EmbedController`**：开启 `lumi-sdk = { path = "../../foundation/lumi-sdk", features = ["panel"] }`，**禁止在插件内重复手写 `SetParent`、样式位操作或 HWND 缓存**。`EmbedController` 统一负责动态读取 HWND、`SetParent` + 去除 `WS_EX_APPWINDOW` 与顶层框样式、首次显示后 50ms × 6 次复核校验、安全脱离还原，以及已嵌入时前置宿主窗口（`bring_host_to_front`）。
+2. **强制复用 Aether UI 公共组件**：Slint 界面**禁止**重复定义 `Theme` / 颜色 / 字号 / 圆角 / 阴影 Token 或手写按钮、开关、分段控件、卡片、提示气泡，统一从 `@aether-ui` 导入并同步 `dark_mode` 与 `accent_index`。
+3. **强制使用 SDK 结构反序列化**：必须直接使用 `serde_json::from_value::<lumi_sdk::rpc::PanelEmbed>(msg.params)`，禁止手写自定义结构体。
+
+#### 统一独立窗口入口与自动收回（`standalone-window`）
+
+支持以独立顶层窗口打开的 Sidecar，在 `capabilities` 中追加 `"standalone-window"`：
+
+- **入口位置**：有侧边栏独立页（`settings-sidebar`）的插件，在插件独立页**顶栏右侧**显示「独立窗口 ↗」；无独立页（仅扩展中心抽屉/Modal）的插件，在扩展中心**详情弹窗底部操作区**显示「独立窗口 ↗」。
+- **协议约定**：
+  - 宿主点击后发送 `panel.open_standalone`（区别于灵动岛 `action.invoke("open_panel")`：明确要求脱离嵌入并以顶层窗口显示，**严禁复用 `open_panel` 分支或调用 `bring_host_to_front()`**）。
+  - 走 `panel.embed` 的插件切至独立窗口后，设置中心暂停嵌入并展示「已在独立窗口中打开」引导卡（支持手动点「收回至设置中心」）：
+    - 收到 `panel.embed` 且 `embed.visible && embed.parent_hwnd != 0` 时（含手动点击「收回至设置中心」），**必须无条件退出独立态并重新 `attach`**，禁止用本地 `is_standalone` 标志拦截嵌入请求。
+    - 收到 `panel.embed` 且 `!embed.visible || embed.parent_hwnd == 0` 时，直接调用 `embed_ctrl.detach(&win)` 即可——`EmbedController::detach` 对已脱离的独立窗口本身是空操作，不会误关独立窗口。
+  - 当用户在独立窗口关闭时，插件应隐藏窗口并发送 `client.notify(PANEL_STANDALONE_CLOSED, json!({}))`，设置中心收到后自动收回并重新嵌入。若为 `no-frame: true` 自绘标题栏窗口，**必须同时处理自绘关闭按钮与系统级 `ui.window().on_close_requested(...)`**（覆盖 `Alt+F4` 与任务栏关闭，返回 `CloseRequestResponse::HideWindow`）。
+  - 关闭设置中心时不影响已独立打开的窗口。
+- **三路入口与关闭的标准模板（`panel.embed` 类 Sidecar）**：
+  ```rust
+  // 1. 灵动岛/卡片入口（action.invoke: "open_panel"）：已嵌入时仅前置宿主，避免弹出重复窗口
+  if !embed_ctrl.bring_host_to_front() {
+      embed_ctrl.detach(&win);
+      win.set_embedded(false);
+      let _ = win.show();
+  }
+
+  // 2. 独立窗口入口（panel.open_standalone）：明确脱离嵌入并弹出顶层窗，禁止调用 bring_host_to_front()
+  embed_ctrl.detach(&win);
+  win.set_embedded(false);
+  let _ = win.show();
+
+  // 3. 嵌入/缩放/收回（panel.embed）：visible && parent_hwnd != 0 必须允许从独立态切回嵌入
+  if embed.visible && embed.parent_hwnd != 0 {
+      win.set_embedded(true);
+      embed_ctrl.attach(&win, embed, |w| w.set_embedded(false));
+  } else {
+      embed_ctrl.detach(&win); // 已脱离的独立窗口调用 detach 为空操作，不会误关
+  }
+
+  // 4. 独立窗关闭（同时覆盖自绘关闭按钮与 Alt+F4 / 任务栏关闭）
+  ui.window().on_close_requested(move || {
+      if !win.get_embedded() {
+          let _ = notify_standalone_closed(); // 发送 panel.standalone_closed: {}
+      }
+      slint::CloseRequestResponse::HideWindow
+  });
+  ```
+
+4. **未运行与移除兜底**：插件未运行时，「管理面板」页显示引导卡片并提供「启动插件」按钮；参数配置页仍可随时编辑保存。清单既无设置字段也无面板插槽/`native-panel` 时，宿主不提供空入口；卸载或移除声明后，侧边栏入口自动消失，若正在查看该页则自动返回扩展中心。
+
+`settings-sidebar` 仅提供配置导航与受控内容区呈现，不授予额外系统权限；插件不能指定宿主路由或任意执行宿主命令。`settings-sidebar`、`native-panel`、`standalone-window`、`sidecar-anchor` 与灵动岛 `panel_tab` 可按需独立组合。
+
+### 3.5 桌面小组件声明（`desktop_widgets`，可选）
+
+轻量数据插件与 Sidecar 均可在 `capabilities` 中追加 `"desktop-widget"`，并在 `manifest.json` 顶层声明 `desktop_widgets`（最多 8 项，`id` 在插件内唯一）：
+
+```json
+{
+  "capabilities": ["desktop-widget"],
+  "desktop_widgets": [
     {
-      "id": "manager_entry",
-      "mode": "grid",
-      "group": "startup",
-      "priority": 20,
-      "template": "status",
-      "action": "open_panel"
+      "id": "today_income",
+      "title": "今日收入",
+      "description": "实时展示今日已赚金额与班次进度",
+      "template": "progress",
+      "default_size": [260, 128],
+      "min_refresh_ms": 1000
     }
   ]
 }
 ```
 
-1. **顶部标签切换**：宿主按清单顺序选取第一个 `mode: "grid"` 且主动作是 `open_panel` 的插槽。存在该插槽时，设置中心在该插件独立页顶部展示 **「管理面板」 / 「参数配置」** 分段标签（默认进入「管理面板」），不再显示独立的「打开管理面板 ↗」弹窗按钮。
-2. **宿主原生嵌入协议（`panel.embed`）**：当用户停留在「管理面板」页且插件处于 `running` 状态、设置中心可见且无弹窗/遮罩覆盖时，设置中心通过管理端 `extensions.embed_panel` 向插件推送 `lumi_sdk::rpc::PANEL_EMBED`（`panel.embed`）通知，参数为 `lumi_sdk::rpc::PanelEmbed`（包含 `parent_hwnd`、`x`、`y`、`width`、`height`、`visible`、`dark_mode`、`accent_index`，坐标和尺寸为内容区物理像素，右侧/底部已预留窗口缩放边框）。切到「参数配置」、切页、打开弹窗、最小化或关闭设置中心时，宿主发送 `visible: false, parent_hwnd: 0` 通知插件脱离并隐藏。
-   - **强制约束**：插件侧**必须直接使用 `serde_json::from_value::<lumi_sdk::rpc::PanelEmbed>(msg.params)` 反序列化**，禁止手写自定义结构体，以保证对宿主后续新增可选字段（自带 `#[serde(default)]`）向后兼容。
-3. **Sidecar 嵌入实现规范**（参考 [序曲主循环](../crates/plugins/plugin-startup/src/main.rs) 与 [manager.slint](../crates/plugins/plugin-startup/ui/manager.slint)）：
-   - **无边框与视觉融合**：管理面板窗口必须声明 `no-frame: true`，同步 `dark_mode` 与 `accent_index`（`0..=3` 对应紫罗兰 `#9380ED` / 晴空蓝 `#5B9BF8` / 薄荷绿 `#4CC38A` / 琥珀金 `#E5A055`），采用与设置中心一致的 Design Tokens（`MiSans` 字体、画布 `#141519/#EEF0F5`、卡片 `#202128/#F8F9FC`、圆角 `15px`、`QuietButton` / `JellyToggle` 风格控件），嵌入态隐藏自定义标题栏。
-   - **Win32 挂载与脱离**：收到 `visible == true && parent_hwnd != 0` 时，先校验 `IsWindow(parent_hwnd)`；若 `HWND` 已存在，**先**清除 `WS_POPUP | WS_CAPTION | WS_DLGFRAME | WS_THICKFRAME | WS_BORDER | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX` 并设置 `WS_CHILD | WS_CLIPSIBLINGS` 后 `SetParent` 到宿主，再仅在 `!win.window().is_visible()` 时调用 Slint `win.show()` 激活渲染表面（避免闪出顶层窗口），并在 `show()` 后再次校验无边框子窗口样式，随后调用 `SetWindowPos`、`win.window().set_size(...)` 与 `request_redraw()`。收到 `visible == false || parent_hwnd == 0` 或 `plugin.shutdown` 时，必须先 `ShowWindow(SW_HIDE)` 并 `SetParent(child, 0)` 脱离宿主，**恢复原样式时务必清除 `WS_VISIBLE` 位（`orig & !(WS_VISIBLE as isize)`）**再调用 `win.hide()`，防止脱离瞬间闪出空白顶层窗口框，同时避免设置中心关闭时级联销毁插件窗口。
-   - **兼容灵动岛唤起**：插件仍需持续用 `slot.upsert` 发布该插槽卡片并处理 `action.invoke`（`open_panel`）。若面板当前已嵌入可见设置中心，收到 `open_panel` 时前置宿主窗口；否则以无边框独立窗口展示（带自定义标题栏拖动与关闭按钮）。
-4. **未运行与移除兜底**：插件未运行时，「管理面板」页显示引导卡片并提供「启动插件」按钮；参数配置页仍可随时编辑保存。清单既无设置字段也无上述面板插槽时，宿主不提供空入口；卸载或移除声明后，侧边栏入口自动消失，若正在查看该页则自动返回扩展中心。
-
-`settings-sidebar` 仅提供配置导航与受控内容区嵌入，不授予额外系统权限；插件不能指定宿主路由或任意执行宿主命令。`settings-sidebar` 与灵动岛的 `panel_tab`、贴岛定位的 `sidecar-anchor` 可独立组合使用。
+- `template`：`metric` / `status` / `progress` / `list`。
+- `default_size`：`[width, height]`，宽 `140..=640`，高 `72..=480`（默认 `[260, 128]`）。
+- `min_refresh_ms`：最小刷新间隔，不得小于 `500`。
+- 运行时通过 `widget.upsert`（`WidgetUpdate`）推送数据、`widget.remove`（`WidgetKey`）撤回实例，并可响应宿主转发的 `widget.action`（`WidgetActionEvent`）。
+- **主题中心自动联动**：宿主桌面组件引擎统一绘制并自动同步主题中心的明暗模式、统一材质、透明度与强调色，插件仅需通过 `PanelTone` 表达语义色调（`neutral`/`amber`/`mint`/`accent`/`danger`），无需关心主题适配。插件停止、崩溃或卸载时宿主自动清理所有缓存实例。
 
 ---
 
@@ -236,7 +325,8 @@ crates/plugins/plugin-<id>/
 #### 双向 RPC 方法一览与 SDK 常量导出位置
 
 > **注意常量所在模块**：
-> - `lumi_sdk::rpc` 导出 `HELLO`、`READY`、`SNAPSHOT`、`PING`（不是 `PLUGIN_PING`）、`SHUTDOWN`（不是 `PLUGIN_SHUTDOWN`）、`CONFIG_APPLY`、`SIDECAR_ANCHOR`、`PANEL_EMBED`、`THEME_CHANGED`、`MEDIA_STATE`、`WALLPAPER_THEME_HINT`、`WALLPAPER_APPLIED`。
+> - `lumi_sdk::rpc` 导出 `HELLO`、`READY`、`SNAPSHOT`、`PING`（不是 `PLUGIN_PING`）、`SHUTDOWN`（不是 `PLUGIN_SHUTDOWN`）、`CONFIG_APPLY`、`SIDECAR_ANCHOR`、`PANEL_EMBED`、`PANEL_OVERLAY`、`PANEL_OVERLAY_RESULT`、`NATIVE_PANEL_CAPABILITY`、`STANDALONE_WINDOW_CAPABILITY`、`PANEL_MOUNT`、`PANEL_RENDER`、`PANEL_EVENT`、`PANEL_OPEN_STANDALONE`、`PANEL_STANDALONE_CLOSED`、`DESKTOP_WIDGET_CAPABILITY`、`WIDGET_UPSERT`、`WIDGET_REMOVE`、`WIDGET_ACTION`、`THEME_CHANGED`、`MEDIA_STATE`、`WALLPAPER_THEME_HINT`、`WALLPAPER_APPLIED`。
+> - `lumi_sdk::panel`（需启用 `panel` feature）导出统一 HWND 挂载控制器 `EmbedController` 与 `hwnd()`。
 > - `lumi_sdk::slots` 导出 `SLOT_UPSERT`、`SLOT_REMOVE`、`ACTION_INVOKE`、`SlotAddress { slot_id, item_id }`（无 `::new()`）、`SlotUpdate { address, content, reaction }`。
 > - `lumi_sdk::Client` 提供公共字段 `snapshot`，以及 `ready()`、`request()`、`notify()`、`receive(timeout)`（超时返回 `io::ErrorKind::TimedOut` / `WouldBlock`）、`reply(id, result)`、`reject(id, code, message)`（无 `initial_snapshot()`、`recv_timeout()`、`reply_error()`）。
 
@@ -246,6 +336,11 @@ crates/plugins/plugin-<id>/
 | 插件 → 宿主 | `plugin.ready` | Request | 初始化完成后上报就绪 |
 | 插件 → 宿主 | `slot.upsert` | Notify | 新增或更新已声明的插槽卡片（`SlotUpdate`） |
 | 插件 → 宿主 | `slot.remove` | Notify | 撤回指定插槽卡片（`SlotAddress`） |
+| 插件 → 宿主 | `panel.render` | Notify | 声明 `native-panel` 后推送最新原生管理面板视图快照（`PanelView`） |
+| 插件 → 宿主 | `panel.standalone_closed` | Notify | 独立顶层窗口被用户关闭后上报，供设置中心自动收回嵌入态 |
+| 插件 → 宿主 | `panel.overlay` | Notify | 请求宿主在设置中心顶层展示确认/加载/抽屉浮层（`PanelOverlay`） |
+| 插件 → 宿主 | `widget.upsert` | Notify | 声明 `desktop-widget` 后推送桌面小组件数据快照（`WidgetUpdate`） |
+| 插件 → 宿主 | `widget.remove` | Notify | 撤回指定桌面小组件实例（`WidgetKey`） |
 | 插件 → 宿主 | `wallpaper.theme_hint` | Notify | Sidecar 上报壁纸主题建议（`ThemeHint { light: Option<bool> }`） |
 | 插件 → 宿主 | `wallpaper.applied` | Notify | Sidecar 上报壁纸切换事件（触发主程序主题同步与 Toast） |
 | 宿主 → 插件 | `host.snapshot` | Notify | 首次握手后下发初始 `PluginConfig` 与 `data_dir` |
@@ -253,7 +348,12 @@ crates/plugins/plugin-<id>/
 | 宿主 → 插件 | `config.apply` | Request | 用户在扩展中心或插件独立配置页保存新配置后下发；若 `revision > current` 须生效并回复 `Null`，校验失败回复 `-32602` |
 | 宿主 → 插件 | `action.invoke` | Request | 用户点击灵动岛卡片或按钮时触发（`SlotAction { address, action }`） |
 | 宿主 → 插件 | `sidecar.anchor` | Notify | 仅发送给声明 `sidecar-anchor` 的 Sidecar。参数为 `{ bounds: [left, top, right, bottom], dpi, edge }` 或 `null` |
-| 宿主 → 插件 | `panel.embed` | Notify | 设置中心请求嵌入、缩放或脱离 Sidecar 管理面板。参数为 `PanelEmbed { parent_hwnd, x, y, width, height, visible, dark_mode, accent_index }` |
+| 宿主 → 插件 | `panel.mount` | Notify | 通知 `native-panel` 插件当前管理面板是否处于可见挂载态（`PanelMount { active }`） |
+| 宿主 → 插件 | `panel.event` | Notify | 转发用户在原生面板触发的按钮/开关/表单提交事件（`PanelEvent`） |
+| 宿主 → 插件 | `panel.open_standalone` | Notify | 要求声明 `standalone-window` 的插件脱离嵌入并以独立顶层窗口打开/前置 |
+| 宿主 → 插件 | `panel.embed` | Notify | 设置中心请求嵌入、缩放或脱离 Sidecar 管理面板（`PanelEmbed`），须统一交给 `lumi_sdk::panel::EmbedController` 处理 |
+| 宿主 → 插件 | `panel.overlay.result` | Notify | 回传宿主确认浮层结果（`OverlayResult { token, confirmed }`） |
+| 宿主 → 插件 | `widget.action` | Notify | 转发用户在桌面小组件上触发的点击动作（`WidgetActionEvent`） |
 | 宿主 → 插件 | `theme.changed` | Notify | 主程序主题变化广播（`ThemeChanged { light: bool }`） |
 | 宿主 → 插件 | `media.state` | Notify | 主程序媒体播放状态变化广播（`MediaState { playing: bool }`） |
 | 宿主 → 插件 | `plugin.shutdown` | Request | 优雅退出请求（更新/卸载/停止/主程序退出时发送），**必须在 2 秒内回复 `Null` 并退出进程**，否则宿主强制结束 |
@@ -275,7 +375,7 @@ crates/plugins/plugin-<id>/
 - 开启后 binding 是 64 位十六进制字符串，按插件 ID 和当前人格 ID 分区。revision 只在当前宿主运行期间用于判变，同一人格修改对话人设会更新 revision。不得以 revision 为历史主键。
 - 关闭或撤回后为 null 和 0，必须解除旧绑定并丢弃旧在途结果。未授权时不要把 null 当作跨用户共享的会话键。断开连接后订阅自动结束。
 - 能力缺失返回 -32003，非空参数返回 -32602。不能传入其他插件 ID 或要求读取其他人格。旧宿主报告未知方法时停用绑定功能。
-- 绑定可关联历史，已知预设可能被识别。绑定不提供授权、插件真实性保证或密钥访问。协议不传递人设原文、称呼、模型配置、Skill、聊天记录或凭据。当前未开放模型代理及桌面交互控制。
+- 绑定可关联历史，已知预设可能被识别。绑定不提供授权、插件真实性保证或密钥访问。协议不传递人设原文、称呼、模型配置、Skill、聊天记录或凭据。模型调用需单独声明 `ai-generate` 并获用户授权，绑定本身不开放桌面交互控制。
 
 ### 4.2 插槽内容模板与长度限制（`SlotContent`）
 
@@ -294,6 +394,73 @@ crates/plugins/plugin-<id>/
 
 
 ---
+
+### AI 调用与数据隔离
+
+#### 宿主内部保护机制
+
+宿主内部的 `PluginAccess` 默认拒绝请求。它只供可信宿主代码使用，不能作为外部插件身份凭证。宿主核验已安装插件、版本、声明能力与连接身份，再绑定 Worker 停止标记。不得接受插件传入的身份、授权、渠道、地址或密钥。用户确认授权前不得调用 `authorize` 或 `authorize_route`。停用、卸载、断开和重连必须撤销旧连接权限。已发送的请求可能产生费用，撤销后丢弃结果。
+
+- 插件按标识共享本日计数及最近 60 秒的请求次数。重授权不会刷新余额。发送前预留估算输入和输出上限，成功按实报结算，缺少输出用量时按预留输出计。普通网络失败释放预留，流式请求收到成功响应头后中断则按预留保守结算，已经尝试的请求仍计入限频。进程异常退出释放并发锁，未结算的插件额度保守保留至次日。
+- 同一数据目录下，宿主和设置中心的生成请求共用 4 个位置。非聊天任务至多占 3 个，插件合计至多占 2 个。满载时返回忙碌，避免静默重试。共享日账本在 `ai-usage/today.json`，按 UTC 日划分，下一次写入时滚动。仅工作线程可访问 `ai_usage::shared::today()`。不把账本当作供应商账单或安全凭据。
+- 当前正式聊天窗口继续显示进程统计。设置中心「配置中心 → AI 调度」已提供正式插件授权、限额管理、撤销、停用及跨进程今日用量汇总。
+
+#### 外部插件 AI RPC（`ai-generate`）
+
+Sidecar 插件如需调用用户授权的 AI 渠道，须按以下方式接入，严禁绕过宿主直接读取密钥或自行拼装模型请求地址：
+
+1. **声明能力**：在 `manifest.json` 的 `capabilities` 中添加 `"ai-generate"`（仅 `kind: "sidecar"` 允许声明；开发模式未安装插件不开放授权）。
+2. **用户授权**：插件安装并运行后，默认处于未授权状态；用户需在设置中心「配置中心 → AI 调度 → 插件 AI 权限」中手动授权并设定每日 Token 上限（1～10,000,000）与每分钟调用次数（1～60）。授权绑定清单与可执行文件 SHA-256 指纹，插件更新后需重新授权。
+3. **发起单轮或多轮调用**：
+   - 单轮生成：`lumi_sdk::Client::ai_generate(&AiGenerateRequest::new(system, input, max_tokens))` 发送 `ai.generate`；
+   - 独立多轮会话：`lumi_sdk::Client::ai_chat(&AiChatRequest::new(system, messages, max_tokens))` 发送 `ai.chat`（`messages` 仅接受 `User` / `Assistant` 角色且最多 24 条、最后一条须为 `User`；会话历史由插件自行维护，可结合 `PersonaBinding.binding` 分区隔离）；
+   - 输入总长不超过 32 KB，`max_tokens` 为 `1..=2048`，单插件最多 2 个并发在途请求；在主循环中按返回的请求 ID 匹配 `AiGenerateResponse` / `AiChatResponse { text }` 回复。
+4. **可选人格风格共享**：在请求上调用 `.with_persona_style(true)` 时，须同时在清单声明 `"persona-binding"` 且用户在设置中心开启了「插件人格共享」；宿主会在工作线程内将当前人格表达风格前置注入系统提示词，不向插件暴露人设原文，也不携带陪伴聊天历史或长期记忆。
+
+- 不能将 `persona-binding` 单独当作模型调用授权，也不能直接链接宿主内部服务来获取凭据。依赖 AI 能力的功能在未获用户授权前应妥善降级。
+- 不同插件和会话独立管理上下文。不得把插件输入或输出写入陪伴记忆，也不得读取其他插件或陪伴聊天的历史。
+- 日志和错误信息不得包含密钥、完整提示词、聊天历史或业务原文。授权撤回、插件停用或重连后停止交付在途结果。
+
+#### 插件独立渠道、测试和统计
+
+在「配置中心 → AI 调度 → 插件 AI 权限」点击“授权”或“设置”。在模型渠道中选择跟随默认渠道，或指定一个已在 AI 调度保存的渠道。渠道的模型随该渠道已保存的配置变化。旧授权缺少 `route` 时跟随默认，指定渠道缺少密钥、地址或模型时直接失败，不自动发送给其他服务商。路由由可信宿主管理，插件 RPC 不接受渠道、模型、地址和密钥参数。
+
+- **测试连接** 使用当前插件的活跃授权，发送固定 ping，最多申请 512 个输出 Token。它检查渠道、授权、额度、频率和真实推理，可能计费。测试不读取插件历史，不启用人格共享，不把测试回复发送给插件。测试通过只表示宿主调用成功，插件自己的消息循环仍需单独验收。
+- **统计** 按插件 ID 和 UTC 日汇总，北京时间 08:00 重置。成功率为成功数除以成功数与失败数之和，包含测试。进入授权会话的生成按最终结果计一次，协议校验、未授权拦截等会话前错误不计。最近失败只记录分类。重试不增加逻辑调用次数，每一次实际尝试都会重新检查授权、并发、每分钟限频和每日预算。授权修改不会重置用量。
+- **重试** 仅明确可恢复的 HTTP 429 最多重试一次。默认等 1 秒，支持数值型 `Retry-After`，超过 3 秒、剩余预算不足、非数值等待、欠费、权限错误、断线和已经开始的流均不自动重发。插件不得在收到超时或部分输出后静默再请求。用量不完整时保守估算，最终账单以渠道为准。
+- **撤销** 更换授权、停用、撤权或断开连接会使旧会话失效。已经显示的增量无法收回。调用方应在断开或本地等待超时时清理待处理请求，避免永久等待已丢弃的结果。
+
+#### 可选流式输出
+
+现有 `ai.generate`、`ai.chat` 及其返回结构保持不变。新版 SDK 在同一 `ai-generate` 能力下增加 `ai.stream`，参数和限制与 `ai.chat` 相同。旧宿主不支持时，在明确收到方法不存在且尚无任何增量后，可让用户选择普通调用。不要在不确定请求是否执行时重放。
+
+```rust
+use lumi_sdk::{Client, rpc::{AiChatMessage, AiChatRequest, AiDelta, Message, AI_DELTA}};
+
+fn start(client: &mut Client) -> std::io::Result<u64> {
+    let request = AiChatRequest::new(
+        "用一句话回答", vec![AiChatMessage::user("介绍一下春分")], 256,
+    );
+    client.ai_stream(&request)
+}
+
+// 在已有的消息循环中调用，继续处理心跳、关闭及其他请求。
+fn append(message: &Message, pending: u64, preview: &mut String) {
+    if let Message::Call(call) = message {
+        if call.id.is_none() && call.method == AI_DELTA {
+            if let Ok(delta) = serde_json::from_value::<AiDelta>(call.params.clone()) {
+                if delta.request_id == pending {
+                    preview.push_str(&delta.text);
+                }
+            }
+        }
+    }
+}
+```
+
+宿主按到达顺序转发 OpenAI 兼容 SSE 的 `choices[0].delta.content`。增量是无 RPC ID 的通知，例如 `{"jsonrpc":"2.0","method":"ai.delta","params":{"request_id":7,"text":"春分"}}`。不回复通知。并行调用请以请求 ID 分别缓存。最终按原请求 ID 解析 `AiChatResponse { text }`，用完整正文替换预览，避免重复追加。仅在最终成功后将内容加入插件自己的历史。若渠道返回普通 JSON，可能只有最终回复。流中断、超出限制或收到失败响应时标注未完成，不能把预览当作完整答案。
+
+每个管道帧包含 JSON 封装后上限为 64 KiB。处理参数错误 `-32602`、人格能力不足 `-32003`、插件并发已满 `-32029` 和调用失败 `-32020`。开发验收至少覆盖两条并发流的 ID 隔离、中文跨块、普通 JSON、限流及重试、流中撤权、断流、渠道失效和每日限额。测试使用本地模拟服务与临时凭据。
 
 ## 5. 开发实战模板
 
@@ -475,11 +642,16 @@ fn manifest_is_valid_and_parses_default_config() {
 
 ## 7. 新插件交付自检清单
 
+- [ ] 使用 AI 的 Sidecar 已声明 `ai-generate`，验证未授权、指定渠道缺失、限额、撤权、流中断和普通响应降级。使用多轮时按插件、会话隔离历史，禁止传递或持久化宿主凭据。
+
 - [ ] 源码位于 `crates/plugins/plugin-<id>/`，已加入根 `Cargo.toml` 的 `[workspace].members`，且**未**加入根 `[dependencies]`。
 - [ ] `cargo tree -p lumi -e normal,build` 中无新插件 crate；插件运行时内部依赖仅有 `lumi-sdk`，Slint 插件构建依赖可含 `aether-ui`。
 - [ ] `manifest.json` 通过 `Manifest::validate()`，字段均符合长度与类型限制，敏感字段使用 `secret_ref`。
+- [ ] 带 Slint UI 的 Sidecar 已全部复用 `@aether-ui` 的 Theme / Design Tokens 与公共组件，未重复手写公共按钮、开关、卡片、分段控件或提示气泡。
 - [ ] `cargo check --workspace` 与 `cargo test --workspace` 均 0 警告、0 失败。
-- [ ] 若声明 `settings-sidebar`，验证安装后侧边栏独立入口、扩展中心不再显示该插件「配置」按钮与配置抽屉、保存与恢复默认、停止后编辑、重新启动和卸载移除；若提供管理面板，验证「管理面板 / 参数配置」切换、嵌入区无系统标题栏且跟随缩放/主题/强调色、切页/弹窗/关闭设置中心时正常脱离，以及灵动岛 `open_panel` 唤起正常。
+- [ ] 若声明 `settings-sidebar`，验证安装后侧边栏独立入口、扩展中心隐藏该插件「配置」按钮与抽屉、保存与恢复默认、停止后编辑、重启和卸载移除；管理面板优先接入 `native-panel`（验证 `PanelView::valid()`、草稿不被轮询覆盖、单帧 < 64 KiB），仅特殊界面走 `panel.embed` 且必须使用 `lumi_sdk::panel::EmbedController`。
+- [ ] 若声明 `standalone-window`，验证「独立窗口 ↗」入口位置（有独立页在顶栏右侧，无独立页在扩展详情弹窗操作区）、在嵌入态点击后确实弹出独立顶层窗、关闭设置中心不影响独立窗，以及嵌入类插件手动点击「收回至设置中心」可重新嵌入、通过关闭按钮与 `Alt+F4`/任务栏关闭独立窗后均上报 `panel.standalone_closed` 自动收回。
+- [ ] 若声明 `desktop-widget`，验证 `desktop_widgets` 声明与 `WidgetUpdate::valid()`，停止/卸载后缓存自动清理。
 - [ ] 在扩展中心验证了配置保存/热应用、重启恢复、Reload、停止与卸载。
 - [ ] 压缩包根目录平铺且不含 `config.json`，通过 SHA-256 校验安装。
 - [ ] 提交前执行 `codegraph index` 同步代码图谱。

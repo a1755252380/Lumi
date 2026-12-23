@@ -1,15 +1,12 @@
 //! Click-through layered gradient overlay and reversible Windows Explorer taskbar button preferences.
 
-use std::collections::HashMap;
 use lumi_core::config::Taskbar;
+use std::collections::HashMap;
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::Gdi::*,
-        System::{
-            LibraryLoader::GetModuleHandleW,
-            Registry::*,
-        },
+        System::{LibraryLoader::GetModuleHandleW, Registry::*},
         UI::WindowsAndMessaging::*,
     },
     core::{PCWSTR, w},
@@ -25,7 +22,11 @@ pub(super) fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
         .strip_prefix('#')
         .and_then(|s| u32::from_str_radix(s, 16).ok())
         .unwrap_or(0x181818);
-    (((raw >> 16) & 0xff) as u8, ((raw >> 8) & 0xff) as u8, (raw & 0xff) as u8)
+    (
+        ((raw >> 16) & 0xff) as u8,
+        ((raw >> 8) & 0xff) as u8,
+        (raw & 0xff) as u8,
+    )
 }
 
 fn ensure_chrome_class() {
@@ -72,9 +73,15 @@ pub(super) struct ChromeOverlay {
 
 impl ChromeOverlay {
     pub fn needed(c: &Taskbar) -> bool {
-        c.desktop_mode == "gradient"
-            || c.maximized_mode == "gradient"
-            || c.window_mode == "gradient"
+        c.enabled && c.uses_gradient()
+    }
+
+    pub fn hide(&mut self) {
+        if self.last_key.take().is_some() {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
     }
 
     pub fn new() -> Option<Self> {
@@ -253,7 +260,7 @@ fn resolve_base_rgb(c: &Taskbar, light: bool) -> (u8, u8, u8) {
             ((bgr >> 16) & 0xff) as u8,
         );
     }
-    if c.custom_tint || c.desktop_mode == "gradient" || c.maximized_mode == "gradient" || c.window_mode == "gradient" {
+    if c.custom_tint || c.uses_gradient() {
         return parse_hex_rgb(&c.tint_hex);
     }
     if light { (245, 247, 252) } else { (24, 26, 32) }
@@ -286,6 +293,146 @@ pub(super) fn render_gradient(
     }
 }
 
+/// 异常中断后的任务栏系统状态恢复日志（位于 data_dir/cache/taskbar-recovery.txt）。
+/// 仅记录 Lumi 接管前的原始系统值，避免强杀/崩溃后把 Lumi 写入的 0 当作用户原值。
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub(super) struct RecoveryJournal {
+    pub reg_originals: HashMap<String, Option<u32>>,
+    /// (monitor_area, original_work_area)
+    pub workareas: Vec<(RECT, RECT)>,
+}
+
+fn recovery_path() -> std::path::PathBuf {
+    lumi_core::config::AppConfig::data_dir()
+        .join("cache")
+        .join("taskbar-recovery.txt")
+}
+
+fn fmt_rect(r: RECT) -> String {
+    format!("{},{},{},{}", r.left, r.top, r.right, r.bottom)
+}
+
+fn parse_rect(s: &str) -> Option<RECT> {
+    let mut parts = s.split(',').map(|p| p.trim().parse::<i32>().ok());
+    Some(RECT {
+        left: parts.next()??,
+        top: parts.next()??,
+        right: parts.next()??,
+        bottom: parts.next()??,
+    })
+}
+
+impl RecoveryJournal {
+    fn encode(&self) -> String {
+        let mut lines = Vec::new();
+        let mut keys: Vec<_> = self.reg_originals.keys().collect();
+        keys.sort();
+        for k in keys {
+            let v = match self.reg_originals.get(k).copied().flatten() {
+                Some(n) => n.to_string(),
+                None => "none".to_string(),
+            };
+            lines.push(format!("reg:{k}={v}"));
+        }
+        for &(monitor, work) in &self.workareas {
+            lines.push(format!("workarea:{}={}", fmt_rect(monitor), fmt_rect(work)));
+        }
+        lines.join("\n")
+    }
+
+    fn decode(text: &str) -> Self {
+        let mut journal = Self::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("reg:")
+                && let Some((k, v)) = rest.split_once('=')
+            {
+                let orig = if v == "none" {
+                    None
+                } else {
+                    match v.parse::<u32>() {
+                        Ok(n) => Some(n),
+                        Err(_) => continue,
+                    }
+                };
+                journal.reg_originals.insert(k.to_string(), orig);
+            } else if let Some(rest) = line.strip_prefix("workarea:")
+                && let Some((m, w)) = rest.split_once('=')
+                && let (Some(mr), Some(wr)) = (parse_rect(m), parse_rect(w))
+            {
+                journal.workareas.push((mr, wr));
+            }
+        }
+        journal
+    }
+
+    fn is_empty(&self) -> bool {
+        self.reg_originals.is_empty() && self.workareas.is_empty()
+    }
+
+    fn load() -> Self {
+        std::fs::read_to_string(recovery_path())
+            .map(|s| Self::decode(&s))
+            .unwrap_or_default()
+    }
+
+    fn save(&self) {
+        let path = recovery_path();
+        if self.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&path, self.encode());
+    }
+}
+
+pub(super) fn persist_workarea_entry(monitor: RECT, original_work: RECT) {
+    let mut journal = RecoveryJournal::load();
+    journal.workareas.retain(|(m, _)| *m != monitor);
+    journal.workareas.push((monitor, original_work));
+    journal.save();
+}
+
+pub(super) fn clear_workarea_entry(monitor: RECT) {
+    let mut journal = RecoveryJournal::load();
+    let before = journal.workareas.len();
+    journal.workareas.retain(|(m, _)| *m != monitor);
+    if journal.workareas.len() != before {
+        journal.save();
+    }
+}
+
+/// 启动时调用：恢复上次异常退出残留的注册表项与工作区，保留用户在中断期间自行修改的新值。
+pub(super) fn recover_orphaned_state(restore_workarea: impl Fn(RECT) -> bool) {
+    let journal = RecoveryJournal::load();
+    if journal.is_empty() {
+        return;
+    }
+    let mut reg_changed = false;
+    for (name, orig) in &journal.reg_originals {
+        // 仅当注册表仍保持 Lumi 写入的 0 时才恢复原值；若用户已手动改回其他值则尊重用户选择。
+        if read_adv_dword(name) == Some(0) {
+            restore_adv_dword(name, *orig);
+            reg_changed = true;
+        }
+    }
+    if reg_changed {
+        notify_tray_settings();
+    }
+    let displays = lumi_core::display::topology();
+    for &(monitor, work) in &journal.workareas {
+        if let Some(current) = displays.iter().find(|d| d.area == monitor)
+            && current.work.bottom == monitor.bottom
+        {
+            let _ = restore_workarea(work);
+        }
+    }
+    let _ = std::fs::remove_file(recovery_path());
+}
+
 /// 管理可逆的 Windows 任务栏原生按钮注册表项，退出或关闭时恢复用户原值。
 #[derive(Default)]
 pub(super) struct ShellPrefs {
@@ -293,19 +440,37 @@ pub(super) struct ShellPrefs {
 }
 
 impl ShellPrefs {
+    fn sync_journal(&self) {
+        let mut journal = RecoveryJournal::load();
+        journal.reg_originals = self
+            .originals
+            .iter()
+            .map(|(&k, &v)| (k.to_string(), v))
+            .collect();
+        journal.save();
+    }
+
     pub fn apply(&mut self, c: &Taskbar) {
         let desired = [
-            ("TaskbarDa", c.hide_widgets.then_some(0)),
-            ("SearchboxTaskbarMode", c.hide_search.then_some(0)),
-            ("ShowTaskViewButton", c.hide_task_view.then_some(0)),
+            ("TaskbarDa", (c.enabled && c.hide_widgets).then_some(0)),
+            (
+                "SearchboxTaskbarMode",
+                (c.enabled && c.hide_search).then_some(0),
+            ),
+            (
+                "ShowTaskViewButton",
+                (c.enabled && c.hide_task_view).then_some(0),
+            ),
         ];
 
         let mut changed = false;
+        let mut journal_dirty = false;
         for (name, target) in desired {
             match target {
                 Some(val) => {
                     if !self.originals.contains_key(name) {
                         self.originals.insert(name, read_adv_dword(name));
+                        journal_dirty = true;
                     }
                     if read_adv_dword(name) != Some(val) && write_adv_dword(name, val) {
                         changed = true;
@@ -313,11 +478,18 @@ impl ShellPrefs {
                 }
                 None => {
                     if let Some(orig) = self.originals.remove(name) {
-                        restore_adv_dword(name, orig);
-                        changed = true;
+                        journal_dirty = true;
+                        // 仅当当前值仍为 Lumi 写入的 0 时才恢复，避免覆盖用户在运行期间手动改过的系统设置。
+                        if read_adv_dword(name) == Some(0) {
+                            restore_adv_dword(name, orig);
+                            changed = true;
+                        }
                     }
                 }
             }
+        }
+        if journal_dirty {
+            self.sync_journal();
         }
         if changed {
             notify_tray_settings();
@@ -328,10 +500,17 @@ impl ShellPrefs {
         if self.originals.is_empty() {
             return;
         }
+        let mut changed = false;
         for (name, orig) in self.originals.drain() {
-            restore_adv_dword(name, orig);
+            if read_adv_dword(name) == Some(0) {
+                restore_adv_dword(name, orig);
+                changed = true;
+            }
         }
-        notify_tray_settings();
+        self.sync_journal();
+        if changed {
+            notify_tray_settings();
+        }
     }
 }
 
@@ -443,5 +622,53 @@ mod tests {
         let right_px = pixels[24 * 200 + 175];
         assert!(((left_px >> 16) & 0xff) > ((right_px >> 16) & 0xff));
         assert!((right_px & 0xff) > (left_px & 0xff));
+    }
+
+    #[test]
+    fn recovery_journal_roundtrips_registry_and_workarea_entries() {
+        let mut journal = RecoveryJournal::default();
+        journal
+            .reg_originals
+            .insert("SearchboxTaskbarMode".into(), Some(2));
+        journal.reg_originals.insert("TaskbarDa".into(), None);
+        journal.workareas.push((
+            RECT {
+                left: 0,
+                top: 0,
+                right: 2560,
+                bottom: 1440,
+            },
+            RECT {
+                left: 0,
+                top: 0,
+                right: 2560,
+                bottom: 1392,
+            },
+        ));
+        let encoded = journal.encode();
+        let decoded = RecoveryJournal::decode(&encoded);
+        assert_eq!(decoded, journal);
+    }
+
+    #[test]
+    fn chrome_overlay_needed_respects_enabled_and_all_gradient_sources() {
+        let mut c = Taskbar {
+            enabled: false,
+            desktop_mode: "gradient".into(),
+            ..Default::default()
+        };
+        assert!(!ChromeOverlay::needed(&c));
+        c.enabled = true;
+        assert!(ChromeOverlay::needed(&c));
+        c.desktop_mode = "clear".into();
+        c.hover_mode = "gradient".into();
+        assert!(ChromeOverlay::needed(&c));
+        c.hover_mode = "inherit".into();
+        c.separate_theme_modes = true;
+        c.light_maximized_mode = "gradient".into();
+        assert!(ChromeOverlay::needed(&c));
+        c.separate_theme_modes = false;
+        c.rules = "DISPLAY2=gradient".into();
+        assert!(ChromeOverlay::needed(&c));
     }
 }

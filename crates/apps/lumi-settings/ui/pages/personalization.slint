@@ -1,7 +1,6 @@
-import { FieldCard, FieldRow } from "../fields.slint";
-import { JellyToggle, QuietButton } from "../components.slint";
+import { Card as FieldCard, JellyToggle, QuietButton, Theme } from "@aether-ui";
+import { FieldRow } from "../fields.slint";
 import { Settings } from "../settings.slint";
-import { Theme } from "../theme.slint";
 
 struct ThemePresetVisual {
     id: string,
@@ -481,8 +480,20 @@ export component ThemeCenterPage inherits VerticalLayout {
             padding-right: Theme.row-inset;
             spacing: Theme.item-gap;
             Text {text:"桌面小组件"; font-size:Theme.heading-size; font-weight:600; color:Theme.text-primary; vertical-alignment:center;}
-            JellyToggle {enabled: !Settings.form-busy;label:"桌面小组件";checked: Settings.widgets-enabled; changed(on)=>{Settings.toggle-quick-widget(8,on);}}
+            JellyToggle {enabled: !Settings.form-busy;label:"桌面小组件";checked: Settings.widgets-enabled; changed(on)=>{Settings.toggle-quick-widget(9,on);}}
             Rectangle {horizontal-stretch:1;}
+            Text {
+                text: "静默环境态";
+                color: Theme.text-secondary;
+                font-size: Theme.body-size;
+                vertical-alignment: center;
+            }
+            JellyToggle {
+                enabled: Settings.widgets-enabled && !Settings.form-busy;
+                label: "静默环境态";
+                checked: Settings.widgets-ambient;
+                changed(on) => { Settings.toggle-quick-widget(10, on); }
+            }
             VerticalLayout {
                 alignment: center;
                 QuietButton {
@@ -495,12 +506,12 @@ export component ThemeCenterPage inherits VerticalLayout {
                 }
             }
         }
-        for line in [0,1]: HorizontalLayout {
+        for line in [0,1,2]: HorizontalLayout {
             height:Theme.row-height;
-            for col in [0,1,2,3]: HorizontalLayout {
+            for col in [0,1,2]: HorizontalLayout {
                 padding-left:Theme.row-inset;
                 padding-right:Theme.row-inset;
-                property <int> idx: line * 4 + col;
+                property <int> idx: line * 3 + col;
                 Text {text:Settings.widget-names[parent.idx];color:Theme.text-primary;font-size:Theme.body-size;vertical-alignment:center; horizontal-stretch:1;overflow:elide;}
                 JellyToggle {enabled: !Settings.form-busy;label:Settings.widget-names[parent.idx];checked:Settings.widget-switches[parent.idx];changed(on)=>{Settings.toggle-quick-widget(parent.idx,on);}}
             }

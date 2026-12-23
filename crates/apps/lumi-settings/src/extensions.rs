@@ -30,9 +30,11 @@ pub(super) struct ExtensionTimers {
     _poll: Timer,
     _embed: Timer,
     _overlay: Timer,
+    _native_panel: Timer,
 }
 
 pub(super) fn detach_embedded_panel() {
+    crate::native_panel::unmount_active_panel();
     let id = EMBEDDED_PLUGIN.lock().ok().and_then(|mut slot| slot.take());
     if let Some(id) = id {
         let embed = PanelEmbed {
@@ -98,12 +100,18 @@ struct Entry {
     #[serde(default)]
     slots: Vec<lumi_sdk::SlotSpec>,
     #[serde(default)]
+    standalone_window: bool,
+    #[serde(default)]
     settings_sidebar: Option<SidebarSpec>,
 }
 
 #[derive(Deserialize)]
 struct SidebarSpec {
     panel_slot: Option<String>,
+    #[serde(default)]
+    native_panel: bool,
+    #[serde(default)]
+    standalone_window: bool,
     #[serde(default)]
     icon: Option<String>,
 }
@@ -627,6 +635,158 @@ fn format_install_progress(p: &InstallProgressFile) -> (f32, String) {
     (pct, label)
 }
 
+fn install_progress_path() -> std::path::PathBuf {
+    std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(lumi_core::config::AppConfig::data_dir)
+        .join("Lumi/temp/install-progress.json")
+}
+
+fn build_installed_entries(entries: Vec<Entry>) -> Vec<ExtensionEntry> {
+    entries
+        .into_iter()
+        .filter(|entry| !builtin_id(&entry.id))
+        .map(|entry| {
+            let (label, running) = match entry.state.as_str() {
+                "running" => ("运行中", true),
+                "starting" => ("启动中", true),
+                "retrying" => ("等待重试", true),
+                "failed" => ("启动失败", false),
+                _ => ("已停止", false),
+            };
+            let is_dev = entry.source == "dev";
+            let origin = if is_dev { "开发版" } else { "已安装" };
+            let in_sidebar = entry.settings_sidebar.is_some();
+            let icon_spec = entry.icon.unwrap_or_default();
+            let icon_key = default_icon_key(&icon_spec.key, &entry.id);
+            let icon_accent = parse_accent_color(icon_spec.accent.as_deref(), &entry.id);
+            let (icon_image, has_custom_icon) =
+                load_store_icon(&entry.id, &entry.version, &icon_spec);
+            let runtime_label = match entry.runtime.as_deref() {
+                Some(rt) if rt.eq_ignore_ascii_case("sidecar") => "Sidecar 进程".to_owned(),
+                Some(rt) if !rt.trim().is_empty() => rt.to_owned(),
+                _ if entry.kind == "sidecar" => "Sidecar 进程".to_owned(),
+                _ => "轻量数据".to_owned(),
+            };
+            let summary = entry
+                .summary
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| entry.description.as_deref().filter(|s| !s.trim().is_empty()))
+                .unwrap_or("")
+                .to_owned();
+            let description = entry.description.unwrap_or_default();
+            let highlights = model(
+                entry
+                    .highlights
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect::<Vec<_>>(),
+            );
+            let latest_change = entry.latest_change.unwrap_or_default();
+            let tag_label = plugin_tag_label(&entry.id, &entry.kind);
+            ExtensionEntry {
+                id: entry.id.into(),
+                title: entry.name.into(),
+                detail: format!("{origin} · v{}", entry.version).into(),
+                summary: summary.into(),
+                description: description.into(),
+                version: entry.version.into(),
+                kind: entry.kind.into(),
+                runtime_label: runtime_label.into(),
+                tag_label: tag_label.into(),
+                highlights,
+                latest_change: latest_change.into(),
+                state: entry.state.into(),
+                slots: serde_json::to_string(&entry.slots).unwrap_or_default().into(),
+                status_label: label.into(),
+                diagnostic: entry.detail.into(),
+                running,
+                is_dev,
+                in_sidebar,
+                standalone_window: entry.standalone_window,
+                icon_key: icon_key.into(),
+                icon_image,
+                has_custom_icon,
+                icon_accent,
+            }
+        })
+        .collect()
+}
+
+/// 根据最新已安装列表原地同步插件市场条目状态、可更新计数和详情弹窗，避免额外网络刷新。
+fn sync_store_entries_with_installed(ui: &SettingsCenter, installed_entries: &[ExtensionEntry]) {
+    let global = ui.global::<Extensions>();
+    let current = global.get_store_entries();
+    if current.row_count() == 0 {
+        global.set_updatable_count(0);
+        return;
+    }
+    let updated_entries: Vec<StorePluginEntry> = current
+        .iter()
+        .map(|mut entry| {
+            if let Some(inst) = installed_entries.iter().find(|item| item.id == entry.id) {
+                let updatable = is_newer_version(entry.latest_version.as_str(), inst.version.as_str());
+                entry.installed = true;
+                entry.version = inst.version.clone();
+                entry.is_dev = inst.is_dev;
+                entry.running = inst.running;
+                entry.in_sidebar = inst.in_sidebar;
+                entry.standalone_window = inst.standalone_window;
+                entry.updatable = updatable;
+                entry.status_label = if inst.is_dev {
+                    format!("开发版覆盖（v{}）", inst.version)
+                } else if updatable {
+                    format!("有更新（v{} → v{}）", inst.version, entry.latest_version)
+                } else {
+                    format!("已安装（v{}）", inst.version)
+                }
+                .into();
+                entry.action_label = if updatable { "更新" } else { "已安装" }.into();
+            } else {
+                entry.installed = false;
+                entry.updatable = false;
+                entry.is_dev = false;
+                entry.running = false;
+                entry.in_sidebar = false;
+                entry.standalone_window = false;
+                entry.version = entry.latest_version.clone();
+                entry.status_label = "可安装".into();
+                entry.action_label = "安装".into();
+            }
+            entry
+        })
+        .collect();
+    let updatable_count = updated_entries
+        .iter()
+        .filter(|entry| entry.installed && entry.updatable)
+        .count() as i32;
+    let rows = chunk_store_rows(&updated_entries);
+    if global.get_detail_open() {
+        let open_id = global.get_detail_plugin().id;
+        if let Some(updated) = updated_entries.iter().find(|entry| entry.id == open_id) {
+            global.set_detail_plugin(updated.clone());
+        }
+    }
+    global.set_store_entries(model(updated_entries));
+    global.set_store_rows(model(rows));
+    global.set_updatable_count(updatable_count);
+}
+
+fn format_batch_update_summary(succeeded: usize, failed: &[(String, String)]) -> String {
+    if failed.is_empty() {
+        format!("已全部更新 {succeeded} 个插件")
+    } else if succeeded == 0 {
+        format!("全部更新失败（{}）：{}", failed[0].0, failed[0].1)
+    } else {
+        format!(
+            "已更新 {succeeded} 个插件，{} 个失败（{}）",
+            failed.len(),
+            failed[0].0
+        )
+    }
+}
+
 // 独立导航回调：切换页面时需要调用 request 关闭旧草稿并读取新配置，避免递归调用同一 Slint 回调。
 fn bind_sidebar(ui: &SettingsCenter) {
     let weak = ui.as_weak();
@@ -639,11 +799,16 @@ fn bind_sidebar(ui: &SettingsCenter) {
     ui.global::<Extensions>().on_open_detail(move |id| {
         if let Some(ui) = weak_open.upgrade() {
             let global = ui.global::<Extensions>();
-            if let Some(entry) = global
+            if let Some(mut entry) = global
                 .get_store_entries()
                 .iter()
                 .find(|item| item.id == id)
             {
+                if let Some(inst) = global.get_entries().iter().find(|item| item.id == id) {
+                    entry.running = inst.running;
+                    entry.standalone_window = inst.standalone_window;
+                    entry.in_sidebar = inst.in_sidebar;
+                }
                 global.set_detail_plugin(entry);
                 global.set_detail_open(true);
             } else if let Some(entry) = global.get_entries().iter().find(|item| item.id == id) {
@@ -666,8 +831,10 @@ fn bind_sidebar(ui: &SettingsCenter) {
                     action_label: "已安装".into(),
                     installed: true,
                     updatable: false,
+                    running: entry.running,
                     is_dev: entry.is_dev,
                     in_sidebar: entry.in_sidebar,
+                    standalone_window: entry.standalone_window,
                     icon_key: entry.icon_key,
                     icon_image: entry.icon_image,
                     has_custom_icon: entry.has_custom_icon,
@@ -690,7 +857,7 @@ fn open_sidebar(ui: &SettingsCenter, id: SharedString) {
     let Some(plugin) = global.get_sidebar_plugins().iter().find(|item| item.id == id) else {
         return;
     };
-    let default_tab = if plugin.panel_slot.is_empty() { 1 } else { 0 };
+    let default_tab = if plugin.panel_slot.is_empty() && !plugin.native_panel { 1 } else { 0 };
     if global.get_feature_id().is_empty() {
         global.invoke_request("close".into(), "".into());
     }
@@ -709,6 +876,8 @@ fn sidebar_items(entries: &[Entry]) -> Vec<SidebarPlugin> {
             title: entry.name.as_str().into(),
             icon: spec.icon.as_deref().unwrap_or_default().into(),
             panel_slot: spec.panel_slot.as_deref().unwrap_or_default().into(),
+            native_panel: spec.native_panel,
+            standalone_window: spec.standalone_window,
             running: entry.state == "running",
         })
     }).collect()
@@ -767,7 +936,10 @@ fn refresh_sidebar(ui: &SettingsCenter, pending: &std::sync::Arc<std::sync::atom
 pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) + 'static) -> ExtensionTimers {
     bind_sidebar(ui);
     let draft = Rc::new(RefCell::new(None::<Draft>));
+    let detached_plugins = Rc::new(RefCell::new(BTreeMap::<String, u64>::new()));
     let status = Rc::new(status);
+    let native_status: Rc<dyn Fn(&SettingsCenter, &str)> = status.clone();
+    let native_panel_timer = crate::native_panel::bind(ui, native_status);
     let global = ui.global::<Extensions>();
     global.set_clock_hours(model((0..24).map(|hour| format!("{hour:02}").into()).collect()));
     global.set_clock_minutes(model((0..60).map(|minute| format!("{minute:02}").into()).collect()));
@@ -829,10 +1001,18 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
     });
     let weak = ui.as_weak();
     let request_draft = Rc::clone(&draft);
+    let request_detached = Rc::clone(&detached_plugins);
     let request_status = Rc::clone(&status);
     global.on_request(move |operation, id| {
         let Some(ui) = weak.upgrade() else { return };
         let global = ui.global::<Extensions>();
+        if operation == "recall_panel" {
+            request_detached.borrow_mut().remove(id.as_str());
+            if global.get_feature_id() == id {
+                global.set_active_detached(false);
+            }
+            return;
+        }
         if global.get_busy() && operation != "close" {
             if operation == "open" {
                 global.set_pending_plugin(id);
@@ -870,11 +1050,138 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
             return;
         }
         let registry_url = global.get_registry_url().to_string();
+        if operation == "store_update_all" {
+            let targets: Vec<(String, String)> = global
+                .get_store_entries()
+                .iter()
+                .filter(|entry| entry.installed && entry.updatable)
+                .map(|entry| (entry.id.to_string(), entry.title.to_string()))
+                .collect();
+            if targets.is_empty() {
+                request_status(&ui, "当前所有已安装插件均为最新版本");
+                return;
+            }
+            let total = targets.len() as i32;
+            let first_id = targets[0].0.clone();
+            global.set_busy(true);
+            global.set_busy_operation("store_update_all".into());
+            global.set_batch_update_total(total);
+            global.set_batch_update_index(1);
+            global.set_updating_plugin(first_id.as_str().into());
+            global.set_update_progress(0.04);
+            global.set_update_status("正在连接插件源…".into());
+
+            let current_target = std::sync::Arc::new(Mutex::new(first_id));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let poll_ui = ui.as_weak();
+            let poll_target = std::sync::Arc::clone(&current_target);
+            let poll_stop = std::sync::Arc::clone(&stop);
+            thread::spawn(move || {
+                let progress_path = install_progress_path();
+                while !poll_stop.load(std::sync::atomic::Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(120));
+                    let active_id = poll_target.lock().ok().map(|guard| guard.clone());
+                    if let Some(active_id) = active_id
+                        && let Ok(bytes) = std::fs::read(&progress_path)
+                        && let Ok(progress) = serde_json::from_slice::<InstallProgressFile>(&bytes)
+                        && progress.id == active_id
+                    {
+                        let (pct, label) = format_install_progress(&progress);
+                        let done = std::sync::Arc::clone(&poll_stop);
+                        if poll_ui
+                            .upgrade_in_event_loop(move |ui| {
+                                if !done.load(std::sync::atomic::Ordering::Acquire) {
+                                    let ext = ui.global::<Extensions>();
+                                    ext.set_update_progress(pct);
+                                    ext.set_update_status(label.into());
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            });
+
+            let weak = ui.as_weak();
+            thread::spawn(move || {
+                let mut succeeded = 0usize;
+                let mut failed: Vec<(String, String)> = Vec::new();
+                for (index, (plugin_id, title)) in targets.into_iter().enumerate() {
+                    if let Ok(mut guard) = current_target.lock() {
+                        *guard = plugin_id.clone();
+                    }
+                    let ui_id = plugin_id.clone();
+                    let step = (index + 1) as i32;
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        let ext = ui.global::<Extensions>();
+                        ext.set_batch_update_index(step);
+                        ext.set_updating_plugin(ui_id.into());
+                        ext.set_update_progress(0.04);
+                        ext.set_update_status("正在连接插件源…".into());
+                    });
+                    let params = if registry_url.trim().is_empty() {
+                        json!({"id": plugin_id.as_str()})
+                    } else {
+                        json!({"id": plugin_id.as_str(), "url": registry_url.trim()})
+                    };
+                    match request("store_install", params) {
+                        Ok(value) => {
+                            succeeded += 1;
+                            if let Ok(list) = serde_json::from_value::<List>(value) {
+                                let _ = weak.upgrade_in_event_loop(move |ui| {
+                                    let ext = ui.global::<Extensions>();
+                                    sync_sidebar(&ui, &list.entries);
+                                    let empty = list.entries.iter().all(|entry| builtin_id(&entry.id));
+                                    let installed_entries = build_installed_entries(list.entries);
+                                    let entry_rows = chunk_extension_rows(&installed_entries);
+                                    sync_store_entries_with_installed(&ui, &installed_entries);
+                                    ext.set_entries(model(installed_entries));
+                                    ext.set_entry_rows(model(entry_rows));
+                                    let diagnostic = if empty && list.diagnostic.is_empty() {
+                                        "暂无已安装插件。可前往插件市场安装。".into()
+                                    } else {
+                                        list.diagnostic
+                                    };
+                                    ext.set_diagnostic(diagnostic.into());
+                                });
+                            }
+                        }
+                        Err(error) => {
+                            failed.push((title, error.to_string()));
+                        }
+                    }
+                }
+                stop.store(true, std::sync::atomic::Ordering::Release);
+                let payload = json!({
+                    "succeeded": succeeded,
+                    "failed": failed,
+                })
+                .to_string();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.global::<Extensions>().invoke_completed(
+                        "store_update_all".into(),
+                        "".into(),
+                        payload.into(),
+                    );
+                });
+            });
+            return;
+        }
         let params = match operation.as_str() {
             "open_panel" if !id.is_empty() && id == global.get_feature_id() => {
                 let active = global.get_active_plugin();
                 if active.id != id || !active.running || active.panel_slot.is_empty() { return; }
                 json!({"id": id.as_str(), "slot": active.panel_slot.as_str()})
+            }
+            "open_standalone" if !id.is_empty() => {
+                let active = global.get_active_plugin();
+                if active.id == id && !active.native_panel && !active.panel_slot.is_empty() {
+                    request_detached.borrow_mut().insert(id.to_string(), u64::MAX);
+                    global.set_active_detached(true);
+                }
+                json!({"id": id.as_str()})
             }
             "save" => {
                 if id != global.get_selected() { return; }
@@ -926,10 +1233,7 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
             progress_stop = Some(stop.clone());
             // 文件读取不占用 Slint 线程。任务结束和窗口销毁都必须停止轮询。
             thread::spawn(move || {
-                let progress_path = std::env::var_os("APPDATA")
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_else(lumi_core::config::AppConfig::data_dir)
-                    .join("Lumi/temp/install-progress.json");
+                let progress_path = install_progress_path();
                 while !stop.load(std::sync::atomic::Ordering::Acquire) {
                     thread::sleep(Duration::from_millis(120));
                     if let Ok(bytes) = std::fs::read(&progress_path)
@@ -975,6 +1279,7 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
         });
     });
     let weak = ui.as_weak();
+    let completed_detached = Rc::clone(&detached_plugins);
     global.on_completed(move |operation, id, payload| {
         let Some(ui) = weak.upgrade() else { return };
         let global = ui.global::<Extensions>();
@@ -983,6 +1288,8 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
         global.set_updating_plugin("".into());
         global.set_update_progress(0.0);
         global.set_update_status("".into());
+        global.set_batch_update_index(0);
+        global.set_batch_update_total(0);
         global.set_request_revision(global.get_request_revision().wrapping_add(1));
         let result = serde_json::from_str::<Value>(payload.as_str()).and_then(|result| {
             if let Some(error) = result["error"].as_str() {
@@ -995,6 +1302,7 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                 } else if operation == "store_list" {
                     global.set_store_entries(model(Vec::new()));
                     global.set_store_rows(model(Vec::new()));
+                    global.set_updatable_count(0);
                     global.set_store_diagnostic(format!("无法获取插件市场索引 · {error}").into());
                 } else {
                     status(&ui, error);
@@ -1147,8 +1455,10 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                                 action_label: action_label.into(),
                                 installed,
                                 updatable,
+                                running: false,
                                 is_dev,
                                 in_sidebar,
+                                standalone_window: false,
                                 icon_key: icon_key.into(),
                                 icon_image,
                                 has_custom_icon,
@@ -1167,6 +1477,7 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                     }
                     global.set_store_entries(model(entries));
                     global.set_store_rows(model(rows));
+                    global.set_updatable_count(updatable_count as i32);
                     global.set_store_diagnostic(
                         if empty {
                             "当前索引源或目录中暂无可用插件。".into()
@@ -1185,9 +1496,40 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                         );
                     }
                 }
+                "store_update_all" => {
+                    let succeeded = result["succeeded"].as_u64().unwrap_or(0) as usize;
+                    let failed: Vec<(String, String)> = result["failed"]
+                        .as_array()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| {
+                                    let arr = item.as_array()?;
+                                    Some((
+                                        arr.first()?.as_str()?.to_owned(),
+                                        arr.get(1)?.as_str()?.to_owned(),
+                                    ))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    status(&ui, &format_batch_update_summary(succeeded, &failed));
+                }
                 "open_panel" => {
                     let ok = result["ok"].as_bool().unwrap_or(false);
                     status(&ui, if ok { "已请求打开管理面板" } else { "插件未就绪，请确认已启用并运行" });
+                }
+                "open_standalone" => {
+                    let ok = result["ok"].as_bool().unwrap_or(false);
+                    if !ok {
+                        completed_detached.borrow_mut().remove(id.as_str());
+                        if global.get_feature_id() == id.as_str() {
+                            global.set_active_detached(false);
+                        }
+                    } else if let Some(slot) = completed_detached.borrow_mut().get_mut(id.as_str()) {
+                        *slot = result["closed_seq"].as_u64().unwrap_or(0);
+                    }
+                    status(&ui, if ok { "已以独立窗口打开" } else { "插件未就绪，请确认已启用并运行" });
                 }
                 _ => {
                     let list: List = serde_json::from_value(result)?;
@@ -1211,76 +1553,19 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                         global.set_fields(model(Vec::new()));
                     }
                     let empty = list.entries.iter().all(|entry| builtin_id(&entry.id));
-                    let installed_entries: Vec<ExtensionEntry> = list
-                        .entries
-                        .into_iter()
-                        .filter(|entry| !builtin_id(&entry.id))
-                        .map(|entry| {
-                            let (label, running) = match entry.state.as_str() {
-                                "running" => ("运行中", true),
-                                "starting" => ("启动中", true),
-                                "retrying" => ("等待重试", true),
-                                "failed" => ("启动失败", false),
-                                _ => ("已停止", false),
-                            };
-                            let is_dev = entry.source == "dev";
-                            let origin = if is_dev { "开发版" } else { "已安装" };
-                            let in_sidebar = entry.settings_sidebar.is_some();
-                            let icon_spec = entry.icon.unwrap_or_default();
-                            let icon_key = default_icon_key(&icon_spec.key, &entry.id);
-                            let icon_accent = parse_accent_color(icon_spec.accent.as_deref(), &entry.id);
-                            let (icon_image, has_custom_icon) =
-                                load_store_icon(&entry.id, &entry.version, &icon_spec);
-                            let runtime_label = match entry.runtime.as_deref() {
-                                Some(rt) if rt.eq_ignore_ascii_case("sidecar") => "Sidecar 进程".to_owned(),
-                                Some(rt) if !rt.trim().is_empty() => rt.to_owned(),
-                                _ if entry.kind == "sidecar" => "Sidecar 进程".to_owned(),
-                                _ => "轻量数据".to_owned(),
-                            };
-                            let summary = entry
-                                .summary
-                                .as_deref()
-                                .filter(|s| !s.trim().is_empty())
-                                .or_else(|| entry.description.as_deref().filter(|s| !s.trim().is_empty()))
-                                .unwrap_or("")
-                                .to_owned();
-                            let description = entry.description.unwrap_or_default();
-                            let highlights = model(
-                                entry
-                                    .highlights
-                                    .into_iter()
-                                    .map(SharedString::from)
-                                    .collect::<Vec<_>>(),
-                            );
-                            let latest_change = entry.latest_change.unwrap_or_default();
-                            let tag_label = plugin_tag_label(&entry.id, &entry.kind);
-                            ExtensionEntry {
-                                id: entry.id.into(),
-                                title: entry.name.into(),
-                                detail: format!("{origin} · v{}", entry.version).into(),
-                                summary: summary.into(),
-                                description: description.into(),
-                                version: entry.version.into(),
-                                kind: entry.kind.into(),
-                                runtime_label: runtime_label.into(),
-                                tag_label: tag_label.into(),
-                                highlights,
-                                latest_change: latest_change.into(),
-                                state: entry.state.into(),
-                                slots: serde_json::to_string(&entry.slots).unwrap_or_default().into(),
-                                status_label: label.into(),
-                                diagnostic: entry.detail.into(),
-                                running,
-                                is_dev,
-                                in_sidebar,
-                                icon_key: icon_key.into(),
-                                icon_image,
-                                has_custom_icon,
-                                icon_accent,
-                            }
-                        })
-                        .collect();
+                    let installed_entries = build_installed_entries(list.entries);
+                    let target_id = if installed_id.is_empty() {
+                        id.as_str()
+                    } else {
+                        installed_id.as_str()
+                    };
+                    let was_installed_in_store = global
+                        .get_store_entries()
+                        .iter()
+                        .find(|entry| entry.id == target_id)
+                        .map(|entry| entry.installed);
                     let entry_rows = chunk_extension_rows(&installed_entries);
+                    sync_store_entries_with_installed(&ui, &installed_entries);
                     global.set_entries(model(installed_entries));
                     global.set_entry_rows(model(entry_rows));
                     let diagnostic = if empty && list.diagnostic.is_empty() {
@@ -1308,16 +1593,13 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                         }
                         "reload" => status(&ui, "已请求启动插件"),
                         "store_install" | "store_install_local" => {
-                            status(&ui, "插件安装/更新完成");
-                            global.set_active_tab(0);
-                            let target: SharedString = if installed_id.is_empty() {
-                                id.clone()
-                            } else {
-                                installed_id.into()
+                            // 安装或更新完成后留在当前页面，不自动打开插件配置面板。
+                            let message = match (operation.as_str(), was_installed_in_store) {
+                                ("store_install", Some(true)) => "插件更新完成",
+                                ("store_install", Some(false)) => "插件安装完成",
+                                _ => "插件安装/更新完成",
                             };
-                            if !has_sidebar(&ui, target.as_str()) {
-                                global.invoke_request("read".into(), target);
-                            }
+                            status(&ui, message);
                         }
                         "store_uninstall" => {
                             status(&ui, "插件已卸载");
@@ -1388,35 +1670,65 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
     // 独立后台通道顺序派发管理面板嵌入/尺寸同步/脱离请求，避免阻塞 UI 线程或并发乱序。
     let (embed_tx, embed_rx) = mpsc::channel::<(String, PanelEmbed)>();
     thread::spawn(move || {
-        while let Ok((id, mut embed)) = embed_rx.recv() {
-            // 合并同一插件的连续尺寸更新，减少缩放时的 IPC 抖动。
-            let mut next_item = None;
-            while let Ok((queued_id, queued_embed)) = embed_rx.try_recv() {
-                if queued_id == id && queued_embed.visible == embed.visible {
-                    embed = queued_embed;
-                } else {
-                    next_item = Some((queued_id, queued_embed));
-                    break;
-                }
-            }
-            let _ = request("embed_panel", json!({"id": id, "embed": embed}));
-            if let Some((next_id, next_embed)) = next_item {
-                let _ = request("embed_panel", json!({"id": next_id, "embed": next_embed}));
+        dispatch_panels(embed_rx, |id, embed| {
+            request("embed_panel", json!({"id": id, "embed": embed}))
+                .is_ok_and(|reply| reply["ok"].as_bool() == Some(true))
+        });
+    });
+
+    // 仅在有嵌入插件处于独立窗口态时低频检查是否已被用户关闭，关闭后自动收回。
+    let (sa_tx, sa_rx) = mpsc::channel::<String>();
+    let (sa_out_tx, sa_out_rx) = mpsc::channel::<(String, bool, u64)>();
+    thread::spawn(move || {
+        for id in sa_rx {
+            let (running, seq) = request("standalone_status", json!({"id": id}))
+                .ok()
+                .map_or((false, 0), |v| {
+                    (
+                        v["running"].as_bool().unwrap_or(false),
+                        v["closed_seq"].as_u64().unwrap_or(0),
+                    )
+                });
+            if sa_out_tx.send((id, running, seq)).is_err() {
+                break;
             }
         }
     });
 
     let embed_timer = Timer::default();
     let embed_weak = ui.as_weak();
+    let embed_detached = Rc::clone(&detached_plugins);
     let mut last_embed: Option<(String, PanelEmbed)> = None;
+    let mut sa_inflight = false;
+    let mut sa_last_poll = Instant::now() - Duration::from_secs(1);
     embed_timer.start(TimerMode::Repeated, Duration::from_millis(60), move || {
         let Some(ui) = embed_weak.upgrade() else { return };
+        while let Ok((id, running, seq)) = sa_out_rx.try_recv() {
+            sa_inflight = false;
+            let should_recall = embed_detached
+                .borrow()
+                .get(&id)
+                .is_some_and(|&baseline| !running || (baseline != u64::MAX && seq > baseline));
+            if should_recall {
+                embed_detached.borrow_mut().remove(&id);
+            }
+        }
         let settings = ui.global::<Settings>();
         let ext = ui.global::<Extensions>();
         let active = ext.get_active_plugin();
+        let is_detached = !active.id.is_empty() && embed_detached.borrow().contains_key(active.id.as_str());
+        if is_detached && !sa_inflight && sa_last_poll.elapsed() >= Duration::from_millis(300) {
+            sa_last_poll = Instant::now();
+            sa_inflight = sa_tx.send(active.id.to_string()).is_ok();
+        }
+        if ext.get_active_detached() != is_detached {
+            ext.set_active_detached(is_detached);
+        }
         let should_embed = settings.get_page() == PLUGIN_SETTINGS_TAB as i32
             && !active.id.is_empty()
             && !active.panel_slot.is_empty()
+            && !active.native_panel
+            && !is_detached
             && ext.get_plugin_tab() == 0
             && active.running
             && !ui.get_panel_covered()
@@ -1489,18 +1801,65 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
         _poll: timer,
         _embed: embed_timer,
         _overlay: crate::panel_overlay::bind(ui),
+        _native_panel: native_panel_timer,
+    }
+}
+
+/// 管道返回 ok 只代表宿主已转发。原生挂载由插件复核，传输失败在后台有限重试。
+/// 新尺寸或脱离请求立即取代旧的显示重试，跨插件切换必须先发脱离再发挂载。
+fn dispatch_panels(
+    rx: mpsc::Receiver<(String, PanelEmbed)>,
+    mut send: impl FnMut(&str, PanelEmbed) -> bool,
+) {
+    let mut next = None;
+    while let Some((id, mut panel)) = next.take().or_else(|| rx.recv().ok()) {
+        while let Ok((other, update)) = rx.try_recv() {
+            if other == id && update.visible == panel.visible {
+                panel = update;
+            } else {
+                next = Some((other, update));
+                break;
+            }
+        }
+        for delay in [80, 200, 0] {
+            if send(&id, panel) || delay == 0 {
+                break;
+            }
+            if !panel.visible {
+                // 隐藏失败仍要完成清理，避免前一插件遮挡后一个面板。
+                thread::sleep(Duration::from_millis(delay));
+                continue;
+            }
+            if next.is_some() {
+                break;
+            }
+            match rx.recv_timeout(Duration::from_millis(delay)) {
+                Ok(update) => {
+                    next = Some(update);
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
     }
 }
 
 pub(crate) fn request(operation: &str, params: Value) -> io::Result<Value> {
     let (method, timeout) = match operation {
+        "ai_policy" => ("extensions.ai_policy", Duration::from_secs(6)),
         "list" => ("extensions.list", Duration::from_secs(6)),
         "scan" => ("extensions.scan", Duration::from_secs(6)),
         "reload" => ("extensions.reload", Duration::from_secs(10)),
         "stop" => ("extensions.stop", Duration::from_secs(6)),
         "open_panel" => ("extensions.open_panel", Duration::from_secs(6)),
+        "open_standalone" => ("extensions.open_standalone", Duration::from_secs(6)),
+        "standalone_status" => ("extensions.standalone_status", Duration::from_secs(2)),
         "overlay" => ("extensions.overlay", Duration::from_secs(2)),
         "embed_panel" => ("extensions.embed_panel", Duration::from_secs(2)),
+        "panel_mount" => ("extensions.panel_mount", Duration::from_secs(2)),
+        "panel_view" => ("extensions.panel_view", Duration::from_secs(2)),
+        "panel_event" => ("extensions.panel_event", Duration::from_secs(2)),
         "read" => ("config.read", Duration::from_secs(6)),
         "save" | "reset_settings" => ("config.write", Duration::from_secs(6)),
         "store_list" => ("store.list", Duration::from_secs(20)),
@@ -1539,6 +1898,30 @@ pub(crate) fn request(operation: &str, params: Value) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_delivery_retries_and_cancels_stale_show() {
+        let (tx, rx) = mpsc::channel();
+        let panel = PanelEmbed {
+            parent_hwnd: 1, x: 10, y: 20, width: 800, height: 600, visible: true,
+            dark_mode: false, accent_index: 0,
+        };
+        tx.send(("a".into(), panel)).unwrap();
+        let mut calls = Vec::new();
+        let mut tx = Some(tx);
+        dispatch_panels(rx, |id, req| {
+            calls.push((id.to_owned(), req.visible));
+            if calls.len() == 2 {
+                let tx = tx.take().unwrap();
+                tx.send(("a".into(), PanelEmbed { visible: false, parent_hwnd: 0, ..panel })).unwrap();
+                tx.send(("b".into(), panel)).unwrap();
+            }
+            id != "a" || !req.visible
+        });
+        assert_eq!(calls, [
+            ("a".into(), true), ("a".into(), true), ("a".into(), false), ("b".into(), true),
+        ]);
+    }
 
     #[test]
     fn legacy_and_opt_in_sidebar_entries_are_distinct() {
@@ -1744,5 +2127,18 @@ mod tests {
         sync_edited_field(&fields, &draft, "login_mode", "静默预启动".into());
         assert_eq!(login_mode_value(), "静默预启动");
         assert_eq!(draft.config().unwrap().values["login_mode"], "静默预启动");
+    }
+
+    #[test]
+    fn batch_update_summary_formats_all_outcomes() {
+        assert_eq!(format_batch_update_summary(3, &[]), "已全部更新 3 个插件");
+        assert_eq!(
+            format_batch_update_summary(2, &[("天气".into(), "timeout".into())]),
+            "已更新 2 个插件，1 个失败（天气）"
+        );
+        assert_eq!(
+            format_batch_update_summary(0, &[("天气".into(), "网络超时".into())]),
+            "全部更新失败（天气）：网络超时"
+        );
     }
 }

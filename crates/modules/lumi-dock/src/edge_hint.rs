@@ -174,10 +174,17 @@ impl Placement {
                 },
             }
         };
+        let taskbar_edge = match edge {
+            ScreenEdge::Left => monitor.work.left > area.left,
+            ScreenEdge::Right => monitor.work.right < area.right,
+            ScreenEdge::Top => monitor.work.top > area.top,
+            ScreenEdge::Bottom => monitor.work.bottom < area.bottom,
+        };
         Some(Self {
             bounds: strip(44.0),
             proximity: strip(100.0),
-            trigger: strip(if shared_seam { 3.0 } else { 8.0 }),
+            // 跨屏交界或系统任务栏所在边收紧触发带，避免划到任务栏按钮下部时误唤出 Dock。
+            trigger: strip(if shared_seam || taskbar_edge { 3.0 } else { 8.0 }),
             edge,
             shared_seam,
         })
@@ -784,6 +791,18 @@ mod tests {
         assert_eq!(seam.proximity.right, 0);
         let bottom = Placement::for_dock(DockEdge::Bottom, dock, &monitor).unwrap();
         assert_eq!(bottom.bounds.bottom, area.bottom);
+        assert_eq!(
+            bottom.trigger.bottom - bottom.trigger.top,
+            to_pixels(8.0, monitor.dpi)
+        );
+        let mut monitor_with_taskbar = monitor.clone();
+        monitor_with_taskbar.work.bottom -= 48;
+        let bottom_taskbar =
+            Placement::for_dock(DockEdge::Bottom, dock, &monitor_with_taskbar).unwrap();
+        assert_eq!(
+            bottom_taskbar.trigger.bottom - bottom_taskbar.trigger.top,
+            to_pixels(3.0, monitor.dpi)
+        );
         assert!(
             bottom.bounds.right - bottom.bounds.left > bottom.bounds.bottom - bottom.bounds.top
         );

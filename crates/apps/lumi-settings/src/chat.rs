@@ -3,11 +3,11 @@ mod window;
 use crate::MemoryRow;
 use crate::chat_memory::{Vault, date};
 use crate::{
-    ChatLine, CompanionChat, Theme, UiComApartment, bubble_ai_tools, chat_request,
+    ChatLine, ChatState, CompanionChat, SettingsCenter, Theme, UiComApartment, chat_request,
     model::SETTINGS_ACCENTS,
 };
 use lumi_core::{
-    ai::{Message, post_messages, post_messages_with_temperature},
+    ai::{AiService, Message},
     ai_usage::{UsageKind, global as usage_ledger},
     chat_context::{estimate_cost, model_profile, split_wechat_bubbles},
     config::{AiTask, AppConfig},
@@ -18,6 +18,34 @@ use std::{
     collections::HashSet,
     sync::{Arc, Mutex},
 };
+
+/// 统一承载陪伴聊天界面的宿主抽象：同时支持独立/岛内窗口 (`CompanionChat`) 与设置中心内嵌页 (`SettingsCenter`)。
+trait ChatHost: ComponentHandle + 'static {
+    fn chat(&self) -> ChatState<'_>;
+    fn apply_profile_theme(&self, dark: bool, accent: i32);
+    fn refresh_face(&self);
+}
+
+impl ChatHost for CompanionChat {
+    fn chat(&self) -> ChatState<'_> {
+        self.global::<ChatState>()
+    }
+    fn apply_profile_theme(&self, dark: bool, accent: i32) {
+        window::apply_profile_theme(self, dark);
+        self.global::<Theme>().set_accent_index(accent);
+    }
+    fn refresh_face(&self) {
+        window::refresh_face();
+    }
+}
+
+impl ChatHost for SettingsCenter {
+    fn chat(&self) -> ChatState<'_> {
+        self.global::<ChatState>()
+    }
+    fn apply_profile_theme(&self, _dark: bool, _accent: i32) {}
+    fn refresh_face(&self) {}
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct Route {
@@ -259,19 +287,19 @@ const PAT_REPLIES: &[&str] = &[
     "收到拍拍信号！怎么啦，需要我帮点什么吗？",
 ];
 
-fn show_toast(ui: &CompanionChat, s: &mut Session, msg: &str) {
+fn show_toast<H: ChatHost>(ui: &H, s: &mut Session, msg: &str) {
     s.toast_seq = s.toast_seq.wrapping_add(1).max(1);
-    ui.set_toast_text(msg.into());
-    ui.set_toast_seq(s.toast_seq);
+    ui.chat().set_toast_text(msg.into());
+    ui.chat().set_toast_seq(s.toast_seq);
 }
 
-fn sync_quote_strip(ui: &CompanionChat, s: &Session) {
+fn sync_quote_strip<H: ChatHost>(ui: &H, s: &Session) {
     if let Some((_, sender, text)) = &s.pending_quote {
-        ui.set_quote_sender(sender.as_str().into());
-        ui.set_quote_text(text.as_str().into());
+        ui.chat().set_quote_sender(sender.as_str().into());
+        ui.chat().set_quote_text(text.as_str().into());
     } else {
-        ui.set_quote_sender(Default::default());
-        ui.set_quote_text(Default::default());
+        ui.chat().set_quote_sender(Default::default());
+        ui.chat().set_quote_text(Default::default());
     }
 }
 
@@ -286,7 +314,7 @@ fn load() -> Result<(AppConfig, Profile), String> {
     let path = AppConfig::path().map_err(|_| "找不到配置文件")?;
     let cfg = AppConfig::load(&path).map_err(|_| "无法读取已保存的设置，请检查配置后重试")?;
     let route = Route::resolve(&cfg)?;
-    let dark = match cfg.general.settings_theme.as_str() {
+    let dark = match cfg.island.theme_mode.as_str() {
         "light" => false,
         "dark" => true,
         _ => !theme::is_apps_light_theme(),
@@ -398,21 +426,13 @@ fn request(
         forbidden,
         ooc_retry_enabled,
         |messages| {
-            let ai = cfg.island.bubble_ai.for_task(AiTask::Persona)?;
-            let (url, model, key) = bubble_ai_tools::validate_credentials(&ai)?;
+            let service = AiService::for_task(&cfg.island.bubble_ai, AiTask::Persona)?;
             if !valid() {
                 return Err("已停止等待".into());
             }
-            post_messages_with_temperature(
-                &url,
-                &key,
-                &model,
-                messages,
-                600,
-                45000,
-                mprof.temperature,
-            )
-            .map_err(|_| "未收到有效回复，请检查网络、渠道和额度后重试".to_string())
+            service
+                .send_reserved(messages, 600, 45000, mprof.temperature)
+                .map_err(|_| "未收到有效回复，请检查网络、渠道和额度后重试".to_string())
         },
     );
     if !valid() {
@@ -468,11 +488,7 @@ fn request_model_summary(
         Ok(r) => r,
         Err(e) => return ResultView::Failed(format!("摘要未生成（继续发送最近对话）：{e}")),
     };
-    let ai = match cfg.island.bubble_ai.for_task(AiTask::Persona) {
-        Ok(v) => v,
-        Err(e) => return ResultView::Failed(format!("摘要未生成（继续发送最近对话）：{e}")),
-    };
-    let (url, model, key) = match bubble_ai_tools::validate_credentials(&ai) {
+    let service = match AiService::for_task(&cfg.island.bubble_ai, AiTask::Persona) {
         Ok(v) => v,
         Err(e) => return ResultView::Failed(format!("摘要未生成（继续发送最近对话）：{e}")),
     };
@@ -480,7 +496,7 @@ fn request_model_summary(
         return ResultView::Failed("已停止等待".into());
     }
     let messages = [Message::System(system), Message::User(&input)];
-    match post_messages(&url, &key, &model, &messages, 380, 45000) {
+    match service.send_reserved_for(UsageKind::Summary, &messages, 380, 45000, 0.85) {
         Ok(reply) => {
             reservation.commit(reply.input, reply.output);
             if !valid() {
@@ -497,44 +513,43 @@ fn request_model_summary(
     }
 }
 
-fn show_profile(ui: &CompanionChat, profile: Profile) {
-    ui.global::<Theme>().set_dark_mode(profile.dark);
-    ui.global::<Theme>().set_accent_index(profile.accent);
-    ui.set_persona(profile.route.name.as_str().into());
-    ui.set_channel(profile.route.label().into());
-    ui.set_ready(true);
-    window::refresh_face();
+fn show_profile<H: ChatHost>(ui: &H, profile: Profile) {
+    ui.apply_profile_theme(profile.dark, profile.accent);
+    ui.chat().set_persona(profile.route.name.as_str().into());
+    ui.chat().set_channel(profile.route.label().into());
+    ui.chat().set_ready(true);
+    ui.refresh_face();
 }
 
-fn sync_usage(ui: &CompanionChat, budget: u64) {
+fn sync_usage<H: ChatHost>(ui: &H, budget: u64) {
     usage_ledger().set_budget((budget > 0).then_some(budget));
-    ui.set_usage_report(usage_ledger().snapshot().format_report().into());
+    ui.chat().set_usage_report(usage_ledger().snapshot().format_report().into());
     let label = match budget {
         0 => "预算上限：不限（点击切换）".to_string(),
         n => format!("预算上限：{n} Token（超限停发，点击切换）"),
     };
-    ui.set_budget_label(label.into());
+    ui.chat().set_budget_label(label.into());
 }
 
-fn sync_memory(ui: &CompanionChat, s: &Session) {
+fn sync_memory<H: ChatHost>(ui: &H, s: &Session) {
     sync_plans(ui,s);
     let v = &s.vault;
-    ui.set_temporary(s.private);
-    ui.set_memory_on(v.enabled);
-    ui.set_share_on(v.share);
-    ui.set_history_on(v.history);
-    ui.set_summary_on(v.summary_enabled);
-    ui.set_model_summary_on(v.model_summary_enabled);
-    ui.set_suggest_on(v.suggest_memory);
-    ui.set_ooc_retry_on(v.ooc_retry_enabled);
-    ui.set_voice_sample_count(v.voice_samples.len() as i32);
+    ui.chat().set_temporary(s.private);
+    ui.chat().set_memory_on(v.enabled);
+    ui.chat().set_share_on(v.share);
+    ui.chat().set_history_on(v.history);
+    ui.chat().set_summary_on(v.summary_enabled);
+    ui.chat().set_model_summary_on(v.model_summary_enabled);
+    ui.chat().set_suggest_on(v.suggest_memory);
+    ui.chat().set_ooc_retry_on(v.ooc_retry_enabled);
+    ui.chat().set_voice_sample_count(v.voice_samples.len() as i32);
     if let Some(sum) = &v.current.summary {
         let mode = if sum.mode == "model" {
             "模型滚动摘要"
         } else {
             "本地提取"
         };
-        ui.set_summary_info(
+        ui.chat().set_summary_info(
             format!(
                 "版本 v{} · 覆盖第 {}–{} 轮（{} · {}）",
                 sum.version,
@@ -545,9 +560,9 @@ fn sync_memory(ui: &CompanionChat, s: &Session) {
             )
             .into(),
         );
-        ui.set_summary_body(sum.text.as_str().into());
+        ui.chat().set_summary_body(sum.text.as_str().into());
     } else {
-        ui.set_summary_info(
+        ui.chat().set_summary_info(
             if v.summary_enabled {
                 "尚无摘要（保留最近 4 轮原样发送，较早对话可整理）"
             } else {
@@ -555,14 +570,14 @@ fn sync_memory(ui: &CompanionChat, s: &Session) {
             }
             .into(),
         );
-        ui.set_summary_body(Default::default());
+        ui.chat().set_summary_body(Default::default());
     }
     let sugs: Vec<slint::SharedString> = v
         .suggestions(&s.dismissed_suggestions)
         .into_iter()
         .map(Into::into)
         .collect();
-    ui.set_suggestions(ModelRc::new(VecModel::from(sugs)));
+    ui.chat().set_suggestions(ModelRc::new(VecModel::from(sugs)));
     sync_usage(ui, v.token_budget);
     let rows: Vec<_> = v
         .facts
@@ -572,61 +587,61 @@ fn sync_memory(ui: &CompanionChat, s: &Session) {
             source: format!("{} · {}", f.source, date(f.updated)).into(),
         })
         .collect();
-    ui.set_memories(ModelRc::new(VecModel::from(rows)));
+    ui.chat().set_memories(ModelRc::new(VecModel::from(rows)));
     let archives: Vec<slint::SharedString> = v
         .archive
         .iter()
         .map(|t| format!("{} · {} 轮", date(t.id), t.turns.len()).into())
         .collect();
-    ui.set_archives(ModelRc::new(VecModel::from(archives)));
-    ui.set_archive_body(Default::default());
-    ui.set_memory_input(Default::default());
-    ui.set_editing(-1);
-    ui.set_preview(Default::default());
+    ui.chat().set_archives(ModelRc::new(VecModel::from(archives)));
+    ui.chat().set_archive_body(Default::default());
+    ui.chat().set_memory_input(Default::default());
+    ui.chat().set_editing(-1);
+    ui.chat().set_preview(Default::default());
 }
 
-fn restore(ui: &CompanionChat, s: &mut Session) {
+fn restore<H: ChatHost>(ui: &H, s: &mut Session) {
     s.reset();
-    ui.invoke_reset_plan();
-    ui.set_plan_hint(Default::default());
-    ui.set_plan_notice(Default::default());
+    ui.chat().invoke_reset_plan();
+    ui.chat().set_plan_hint(Default::default());
+    ui.chat().set_plan_notice(Default::default());
     if s.vault.history && !s.private {
         s.turns = s.vault.current.turns.clone();
         s.times = s.vault.current.times.clone();
         s.cutoff = s.vault.current.cutoff;
         s.rebuild_timeline_from_turns();
     }
-    ui.set_lines(s.lines());
-    ui.set_restored(s.turns.len() > s.cutoff);
-    ui.set_usage(Default::default());
+    ui.chat().set_lines(s.lines());
+    ui.chat().set_restored(s.turns.len() > s.cutoff);
+    ui.chat().set_usage(Default::default());
     sync_quote_strip(ui, s);
     sync_memory(ui, s);
 }
 
 // 每次只允许一个提交。写入成功后才更新开关与记忆，失败保持原版本和编辑内容。
-fn persist(ui: &CompanionChat, state: &Shared, v: Vault, op: &'static str) {
-    ui.set_saving(true);
+fn persist<H: ChatHost>(ui: &H, state: &Shared, v: Vault, op: &'static str) {
+    ui.chat().set_saving(true);
     let weak = ui.as_weak();
     let state = state.clone();
     let task = std::thread::Builder::new().spawn(move || {
         let result = v.write(&AppConfig::data_dir());
         let _ = weak.upgrade_in_event_loop(move |ui| {
-            ui.set_saving(false);
+            ui.chat().set_saving(false);
             if let Err(e) = result {
-                ui.set_close_after_save(false);
-                ui.set_problem(format!("{e}，本次更改未保存").into());
+                ui.chat().set_close_after_save(false);
+                ui.chat().set_problem(format!("{e}，本次更改未保存").into());
                 return;
             }
-            if ui.get_close_after_save() {
-                ui.invoke_close_window();
+            if ui.chat().get_close_after_save() {
+                ui.chat().invoke_close_window();
                 return;
             }
             let mut s = state.lock().unwrap();
             s.vault = v;
             if op == "plan" {
-                ui.invoke_reset_plan();
-                ui.set_plan_notice(Default::default());
-                ui.set_plan_hint(Default::default());
+                ui.chat().invoke_reset_plan();
+                ui.chat().set_plan_notice(Default::default());
+                ui.chat().set_plan_hint(Default::default());
             }
             if op == "due" {
                 sync_plans(&ui, &s);
@@ -639,46 +654,46 @@ fn persist(ui: &CompanionChat, state: &Shared, v: Vault, op: &'static str) {
             if matches!(op, "new" | "wipe-history" | "history") {
                 restore(&ui, &mut s);
                 if op == "new" {
-                    ui.set_draft(Default::default());
+                    ui.chat().set_draft(Default::default());
                 }
             } else {
                 // 编辑或补充记忆不再截断正在进行的连续对话，只同步最新记忆面板状态。
                 if matches!(op, "edit" | "forget" | "wipe-facts" | "share" | "enable") {
-                    ui.set_restored(false);
+                    ui.chat().set_restored(false);
                 }
                 sync_memory(&ui, &s);
             }
-            ui.set_problem(Default::default());
+            ui.chat().set_problem(Default::default());
         });
     });
     if task.is_err() {
-        ui.set_saving(false);
-        ui.set_problem("保存任务未启动，请重试".into());
+        ui.chat().set_saving(false);
+        ui.chat().set_problem("保存任务未启动，请重试".into());
     }
 }
 
-fn sync_plans(ui: &CompanionChat, s: &Session) {
+fn sync_plans<H: ChatHost>(ui: &H, s: &Session) {
     let a = &s.vault.agenda;
     let now = chrono::Utc::now().timestamp_millis();
-    let visible = !s.private && !ui.get_storage_error();
-    ui.set_plans_paused(a.paused);
-    ui.set_plans_suggest(a.suggest);
+    let visible = !s.private && !ui.chat().get_storage_error();
+    ui.chat().set_plans_paused(a.paused);
+    ui.chat().set_plans_suggest(a.suggest);
     let rows: Vec<slint::SharedString> = a
         .items
         .iter()
         .filter(|_| visible)
         .map(|v| v.label(now).into())
         .collect();
-    ui.set_plans(ModelRc::new(VecModel::from(rows)));
+    ui.chat().set_plans(ModelRc::new(VecModel::from(rows)));
     let delay = a.next(now).filter(|_| visible).map_or(0, |(t, _, _)| {
         t.saturating_sub(now).clamp(1, i32::MAX as i64) as i32
     });
-    ui.invoke_arm_plan(delay);
+    ui.chat().invoke_arm_plan(delay);
 }
 
 // 到期只在当前聊天内展示，不写入消息列表，避免下一轮隐式发给模型。
-fn plan_action(
-    ui: &CompanionChat,
+fn plan_action<H: ChatHost>(
+    ui: &H,
     v: &mut Vault,
     op: &str,
     i: usize,
@@ -689,14 +704,14 @@ fn plan_action(
     let now = chrono::Utc::now().timestamp_millis();
     match op {
         "plan-check" => {
-            if ui.get_managing() || !ui.window().is_visible() || ui.window().is_minimized() {
+            if ui.chat().get_managing() || !ui.window().is_visible() || ui.window().is_minimized() {
                 return Ok(None);
             }
             let Some((t, _, _)) = a.next(now) else {
                 return Ok(None);
             };
             if t > now {
-                ui.invoke_arm_plan((t - now).min(i32::MAX as i64) as i32);
+                ui.chat().invoke_arm_plan((t - now).min(i32::MAX as i64) as i32);
                 return Ok(None);
             }
             let mut notice = String::new();
@@ -710,14 +725,14 @@ fn plan_action(
                     item.encouraged = true;
                     notice = format!(
                         "{}：关于「{}」，给你打气，加油呀！",
-                        ui.get_persona(),
+                        ui.chat().get_persona(),
                         item.topic
                     );
                 } else {
                     item.asked = true;
                     notice = format!(
                         "{}：上次说的「{}」，后来怎么样了？",
-                        ui.get_persona(),
+                        ui.chat().get_persona(),
                         item.topic
                     );
                 }
@@ -741,15 +756,15 @@ fn plan_action(
             if count > 1 {
                 notice = format!("有 {count} 条约定到时间了，要一起看看吗？");
             }
-            ui.set_plan_notice(notice.into());
+            ui.chat().set_plan_notice(notice.into());
             return Ok(Some("due"));
         }
         "plan-save" => {
             let item = Appointment::new(
-                &ui.get_plan_topic(),
-                &ui.get_plan_event(),
-                &ui.get_plan_cheer(),
-                &ui.get_plan_follow(),
+                &ui.chat().get_plan_topic(),
+                &ui.chat().get_plan_event(),
+                &ui.chat().get_plan_cheer(),
+                &ui.chat().get_plan_follow(),
                 now,
             )?;
             if i == usize::MAX {
@@ -766,24 +781,24 @@ fn plan_action(
         "plan-edit" | "plan-talk" => {
             let item = a.items.get(i).ok_or("约定已变化，请刷新")?;
             if op == "plan-talk" {
-                if !ui.get_draft().is_empty() {
+                if !ui.chat().get_draft().is_empty() {
                     return Err("请先处理聊天输入框中的草稿".into());
                 }
-                ui.set_draft(format!("聊聊之前约好的「{}」", item.topic).into());
-                ui.set_managing(false);
-                ui.set_plan_notice(Default::default());
+                ui.chat().set_draft(format!("聊聊之前约好的「{}」", item.topic).into());
+                ui.chat().set_managing(false);
+                ui.chat().set_plan_notice(Default::default());
             } else {
-                ui.set_plan_index(i as i32);
-                ui.set_plan_topic(item.topic.as_str().into());
-                ui.set_plan_event(date(item.event).into());
-                ui.set_plan_cheer(
+                ui.chat().set_plan_index(i as i32);
+                ui.chat().set_plan_topic(item.topic.as_str().into());
+                ui.chat().set_plan_event(date(item.event).into());
+                ui.chat().set_plan_cheer(
                     item.cheer
                         .filter(|t| *t > now)
                         .map(date)
                         .unwrap_or_default()
                         .into(),
                 );
-                ui.set_plan_follow(date(item.follow).into());
+                ui.chat().set_plan_follow(date(item.follow).into());
             }
             return Ok(None);
         }
@@ -792,22 +807,22 @@ fn plan_action(
     Ok(Some("plan"))
 }
 
-fn memory_action(ui: &CompanionChat, state: &Shared, op: &str, index: i32) {
-    if op == "plan-check" && (ui.get_pending() || ui.get_saving()) {
+fn memory_action<H: ChatHost>(ui: &H, state: &Shared, op: &str, index: i32) {
+    if op == "plan-check" && (ui.chat().get_pending() || ui.chat().get_saving()) {
         // 等待当前提交结束，不让到期通知与后台写入争用同一份资料。
-        ui.invoke_arm_plan(1_000);
+        ui.chat().invoke_arm_plan(1_000);
         return;
     }
-    if ui.get_pending() || ui.get_saving() || ui.get_storage_error() || !ui.get_ready() {
+    if ui.chat().get_pending() || ui.chat().get_saving() || ui.chat().get_storage_error() || !ui.chat().get_ready() {
         return;
     }
     let mut s = state.lock().unwrap();
     if op == "private" {
         s.private = !s.private;
         restore(ui, &mut s);
-        ui.set_draft(Default::default());
-        ui.set_managing(false);
-        ui.set_problem(Default::default());
+        ui.chat().set_draft(Default::default());
+        ui.chat().set_managing(false);
+        ui.chat().set_problem(Default::default());
         return;
     }
     if s.private {
@@ -819,9 +834,9 @@ fn memory_action(ui: &CompanionChat, state: &Shared, op: &str, index: i32) {
             && let Some((q, _)) = s.turns.last()
             && let Some(day) = crate::appointments::suggestion(q)
         {
-            ui.set_plan_topic(q.chars().take(80).collect::<String>().into());
-            ui.set_plan_event(day.as_str().into());
-            ui.set_plan_follow(day.into());
+            ui.chat().set_plan_topic(q.chars().take(80).collect::<String>().into());
+            ui.chat().set_plan_event(day.as_str().into());
+            ui.chat().set_plan_follow(day.into());
         }
         return;
     }
@@ -832,7 +847,7 @@ fn memory_action(ui: &CompanionChat, state: &Shared, op: &str, index: i32) {
         match plan_action(ui, &mut v, op, index, voice.as_ref()) {
             Ok(Some(kind)) => persist(ui, state, v, kind),
             Ok(None) => {}
-            Err(e) => ui.set_problem(e.into()),
+            Err(e) => ui.chat().set_problem(e.into()),
         }
         return;
     }
@@ -845,7 +860,7 @@ fn memory_action(ui: &CompanionChat, state: &Shared, op: &str, index: i32) {
                 .map(|((q, a), time)| format!("{}\n我　{q}\nAI　{a}", date(*time)))
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            ui.set_archive_body(body.into());
+            ui.chat().set_archive_body(body.into());
         }
         return;
     }
@@ -864,7 +879,7 @@ fn memory_action(ui: &CompanionChat, state: &Shared, op: &str, index: i32) {
         };
         let mut next = s.vault.clone();
         if let Err(e) = next.change("accept-suggestion", 0, &text) {
-            ui.set_problem(e.into());
+            ui.chat().set_problem(e.into());
             return;
         }
         drop(s);
@@ -876,7 +891,7 @@ fn memory_action(ui: &CompanionChat, state: &Shared, op: &str, index: i32) {
             return;
         }
         let Some((start, end)) = s.vault.pending_summary_range(4) else {
-            ui.set_problem("当前没有需要整理的较早对话（最近 4 轮保持原文发送）".into());
+            ui.chat().set_problem("当前没有需要整理的较早对话（最近 4 轮保持原文发送）".into());
             return;
         };
         if !s.vault.model_summary_enabled {
@@ -885,12 +900,12 @@ fn memory_action(ui: &CompanionChat, state: &Shared, op: &str, index: i32) {
                 drop(s);
                 persist(ui, state, next, "other");
             } else {
-                ui.set_problem("未提取到有效摘要要点".into());
+                ui.chat().set_problem("未提取到有效摘要要点".into());
             }
             return;
         }
         if s.workers >= 2 {
-            ui.set_problem("先前的请求仍在结束，请稍后重试".into());
+            ui.chat().set_problem("先前的请求仍在结束，请稍后重试".into());
             return;
         }
         s.epoch += 1;
@@ -900,8 +915,8 @@ fn memory_action(ui: &CompanionChat, state: &Shared, op: &str, index: i32) {
         let prev = s.vault.current.summary.as_ref().map(|v| v.text.clone());
         let slice = s.vault.current.turns[start..end].to_vec();
         drop(s);
-        ui.set_problem(Default::default());
-        ui.set_pending(true);
+        ui.chat().set_problem(Default::default());
+        ui.chat().set_pending(true);
         let session = state.clone();
         let weak = ui.as_weak();
         let task = std::thread::Builder::new().spawn(move || {
@@ -923,8 +938,8 @@ fn memory_action(ui: &CompanionChat, state: &Shared, op: &str, index: i32) {
         return;
     }
     let mut next = s.vault.clone();
-    if let Err(e) = next.change(op, index, ui.get_memory_input().as_str()) {
-        ui.set_problem(e.into());
+    if let Err(e) = next.change(op, index, ui.chat().get_memory_input().as_str()) {
+        ui.chat().set_problem(e.into());
         return;
     }
     drop(s);
@@ -942,20 +957,31 @@ fn memory_action(ui: &CompanionChat, state: &Shared, op: &str, index: i32) {
     );
 }
 
-fn apply(ui: &CompanionChat, session: &Shared, id: u64, question: String, result: ResultView) {
+fn apply<H: ChatHost>(ui: &H, session: &Shared, id: u64, question: String, result: ResultView) {
     let mut s = session.lock().unwrap();
     s.workers -= 1;
     if id != s.epoch {
         return;
     }
-    ui.set_pending(false);
-    ui.set_mascot_state("idle".into());
-    ui.set_status_text("随时在呢".into());
+    ui.chat().set_pending(false);
+    ui.chat().set_mascot_state("idle".into());
+    ui.chat().set_status_text("随时在呢".into());
     match result {
         ResultView::Loaded(profile, data) => {
             let outcome = s.switch(profile.route.clone());
             match outcome {
                 SwitchOutcome::Unchanged | SwitchOutcome::ModelHotSwapped => {
+                    // 若独立窗/灵动岛已写入新对话或记忆且当前不在临时模式，静默同步磁盘最新记录，保留草稿。
+                    if !s.private
+                        && let Ok(disk_vault) = data
+                        && (disk_vault.current.turns != s.vault.current.turns
+                            || disk_vault.facts.len() != s.vault.facts.len()
+                            || disk_vault.agenda.items.len() != s.vault.agenda.items.len()
+                            || disk_vault.archive.len() != s.vault.archive.len())
+                    {
+                        s.vault = disk_vault;
+                        restore(ui, &mut s);
+                    }
                     // 同一人格下热切模型：保留当前完整对话流、输入与记忆，不弹出打断性提示。
                     show_profile(ui, profile);
                 }
@@ -969,11 +995,11 @@ fn apply(ui: &CompanionChat, session: &Shared, id: u64, question: String, result
                         }
                     };
                     s.private = false;
-                    ui.set_storage_error(warning.is_some());
+                    ui.chat().set_storage_error(warning.is_some());
                     restore(ui, &mut s);
                     show_profile(ui, profile);
                     if let Some(msg) = warning {
-                        ui.set_problem(msg.into());
+                        ui.chat().set_problem(msg.into());
                     } else if outcome == SwitchOutcome::PersonaChanged {
                         show_toast(ui, &mut s, "已切换人格");
                     }
@@ -981,7 +1007,7 @@ fn apply(ui: &CompanionChat, session: &Shared, id: u64, question: String, result
             }
         }
         ResultView::Reply(text, usage) => {
-            ui.set_restored(false);
+            ui.chat().set_restored(false);
             let now_ms = chrono::Utc::now().timestamp_millis();
             let save = s.vault.history && !s.private;
             let mut auto_model_summary: Option<(Option<Route>, Option<String>, Vec<(String, String)>, usize, usize)> = None;
@@ -1037,8 +1063,8 @@ fn apply(ui: &CompanionChat, session: &Shared, id: u64, question: String, result
                 quote: None,
                 reedit_text: String::new(),
             });
-            if s.vault.agenda.suggest && !s.private && !ui.get_storage_error() {
-                ui.set_plan_hint(crate::appointments::suggestion(&question).unwrap_or_default().into());
+            if s.vault.agenda.suggest && !s.private && !ui.chat().get_storage_error() {
+                ui.chat().set_plan_hint(crate::appointments::suggestion(&question).unwrap_or_default().into());
             }
             s.turns.push((question, text));
             s.times.push(now_ms);
@@ -1048,16 +1074,16 @@ fn apply(ui: &CompanionChat, session: &Shared, id: u64, question: String, result
                 s.cutoff = s.cutoff.saturating_sub(1);
             }
             s.recompute_search();
-            ui.set_lines(s.lines());
-            ui.set_search_count(s.search_count_label().into());
-            ui.set_usage(usage.into());
-            ui.set_draft(Default::default());
-            ui.set_has_unread(true);
+            ui.chat().set_lines(s.lines());
+            ui.chat().set_search_count(s.search_count_label().into());
+            ui.chat().set_usage(usage.into());
+            ui.chat().set_draft(Default::default());
+            ui.chat().set_has_unread(true);
             sync_quote_strip(ui, &s);
             sync_usage(ui, s.vault.token_budget);
             if !remaining_bubbles.is_empty() {
-                ui.set_mascot_state("typing".into());
-                ui.set_status_text("对方正在输入...".into());
+                ui.chat().set_mascot_state("typing".into());
+                ui.chat().set_status_text("对方正在输入...".into());
                 let weak = ui.as_weak();
                 let sess = session.clone();
                 let _ = std::thread::Builder::new().spawn(move || {
@@ -1082,19 +1108,19 @@ fn apply(ui: &CompanionChat, session: &Shared, id: u64, question: String, result
                                 reedit_text: String::new(),
                             });
                             s.recompute_search();
-                            ui.set_lines(s.lines());
-                            ui.set_search_count(s.search_count_label().into());
-                            ui.set_has_unread(true);
+                            ui.chat().set_lines(s.lines());
+                            ui.chat().set_search_count(s.search_count_label().into());
+                            ui.chat().set_has_unread(true);
                             if is_last {
-                                ui.set_mascot_state("idle".into());
-                                ui.set_status_text("随时在呢".into());
+                                ui.chat().set_mascot_state("idle".into());
+                                ui.chat().set_status_text("随时在呢".into());
                             }
                         });
                     }
                 });
             } else {
-                ui.set_mascot_state("idle".into());
-                ui.set_status_text("随时在呢".into());
+                ui.chat().set_mascot_state("idle".into());
+                ui.chat().set_status_text("随时在呢".into());
             }
             if let Some((route, prev, slice, start, end)) = auto_model_summary {
                 s.workers += 1;
@@ -1127,30 +1153,30 @@ fn apply(ui: &CompanionChat, session: &Shared, id: u64, question: String, result
         ResultView::Failed(e) => {
             s.pending_user_bubbles = 0;
             sync_usage(ui, s.vault.token_budget);
-            ui.set_problem(e.into());
+            ui.chat().set_problem(e.into());
         }
         ResultView::Unavailable(e) => {
-            ui.set_ready(false);
-            ui.set_channel("请检查设置中心的人格与 AI 渠道".into());
-            ui.set_problem(e.into());
+            ui.chat().set_ready(false);
+            ui.chat().set_channel("请检查设置中心的人格与 AI 渠道".into());
+            ui.chat().set_problem(e.into());
         }
     }
 }
 
-fn action(ui: &CompanionChat, state: &Shared, action: &str) {
-    if ui.get_saving() {
+fn action<H: ChatHost>(ui: &H, state: &Shared, action: &str) {
+    if ui.chat().get_saving() {
         return;
     }
     let mut s = state.lock().unwrap();
     match action {
         "close-archive" => {
-            ui.set_archive_body(Default::default());
-            ui.set_preview(Default::default());
+            ui.chat().set_archive_body(Default::default());
+            ui.chat().set_preview(Default::default());
             sync_memory(ui, &s);
             return;
         }
         "clear-unread" => {
-            ui.set_has_unread(false);
+            ui.chat().set_has_unread(false);
             return;
         }
         "clear-quote" => {
@@ -1177,9 +1203,9 @@ fn action(ui: &CompanionChat, state: &Shared, action: &str) {
                 quote: None,
                 reedit_text: String::new(),
             });
-            ui.set_mascot_state("happy".into());
-            ui.set_status_text("被拍了一下 ✨".into());
-            ui.set_lines(s.lines());
+            ui.chat().set_mascot_state("happy".into());
+            ui.chat().set_status_text("被拍了一下 ✨".into());
+            ui.chat().set_lines(s.lines());
             let idx = (pid as usize) % PAT_REPLIES.len();
             let reply = PAT_REPLIES[idx].to_string();
             drop(s);
@@ -1188,8 +1214,8 @@ fn action(ui: &CompanionChat, state: &Shared, action: &str) {
             let _ = std::thread::Builder::new().spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(520));
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_mascot_state("typing".into());
-                    ui.set_status_text("正在输入...".into());
+                    ui.chat().set_mascot_state("typing".into());
+                    ui.chat().set_status_text("正在输入...".into());
                 });
                 std::thread::sleep(std::time::Duration::from_millis(580));
                 let _ = weak.upgrade_in_event_loop(move |ui| {
@@ -1205,10 +1231,10 @@ fn action(ui: &CompanionChat, state: &Shared, action: &str) {
                     });
                     s.pat_lock = false;
                     s.recompute_search();
-                    ui.set_mascot_state("idle".into());
-                    ui.set_status_text("随时在呢".into());
-                    ui.set_lines(s.lines());
-                    ui.set_has_unread(true);
+                    ui.chat().set_mascot_state("idle".into());
+                    ui.chat().set_status_text("随时在呢".into());
+                    ui.chat().set_lines(s.lines());
+                    ui.chat().set_has_unread(true);
                 });
             });
             return;
@@ -1221,30 +1247,30 @@ fn action(ui: &CompanionChat, state: &Shared, action: &str) {
         "reset" | "stop" => {
             if action == "reset" {
                 s.reset();
-                ui.set_draft(Default::default());
-                ui.set_lines(Default::default());
-                ui.set_usage(Default::default());
-                ui.set_problem(Default::default());
-                ui.set_search_count(Default::default());
+                ui.chat().set_draft(Default::default());
+                ui.chat().set_lines(Default::default());
+                ui.chat().set_usage(Default::default());
+                ui.chat().set_problem(Default::default());
+                ui.chat().set_search_count(Default::default());
                 sync_quote_strip(ui, &s);
             } else {
                 s.epoch += 1;
                 s.burst_queue.clear();
                 s.burst_seq = s.burst_seq.wrapping_add(1);
                 s.pending_user_bubbles = 0;
-                ui.set_problem("已停止等待，已发送的请求仍可能计费。".into());
+                ui.chat().set_problem("已停止等待，已发送的请求仍可能计费。".into());
             }
-            ui.set_mascot_state("idle".into());
-            ui.set_status_text("随时在呢".into());
-            ui.set_pending(false);
+            ui.chat().set_mascot_state("idle".into());
+            ui.chat().set_status_text("随时在呢".into());
+            ui.chat().set_pending(false);
             return;
         }
-        "send" if ui.get_ready() && !ui.get_pending() => {}
-        "reload" if !ui.get_pending() => {}
+        "send" if ui.chat().get_ready() && !ui.chat().get_pending() => {}
+        "reload" if !ui.chat().get_pending() => {}
         _ => return,
     }
     let q = if action == "send" {
-        ui.get_draft().trim().to_string()
+        ui.chat().get_draft().trim().to_string()
     } else {
         String::new()
     };
@@ -1258,16 +1284,16 @@ fn action(ui: &CompanionChat, state: &Shared, action: &str) {
         q.clone()
     };
     if q.len() > 32_768 {
-        ui.set_problem("输入过长，请精简后发送".into());
+        ui.chat().set_problem("输入过长，请精简后发送".into());
         return;
     }
     if action == "send" && q.is_empty() {
-        ui.set_problem("请先输入消息".into());
+        ui.chat().set_problem("请先输入消息".into());
         return;
     }
     // WinHTTP 同步请求停止等待后仍可能占用工作线程，限制并发避免反复取消造成堆积。
     if s.workers >= 2 {
-        ui.set_problem("先前的请求仍在结束，请稍后重试".into());
+        ui.chat().set_problem("先前的请求仍在结束，请稍后重试".into());
         return;
     }
     if action == "reload" {
@@ -1277,8 +1303,8 @@ fn action(ui: &CompanionChat, state: &Shared, action: &str) {
         let route = s.route.clone();
         let now_ms = chrono::Utc::now().timestamp_millis();
         drop(s);
-        ui.set_problem(Default::default());
-        ui.set_pending(true);
+        ui.chat().set_problem(Default::default());
+        ui.chat().set_pending(true);
         let session = state.clone();
         let weak = ui.as_weak();
         let task = std::thread::Builder::new().spawn(move || {
@@ -1304,8 +1330,8 @@ fn action(ui: &CompanionChat, state: &Shared, action: &str) {
         s.vault.relevant(&q)
     };
     // 仅在用户主动开启发送前确认时才弹出预览拦截，默认保持微信式无缝对话心流。
-    if s.vault.confirm_memory_before_send && (ui.get_restored() || !facts.is_empty()) {
-        let mut preview = if ui.get_restored() {
+    if s.vault.confirm_memory_before_send && (ui.chat().get_restored() || !facts.is_empty()) {
+        let mut preview = if ui.chat().get_restored() {
             "本次会包含恢复的近期对话，请核对上方渠道和记录。".to_string()
         } else {
             String::new()
@@ -1315,14 +1341,14 @@ fn action(ui: &CompanionChat, state: &Shared, action: &str) {
                 "本次附带以下记忆，若不希望发送可在记忆页关闭。\n{facts}"
             ));
         }
-        if ui.get_preview().as_str() != preview {
-            ui.set_problem(Default::default());
-            ui.set_preview(preview.into());
+        if ui.chat().get_preview().as_str() != preview {
+            ui.chat().set_problem(Default::default());
+            ui.chat().set_preview(preview.into());
             return;
         }
     }
-    ui.set_preview(Default::default());
-    ui.set_problem(Default::default());
+    ui.chat().set_preview(Default::default());
+    ui.chat().set_problem(Default::default());
     // 微信式连发聚合：立刻上屏用户气泡并清空输入框，允许连续发送多条短句，1.6 秒防抖后合并成一轮发送。
     let quote = s.pending_quote.take();
     let qid = s.alloc_id();
@@ -1339,11 +1365,11 @@ fn action(ui: &CompanionChat, state: &Shared, action: &str) {
     s.burst_seq = s.burst_seq.wrapping_add(1);
     let seq = s.burst_seq;
     s.recompute_search();
-    ui.set_lines(s.lines());
-    ui.set_search_count(s.search_count_label().into());
-    ui.set_draft(Default::default());
-    ui.set_mascot_state("typing".into());
-    ui.set_status_text("对方正在输入...".into());
+    ui.chat().set_lines(s.lines());
+    ui.chat().set_search_count(s.search_count_label().into());
+    ui.chat().set_draft(Default::default());
+    ui.chat().set_mascot_state("typing".into());
+    ui.chat().set_status_text("对方正在输入...".into());
     sync_quote_strip(ui, &s);
     drop(s);
 
@@ -1356,9 +1382,9 @@ fn action(ui: &CompanionChat, state: &Shared, action: &str) {
 }
 
 /// 微信连发防抖结束：将队列中用户连续发出的多条短消息合并为一轮请求发出。
-fn dispatch_burst(ui: &CompanionChat, state: &Shared, seq: u64) {
+fn dispatch_burst<H: ChatHost>(ui: &H, state: &Shared, seq: u64) {
     let mut s = state.lock().unwrap();
-    if s.burst_seq != seq || s.burst_queue.is_empty() || ui.get_pending() {
+    if s.burst_seq != seq || s.burst_queue.is_empty() || ui.chat().get_pending() {
         return;
     }
     let batch = std::mem::take(&mut s.burst_queue);
@@ -1439,7 +1465,7 @@ fn dispatch_burst(ui: &CompanionChat, state: &Shared, seq: u64) {
     let now_ms = chrono::Utc::now().timestamp_millis();
     drop(s);
 
-    ui.set_pending(true);
+    ui.chat().set_pending(true);
     let session = state.clone();
     let weak = ui.as_weak();
     let task = std::thread::Builder::new().spawn(move || {
@@ -1468,7 +1494,7 @@ fn dispatch_burst(ui: &CompanionChat, state: &Shared, seq: u64) {
     }
 }
 
-fn msg_action(ui: &CompanionChat, state: &Shared, cmd: &str, id: i32) {
+fn msg_action<H: ChatHost>(ui: &H, state: &Shared, cmd: &str, id: i32) {
     let mut s = state.lock().unwrap();
     match cmd {
         "copy" => {
@@ -1536,8 +1562,8 @@ fn msg_action(ui: &CompanionChat, state: &Shared, cmd: &str, id: i32) {
                 it.body = "你撤回了一条消息".into();
                 it.reedit_text = orig;
                 s.recompute_search();
-                ui.set_lines(s.lines());
-                ui.set_search_count(s.search_count_label().into());
+                ui.chat().set_lines(s.lines());
+                ui.chat().set_search_count(s.search_count_label().into());
             }
         }
         "reedit" => {
@@ -1548,14 +1574,14 @@ fn msg_action(ui: &CompanionChat, state: &Shared, cmd: &str, id: i32) {
                 .map(|m| m.reedit_text.clone())
                 .filter(|t| !t.is_empty())
             {
-                ui.set_draft(text.into());
+                ui.chat().set_draft(text.into());
                 show_toast(ui, &mut s, "已恢复到输入框");
             }
         }
         "jump" => {
             if s.timeline.iter().any(|m| m.id == id) {
                 s.highlight_id = Some(id);
-                ui.set_lines(s.lines());
+                ui.chat().set_lines(s.lines());
                 drop(s);
                 let weak = ui.as_weak();
                 let session = state.clone();
@@ -1565,7 +1591,7 @@ fn msg_action(ui: &CompanionChat, state: &Shared, cmd: &str, id: i32) {
                         let mut s = session.lock().unwrap();
                         if s.highlight_id == Some(id) {
                             s.highlight_id = None;
-                            ui.set_lines(s.lines());
+                            ui.chat().set_lines(s.lines());
                         }
                     });
                 });
@@ -1573,6 +1599,80 @@ fn msg_action(ui: &CompanionChat, state: &Shared, cmd: &str, id: i32) {
         }
         _ => {}
     }
+}
+
+fn bind_core<H: ChatHost>(ui: &H, state: &Shared) {
+    let alarm = slint::Timer::default();
+    let weak = ui.as_weak();
+    ui.chat().on_arm_plan(move |delay| {
+        alarm.stop();
+        if delay > 0 {
+            let weak = weak.clone();
+            alarm.start(
+                slint::TimerMode::SingleShot,
+                std::time::Duration::from_millis(delay as u64),
+                move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.chat().invoke_memory_action("plan-check".into(), -1);
+                    }
+                },
+            );
+        }
+    });
+    let weak = ui.as_weak();
+    let session = state.clone();
+    ui.chat().on_action(move |cmd| {
+        if let Some(ui) = weak.upgrade() {
+            action(&ui, &session, cmd.as_str());
+        }
+    });
+    let weak = ui.as_weak();
+    let session = state.clone();
+    ui.chat().on_memory_action(move |cmd, index| {
+        if let Some(ui) = weak.upgrade() {
+            memory_action(&ui, &session, cmd.as_str(), index);
+        }
+    });
+    let weak = ui.as_weak();
+    let session = state.clone();
+    ui.chat().on_msg_action(move |cmd, id| {
+        if let Some(ui) = weak.upgrade() {
+            msg_action(&ui, &session, cmd.as_str(), id);
+        }
+    });
+    let weak = ui.as_weak();
+    let session = state.clone();
+    ui.chat().on_search_changed(move |q| {
+        if let Some(ui) = weak.upgrade() {
+            let mut s = session.lock().unwrap();
+            s.search_query = q.to_string();
+            s.recompute_search();
+            ui.chat().set_search_count(s.search_count_label().into());
+            ui.chat().set_lines(s.lines());
+        }
+    });
+    let weak = ui.as_weak();
+    let session = state.clone();
+    ui.chat().on_search_step(move |dir| {
+        if let Some(ui) = weak.upgrade() {
+            let mut s = session.lock().unwrap();
+            let n = s.search_hits.len();
+            if n == 0 {
+                return;
+            }
+            let cur = s.search_index.unwrap_or(0) as isize;
+            let next = (cur + dir as isize).rem_euclid(n as isize) as usize;
+            s.search_index = Some(next);
+            ui.chat().set_search_count(s.search_count_label().into());
+            ui.chat().set_lines(s.lines());
+        }
+    });
+}
+
+/// 在设置中心进程内绑定内嵌陪伴聊天页，按需在切入「陪伴聊天」页时加载与同步。
+pub(crate) fn bind_embedded(ui: &SettingsCenter) {
+    let state = Shared::default();
+    bind_core(ui, &state);
 }
 
 /// 由独立的 --chat 进程运行。临时消息不持久化，保存中的提交完成后才可关闭。
@@ -1584,88 +1684,24 @@ pub fn run_chat() {
     };
 
     let state = Shared::default();
-    let alarm = slint::Timer::default();
+    bind_core(&ui, &state);
     let weak = ui.as_weak();
-    ui.on_arm_plan(move |delay| {
-        alarm.stop();
-        if delay > 0 {
-            let weak = weak.clone();
-            alarm.start(
-                slint::TimerMode::SingleShot,
-                std::time::Duration::from_millis(delay as u64),
-                move || {
-                    if let Some(ui) = weak.upgrade() {
-                        ui.invoke_memory_action("plan-check".into(), -1);
-                    }
-                },
-            );
-        }
-    });
-    let weak = ui.as_weak();
-    let session = state.clone();
-    ui.on_action(move |cmd| {
-        if let Some(ui) = weak.upgrade() {
-            action(&ui, &session, cmd.as_str());
-        }
-    });
-    let weak = ui.as_weak();
-    let session = state.clone();
-    ui.on_memory_action(move |cmd, index| {
-        if let Some(ui) = weak.upgrade() {
-            memory_action(&ui, &session, cmd.as_str(), index);
-        }
-    });
-    let weak = ui.as_weak();
-    let session = state.clone();
-    ui.on_msg_action(move |cmd, id| {
-        if let Some(ui) = weak.upgrade() {
-            msg_action(&ui, &session, cmd.as_str(), id);
-        }
-    });
-    let weak = ui.as_weak();
-    let session = state.clone();
-    ui.on_search_changed(move |q| {
-        if let Some(ui) = weak.upgrade() {
-            let mut s = session.lock().unwrap();
-            s.search_query = q.to_string();
-            s.recompute_search();
-            ui.set_search_count(s.search_count_label().into());
-            ui.set_lines(s.lines());
-        }
-    });
-    let weak = ui.as_weak();
-    let session = state.clone();
-    ui.on_search_step(move |dir| {
-        if let Some(ui) = weak.upgrade() {
-            let mut s = session.lock().unwrap();
-            let n = s.search_hits.len();
-            if n == 0 {
-                return;
-            }
-            let cur = s.search_index.unwrap_or(0) as isize;
-            let next = (cur + dir as isize).rem_euclid(n as isize) as usize;
-            s.search_index = Some(next);
-            ui.set_search_count(s.search_count_label().into());
-            ui.set_lines(s.lines());
-        }
-    });
-    let weak = ui.as_weak();
-    ui.on_drag_window(move || {
+    ui.chat().on_drag_window(move || {
         if let Some(ui) = weak.upgrade() {
             let _ = crate::native::drag_window(ui.window());
         }
     });
     let weak = ui.as_weak();
-    ui.on_minimize_window(move || {
+    ui.chat().on_minimize_window(move || {
         if let Some(ui) = weak.upgrade() {
             let _ = crate::native::minimize_window(ui.window());
         }
     });
     let weak = ui.as_weak();
-    ui.on_close_window(move || {
+    ui.chat().on_close_window(move || {
         if let Some(ui) = weak.upgrade() {
-            if ui.get_saving() {
-                ui.set_close_after_save(true);
+            if ui.chat().get_saving() {
+                ui.chat().set_close_after_save(true);
             } else {
                 window::release_dock();
                 let _ = ui.hide();
@@ -1685,10 +1721,10 @@ pub fn run_chat() {
     });
     let weak = ui.as_weak();
     let session = state.clone();
-    ui.on_toggle_pin(move || {
+    ui.chat().on_toggle_pin(move || {
         if let Some(ui) = weak.upgrade() {
-            let next = !ui.get_pinned();
-            ui.set_pinned(next);
+            let next = !ui.chat().get_pinned();
+            ui.chat().set_pinned(next);
             let _ = crate::native::set_topmost(ui.window(), next);
             let mut s = session.lock().unwrap();
             show_toast(
@@ -1704,8 +1740,8 @@ pub fn run_chat() {
     });
     let weak = ui.as_weak();
     ui.window().on_close_requested(move || {
-        if let Some(ui) = weak.upgrade().filter(|ui| ui.get_saving()) {
-            ui.set_close_after_save(true);
+        if let Some(ui) = weak.upgrade().filter(|ui| ui.chat().get_saving()) {
+            ui.chat().set_close_after_save(true);
             slint::CloseRequestResponse::KeepWindowShown
         } else {
             window::release_dock();
@@ -1713,7 +1749,7 @@ pub fn run_chat() {
             slint::CloseRequestResponse::HideWindow
         }
     });
-    ui.invoke_action("reload".into());
+    ui.chat().invoke_action("reload".into());
     // Winit 可延迟到事件循环启动后才创建 HWND，提前绑定会丢失原生窗口消息。
     window::bind(&ui, 60);
     if let Err(e) = ui.run() {
@@ -1803,7 +1839,7 @@ mod tests {
         render("chat-empty", 544, 720);
         let closed = std::rc::Rc::new(std::cell::Cell::new(false));
         let clicked = closed.clone();
-        ui.on_close_window(move || clicked.set(true));
+        ui.chat().on_close_window(move || clicked.set(true));
         use slint::platform::{PointerEventButton, WindowEvent};
         let click = |x, y| {
             let position = slint::LogicalPosition::new(x, y);
@@ -1813,7 +1849,7 @@ mod tests {
             ui.window()
                 .dispatch_event(WindowEvent::PointerReleased { position, button });
         };
-        assert_eq!(ui.get_status_text(), "随时在呢");
+        assert_eq!(ui.chat().get_status_text(), "随时在呢");
         render("chat-standalone", 426, 636);
         click(403., 27.);
         assert!(closed.replace(false), "关闭按钮未收到点击");
@@ -1822,15 +1858,16 @@ mod tests {
         ui.on_fold_chat(move || clicked.set(true));
         let weak = ui.as_weak();
         ui.on_dock_chat(move |dock| weak.unwrap().set_docked(dock));
-        ui.set_draft("草稿".into());
+        ui.chat().set_draft("草稿".into());
         ui.set_docked(true);
         render("chat-island", 392, 470);
+        window::verify_theme_sync(&ui, render);
         click(367., 67.);
         assert!(folded.get() && !closed.get());
         click(334., 67.);
         assert!(!ui.get_docked());
-        assert_eq!(ui.get_draft(), "草稿");
-        ui.set_draft(Default::default());
+        assert_eq!(ui.chat().get_draft(), "草稿");
+        ui.chat().set_draft(Default::default());
         {
             let mut s = session.lock().unwrap();
             for op in ["history", "enable", "add", "share"] {
@@ -1838,43 +1875,43 @@ mod tests {
             }
             sync_memory(&ui, &s);
         }
-        ui.set_managing(true);
-        ui.set_plan_topic("面试".into());
-        ui.set_plan_event("2099-01-01 15:00".into());
-        ui.set_plan_follow("2099-01-01 18:00".into());
+        ui.chat().set_managing(true);
+        ui.chat().set_plan_topic("面试".into());
+        ui.chat().set_plan_event("2099-01-01 15:00".into());
+        ui.chat().set_plan_follow("2099-01-01 18:00".into());
         {
             let mut s=session.lock().unwrap();
             assert_eq!(plan_action(&ui,&mut s.vault,"plan-save",usize::MAX,None).unwrap(),Some("plan"));
-            ui.invoke_reset_plan();
+            ui.chat().invoke_reset_plan();
             sync_plans(&ui,&s);
-            assert_eq!(ui.get_plans().row_count(),1);
+            assert_eq!(ui.chat().get_plans().row_count(),1);
             s.private=true;
             sync_plans(&ui,&s);
-            assert_eq!(ui.get_plans().row_count(),0);
+            assert_eq!(ui.chat().get_plans().row_count(),0);
             s.private=false;
             sync_plans(&ui,&s);
         }
         render("chat-memory", 544, 720);
         // 以小窗口重新打开管理区，避免将按钮从旧尺寸过渡的第一帧当作布局结果。
-        ui.set_managing(false);
+        ui.chat().set_managing(false);
         render("chat-resize", 400, 480);
-        ui.set_managing(true);
+        ui.chat().set_managing(true);
         render("chat-memory-small", 400, 480);
-        ui.set_managing(false);
+        ui.chat().set_managing(false);
         // 验证开启发送前确认时才弹出预览拦截，默认保持微信式无缝发送
         {
             let mut s = session.lock().unwrap();
             s.vault.change("confirm-toggle", 0, "").unwrap();
         }
-        ui.set_draft("桌宠叫什么".into());
+        ui.chat().set_draft("桌宠叫什么".into());
         action(&ui, &session, "send");
-        assert!(ui.get_preview().contains("栗子") && !ui.get_pending());
+        assert!(ui.chat().get_preview().contains("栗子") && !ui.chat().get_pending());
         {
             let mut s = session.lock().unwrap();
             s.vault = Vault::empty("test");
             sync_memory(&ui, &s);
         }
-        ui.set_draft(Default::default());
+        ui.chat().set_draft(Default::default());
         deliver(
             "我给桌宠起了个名字，叫栗子。",
             ResultView::Reply(
@@ -1889,7 +1926,7 @@ mod tests {
                 "本次 Token · 输入 120 · 输出 8 · 携带 1 轮历史".into(),
             ),
         );
-        assert_eq!(ui.get_lines().row_count(), 4);
+        assert_eq!(ui.chat().get_lines().row_count(), 4);
         render("chat", 544, 720);
         ui.global::<Theme>().set_dark_mode(true);
         deliver(
@@ -1900,12 +1937,12 @@ mod tests {
             ),
         );
         render("chat-dark", 400, 480);
-        ui.set_draft("长".repeat(150).as_str().into());
+        ui.chat().set_draft("长".repeat(150).as_str().into());
         render("chat-long-input", 400, 480);
-        ui.set_draft("测试重试".into());
+        ui.chat().set_draft("测试重试".into());
         deliver("测试重试", ResultView::Failed("超时".into()));
-        assert_eq!(ui.get_draft(), "测试重试");
-        assert_eq!(ui.get_lines().row_count(), 6);
+        assert_eq!(ui.chat().get_draft(), "测试重试");
+        assert_eq!(ui.chat().get_lines().row_count(), 6);
         let id = {
             let mut s = session.lock().unwrap();
             s.workers += 1;
@@ -1919,8 +1956,8 @@ mod tests {
             "旧".into(),
             ResultView::Reply("迟到".into(), String::new()),
         );
-        assert_eq!(ui.get_lines().row_count(), 6);
+        assert_eq!(ui.chat().get_lines().row_count(), 6);
         action(&ui, &session, "reset");
-        assert!(ui.get_draft().is_empty() && ui.get_lines().row_count() == 0);
+        assert!(ui.chat().get_draft().is_empty() && ui.chat().get_lines().row_count() == 0);
     }
 }

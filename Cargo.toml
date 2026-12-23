@@ -39,7 +39,8 @@ members = [
     "crates/plugins/plugin-notify",
     "crates/plugins/plugin-startup",
     "crates/plugins/plugin-netguard",
-    "crates/plugins/plugin-moyu-buddy"
+    "crates/plugins/plugin-moyu-buddy",
+    "crates/plugins/plugin-tarot"
 ]
 resolver = "3"
 
@@ -67,7 +68,8 @@ lumi-taskbar = { path = "crates/modules/lumi-taskbar" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-slint = "1.8"
+slint = { version = "1.8", features = ["raw-window-handle-06"] }
+raw-window-handle = "0.6"
 windows-core.workspace = true
 windows = { workspace = true, features = [
     "implement", "Win32_Security_Cryptography", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell_Common",

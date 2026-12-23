@@ -1,7 +1,7 @@
 [package]
 name = "plugin-moyu-buddy"
-version = "1.2.0"
-metadata.lumi.package-source = "93da7135176fb856ce43544657ae3407f36c66bf7647fa3a9074cf83a8290d8b"
+version = "1.2.2"
+metadata.lumi.package-source = "f2ea69be5914eacbd7357475121a3da0a4dd3dcd3f7deece2bdf606a90fde471"
 edition = "2024"
 description = "Lumi Sidecar 插件：摸鱼搭子（本地摄像头防偷窥望风、无痕隐身/最小化/关闭、精准静音、兜底工作软件与灵动岛小表情联动）"
 
@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 lumi-core = { path = "../../foundation/lumi-core" }
-lumi-sdk = { path = "../../foundation/lumi-sdk" }
+lumi-sdk = { path = "../../foundation/lumi-sdk", features = ["panel"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 slint = { version = "1.9", features = ["raw-window-handle-06"] }

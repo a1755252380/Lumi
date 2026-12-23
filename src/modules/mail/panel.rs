@@ -36,9 +36,7 @@ const TEMP_REVEAL_DURATION: Duration = Duration::from_secs(15);
 slint::slint! {
     #[edition = "1.19"]
     import { ScrollView, TextEdit } from "std-widgets.slint";
-    import { Theme } from "../../../crates/apps/lumi-settings/ui/theme.slint";
-    import { JellySegment } from "../../../crates/apps/lumi-settings/ui/components.slint";
-    import { StringSelect } from "../../../crates/apps/lumi-settings/ui/setting-select.slint";
+    import { Theme, JellySegment, StringSelect } from "../../../crates/foundation/aether-ui/ui/index.slint";
     export { Theme }
 
     export struct MailItemView {

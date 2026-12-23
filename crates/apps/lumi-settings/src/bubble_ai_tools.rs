@@ -5,7 +5,7 @@ use std::{
 };
 
 use chrono::Timelike;
-use lumi_core::ai::{Message, post_chat_completions, post_messages, winhttp_request};
+use lumi_core::ai::{AiOptions, AiService};
 use lumi_core::config::{BUBBLE_AI_PRESETS, BubbleAi, RobotCompanionStyle};
 use lumi_island::sanitize_bubble_copy;
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,10 @@ use serde_json::Value;
 const POOL_CACHE_PATH: &str = "config/cache/bubble-pool.json";
 use lumi_core::persona::pool_key as bucket_key;
 const POOL_TTL_SECS: u64 = 7 * 24 * 3600;
-const TEST_TIMEOUT_MS: i32 = 10_000;
+const TEST_TIMEOUT_MS: i32 = 15_000;
+// 推理/思考模型的内部思考 token 会计入 max_tokens，过小（如 16）会直接触发 finish_reason=length 截断；
+// 非推理模型仍只回复“OK”，不会增加实际 token 消耗。
+const TEST_MAX_TOKENS: u32 = 512;
 const REFILL_TIMEOUT_MS: i32 = 15_000;
 
 use lumi_core::persona::{DOMAINS as CORE_L2_DOMAINS, bubble_prompt};
@@ -117,43 +120,12 @@ pub fn model_selection_for_index(config: &BubbleAi, index: usize) -> ModelSelect
 
 /// 调用当前渠道的 OpenAI 兼容 `GET /models` 接口拉取可用模型列表（应在后台线程调用）。
 pub fn fetch_models(config: &BubbleAi) -> Result<Vec<String>, String> {
-    let base_url = config.resolved_base_url().trim().to_owned();
-    if base_url.is_empty() {
-        return Err("请先填写该渠道的自定义 Base URL".into());
-    }
-    let api_key = config.resolved_api_key().ok_or_else(|| {
-        "请先填写该渠道的 API Key（或配置 Windows 凭据 bubble_ai_api_key）".to_owned()
-    })?;
-    let body_text = winhttp_request(&base_url, "/models", &api_key, None, TEST_TIMEOUT_MS)?;
-    let parsed: Value =
-        serde_json::from_str(&body_text).map_err(|e| format!("解析模型列表 JSON 失败：{e}"))?;
-    let mut models: Vec<String> = parsed
-        .get("data")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| item.get("id").and_then(Value::as_str))
-                .map(|id| id.trim().trim_start_matches("models/").to_owned())
-                .filter(|id| !id.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    models.sort();
-    models.dedup();
-    models.truncate(80);
-    if models.is_empty() {
-        return Err("接口已返回，但未解析到可用模型（可点击「官方列表 ↗」查看）".into());
-    }
-    Ok(models)
+    AiService::fetch_models(config, TEST_TIMEOUT_MS)
 }
 
 /// 只读取当前人格 匹配的未过期文案，供设置中心抽屉快速查看与预览。
 pub fn load_pool_rows(ai: &BubbleAi, style: RobotCompanionStyle) -> Vec<crate::BubblePoolRow> {
-    let suffix = bucket_key(
-        "",
-        style,
-        &ai.pool_identity(""),
-    );
+    let suffix = bucket_key("", style, &ai.pool_identity(""));
     let path = PathBuf::from(POOL_CACHE_PATH);
     let Some(disk) = load_pool_disk(&path) else {
         return Vec::new();
@@ -226,27 +198,33 @@ pub fn pool_summary(count: usize) -> String {
 }
 
 /// 测试当前配置的模型渠道是否连通顺畅（应在后台线程调用）。
-pub fn test_connection(config: &BubbleAi) -> Result<String, String> {
-    let (base_url, model, api_key) = validate_credentials(config)?;
+pub(super) fn test_connection(config: &BubbleAi, ready: impl FnOnce()) -> Result<String, String> {
+    let service = AiService::from_selected(config).map_err(|e| format!("配置检查失败\n{e}"))?;
+    let model = config.resolved_model();
+    ready();
     let started = Instant::now();
-    let reply = post_chat_completions(
-        &base_url,
-        &api_key,
-        &model,
-        "你是连通性测试助手，只回复“OK”两个字母，不要解释。",
-        "ping",
-        16,
-        TEST_TIMEOUT_MS,
-    )?;
+    service
+        .generate(
+            lumi_core::ai_usage::UsageKind::ConnectionTest,
+            "你是连通性测试助手，只回复“OK”两个字母，不要解释。",
+            "ping",
+            TEST_MAX_TOKENS,
+            TEST_TIMEOUT_MS,
+        )
+        .map_err(|e| {
+            if e.contains('\n') {
+                e
+            } else {
+                format!("测试未完成\n{e}")
+            }
+        })?;
     let ms = started.elapsed().as_millis();
-    let preview: String = reply.trim().replace('\n', " ").chars().take(24).collect();
-    Ok(format!("渠道通畅 · {model} · {ms} ms（回复：{preview}）"))
+    Ok(format!("接口已响应 · 推理成功\n{model} · {ms} ms"))
 }
 
 /// 手动触发一次真实的 L2 批量补货并写入本地缓存池（应在后台线程调用）。
 pub fn manual_refill(config: &BubbleAi, style: RobotCompanionStyle) -> Result<String, String> {
-    let selected = config.for_task(lumi_core::config::AiTask::Refill)?;
-    let (base_url, model, api_key) = validate_credentials(&selected)?;
+    let service = AiService::for_task(config, lumi_core::config::AiTask::Refill)?;
     let style_desc = style_prompt_desc(style);
     let now_local = chrono::Local::now();
     let period = period_label((now_local.hour() * 60 + now_local.minute()) as u16);
@@ -262,26 +240,8 @@ pub fn manual_refill(config: &BubbleAi, style: RobotCompanionStyle) -> Result<St
         "当前性格：{style_desc}；当前时段：{period}。\n请为以下每个事件 key 生成 3 条各不相同的短气泡文案，返回 JSON 对象（key 为事件名，value 为字符串数组）：\n{domain_list}"
     );
 
-    let est_in = lumi_core::chat_context::estimate_cost(&system_prompt)
-        + lumi_core::chat_context::estimate_cost(&user_prompt);
-    let reservation =
-        lumi_core::ai_usage::global().reserve(lumi_core::ai_usage::UsageKind::L2, est_in, 1400)?;
-    let reply = post_messages(
-        &base_url,
-        &api_key,
-        &model,
-        &[
-            Message::System(&system_prompt),
-            Message::User(&user_prompt),
-        ],
-        1400,
-        REFILL_TIMEOUT_MS,
-    )?;
-    reservation.commit(reply.input, reply.output);
-    let content = reply.text;
-
-    let parsed = parse_json_object(&content)
-        .ok_or_else(|| "模型返回内容不是合法 JSON 对象，无法解析补货文案".to_owned())?;
+    let options = AiOptions::new(lumi_core::ai_usage::UsageKind::L2, 1400, REFILL_TIMEOUT_MS);
+    let parsed = service.generate_json(&system_prompt, &user_prompt, options)?;
 
     let path = PathBuf::from(POOL_CACHE_PATH);
     let mut disk = load_pool_disk(&path).unwrap_or_default();
@@ -322,9 +282,7 @@ pub fn manual_refill(config: &BubbleAi, style: RobotCompanionStyle) -> Result<St
     }
 
     if added == 0 {
-        return Err(
-            "模型已响应，但未提取到通过 22 字质检的新文案，请检查模型或人格设置".into(),
-        );
+        return Err("模型已响应，但未提取到通过 22 字质检的新文案，请检查模型或人格设置".into());
     }
     disk.last_refill_epoch = now;
     save_pool_disk(&path, &disk)?;
@@ -333,21 +291,6 @@ pub fn manual_refill(config: &BubbleAi, style: RobotCompanionStyle) -> Result<St
     Ok(format!(
         "补货成功 · 新增 {added} 条（示例：「{sample_text}」）"
     ))
-}
-
-pub(crate) fn validate_credentials(config: &BubbleAi) -> Result<(String, String, String), String> {
-    let base_url = config.resolved_base_url().trim().to_owned();
-    if base_url.is_empty() {
-        return Err("请先填写自定义 Base URL".into());
-    }
-    let model = config.resolved_model().trim().to_owned();
-    if model.is_empty() {
-        return Err("请先选择推荐模型或填写自定义模型名称".into());
-    }
-    let api_key = config
-        .resolved_api_key()
-        .ok_or_else(|| "请先填写 API Key（或配置 Windows 凭据 bubble_ai_api_key）".to_owned())?;
-    Ok((base_url, model, api_key))
 }
 
 fn style_prompt_desc(style: RobotCompanionStyle) -> &'static str {
@@ -390,24 +333,82 @@ fn save_pool_disk(path: &PathBuf, disk: &BubblePoolDisk) -> Result<(), String> {
     std::fs::write(path, json).map_err(|e| format!("写入缓存文件失败：{e}"))
 }
 
-pub(crate) fn parse_json_object(raw: &str) -> Option<Value> {
-    let trimmed = raw
-        .trim()
-        .trim_start_matches("```json")
-        .trim_start_matches("```")
-        .trim_end_matches("```")
-        .trim();
-    if let Ok(v) = serde_json::from_str::<Value>(trimmed)
-        && v.is_object()
-    {
-        return Some(v);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumi_core::config::BubbleAiProviderProfile;
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        thread,
+        time::Duration,
+    };
+
+    #[test]
+    fn connection_test_leaves_headroom_for_reasoning_models() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut size = None;
+            for line in reader.by_ref().lines() {
+                let line = line.unwrap();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    size = Some(value.trim().parse::<usize>().unwrap());
+                }
+            }
+            let mut body = vec![0; size.unwrap()];
+            reader.read_exact(&mut body).unwrap();
+            let req: Value = serde_json::from_slice(&body).unwrap();
+            let max_tokens = req["max_tokens"].as_u64().unwrap_or(0);
+            // 模拟默认开启思考过程的模型：max_tokens 过小（如 16）会全部消耗在推理上并截断。
+            let reply = if max_tokens < 64 {
+                r#"{"choices":[{"finish_reason":"length","message":{"reasoning_content":"ping -> OK","content":""}}],"usage":{"prompt_tokens":12,"completion_tokens":16}}"#
+            } else {
+                r#"{"choices":[{"finish_reason":"stop","message":{"reasoning_content":"ping -> OK","content":"OK"}}],"usage":{"prompt_tokens":12,"completion_tokens":24}}"#
+            };
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply.len(),
+                reply
+            )
+            .unwrap();
+            max_tokens
+        });
+
+        let mut config = BubbleAi {
+            provider: "custom".into(),
+            ..Default::default()
+        };
+        config.profiles.insert(
+            "custom".into(),
+            BubbleAiProviderProfile {
+                api_key: "test-key".into(),
+                base_url: format!("http://{addr}"),
+                model: "reasoning-model".into(),
+                ..Default::default()
+            },
+        );
+
+        let mut ready = false;
+        let result = test_connection(&config, || ready = true);
+        assert!(ready);
+        let sent_max_tokens = server.join().unwrap();
+        assert!(
+            sent_max_tokens >= 256,
+            "expected max_tokens >= 256 for connection test, got {sent_max_tokens}"
+        );
+        let ok = result.expect("connection test should succeed on reasoning model");
+        assert!(ok.contains("接口已响应 · 推理成功"));
+        assert!(ok.contains("reasoning-model"));
+        assert!(!ok.contains("OK"));
     }
-    let start = trimmed.find('{')?;
-    let end = trimmed.rfind('}')?;
-    if end < start {
-        return None;
-    }
-    serde_json::from_str::<Value>(&trimmed[start..=end])
-        .ok()
-        .filter(Value::is_object)
 }

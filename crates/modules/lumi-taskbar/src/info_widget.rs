@@ -93,12 +93,14 @@ impl MetricsSampler {
 
         let (cpu_pct, ram_pct) = if need_sys {
             let cur_cpu = sample_cpu_times();
-            let pct = cur_cpu.zip(self.last_cpu).and_then(|((idle, total), (pi, pt))| {
-                let d_total = total.checked_sub(pt)?;
-                (d_total > 0).then(|| {
-                    (1. - idle.saturating_sub(pi) as f64 / d_total as f64).clamp(0., 1.) * 100.
-                })
-            });
+            let pct = cur_cpu
+                .zip(self.last_cpu)
+                .and_then(|((idle, total), (pi, pt))| {
+                    let d_total = total.checked_sub(pt)?;
+                    (d_total > 0).then(|| {
+                        (1. - idle.saturating_sub(pi) as f64 / d_total as f64).clamp(0., 1.) * 100.
+                    })
+                });
             self.last_cpu = cur_cpu;
             (pct, sample_ram_percent())
         } else {
@@ -189,12 +191,18 @@ fn sample_network_rx_tx() -> Option<(u64, u64)> {
             return None;
         }
         let count = (*table).NumEntries as usize;
-        let rows = core::slice::from_raw_parts(core::ptr::addr_of!((*table).Table).cast::<MIB_IF_ROW2>(), count);
+        let rows = core::slice::from_raw_parts(
+            core::ptr::addr_of!((*table).Table).cast::<MIB_IF_ROW2>(),
+            count,
+        );
         let (rx, tx) = rows
             .iter()
             .filter(|row| row.Type != IF_TYPE_SOFTWARE_LOOPBACK && row.OperStatus.0 == 1)
             .fold((0u64, 0u64), |(r, t), row| {
-                (r.saturating_add(row.InOctets), t.saturating_add(row.OutOctets))
+                (
+                    r.saturating_add(row.InOctets),
+                    t.saturating_add(row.OutOctets),
+                )
             });
         FreeMibTable(table.cast());
         Some((rx, tx))
@@ -265,7 +273,11 @@ impl InfoWidgetOverlay {
         // SAFETY: 鼠标穿透、不抢焦点的轻量顶层信息浮窗。
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TOPMOST,
                 WIDGET_CLASS,
                 w!(""),
                 WS_POPUP,
@@ -405,7 +417,11 @@ impl InfoWidgetOverlay {
                 &mut rc,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
-            let (tr, tg, tb) = if light { (24u32, 24u32, 28u32) } else { (245u32, 247u32, 250u32) };
+            let (tr, tg, tb) = if light {
+                (24u32, 24u32, 28u32)
+            } else {
+                (245u32, 247u32, 250u32)
+            };
             for px in pixels.iter_mut() {
                 let cov = (*px & 0xff).max((*px >> 8) & 0xff).max((*px >> 16) & 0xff);
                 if cov > 0 {
@@ -485,8 +501,18 @@ mod tests {
             bottom: 48,
         };
         let icons = [
-            RECT { left: 10, top: 0, right: 80, bottom: 48 },
-            RECT { left: 320, top: 0, right: 680, bottom: 48 },
+            RECT {
+                left: 10,
+                top: 0,
+                right: 80,
+                bottom: 48,
+            },
+            RECT {
+                left: 320,
+                top: 0,
+                right: 680,
+                bottom: 48,
+            },
         ];
         let tray = Some(RECT {
             left: 860,
@@ -515,7 +541,12 @@ mod tests {
             "CPU 23%  RAM 61%"
         );
         assert_eq!(
-            format_metrics("all", Some((1024. * 1024., 512. * 1024.)), Some(12.0), Some(45)),
+            format_metrics(
+                "all",
+                Some((1024. * 1024., 512. * 1024.)),
+                Some(12.0),
+                Some(45)
+            ),
             "↓1.0M ↑512K · CPU 12%  RAM 45%"
         );
     }

@@ -80,6 +80,8 @@ pub(crate) fn dock(
         width: dips(compact.right - compact.left),
         height: dips(compact.bottom - compact.top),
     };
+    // 先投递主题和表情，再让窗口开始展开，避免首帧沿用独立窗口旧配色。
+    sync_face(&scene.state, true);
     // 窗口先应用起始裁剪再显示，避免唤起时闪出完整矩形；原生缩略岛保持在同一位置。
     if unsafe { PostMessageW(chat, msg, WPARAM(layout.pack()), LPARAM(pos as isize)) }.is_err() {
         crate::host::panels::open_panel(CHAT_TITLE, "--chat");
@@ -88,13 +90,12 @@ pub(crate) fn dock(
             scene.chat_strip_progress = 0.;
         }
         scene.chat_docked = true;
-        sync_face(scene.state.robot.sync_face(), true);
     }
     scene.redraw(host, config)?;
     Ok(())
 }
 
-/// 只接收几何进度和当前主题，动画消息不触发表情回传或调整窗口层级。
+/// 聊天只通知前台与几何进度，主题始终由主岛决定。
 pub(crate) fn handle_strip_message(
     scene: &mut crate::modules::island::Scene,
     host: windows::Win32::Foundation::HWND,
@@ -107,16 +108,16 @@ pub(crate) fn handle_strip_message(
         let progress = value.clamp(0, 1000) as f32 / 1000.;
         if scene.chat_docked && scene.chat_strip_progress != progress {
             scene.chat_strip_progress = progress;
-            if scene.visible && scene.chat_strip_light.is_some() {
+            if scene.visible && scene.chat_strip_ready {
                 scene.draw(host, config)?;
             }
         }
         return Ok(());
     }
     if command == CHAT_FACE_FOREGROUND {
-        raise_strip(scene, host, config, value != 0)?;
+        raise_strip(scene, host, config)?;
     }
-    sync_face(scene.state.robot.sync_face(), true);
+    sync_face(&scene.state, true);
     Ok(())
 }
 
@@ -125,7 +126,6 @@ fn raise_strip(
     scene: &mut crate::modules::island::Scene,
     host: windows::Win32::Foundation::HWND,
     config: &lumi_core::config::Island,
-    light: bool,
 ) -> windows::core::Result<()> {
     use windows::Win32::UI::WindowsAndMessaging::*;
     if scene.chat_docked
@@ -151,8 +151,8 @@ fn raise_strip(
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
             )
         };
-        if placed.is_ok() && scene.chat_strip_light != Some(light) {
-            scene.chat_strip_light = Some(light);
+        if placed.is_ok() && !scene.chat_strip_ready {
+            scene.chat_strip_ready = true;
             scene.draw(host, config)?;
         }
     }
@@ -167,16 +167,16 @@ pub(crate) fn undock(
 ) -> windows::core::Result<()> {
     if scene.chat_docked {
         scene.chat_docked = false;
-        scene.chat_strip_light = None;
+        scene.chat_strip_ready = false;
         scene.state.collapse();
         scene.redraw(host, config)?;
     }
     Ok(())
 }
 
-/// 将灵动岛当前机器人表情同步到已打开的陪伴聊天窗口。未变化时不产生系统调用。
-pub(crate) fn sync_face(face: lumi_core::settings_ipc::ChatFaceSync, force: bool) {
-    use lumi_core::settings_ipc::CHAT_FACE;
+/// 表情不变时也要同步壁纸、主题包或系统引起的明暗变化。
+pub(crate) fn sync_face(state: &lumi_island::IslandState, force: bool) {
+    use lumi_core::settings_ipc::{CHAT_FACE, WALLPAPER_THEME_DARK, WALLPAPER_THEME_LIGHT};
     use std::sync::{
         OnceLock,
         atomic::{AtomicUsize, Ordering},
@@ -187,16 +187,23 @@ pub(crate) fn sync_face(face: lumi_core::settings_ipc::ChatFaceSync, force: bool
     };
     static LAST_FACE: AtomicUsize = AtomicUsize::new(0);
     static MSG_ID: OnceLock<u32> = OnceLock::new();
-    let packed = face.pack();
-    if !force && LAST_FACE.load(Ordering::Relaxed) == packed {
+    let packed = state.robot.sync_face().pack();
+    let key = (packed << 1) | usize::from(state.light_mode);
+    if !force && LAST_FACE.load(Ordering::Relaxed) == key {
         return;
     }
-    LAST_FACE.store(packed, Ordering::Relaxed);
+    LAST_FACE.store(key, Ordering::Relaxed);
     let msg = *MSG_ID.get_or_init(|| unsafe { RegisterWindowMessageW(CHAT_FACE) });
     if msg == 0 {
         return;
     }
     if let Ok(chat) = unsafe { FindWindowW(None, CHAT_TITLE) } {
-        let _ = unsafe { PostMessageW(chat, msg, WPARAM(packed), LPARAM(0)) };
+        // 保留原表情编码，附带已解析的主题。旧聊天窗口忽略 LPARAM。
+        let theme = if state.light_mode {
+            WALLPAPER_THEME_LIGHT
+        } else {
+            WALLPAPER_THEME_DARK
+        };
+        let _ = unsafe { PostMessageW(chat, msg, WPARAM(packed), LPARAM(theme as isize)) };
     }
 }

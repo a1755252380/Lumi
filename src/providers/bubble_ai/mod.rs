@@ -10,9 +10,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use lumi_core::ai::{Message, post_messages};
-use lumi_core::ai_usage::{UsageKind, global as usage_ledger};
-use lumi_core::chat_context::estimate_cost;
+use lumi_core::ai::{AiOptions, AiService};
+use lumi_core::ai_usage::UsageKind;
 use lumi_core::config::{BubbleAi, RobotCompanionStyle};
 use lumi_island::{
     BubbleIntent, BubblePoolSource, BubbleRequest, BubbleSlots, sanitize_bubble_copy,
@@ -176,10 +175,8 @@ impl BubbleAiService {
             {
                 *g = disk;
             }
-            let Ok(config) = config.for_task(lumi_core::config::AiTask::Refill) else { return };
-            let base_url = config.resolved_base_url().to_owned();
-            let model = config.resolved_model().to_owned();
-            let Some(api_key) = config.resolved_api_key() else {
+            let Ok(service) = AiService::for_task(&config, lumi_core::config::AiTask::Refill)
+            else {
                 return;
             };
             let now = now_epoch_secs();
@@ -229,27 +226,8 @@ impl BubbleAiService {
                 "当前性格：{style_desc}；当前时段：{period}。\n请为以下每个事件 key 生成 4 条各不相同的短气泡文案，返回 JSON 对象（key 为事件名，value 为字符串数组）：\n{domain_list}"
             );
 
-            let est_in = estimate_cost(&system_prompt) + estimate_cost(&user_prompt);
-            let Ok(reservation) = usage_ledger().reserve(UsageKind::L2, est_in, 640) else {
-                return;
-            };
-            let Ok(reply) = post_messages(
-                &base_url,
-                &api_key,
-                &model,
-                &[
-                    Message::System(&system_prompt),
-                    Message::User(&user_prompt),
-                ],
-                640,
-                L2_TIMEOUT_MS,
-            ) else {
-                return;
-            };
-            reservation.commit(reply.input, reply.output);
-            let content = reply.text;
-
-            let Some(parsed) = parse_json_object(&content) else {
+            let options = AiOptions::new(UsageKind::L2, 640, L2_TIMEOUT_MS);
+            let Ok(parsed) = service.generate_json(&system_prompt, &user_prompt, options) else {
                 return;
             };
             let now = now_epoch_secs();
@@ -345,7 +323,7 @@ impl BubbleAiService {
             .unwrap_or_default();
         let identity = config.personas.fingerprint("");
         thread::spawn(move || {
-            let Some(api_key) = config.resolved_api_key() else {
+            let Ok(service) = AiService::from_selected(&config) else {
                 return;
             };
             let base_system = "你是桌面灵动岛助手 Lumi（微光）。只输出一句 6~18 字的中文短气泡文案（硬上限 22 字），不带引号、不带解释、禁用“主人/您好/作为AI”，可酌情带 1 个基础 Emoji。";
@@ -353,27 +331,16 @@ impl BubbleAiService {
             let user_prompt = format!(
                 "场景：{event_desc}；时段：{period}；性格：{style_desc}{streak_hint}。请生成 1 句自然有温度的短句。"
             );
-            let est_in = estimate_cost(&system_prompt) + estimate_cost(&user_prompt);
-            let Ok(reservation) = usage_ledger().reserve(UsageKind::L3, est_in, 64) else {
-                let _ = tx.send(None);
-                return;
-            };
-            let result = post_messages(
-                &base_url,
-                &api_key,
-                &model,
-                &[
-                    Message::System(&system_prompt),
-                    Message::User(&user_prompt),
-                ],
-                64,
-                L3_TIMEOUT_MS,
-            )
-            .ok()
-            .and_then(|reply| {
-                reservation.commit(reply.input, reply.output);
-                sanitize_bubble_copy(&reply.text)
-            });
+            let result = service
+                .generate(
+                    UsageKind::L3,
+                    &system_prompt,
+                    &user_prompt,
+                    64,
+                    L3_TIMEOUT_MS,
+                )
+                .ok()
+                .and_then(|reply| sanitize_bubble_copy(&reply.text));
             let _ = tx.send(result);
         });
 
@@ -475,28 +442,6 @@ fn save_pool_disk(path: &PathBuf, disk: &BubblePoolDisk) {
     if let Ok(json) = serde_json::to_string_pretty(disk) {
         let _ = std::fs::write(path, json);
     }
-}
-
-fn parse_json_object(raw: &str) -> Option<Value> {
-    let trimmed = raw
-        .trim()
-        .trim_start_matches("```json")
-        .trim_start_matches("```")
-        .trim_end_matches("```")
-        .trim();
-    if let Ok(v) = serde_json::from_str::<Value>(trimmed)
-        && v.is_object()
-    {
-        return Some(v);
-    }
-    let start = trimmed.find('{')?;
-    let end = trimmed.rfind('}')?;
-    if end < start {
-        return None;
-    }
-    serde_json::from_str::<Value>(&trimmed[start..=end])
-        .ok()
-        .filter(Value::is_object)
 }
 
 #[cfg(test)]

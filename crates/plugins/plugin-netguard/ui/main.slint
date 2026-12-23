@@ -1,4 +1,4 @@
-import { Theme, LoadingOverlay, SettingInput } from "@aether-ui";
+import { Theme, PanelButton, FlatCard, CountButton, LoadingOverlay, SettingInput } from "@aether-ui";
 import { ScrollView, VerticalBox, HorizontalBox } from "std-widgets.slint";
 
 export struct AppRuleItem {
@@ -24,49 +24,6 @@ export struct BlockedLogItem {
     count: int,
 }
 
-component QuietButton inherits Rectangle {
-    in property <string> text;
-    in property <bool> primary: false;
-    in property <bool> danger: false;
-    in property <bool> enabled: true;
-    in property <bool> dark-mode: true;
-    in property <color> accent: #9380ED;
-    callback clicked();
-
-    height: 30px;
-    border-radius: 9px;
-    border-width: primary ? 0px : 1px;
-    border-color: danger ? #ef444440 : (dark-mode ? #ffffff18 : #00000014);
-    background: !enabled ? (dark-mode ? #2a2c35 : #e2e5ed)
-        : primary ? (ta.pressed ? accent.darker(0.15) : ta.has-hover ? accent.brighter(0.08) : accent)
-        : danger ? (ta.pressed ? #ef444438 : ta.has-hover ? #ef444426 : #ef444416)
-        : (ta.pressed ? (dark-mode ? #343744 : #d8dde8) : ta.has-hover ? (dark-mode ? #2c2f3b : #e6eaf2) : (dark-mode ? #252731 : #eff1f7));
-
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        alignment: center;
-
-        Text {
-            text: root.text;
-            font-family: "MiSans";
-            font-size: 12px;
-            font-weight: primary ? 600 : 500;
-            color: !enabled ? (dark-mode ? #666a78 : #9ba1b0)
-                : primary ? #ffffff
-                : danger ? #ef4444
-                : (dark-mode ? #e6e8f0 : #1e222d);
-            vertical-alignment: center;
-        }
-    }
-
-    ta := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
-    }
-}
-
 export component NetGuardWindow inherits Window {
     title: "静界 · Lumi NetGuard";
     no-frame: true;
@@ -89,9 +46,9 @@ export component NetGuardWindow inherits Window {
     in property <bool> toast-visible: false;
     in property <bool> busy: false;
     callback report-busy(bool);
-    init => { Theme.dark-mode = root.dark-mode; Theme.accent-index = root.accent-index; }
+    init => { Theme.dark-mode = root.dark-mode; Theme.accent-index = root.accent-index >= 0 && root.accent-index <= 3 ? root.accent-index : 0; }
     changed dark-mode => { Theme.dark-mode = root.dark-mode; }
-    changed accent-index => { Theme.accent-index = root.accent-index; }
+    changed accent-index => { Theme.accent-index = root.accent-index >= 0 && root.accent-index <= 3 ? root.accent-index : 0; }
     changed busy => { root.report-busy(root.busy); }
 
     in-out property <string> input-exe-path: "";
@@ -114,30 +71,16 @@ export component NetGuardWindow inherits Window {
     callback clear-log-filter();
     callback clear-logs();
 
-    // 同步 Lumi 设置中心 Design Tokens
-    property <color> bg-canvas: dark-mode ? #141519 : #EEF0F5;
-    property <color> bg-card: dark-mode ? #202128 : #F8F9FC;
-    property <color> bg-subtle: dark-mode ? #282A33 : #ECEFF6;
-    property <color> border-col: dark-mode ? #ffffff12 : #00000010;
-    property <color> text-primary: dark-mode ? #F2F4F8 : #181B22;
-    property <color> text-secondary: dark-mode ? #8F95A6 : #636B7E;
-    property <color> accent: accent-index == 1 ? #5B9BF8
-        : accent-index == 2 ? #4CC38A
-        : accent-index == 3 ? #E5A055
-        : #9380ED;
-    property <color> ok-green: #4CC38A;
-    property <color> warn-amber: #E5A055;
-
-    background: bg-canvas;
+    background: Theme.bg-canvas;
     default-font-family: "MiSans";
 
     Rectangle {
         width: 100%;
         height: 100%;
-        background: bg-canvas;
-        border-radius: embedded ? 0px : 15px;
+        background: Theme.bg-canvas;
+        border-radius: embedded ? 0px : Theme.card-radius;
         border-width: embedded ? 0px : 1px;
-        border-color: border-col;
+        border-color: Theme.border-faint;
         clip: true;
 
         VerticalBox {
@@ -168,24 +111,23 @@ export component NetGuardWindow inherits Window {
                         Rectangle {
                             width: 8px;
                             height: 8px;
-                            border-radius: 4px;
-                            background: accent;
+                            border-radius: Theme.tag-radius;
+                            background: Theme.accent-primary;
                             y: (parent.height - self.height) / 2;
                         }
                         Text {
                             text: "静界";
                             font-family: "MiSans";
-                            font-size: 14px;
+                            font-size: Theme.subtitle-size;
                             font-weight: 700;
-                            color: text-primary;
+                            color: Theme.text-bright;
                             vertical-alignment: center;
                         }
                     }
 
-                    QuietButton {
+                    PanelButton {
+                        dense: true;
                         text: "关闭";
-                        dark-mode: root.dark-mode;
-                        accent: root.accent;
                         clicked => { root.close-standalone(); }
                     }
                 }
@@ -200,26 +142,23 @@ export component NetGuardWindow inherits Window {
                 HorizontalBox {
                     padding: 0px;
                     spacing: 6px;
-                    QuietButton {
+                    PanelButton {
+                        dense: true;
                         text: "受控程序 (" + rules.length + ")";
                         primary: active-tab == 0;
-                        dark-mode: root.dark-mode;
-                        accent: root.accent;
                         clicked => { root.active-tab = 0; }
                     }
-                    QuietButton {
+                    PanelButton {
+                        dense: true;
                         text: total-blocked-count > 0 ? ("拦截记录 (" + total-blocked-count + ")") : "拦截记录";
                         primary: active-tab == 1;
-                        dark-mode: root.dark-mode;
-                        accent: root.accent;
                         clicked => { root.active-tab = 1; }
                     }
-                    QuietButton {
+                    PanelButton {
+                        dense: true;
                         text: monitoring-active ? "● 监控中（点击停止）" : "开启请求监控";
                         danger: monitoring-active;
                         enabled: !busy;
-                        dark-mode: root.dark-mode;
-                        accent: root.accent;
                         clicked => { root.toggle-monitor(); }
                     }
                 }
@@ -227,42 +166,34 @@ export component NetGuardWindow inherits Window {
                 HorizontalBox {
                     padding: 0px;
                     spacing: 8px;
-                    if active-tab == 0: QuietButton {
+                    if active-tab == 0: PanelButton {
+                        dense: true;
                         text: "检查全部更新";
                         enabled: !busy;
-                        dark-mode: root.dark-mode;
-                        accent: root.accent;
                         clicked => { root.check-all-updates(); }
                     }
-                    if active-tab == 0: QuietButton {
+                    if active-tab == 0: PanelButton {
+                        dense: true;
                         text: "全部重锁";
                         enabled: !busy;
-                        dark-mode: root.dark-mode;
-                        accent: root.accent;
                         clicked => { root.relock-all(); }
                     }
-                    if active-tab == 1 && log-filter-name != "": QuietButton {
+                    if active-tab == 1 && log-filter-name != "": PanelButton {
+                        dense: true;
                         text: "查看全部";
-                        dark-mode: root.dark-mode;
-                        accent: root.accent;
                         clicked => { root.clear-log-filter(); }
                     }
-                    if active-tab == 1 && blocked-logs.length > 0: QuietButton {
+                    if active-tab == 1 && blocked-logs.length > 0: PanelButton {
+                        dense: true;
                         text: "清空记录";
                         danger: true;
-                        dark-mode: root.dark-mode;
-                        accent: root.accent;
                         clicked => { root.clear-logs(); }
                     }
                 }
             }
 
             // 添加受控程序卡片（15px 圆角）
-            if active-tab == 0: Rectangle {
-                background: bg-card;
-                border-radius: 15px;
-                border-width: 1px;
-                border-color: border-col;
+            if active-tab == 0: FlatCard {
 
                 VerticalBox {
                     padding: 14px;
@@ -277,19 +208,17 @@ export component NetGuardWindow inherits Window {
                             text <=> root.input-exe-path;
                             horizontal-stretch: 1;
                         }
-                        QuietButton {
+                        PanelButton {
+                            dense: true;
                             text: "选择 EXE";
                             enabled: !busy;
-                            dark-mode: root.dark-mode;
-                            accent: root.accent;
                             clicked => { root.browse-exe(); }
                         }
-                        QuietButton {
+                        PanelButton {
+                            dense: true;
                             text: "添加并断网";
                             primary: true;
                             enabled: !busy && root.input-exe-path != "";
-                            dark-mode: root.dark-mode;
-                            accent: root.accent;
                             clicked => {
                                 root.add-rule(
                                     root.input-exe-path,
@@ -327,28 +256,21 @@ export component NetGuardWindow inherits Window {
                     padding: 0px;
                     spacing: 10px;
 
-                    if rules.length == 0: Rectangle {
+                    if rules.length == 0: FlatCard {
                         height: 160px;
-                        background: bg-card;
-                        border-radius: 15px;
-                        border-width: 1px;
-                        border-color: border-col;
 
                         Text {
                             text: "暂无受控程序";
                             font-family: "MiSans";
-                            color: text-secondary;
-                            font-size: 13px;
+                            color: Theme.text-subdued;
+                            font-size: Theme.body-size;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
                     }
 
-                    for item in rules: Rectangle {
-                        background: bg-card;
-                        border-radius: 15px;
-                        border-width: 1px;
-                        border-color: item.is-temp-allowed ? warn-amber : border-col;
+                    for item in rules: FlatCard {
+                        border-color: item.is-temp-allowed ? Theme.amber : Theme.border-faint;
 
                         VerticalBox {
                             padding: 14px;
@@ -365,13 +287,13 @@ export component NetGuardWindow inherits Window {
                                     Text {
                                         text: item.name;
                                         font-family: "MiSans";
-                                        font-size: 14px;
+                                        font-size: Theme.subtitle-size;
                                         font-weight: 700;
-                                        color: text-primary;
+                                        color: Theme.text-bright;
                                         vertical-alignment: center;
                                     }
                                     Rectangle {
-                                        border-radius: 7px;
+                                        border-radius: Theme.badge-radius;
                                         background: item.is-temp-allowed ? #E5A05526 : #4CC38A24;
                                         HorizontalBox {
                                             padding-left: 8px;
@@ -381,15 +303,15 @@ export component NetGuardWindow inherits Window {
                                             Text {
                                                 text: item.status-text;
                                                 font-family: "MiSans";
-                                                font-size: 11px;
+                                                font-size: Theme.hint-size;
                                                 font-weight: 600;
-                                                color: item.is-temp-allowed ? warn-amber : ok-green;
+                                                color: item.is-temp-allowed ? Theme.amber : Theme.mint;
                                             }
                                         }
                                     }
                                     if item.has-update: Rectangle {
-                                        border-radius: 7px;
-                                        background: accent.transparentize(0.84);
+                                        border-radius: Theme.badge-radius;
+                                        background: Theme.accent-primary.transparentize(0.84);
                                         HorizontalBox {
                                             padding-left: 8px;
                                             padding-right: 8px;
@@ -398,72 +320,50 @@ export component NetGuardWindow inherits Window {
                                             Text {
                                                 text: "发现新版本";
                                                 font-family: "MiSans";
-                                                font-size: 11px;
+                                                font-size: Theme.hint-size;
                                                 font-weight: 600;
-                                                color: accent;
+                                                color: Theme.accent-primary;
                                             }
                                         }
                                     }
-                                    if item.blocked-count > 0: Rectangle {
-                                        border-radius: 7px;
-                                        background: #ef444422;
-                                        HorizontalBox {
-                                            padding-left: 8px;
-                                            padding-right: 8px;
-                                            padding-top: 2px;
-                                            padding-bottom: 2px;
-                                            Text {
-                                                text: "已拦截 " + item.blocked-count + " 次";
-                                                font-family: "MiSans";
-                                                font-size: 11px;
-                                                font-weight: 600;
-                                                color: #ef4444;
-                                            }
-                                        }
-                                        TouchArea {
-                                            mouse-cursor: pointer;
-                                            clicked => { root.view-app-logs(item.id); }
-                                        }
+                                    if item.blocked-count > 0: CountButton {
+                                        label: "已拦截 " + item.blocked-count + " 次";
+                                        clicked => { root.view-app-logs(item.id); }
                                     }
                                 }
 
                                 HorizontalBox {
                                     padding: 0px;
                                     spacing: 6px;
-                                    if !item.is-temp-allowed: QuietButton {
+                                    if !item.is-temp-allowed: PanelButton {
+                        dense: true;
                                         text: "放行 " + default-allow-minutes + " 分钟";
                                         enabled: !busy;
-                                        dark-mode: root.dark-mode;
-                                        accent: root.accent;
                                         clicked => { root.temp-allow(item.id); }
                                     }
-                                    if item.is-temp-allowed: QuietButton {
+                                    if item.is-temp-allowed: PanelButton {
+                        dense: true;
                                         text: "立即重锁";
                                         primary: true;
                                         enabled: !busy;
-                                        dark-mode: root.dark-mode;
-                                        accent: root.accent;
                                         clicked => { root.relock-rule(item.id); }
                                     }
-                                    if item.github-repo != "": QuietButton {
+                                    if item.github-repo != "": PanelButton {
+                        dense: true;
                                         text: "查更新";
                                         enabled: !busy;
-                                        dark-mode: root.dark-mode;
-                                        accent: root.accent;
                                         clicked => { root.check-update(item.id); }
                                     }
-                                    if item.release-url != "": QuietButton {
+                                    if item.release-url != "": PanelButton {
+                        dense: true;
                                         text: "下载页";
-                                        dark-mode: root.dark-mode;
-                                        accent: root.accent;
                                         clicked => { root.open-release-url(item.release-url); }
                                     }
-                                    QuietButton {
+                                    PanelButton {
+                                        dense: true;
                                         text: "移除";
                                         danger: true;
                                         enabled: !busy;
-                                        dark-mode: root.dark-mode;
-                                        accent: root.accent;
                                         clicked => { root.remove-rule(item.id); }
                                     }
                                 }
@@ -472,16 +372,16 @@ export component NetGuardWindow inherits Window {
                             Text {
                                 text: item.exe-path;
                                 font-family: "MiSans";
-                                font-size: 11px;
-                                color: text-secondary;
+                                font-size: Theme.hint-size;
+                                color: Theme.text-subdued;
                                 overflow: elide;
                             }
 
                             if item.github-repo != "": Text {
                                 text: "GitHub: " + item.github-repo + "  ·  " + item.version-text;
                                 font-family: "MiSans";
-                                font-size: 11px;
-                                color: item.has-update ? accent : text-secondary;
+                                font-size: Theme.hint-size;
+                                color: item.has-update ? Theme.accent-primary : Theme.text-subdued;
                             }
                         }
                     }
@@ -499,8 +399,8 @@ export component NetGuardWindow inherits Window {
                         ? ("筛选：" + log-filter-name + " · 5 分钟聚合，最多 500 条")
                         : "仅记录受控程序的拦截请求 · 5 分钟聚合";
                     font-family: "MiSans";
-                    font-size: 12px;
-                    color: text-secondary;
+                    font-size: Theme.caption-size;
+                    color: Theme.text-subdued;
                 }
 
                 ScrollView {
@@ -510,30 +410,23 @@ export component NetGuardWindow inherits Window {
                         padding: 0px;
                         spacing: 8px;
 
-                        if blocked-logs.length == 0: Rectangle {
+                        if blocked-logs.length == 0: FlatCard {
                             height: 180px;
-                            background: bg-card;
-                            border-radius: 15px;
-                            border-width: 1px;
-                            border-color: border-col;
 
                             Text {
                                 text: monitoring-active
                                     ? "监控中，暂无拦截记录"
                                     : "请求监控未开启";
                                 font-family: "MiSans";
-                                color: text-secondary;
-                                font-size: 13px;
+                                color: Theme.text-subdued;
+                                font-size: Theme.body-size;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
                         }
 
-                        for rec in blocked-logs: Rectangle {
-                            background: bg-card;
-                            border-radius: 14px;
-                            border-width: 1px;
-                            border-color: border-col;
+                        for rec in blocked-logs: FlatCard {
+                            border-radius: Theme.tile-radius;
 
                             VerticalBox {
                                 padding: 12px;
@@ -550,13 +443,13 @@ export component NetGuardWindow inherits Window {
                                         Text {
                                             text: rec.app-name;
                                             font-family: "MiSans";
-                                            font-size: 13px;
+                                            font-size: Theme.body-size;
                                             font-weight: 700;
-                                            color: text-primary;
+                                            color: Theme.text-bright;
                                             vertical-alignment: center;
                                         }
                                         Rectangle {
-                                            border-radius: 6px;
+                                            border-radius: Theme.chip-radius;
                                             background: #ef444420;
                                             HorizontalBox {
                                                 padding-left: 7px;
@@ -566,15 +459,15 @@ export component NetGuardWindow inherits Window {
                                                 Text {
                                                     text: rec.proto-text;
                                                     font-family: "MiSans";
-                                                    font-size: 11px;
+                                                    font-size: Theme.hint-size;
                                                     font-weight: 600;
                                                     color: #ef4444;
                                                 }
                                             }
                                         }
                                         if rec.count > 1: Rectangle {
-                                            border-radius: 6px;
-                                            background: warn-amber.transparentize(0.82);
+                                            border-radius: Theme.chip-radius;
+                                            background: Theme.amber.transparentize(0.82);
                                             HorizontalBox {
                                                 padding-left: 7px;
                                                 padding-right: 7px;
@@ -583,9 +476,9 @@ export component NetGuardWindow inherits Window {
                                                 Text {
                                                     text: "×" + rec.count;
                                                     font-family: "MiSans";
-                                                    font-size: 11px;
+                                                    font-size: Theme.hint-size;
                                                     font-weight: 600;
-                                                    color: warn-amber;
+                                                    color: Theme.amber;
                                                 }
                                             }
                                         }
@@ -594,8 +487,8 @@ export component NetGuardWindow inherits Window {
                                     Text {
                                         text: rec.time-text;
                                         font-family: "MiSans";
-                                        font-size: 11px;
-                                        color: text-secondary;
+                                        font-size: Theme.hint-size;
+                                        color: Theme.text-subdued;
                                         vertical-alignment: center;
                                     }
                                 }
@@ -603,17 +496,17 @@ export component NetGuardWindow inherits Window {
                                 Text {
                                     text: "目标：" + rec.target-text;
                                     font-family: "MiSans";
-                                    font-size: 12px;
+                                    font-size: Theme.caption-size;
                                     font-weight: 600;
-                                    color: accent;
+                                    color: Theme.accent-primary;
                                     overflow: elide;
                                 }
 
                                 Text {
                                     text: rec.exe-path;
                                     font-family: "MiSans";
-                                    font-size: 11px;
-                                    color: text-secondary;
+                                    font-size: Theme.hint-size;
+                                    color: Theme.text-subdued;
                                     overflow: elide;
                                 }
                             }
@@ -625,16 +518,16 @@ export component NetGuardWindow inherits Window {
             // 自动消失轻量提示条（2.4s 单次定时器收起）
             if toast-visible: Rectangle {
                 height: 34px;
-                border-radius: 10px;
-                background: bg-subtle;
+                border-radius: Theme.field-radius;
+                background: Theme.bg-subtle;
                 border-width: 1px;
-                border-color: border-col;
+                border-color: Theme.border-faint;
 
                 Text {
                     text: toast-text;
                     font-family: "MiSans";
-                    font-size: 12px;
-                    color: text-primary;
+                    font-size: Theme.caption-size;
+                    color: Theme.text-bright;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }

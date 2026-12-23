@@ -3,7 +3,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use crate::canvas::ArtworkCache;
+use crate::{canvas::ArtworkCache, wallpaper::DeviceWallpaperCache};
 
 use windows::{
     Win32::{
@@ -33,6 +33,8 @@ static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 pub struct Device {
     pub(crate) generation: u64,
+    pub(crate) grain: RefCell<[Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>; 2]>,
+    pub(crate) wallpaper: RefCell<Option<DeviceWallpaperCache>>,
     pub(crate) artwork: RefCell<Option<ArtworkCache>>,
     pub(crate) context: ID2D1DeviceContext,
     pub(crate) composition: IDCompositionDevice,
@@ -64,6 +66,8 @@ impl Device {
                 D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             Ok(Self {
                 generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+                grain: RefCell::default(),
+                wallpaper: RefCell::default(),
                 artwork: RefCell::default(),
                 context: d2d_factory
                     .CreateDevice(&dxgi)?

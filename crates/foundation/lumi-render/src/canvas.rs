@@ -50,20 +50,83 @@ pub enum BubbleTail {
     SideRight,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TextShadow {
+    pub far_y: f32,
+    pub near_color: D2D1_COLOR_F,
+    pub near_y: f32,
+}
+
 pub struct Canvas<'a> {
     device: &'a Device,
     context: &'a ID2D1DeviceContext,
     write: &'a IDWriteFactory,
     font_family: RefCell<Option<Vec<u16>>>,
+    text_shadow: std::cell::Cell<Option<TextShadow>>,
+    color_filter: std::cell::Cell<(f32, f32)>,
+    // 仅在本帧复用相邻柱身、倒影和光晕，画刷不会跨设备或跨帧持有。
+    linear_pair: RefCell<[Option<([D2D1_GRADIENT_STOP; 2], ID2D1LinearGradientBrush)>; 2]>,
+    halo: RefCell<Option<([D2D1_GRADIENT_STOP; 2], ID2D1RadialGradientBrush)>>,
 }
 
 impl<'a> Canvas<'a> {
+    pub(crate) fn device_wallpaper_cache(
+        &self,
+    ) -> &RefCell<Option<crate::wallpaper::DeviceWallpaperCache>> {
+        &self.device.wallpaper
+    }
+
+    // 无界悬浮的文字只在本次组件绘制中加双层柔光投影，离开作用域恢复，避免影响同帧其他卡片。
+    pub(crate) fn with_text_shadow(
+        &self,
+        shadow: Option<TextShadow>,
+        draw: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let previous = self.text_shadow.replace(shadow);
+        let result = draw();
+        self.text_shadow.set(previous);
+        result
+    }
+
+    /// 在当前绘制作用域内套用 CSS `filter: saturate(s) brightness(b)` 色彩滤镜（用于静默环境态平滑复苏）。
+    pub fn with_color_filter<T>(
+        &self,
+        saturation: f32,
+        brightness: f32,
+        draw: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let previous = self.color_filter.replace((saturation, brightness));
+        let result = draw();
+        self.color_filter.set(previous);
+        result
+    }
+
+    #[inline]
+    pub(crate) fn filter_color(&self, c: D2D1_COLOR_F) -> D2D1_COLOR_F {
+        let (sat, bri) = self.color_filter.get();
+        if (sat - 1.0).abs() < 0.001 && (bri - 1.0).abs() < 0.001 {
+            return c;
+        }
+        let luma = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        let map = |ch: f32| ((luma + (ch - luma) * sat) * bri).clamp(0.0, 1.0);
+        D2D1_COLOR_F {
+            r: map(c.r),
+            g: map(c.g),
+            b: map(c.b),
+            a: c.a,
+        }
+    }
+
     pub(crate) fn new(device: &'a Device) -> Self {
         Self {
             device,
             context: &device.context,
             write: &device.write,
             font_family: RefCell::new(None),
+            text_shadow: Default::default(),
+            color_filter: std::cell::Cell::new((1.0, 1.0)),
+            linear_pair: Default::default(),
+            halo: Default::default(),
         }
     }
 
@@ -193,6 +256,32 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// 排除圆角矩形内部区域，使卡片外阴影严格限制在圆角边界之外，绝不渗入半透明玻璃内部。
+    pub fn with_excluded_round_rect(
+        &self,
+        outer: D2D_RECT_F,
+        excluded: D2D1_ROUNDED_RECT,
+        draw: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        unsafe {
+            let factory = self.context.GetFactory()?;
+            let outer_geo = factory.CreateRectangleGeometry(&outer)?;
+            let inner_geo = factory.CreateRoundedRectangleGeometry(&excluded)?;
+            let mask_path = factory.CreatePathGeometry()?;
+            let sink = mask_path.Open()?;
+            outer_geo.CombineWithGeometry(
+                &inner_geo,
+                D2D1_COMBINE_MODE_EXCLUDE,
+                None,
+                0.25,
+                &sink,
+            )?;
+            sink.Close()?;
+            let mask: ID2D1Geometry = mask_path.cast()?;
+            self.with_masked_opacity(outer, 1.0, Some(mask), draw)
+        }
+    }
+
     pub fn device_generation(&self) -> u64 {
         self.device.generation
     }
@@ -216,6 +305,98 @@ impl<'a> Canvas<'a> {
             bitmap: bitmap.clone(),
         });
         Ok(bitmap)
+    }
+
+    // 两套 1:1 像素平铺（Wrap）分形噪声纹理（0: 高频微砂噪点；1: 暖纸纸浆纤维纹理），绝不随卡片拉伸变形。
+    pub(crate) fn grain(
+        &self,
+        shape: D2D1_ROUNDED_RECT,
+        opacity: f32,
+        paper: bool,
+    ) -> Result<()> {
+        if opacity <= 0.001 {
+            return Ok(());
+        }
+        let idx = usize::from(paper);
+        let mut cache = self.device.grain.borrow_mut();
+        if cache[idx].is_none() {
+            let pixels = generate_fractal_grain_bgra(256, paper);
+            cache[idx] = Some(self.bitmap(
+                D2D_SIZE_U {
+                    width: 256,
+                    height: 256,
+                },
+                &pixels,
+            )?);
+        }
+        if let Some(bitmap) = cache[idx].as_ref() {
+            unsafe {
+                let brush = self.context.CreateBitmapBrush(
+                    bitmap,
+                    Some(&D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                        extendModeX: D2D1_EXTEND_MODE_WRAP,
+                        extendModeY: D2D1_EXTEND_MODE_WRAP,
+                        interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+                    }),
+                    Some(&D2D1_BRUSH_PROPERTIES {
+                        opacity,
+                        transform: IDENTITY,
+                    }),
+                )?;
+                self.context.FillRoundedRectangle(&shape, &brush);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn draw_wallpaper_brush(
+        &self,
+        bitmap: &ID2D1Bitmap1,
+        shape: D2D1_ROUNDED_RECT,
+        viewport: crate::wallpaper::WallpaperViewport,
+        opacity: f32,
+    ) -> Result<()> {
+        let opacity = opacity.clamp(0.0, 1.0);
+        if opacity <= 0.001 {
+            return Ok(());
+        }
+        let scale = viewport.card_scale.max(0.05);
+        unsafe {
+            let size = bitmap.GetSize();
+            let brush = self.context.CreateBitmapBrush(
+                bitmap,
+                Some(&D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                    extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                    extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                    interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+                }),
+                Some(&D2D1_BRUSH_PROPERTIES {
+                    opacity,
+                    transform: Matrix3x2 {
+                        M11: viewport.monitor_size[0] / (size.width.max(1.0) * scale),
+                        M12: 0.0,
+                        M21: 0.0,
+                        M22: viewport.monitor_size[1] / (size.height.max(1.0) * scale),
+                        M31: -viewport.card_origin[0] / scale,
+                        M32: -viewport.card_origin[1] / scale,
+                    },
+                }),
+            )?;
+            self.context.FillRoundedRectangle(&shape, &brush);
+            // 静默环境态下同步对折射底图施加微暗化融合（对应 brightness(0.94)）。
+            let (_, bri) = self.color_filter.get();
+            if bri < 0.995 {
+                let darken = D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: ((1.0 - bri) * opacity).clamp(0.0, 0.4),
+                };
+                let dark_brush = self.context.CreateSolidColorBrush(&darken, None)?;
+                self.context.FillRoundedRectangle(&shape, &dark_brush);
+            }
+        }
+        Ok(())
     }
 
     pub fn rounded_bitmap(
@@ -262,6 +443,7 @@ impl<'a> Canvas<'a> {
         rects: impl IntoIterator<Item = D2D1_ROUNDED_RECT>,
         color: D2D1_COLOR_F,
     ) -> Result<()> {
+        let color = self.filter_color(color);
         unsafe {
             let brush = self.context.CreateSolidColorBrush(&color, None)?;
             for rect in rects {
@@ -574,6 +756,7 @@ impl<'a> Canvas<'a> {
         color: D2D1_COLOR_F,
         width: f32,
     ) -> Result<()> {
+        let color = self.filter_color(color);
         unsafe {
             let brush = self.context.CreateSolidColorBrush(&color, None)?;
             self.context
@@ -588,7 +771,34 @@ impl<'a> Canvas<'a> {
         direction: D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
         stops: &[D2D1_GRADIENT_STOP],
     ) -> Result<()> {
-        self.linear_round_rects([rect], direction, stops)
+        let filtered: Vec<D2D1_GRADIENT_STOP> = stops
+            .iter()
+            .map(|s| D2D1_GRADIENT_STOP {
+                position: s.position,
+                color: self.filter_color(s.color),
+            })
+            .collect();
+        let stops = filtered.as_slice();
+        let Ok(key) = <[D2D1_GRADIENT_STOP; 2]>::try_from(stops) else {
+            return self.linear_round_rects([rect], direction, stops);
+        };
+        let mut pair = self.linear_pair.borrow_mut();
+        unsafe {
+            if let Some((_, brush)) = pair.iter().flatten().find(|(s, _)| *s == key) {
+                brush.SetStartPoint(direction.startPoint);
+                brush.SetEndPoint(direction.endPoint);
+                self.context.FillRoundedRectangle(&rect, brush);
+            } else {
+                let colors = ID2D1RenderTarget::CreateGradientStopCollection(
+                    self.context, stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP,
+                )?;
+                let brush = self.context.CreateLinearGradientBrush(&direction, None, &colors)?;
+                self.context.FillRoundedRectangle(&rect, &brush);
+                pair.swap(0, 1);
+                pair[0] = Some((key, brush));
+            }
+        }
+        Ok(())
     }
 
     pub fn linear_round_rects(
@@ -597,10 +807,17 @@ impl<'a> Canvas<'a> {
         direction: D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
         stops: &[D2D1_GRADIENT_STOP],
     ) -> Result<()> {
+        let filtered: Vec<D2D1_GRADIENT_STOP> = stops
+            .iter()
+            .map(|s| D2D1_GRADIENT_STOP {
+                position: s.position,
+                color: self.filter_color(s.color),
+            })
+            .collect();
         unsafe {
             let colors = ID2D1RenderTarget::CreateGradientStopCollection(
                 self.context,
-                stops,
+                &filtered,
                 D2D1_GAMMA_2_2,
                 D2D1_EXTEND_MODE_CLAMP,
             )?;
@@ -621,10 +838,17 @@ impl<'a> Canvas<'a> {
         stops: &[D2D1_GRADIENT_STOP],
         width: f32,
     ) -> Result<()> {
+        let filtered: Vec<D2D1_GRADIENT_STOP> = stops
+            .iter()
+            .map(|s| D2D1_GRADIENT_STOP {
+                position: s.position,
+                color: self.filter_color(s.color),
+            })
+            .collect();
         unsafe {
             let colors = ID2D1RenderTarget::CreateGradientStopCollection(
                 self.context,
-                stops,
+                &filtered,
                 D2D1_GAMMA_2_2,
                 D2D1_EXTEND_MODE_CLAMP,
             )?;
@@ -665,7 +889,15 @@ impl<'a> Canvas<'a> {
             D2D1_GRADIENT_STOP { position: 0.0, color: inner },
             D2D1_GRADIENT_STOP { position: 1.0, color: outer },
         ];
+        let mut halo = self.halo.borrow_mut();
         unsafe {
+            if let Some((key, brush)) = halo.as_ref() && *key == stops {
+                brush.SetCenter(center);
+                brush.SetRadiusX(rx);
+                brush.SetRadiusY(ry);
+                self.context.FillEllipse(&D2D1_ELLIPSE { point: center, radiusX: rx, radiusY: ry }, brush);
+                return Ok(());
+            }
             let colors = ID2D1RenderTarget::CreateGradientStopCollection(
                 self.context, &stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP,
             )?;
@@ -675,6 +907,7 @@ impl<'a> Canvas<'a> {
                 }, None, &colors,
             )?;
             self.context.FillEllipse(&D2D1_ELLIPSE { point: center, radiusX: rx, radiusY: ry }, &brush);
+            *halo = Some((stops, brush));
         }
         Ok(())
     }
@@ -722,6 +955,7 @@ impl<'a> Canvas<'a> {
         if points.len() < 2 || width <= 0.0 {
             return Ok(());
         }
+        let color = self.filter_color(color);
         let point = |(x, y)| D2D_POINT_2F { x, y };
         unsafe {
             let factory = self.context.GetFactory()?;
@@ -783,6 +1017,7 @@ impl<'a> Canvas<'a> {
         if radius <= 0.0 {
             return Ok(());
         }
+        let color = self.filter_color(color);
         unsafe {
             let brush = self.context.CreateSolidColorBrush(&color, None)?;
             self.context.FillEllipse(
@@ -807,6 +1042,7 @@ impl<'a> Canvas<'a> {
         if radius <= 0.0 || width <= 0.0 {
             return Ok(());
         }
+        let color = self.filter_color(color);
         unsafe {
             let brush = self.context.CreateSolidColorBrush(&color, None)?;
             self.context.DrawEllipse(
@@ -833,6 +1069,7 @@ impl<'a> Canvas<'a> {
         if width <= 0.0 {
             return Ok(());
         }
+        let color = self.filter_color(color);
         unsafe {
             let factory = self.context.GetFactory()?;
             let style = factory.CreateStrokeStyle(
@@ -1117,6 +1354,27 @@ impl<'a> Canvas<'a> {
         )
     }
 
+    pub fn label_left_bold(
+        &self,
+        text: &str,
+        rect: D2D_RECT_F,
+        font_size: f32,
+        ink: D2D1_COLOR_F,
+    ) -> Result<()> {
+        self.aligned_label(
+            text,
+            rect,
+            font_size,
+            ink,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_FONT_WEIGHT_BOLD,
+        )
+    }
+
+    pub fn label_width_bold(&self, text: &str, font_size: f32) -> Result<f32> {
+        self.measure_label(text, font_size, DWRITE_FONT_WEIGHT_BOLD)
+    }
+
     pub fn label_left_regular(
         &self,
         text: &str,
@@ -1255,6 +1513,7 @@ impl<'a> Canvas<'a> {
         ink: D2D1_COLOR_F,
         format: &IDWriteTextFormat,
     ) -> Result<()> {
+        let ink = self.filter_color(ink);
         unsafe {
             let ellipsis = self.write.CreateEllipsisTrimmingSign(format)?;
             format.SetTrimming(
@@ -1271,6 +1530,33 @@ impl<'a> Canvas<'a> {
                 (rect.right - rect.left).max(0.0),
                 (rect.bottom - rect.top).max(0.0),
             )?;
+            if let Some(shadow) = self.text_shadow.get() {
+                // 紧密柔和的微偏移文字阴影（避免大半径离散拷贝在超大号时钟数字上出现重影台阶）。
+                let layers: &[(f32, f32, f32)] = &[
+                    (0.0, shadow.near_y, 0.34),
+                    (0.0, shadow.near_y + 1.0, 0.22),
+                    (-0.6, shadow.near_y + 0.8, 0.14),
+                    (0.6, shadow.near_y + 0.8, 0.14),
+                    (0.0, shadow.far_y.min(2.6), 0.12),
+                ];
+                for &(dx, dy, weight) in layers {
+                    let mut col = shadow.near_color;
+                    col.a = (col.a * ink.a * weight).clamp(0.0, 1.0);
+                    if col.a > 0.002 {
+                        let brush = self.context.CreateSolidColorBrush(&col, None)?;
+                        ID2D1RenderTarget::DrawTextLayout(
+                            self.context,
+                            D2D_POINT_2F {
+                                x: rect.left + dx,
+                                y: rect.top + dy,
+                            },
+                            &layout,
+                            &brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        );
+                    }
+                }
+            }
             let brush = self.context.CreateSolidColorBrush(&ink, None)?;
             ID2D1RenderTarget::DrawTextLayout(
                 self.context,
@@ -1287,12 +1573,88 @@ impl<'a> Canvas<'a> {
     }
 }
 
+/// 生成 256×256 周期无缝平铺（Tileable）分形噪声预乘 BGRA8 像素：
+/// - `paper == false`: 3-octave 高频细腻微砂分形噪声（对应原型 `--noise-svg` `baseFrequency=0.88`）
+/// - `paper == true`:  4-octave 低中频双线性插值暖纸纸浆纤维纹理（对应原型 `--paper-svg` `baseFrequency=0.55`）
+fn generate_fractal_grain_bgra(size: usize, paper: bool) -> Vec<u8> {
+    let hash = |x: usize, y: usize, salt: u32| -> f32 {
+        let mut h = (x as u32).wrapping_mul(374_761_393)
+            ^ (y as u32).wrapping_mul(668_265_263)
+            ^ salt.wrapping_mul(2_246_822_519);
+        h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+        ((h ^ (h >> 16)) & 0xFFFF) as f32 / 65535.0
+    };
+    let sample_periodic = |fx: f32, fy: f32, period_x: usize, period_y: usize, salt: u32| -> f32 {
+        let px = fx.rem_euclid(period_x as f32);
+        let py = fy.rem_euclid(period_y as f32);
+        let x0 = (px.floor() as usize) % period_x;
+        let y0 = (py.floor() as usize) % period_y;
+        let x1 = (x0 + 1) % period_x;
+        let y1 = (y0 + 1) % period_y;
+        let tx = px.fract();
+        let ty = py.fract();
+        let ux = tx * tx * (3.0 - 2.0 * tx);
+        let uy = ty * ty * (3.0 - 2.0 * ty);
+        let v00 = hash(x0, y0, salt);
+        let v10 = hash(x1, y0, salt);
+        let v01 = hash(x0, y1, salt);
+        let v11 = hash(x1, y1, salt);
+        let top = v00 + (v10 - v00) * ux;
+        let bot = v01 + (v11 - v01) * ux;
+        top + (bot - top) * uy
+    };
+
+    let mut out = Vec::with_capacity(size * size * 4);
+    for y in 0..size {
+        let u = x_norm(y, size);
+        for x in 0..size {
+            let v = x_norm(x, size);
+            let val = if paper {
+                // 4 层纸浆纤维八度叠加（横向略微延展模拟真实暖纸纤维肌理）
+                let o1 = sample_periodic(v * 32.0, u * 40.0, 32, 40, 11);
+                let o2 = sample_periodic(v * 64.0, u * 80.0, 64, 80, 23);
+                let o3 = sample_periodic(v * 128.0, u * 128.0, 128, 128, 37);
+                let o4 = hash(x, y, 53);
+                (o1 * 0.36 + o2 * 0.30 + o3 * 0.20 + o4 * 0.14).clamp(0.0, 1.0)
+            } else {
+                // 3 层高频微砂八度叠加
+                let o1 = sample_periodic(v * 96.0, u * 96.0, 96, 96, 71);
+                let o2 = sample_periodic(v * 192.0, u * 192.0, 192, 192, 89);
+                let o3 = hash(x, y, 107);
+                (o1 * 0.25 + o2 * 0.35 + o3 * 0.40).clamp(0.0, 1.0)
+            };
+            let byte = (val * 255.0).round() as u8;
+            out.extend_from_slice(&[byte, byte, byte, 255]);
+        }
+    }
+    out
+}
+
+#[inline]
+fn x_norm(i: usize, size: usize) -> f32 {
+    i as f32 / size as f32
+}
+
 fn resolve_font_family(write: &IDWriteFactory, key: &str) -> Option<Vec<u16>> {
     let candidates: &[&str] = match key {
         "" | "auto" => return None,
         "misans" => &["MiSans"],
         "yahei" => &["Microsoft YaHei UI", "Microsoft YaHei"],
         "segoe" => &["Segoe UI Variable Text", "Segoe UI"],
+        "mono_num" => &[
+            "JetBrains Mono",
+            "Cascadia Mono",
+            "Inter",
+            "Segoe UI Variable Display",
+            "Consolas",
+        ],
+        "serif_clock" => &[
+            "Noto Serif SC",
+            "Source Han Serif SC",
+            "Songti SC",
+            "Georgia",
+            "SimSun",
+        ],
         other => &[other],
     };
     let mut collection = None;

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self' file:; style-src 'self' file: 'unsafe-inline'; connect-src 'none'; form-action 'none'"
+  />
+  <title>Lumi · 桌面组件工作室</title>
+  <link rel="stylesheet" href="studio.css" />
+  <body>
+    <aside>
+      <header>
+        <div class="row"><b class="brand">✦ Lumi</b><small>离线原型 · 模拟数据</small></div>
+      </header>
+      <section id="library">
+        <div class="row"><h1>组件中心</h1><button data-do="layouts" class="active">桌面布局 ›</button></div>
+        <input type="search" id="query" placeholder="搜索组件、功能…" aria-label="搜索组件" />
+        <nav id="filters"></nav>
+        <div class="row defaults">
+          <label for="preset">添加尺寸</label>
+          <div id="preset"></div>
+        </div>
+        <div id="list"></div>
+      </section>
+      <section id="props" hidden></section><section id="layouts" hidden></section>
+    </aside>
+    <main>
+      <div id="desk" aria-label="模拟桌面"></div>
+      <div id="guides"></div>
+      <div id="trial" hidden class="row"><b id="trialName"></b><button data-do="discard">返回</button><button class="primary" data-do="apply">应用布局</button></div>
+<div id="tools" class="row">
+        <button data-do="library">＋ 组件</button>
+        <button data-do="undo" title="撤销 Ctrl+Z">↶</button
+        ><button data-do="redo" title="重做 Ctrl+Y">↷</button>
+        <select id="global" aria-label="统一材质"></select>
+        <button data-do="preview">预览</button><button data-do="cancel">取消</button
+        ><button data-do="save" class="primary">完成</button>
+      </div>
+      <button id="back" data-do="edit" hidden>返回编辑</button>
+      <div id="hint">拖动对齐 · Alt 自由移动 · 方向键微调 · 右键属性</div>
+    </main>
+    <dialog>
+      <form method="dialog">
+        <div class="row">
+          <h2>陪伴聊天 · 模拟</h2>
+          <button>关闭</button>
+        </div>
+      </form>
+      <div id="messages"></div>
+      <form id="chat">
+        <input placeholder="输入消息" required maxlength="160" aria-label="消息" /><button
+          class="primary"
+        >
+          发送
+        </button>
+      </form>
+    </dialog>
+    <div role="status" id="toast" hidden></div>
+    <script src="cards.js"></script>
+    <script src="layouts.js"></script><script src="studio.js"></script>
+  </body>
+</html>

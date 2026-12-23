@@ -1,9 +1,15 @@
-use std::{os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle}, ptr::NonNull};
+use std::{
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr::NonNull,
+};
 
 use windows::{
     Win32::{
         Foundation::HANDLE,
-        System::Memory::{FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, UnmapViewOfFile, MEMORY_MAPPED_VIEW_ADDRESS},
+        System::Memory::{
+            FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+            UnmapViewOfFile,
+        },
     },
     core::{Error, Result},
 };
@@ -52,6 +58,10 @@ impl Mapping {
 
 impl Drop for Mapping {
     fn drop(&mut self) {
-        let _ = unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.0.as_ptr().cast() }) };
+        let _ = unsafe {
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.0.as_ptr().cast(),
+            })
+        };
     }
 }

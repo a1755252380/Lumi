@@ -1,7 +1,7 @@
 [package]
 name = "plugin-startup"
-version = "2.1.3"
-metadata.lumi.package-source = "8cf5ce0b6fe5bca19967baf7033ba0dba5690c6c1c8ec8daf9dfaad85f2f3c35"
+version = "2.1.5"
+metadata.lumi.package-source = "12296e0cd482a71be76b6929ddb4f1d95acf767319500a8b536bba85759dcc8c"
 edition = "2021"
 description = "Lumi（微光）开机启动顺序调度、备份恢复与灵动岛进度 Sidecar 插件"
 
@@ -11,12 +11,11 @@ path = "src/main.rs"
 
 [dependencies]
 # 运行时只依赖内部 SDK，共享 Slint 组件在构建阶段引入。
-lumi-sdk = { path = "../../foundation/lumi-sdk" }
+lumi-sdk = { path = "../../foundation/lumi-sdk", features = ["panel"] }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-raw-window-handle = "0.6"
 slint = { version = "1.9", features = ["raw-window-handle-06"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 

@@ -1,0 +1,58 @@
+import { Theme } from "theme.slint";
+
+export component IconButton inherits Rectangle {
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    in property <color> hover-bg: Theme.dark-mode ? #FFFFFF12 : #0F172A0E;
+    in property <color> active-bg: Theme.dark-mode ? #60A5FA29 : #3B82F61F;
+    in property <color> active-fg: Theme.dark-mode ? #60A5FA : #3B82F6;
+    in property <color> fg: Theme.dark-mode ? #9CA0AA : #5E626E;
+    in property <color> fg-hover: Theme.dark-mode ? #F3F4F6 : #141417;
+    in property <string> label;
+    callback clicked;
+
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    opacity: root.enabled ? 1.0 : 0.42;
+    background: root.active ? root.active-bg : (touch.has-hover && root.enabled ? (root.danger ? #F8717122 : root.hover-bg) : transparent);
+    accessible-role: button;
+    accessible-label: root.label;
+    animate background { duration: 140ms; }
+
+    @children
+
+    touch := TouchArea {
+        width: parent.width; height: parent.height;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ActionPill inherits Rectangle {
+    in property <string> text;
+    in property <bool> danger: false;
+    in property <color> fg: Theme.dark-mode ? #606470 : #8E93A0;
+    in property <color> fg-hover: Theme.dark-mode ? #F3F4F6 : #141417;
+    in property <color> hover-bg: Theme.dark-mode ? #FFFFFF12 : #0F172A0E;
+    callback clicked;
+
+    width: lbl.preferred-width + 12px;
+    height: 20px;
+    border-radius: 6px;
+    background: touch.has-hover ? root.hover-bg : transparent;
+
+    lbl := Text {
+        text: root.text;
+        font-size: 11px;
+        color: touch.has-hover ? (root.danger ? #F87171 : root.fg-hover) : root.fg;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

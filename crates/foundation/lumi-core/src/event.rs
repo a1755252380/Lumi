@@ -364,6 +364,8 @@ pub enum LumiEvent {
     SystemIndicator(SystemIndicatorEvent),
     WallpaperThemeChanged(Option<bool>),
     WallpaperApplied { id: Option<String>, title: String, light: Option<bool> },
+    DesktopWidgetsUpdated(Box<crate::config::DesktopWidgets>),
+    CompanionStatus { persona: String, message: String, status: String },
     OpenSettings,
     Quit,
 }

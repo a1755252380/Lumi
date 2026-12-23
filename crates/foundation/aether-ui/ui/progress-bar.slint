@@ -1,0 +1,35 @@
+import { Theme } from "theme.slint";
+
+export component ProgressBar inherits Rectangle {
+    in property <float> progress;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.border-subtle;
+    clip: true;
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width * max(0.04, min(1.0, root.progress));
+        height: parent.height;
+        border-radius: 3px;
+        background: Theme.accent-primary;
+        animate width { duration: Theme.anim-duration == 0ms ? 0ms : 160ms; easing: ease-out; }
+    }
+}
+
+// 起点与跨度按轨道宽度归一化，极短区间仍显示 3px。
+export component IntervalBar inherits Rectangle {
+    in property <float> start;
+    in property <float> span;
+    in property <color> fill: Theme.accent-primary;
+    height: 10px;
+    background: Theme.bg-control;
+    border-radius: Theme.track-radius;
+    Rectangle {
+        x: min(parent.width - 3px, parent.width * root.start);
+        width: max(3px, parent.width * root.span);
+        height: parent.height;
+        border-radius: Theme.track-radius;
+        background: root.fill;
+    }
+}

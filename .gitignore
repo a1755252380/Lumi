@@ -1,7 +1,8 @@
 dist/
 target/
 config/
-docs/plans
+docs/plans/
+docs/superpowers/
 unlock_codegraph.bat
 /build/aetherbar_timelines_pack
 /build/github_release.bat

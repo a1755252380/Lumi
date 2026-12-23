@@ -1,6 +1,5 @@
+import { IconButton, ActionPill, QuietButton, SettingInput, Theme } from "@aether-ui";
 import { ScrollView } from "std-widgets.slint";
-import { QuietButton, SettingInput } from "components.slint";
-import { Theme } from "theme.slint";
 
 export struct MemoryRow { body: string, source: string }
 
@@ -124,110 +123,8 @@ component LumiMascot inherits Rectangle {
     }
 }
 
-component IconBtn inherits Rectangle {
-    in property <bool> active: false;
-    in property <bool> enabled: true;
-    in property <bool> danger: false;
-    in property <color> hover-bg: Theme.dark-mode ? #FFFFFF12 : #0F172A0E;
-    in property <color> active-bg: Theme.dark-mode ? #60A5FA29 : #3B82F61F;
-    in property <color> active-fg: Theme.dark-mode ? #60A5FA : #3B82F6;
-    in property <color> fg: Theme.dark-mode ? #9CA0AA : #5E626E;
-    in property <color> fg-hover: Theme.dark-mode ? #F3F4F6 : #141417;
-    in property <string> label;
-    callback clicked;
-
-    width: 30px;
-    height: 30px;
-    border-radius: 9px;
-    opacity: root.enabled ? 1.0 : 0.42;
-    background: root.active ? root.active-bg : (touch.has-hover && root.enabled ? (root.danger ? #F8717122 : root.hover-bg) : transparent);
-    accessible-role: button;
-    accessible-label: root.label;
-    animate background { duration: 140ms; }
-
-    @children
-
-    touch := TouchArea {
-        width: parent.width; height: parent.height;
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
-    }
-}
-
-component ActionPill inherits Rectangle {
-    in property <string> text;
-    in property <bool> danger: false;
-    in property <color> fg: Theme.dark-mode ? #606470 : #8E93A0;
-    in property <color> fg-hover: Theme.dark-mode ? #F3F4F6 : #141417;
-    in property <color> hover-bg: Theme.dark-mode ? #FFFFFF12 : #0F172A0E;
-    callback clicked;
-
-    width: lbl.preferred-width + 12px;
-    height: 20px;
-    border-radius: 6px;
-    background: touch.has-hover ? root.hover-bg : transparent;
-
-    lbl := Text {
-        text: root.text;
-        font-size: 11px;
-        color: touch.has-hover ? (root.danger ? #F87171 : root.fg-hover) : root.fg;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-export component CompanionChat inherits Window {
-    title: "Lumi 陪伴聊天";
-    in property <bool> docked;
-    in property <float> chat-reveal: 1;
-    in property <int> strip-edge;
+export global ChatState {
     in-out property <bool> close-after-save;
-    callback dock-chat(bool);
-    callback fold-chat;
-    icon: @image-url("../../../../assets/Lumi_Glass_Icons/03_settings_center/lumi_settings_64x64.png");
-    default-font-family: "MiSans";
-    no-frame: true;
-    min-width: 340px;
-    min-height: 460px;
-    preferred-width: 426px;
-    preferred-height: 636px;
-
-    // =========================================================================
-    // Pure Black & Pure White Borderless Shadow Palette (Matches lumi_1_1.html)
-    // =========================================================================
-    private property <bool> dk: Theme.dark-mode;
-    private property <color> win-bg: dk ? (root.docked ? #000000 : #0D0D0F) : #FFFFFF;
-    private property <color> canvas-bg: dk ? (root.docked ? #000000 : #09090B) : #F6F7F9;
-    private property <color> composer-bg: dk ? (root.docked ? #000000 : #0D0D0F) : #FFFFFF;
-    private property <color> surface-bg: dk ? #17171B : #EFEFF3;
-    private property <color> hover-bg: dk ? #FFFFFF12 : #0F172A0E;
-    private property <color> divider-bg: dk ? #FFFFFF0D : #0F172A0D;
-    private property <color> bubble-ai-bg: dk ? #1A1A1E : #FFFFFF;
-    private property <color> bubble-ai-fg: dk ? #F3F4F6 : #141417;
-    private property <color> bubble-user-bg: dk ? #26262B : #141417;
-    private property <color> bubble-user-fg: #FFFFFF;
-    private property <color> quote-ai-bg: dk ? #FFFFFF0F : #0F172A0E;
-    private property <color> quote-user-bg: dk ? #FFFFFF17 : #FFFFFF1F;
-    private property <color> fg-primary: dk ? #F3F4F6 : #141417;
-    private property <color> fg-secondary: dk ? #9CA0AA : #5E626E;
-    private property <color> fg-muted: dk ? #606470 : #8E93A0;
-    private property <color> accent-c: dk ? #60A5FA : #3B82F6;
-    private property <color> accent-soft-c: dk ? #60A5FA29 : #3B82F61F;
-    private property <color> bubble-shadow: dk ? #00000052 : #0F172A12;
-    private property <color> popover-shadow: dk ? #0000009E : #0F172A29;
-    private property <color> send-bg: dk ? #F3F4F6 : #141417;
-    private property <color> send-fg: dk ? #0D0D0F : #FFFFFF;
-
-    background: root.win-bg;
-
-    // =========================================================================
-    // Public Properties (Preserves all existing Rust bindings)
-    // =========================================================================
     in property <string> persona: "Lumi · 微光";
     in property <string> channel: "正在加载已保存的人格和渠道…";
     in property <string> usage;
@@ -257,9 +154,12 @@ export component CompanionChat inherits Window {
     in-out property <int> plan-index: -1;
     in-out property <string> plan-notice;
     in-out property <string> plan-hint;
-    private property <bool> plan-dirty: plan-topic != "" || plan-event != "" || plan-follow != "" || plan-cheer != "" || plan-index >= 0;
     public function reset-plan() {
-        root.plan-topic = ""; root.plan-event = ""; root.plan-follow = ""; root.plan-cheer = ""; root.plan-index = -1;
+        ChatState.plan-topic = "";
+        ChatState.plan-event = "";
+        ChatState.plan-follow = "";
+        ChatState.plan-cheer = "";
+        ChatState.plan-index = -1;
     }
     in-out property <string> memory-input;
     in-out property <int> editing: -1;
@@ -276,7 +176,7 @@ export component CompanionChat inherits Window {
     in property <string> usage-report;
     in property <string> budget-label;
 
-    // New 1-on-1 Companion Interaction Properties
+    // 1-on-1 Companion Interaction Properties
     in property <string> mascot-state: "idle"; // idle | typing | happy
     in property <image> island-face;
     in property <bool> has-island-face: false;
@@ -304,7 +204,49 @@ export component CompanionChat inherits Window {
     callback minimize-window;
     callback close-window;
     callback toggle-pin;
+}
 
+export component CompanionChatView inherits Rectangle {
+    in property <bool> embedded: false;
+    in property <bool> docked: false;
+    in property <float> chat-reveal: 1;
+    in property <int> strip-edge: 0;
+    callback dock-chat(bool);
+    callback fold-chat;
+
+    // =========================================================================
+    // Pure Black & Pure White Borderless Shadow Palette (Matches lumi_1_1.html)
+    // =========================================================================
+    private property <bool> dk: Theme.dark-mode;
+    private property <color> win-bg: dk ? (root.docked ? #000000 : #0D0D0F) : #FFFFFF;
+    private property <color> canvas-bg: dk ? (root.docked ? #000000 : #09090B) : #F6F7F9;
+    private property <color> composer-bg: dk ? (root.docked ? #000000 : #0D0D0F) : #FFFFFF;
+    private property <color> surface-bg: dk ? #17171B : #EFEFF3;
+    private property <color> hover-bg: dk ? #FFFFFF12 : #0F172A0E;
+    private property <color> divider-bg: dk ? #FFFFFF0D : #0F172A0D;
+    private property <color> bubble-ai-bg: dk ? #1A1A1E : #FFFFFF;
+    private property <color> bubble-ai-fg: dk ? #F3F4F6 : #141417;
+    private property <color> bubble-user-bg: dk ? #26262B : #141417;
+    private property <color> bubble-user-fg: #FFFFFF;
+    private property <color> quote-ai-bg: dk ? #FFFFFF0F : #0F172A0E;
+    private property <color> quote-user-bg: dk ? #FFFFFF17 : #FFFFFF1F;
+    private property <color> fg-primary: dk ? #F3F4F6 : #141417;
+    private property <color> fg-secondary: dk ? #9CA0AA : #5E626E;
+    private property <color> fg-muted: dk ? #606470 : #8E93A0;
+    private property <color> accent-c: dk ? #60A5FA : #3B82F6;
+    private property <color> accent-soft-c: dk ? #60A5FA29 : #3B82F61F;
+    private property <color> bubble-shadow: dk ? #00000052 : #0F172A12;
+    private property <color> popover-shadow: dk ? #0000009E : #0F172A29;
+    private property <color> send-bg: dk ? #F3F4F6 : #141417;
+    private property <color> send-fg: dk ? #0D0D0F : #FFFFFF;
+
+    background: root.win-bg;
+    border-radius: root.embedded ? 14px : 0px;
+    border-width: root.embedded ? 1px : 0px;
+    border-color: Theme.border-subtle;
+    clip: root.embedded;
+
+    private property <bool> plan-dirty: ChatState.plan-topic != "" || ChatState.plan-event != "" || ChatState.plan-follow != "" || ChatState.plan-cheer != "" || ChatState.plan-index >= 0;
     // Internal UI state
     private property <string> confirm-op;
     private property <int> confirm-index;
@@ -325,8 +267,8 @@ export component CompanionChat inherits Window {
         root.confirm-index = i;
     }
     function submit() {
-        if !root.managing && !root.saving && root.ready && !root.pending && root.draft != "" && !root.confirming {
-            root.action("send");
+        if !ChatState.managing && !ChatState.saving && ChatState.ready && !ChatState.pending && ChatState.draft != "" && !root.confirming {
+            ChatState.action("send");
         }
     }
     function close-ctx() {
@@ -340,19 +282,23 @@ export component CompanionChat inherits Window {
         root.ctx-open = true;
     }
 
-    changed draft => { root.preview = ""; }
-    changed managing => {
+    private property <string> watch-draft: ChatState.draft;
+    changed watch-draft => { ChatState.preview = ""; }
+    private property <bool> watch-managing: ChatState.managing;
+    changed watch-managing => {
         root.close-ctx();
-        if !root.managing { input.focus(); }
+        if !ChatState.managing { input.focus(); }
     }
-    changed search-open => {
-        if !root.search-open {
-            root.search-query = "";
-            root.search-changed("");
+    private property <bool> watch-search-open: ChatState.search-open;
+    changed watch-search-open => {
+        if !ChatState.search-open {
+            ChatState.search-query = "";
+            ChatState.search-changed("");
         }
     }
-    changed toast-seq => {
-        if root.toast-text != "" {
+    private property <int> watch-toast-seq: ChatState.toast-seq;
+    changed watch-toast-seq => {
+        if ChatState.toast-text != "" {
             root.toast-visible = true;
             toast-timer.running = false;
             toast-timer.running = true;
@@ -374,8 +320,8 @@ export component CompanionChat inherits Window {
         width: root.width;
         height: root.height;
         key-pressed(event) => {
-            if event.modifiers.control && (event.text == "f" || event.text == "F") && !root.managing {
-                root.search-open = true;
+            if event.modifiers.control && (event.text == "f" || event.text == "F") && !ChatState.managing {
+                ChatState.search-open = true;
                 return accept;
             }
             if event.text == Key.Escape {
@@ -383,20 +329,23 @@ export component CompanionChat inherits Window {
                     root.close-ctx();
                     return accept;
                 }
-                if root.search-open {
-                    root.search-open = false;
+                if ChatState.search-open {
+                    ChatState.search-open = false;
                     return accept;
                 }
-                if root.managing {
-                    root.managing = false;
+                if ChatState.managing {
+                    ChatState.managing = false;
                     return accept;
                 }
                 if root.docked {
                     root.fold-chat();
                     return accept;
                 }
-                root.close-window();
-                return accept;
+                if !root.embedded {
+                    ChatState.close-window();
+                    return accept;
+                }
+                return reject;
             }
             return reject;
         }
@@ -425,10 +374,10 @@ export component CompanionChat inherits Window {
             }
 
             // Drag handle area behind buttons & mascot
-            TouchArea {
+            if !root.embedded: TouchArea {
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                        if !root.docked { root.drag-window(); }
+                        if !root.docked { ChatState.drag-window(); }
                     }
                 }
             }
@@ -447,10 +396,10 @@ export component CompanionChat inherits Window {
 
                     if !root.docked || root.strip-edge >= 2: LumiMascot {
                         y: (header.height - self.height) / 2;
-                        state: root.pending ? "typing" : root.mascot-state;
-                        synced-face: root.island-face;
-                        has-synced-face: root.has-island-face;
-                        patted => { root.action("pat"); }
+                        state: ChatState.pending ? "typing" : ChatState.mascot-state;
+                        synced-face: ChatState.island-face;
+                        has-synced-face: ChatState.has-island-face;
+                        patted => { ChatState.action("pat"); }
                     }
 
                     VerticalLayout {
@@ -459,16 +408,16 @@ export component CompanionChat inherits Window {
                         horizontal-stretch: 1;
 
                         Text {
-                            text: root.persona;
+                            text: ChatState.persona;
                             font-size: 14px;
                             font-weight: 600;
                             color: root.fg-primary;
                             overflow: elide;
                         }
                         Text {
-                            text: root.pending && !root.ready ? "正在加载…" : root.pending ? "正在输入..." : root.managing ? "记忆与本地资料" : root.status-text;
+                            text: ChatState.pending && !ChatState.ready ? "正在加载…" : ChatState.pending ? "正在输入..." : ChatState.managing ? "记忆与本地资料" : ChatState.status-text;
                             font-size: 11px;
-                            color: root.pending || root.status-text == "正在输入..." ? root.accent-c : root.fg-secondary;
+                            color: ChatState.pending || ChatState.status-text == "正在输入..." ? root.accent-c : root.fg-secondary;
                             overflow: elide;
                         }
                     }
@@ -480,11 +429,11 @@ export component CompanionChat inherits Window {
                     alignment: end;
 
                     // Inline Search Toggle
-                    if !root.managing && !root.docked: IconBtn {
+                    if !ChatState.managing && !root.docked: IconButton {
                         y: (header.height - self.height) / 2;
-                        active: root.search-open;
+                        active: ChatState.search-open;
                         label: "搜索聊天记录 (Ctrl+F)";
-                        clicked => { root.search-open = !root.search-open; }
+                        clicked => { ChatState.search-open = !ChatState.search-open; }
                         Path {
                             x: 8px; y: 8px; width: 14px; height: 14px;
                             viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
@@ -494,7 +443,7 @@ export component CompanionChat inherits Window {
                         }
                     }
 
-                    if !root.managing: IconBtn {
+                    if !ChatState.managing && !root.embedded: IconButton {
                         y: (header.height - self.height) / 2;
                         label: root.docked ? "弹出独立单聊窗" : "收回岛内";
                         clicked => { root.dock-chat(!root.docked); }
@@ -507,30 +456,30 @@ export component CompanionChat inherits Window {
                     }
 
                     // Pin Window Toggle
-                    if !root.docked: IconBtn {
+                    if !root.docked && !root.embedded: IconButton {
                         y: (header.height - self.height) / 2;
-                        active: root.pinned;
+                        active: ChatState.pinned;
                         label: "窗口置顶";
-                        clicked => { root.toggle-pin(); }
+                        clicked => { ChatState.toggle-pin(); }
                         Path {
                             x: 8px; y: 8px; width: 14px; height: 14px;
                             viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
-                            stroke: root.pinned ? root.accent-c : root.fg-secondary;
+                            stroke: ChatState.pinned ? root.accent-c : root.fg-secondary;
                             stroke-width: 2px;
                             commands: "M 12 17 L 12 22 M 5 17 L 19 17 L 19 15.2 L 15 10.8 L 15 6 L 16 6 L 16 3 L 8 3 L 8 6 L 9 6 L 9 10.8 L 5 15.2 Z";
                         }
                     }
 
                     // Memory / Return Pill Button
-                    if !root.docked || root.managing: Rectangle {
+                    if !root.docked || ChatState.managing: Rectangle {
                         y: (header.height - self.height) / 2;
                         width: mem-lbl.preferred-width + 18px;
                         height: 26px;
                         border-radius: 13px;
                         background: mem-touch.has-hover ? root.hover-bg : root.surface-bg;
-                        opacity: !root.pending && !root.saving && !root.confirming && root.ready && root.confirm-op == "" ? 1.0 : 0.45;
+                        opacity: !ChatState.pending && !ChatState.saving && !root.confirming && ChatState.ready && root.confirm-op == "" ? 1.0 : 0.45;
                         mem-lbl := Text {
-                            text: root.managing ? "↙ 返回" : "记忆";
+                            text: ChatState.managing ? "↙ 返回" : "记忆";
                             font-size: 11.5px;
                             font-weight: 500;
                             color: root.fg-primary;
@@ -538,16 +487,16 @@ export component CompanionChat inherits Window {
                             vertical-alignment: center;
                         }
                         mem-touch := TouchArea {
-                            enabled: !root.pending && !root.saving && !root.confirming && root.ready && root.confirm-op == "";
+                            enabled: !ChatState.pending && !ChatState.saving && !root.confirming && ChatState.ready && root.confirm-op == "";
                             mouse-cursor: self.enabled ? pointer : default;
                             clicked => {
-                                if root.managing && (root.memory-input != "" || root.plan-dirty) { root.confirm-memory("discard", -1); }
-                                else { root.managing = !root.managing; root.action("close-archive"); root.editing = -1; }
+                                if ChatState.managing && (ChatState.memory-input != "" || root.plan-dirty) { root.confirm-memory("discard", -1); }
+                                else { ChatState.managing = !ChatState.managing; ChatState.action("close-archive"); ChatState.editing = -1; }
                             }
                         }
                     }
 
-                    if root.docked: IconBtn {
+                    if root.docked: IconButton {
                         y: (header.height - self.height) / 2;
                         label: "收起灵动岛 (Esc)";
                         clicked => { root.fold-chat(); }
@@ -559,11 +508,11 @@ export component CompanionChat inherits Window {
                         }
                     }
                     // Minimize
-                    if !root.docked: IconBtn {
+                    if !root.docked && !root.embedded: IconButton {
                         y: (header.height - self.height) / 2;
                         width: 30px; height: 30px;
                         label: "最小化";
-                        clicked => { root.minimize-window(); }
+                        clicked => { ChatState.minimize-window(); }
                         Rectangle {
                             x: 10px; y: 15px; width: 10px; height: 1.5px;
                             border-radius: 1px;
@@ -572,12 +521,12 @@ export component CompanionChat inherits Window {
                     }
 
                     // Close
-                    if !root.docked: IconBtn {
+                    if !root.docked && !root.embedded: IconButton {
                         y: (header.height - self.height) / 2;
                         width: 30px; height: 30px;
                         danger: true;
                         label: "关闭";
-                        clicked => { root.close-window(); }
+                        clicked => { ChatState.close-window(); }
                         Path {
                             x: 10px; y: 10px; width: 10px; height: 10px;
                             viewbox-x: 0; viewbox-y: 0; viewbox-width: 12; viewbox-height: 12;
@@ -593,7 +542,7 @@ export component CompanionChat inherits Window {
         // =====================================================================
         // 2. Inline Timeline Search Bar (Collapsible Dropdown)
         // =====================================================================
-        if !root.managing && root.search-open: Rectangle {
+        if !ChatState.managing && ChatState.search-open: Rectangle {
             height: 44px;
             background: root.win-bg;
             Rectangle {
@@ -621,41 +570,41 @@ export component CompanionChat inherits Window {
                     color: root.fg-primary;
                     single-line: true;
                     vertical-alignment: center;
-                    text <=> root.search-query;
-                    edited => { root.search-changed(self.text); }
-                    accepted => { root.search-step(1); }
+                    text <=> ChatState.search-query;
+                    edited => { ChatState.search-changed(self.text); }
+                    accepted => { ChatState.search-step(1); }
                     if self.text == "": Text {
-                        text: "搜索与 " + root.persona + " 的聊天记录...";
+                        text: "搜索与 " + ChatState.persona + " 的聊天记录...";
                         font-size: 12.5px;
                         color: root.fg-muted;
                         vertical-alignment: center;
                     }
                 }
-                if root.search-count != "": Text {
-                    text: root.search-count;
+                if ChatState.search-count != "": Text {
+                    text: ChatState.search-count;
                     font-size: 11px;
                     color: root.fg-muted;
                     vertical-alignment: center;
                 }
-                IconBtn {
+                IconButton {
                     y: (parent.height - self.height) / 2;
                     width: 24px; height: 24px;
                     label: "上一条";
-                    clicked => { root.search-step(-1); }
+                    clicked => { ChatState.search-step(-1); }
                     Text { text: "↑"; font-size: 12px; color: root.fg-secondary; horizontal-alignment: center; vertical-alignment: center; }
                 }
-                IconBtn {
+                IconButton {
                     y: (parent.height - self.height) / 2;
                     width: 24px; height: 24px;
                     label: "下一条";
-                    clicked => { root.search-step(1); }
+                    clicked => { ChatState.search-step(1); }
                     Text { text: "↓"; font-size: 12px; color: root.fg-secondary; horizontal-alignment: center; vertical-alignment: center; }
                 }
-                IconBtn {
+                IconButton {
                     y: (parent.height - self.height) / 2;
                     width: 24px; height: 24px;
                     label: "关闭搜索";
-                    clicked => { root.search-open = false; }
+                    clicked => { ChatState.search-open = false; }
                     Text { text: "✕"; font-size: 11px; color: root.fg-secondary; horizontal-alignment: center; vertical-alignment: center; }
                 }
             }
@@ -672,26 +621,26 @@ export component CompanionChat inherits Window {
                 Note {
                     horizontal-stretch: 1;
                     vertical-alignment: center;
-                    text: root.history-on && !root.temporary ? "归档当前已保存的会话并清空输入？" : "清空当前记录和输入？";
+                    text: ChatState.history-on && !ChatState.temporary ? "归档当前已保存的会话并清空输入？" : "清空当前记录和输入？";
                 }
                 QuietButton { width: 58px; height: 28px; label: "取消"; activated => { root.confirming = false; } }
-                QuietButton { width: 58px; height: 28px; label: "清空"; danger: true; activated => { root.confirming = false; root.action("reset"); } }
+                QuietButton { width: 58px; height: 28px; label: "清空"; danger: true; activated => { root.confirming = false; ChatState.action("reset"); } }
             }
         }
 
-        if root.managing && root.confirm-op != "": Rectangle {
+        if ChatState.managing && root.confirm-op != "": Rectangle {
             background: root.surface-bg;
             VerticalLayout {
                 padding: 14px;
                 spacing: 8px;
                 Note {
-                    text: root.confirm-op == "history" ? (root.history-on ? "关闭保存并删除本人格所有已保存的会话？长期记忆与约定保留。" : "结束当前临时会话？旧对话将清空，从下轮开始保存。")
+                    text: root.confirm-op == "history" ? (ChatState.history-on ? "关闭保存并删除本人格所有已保存的会话？长期记忆与约定保留。" : "结束当前临时会话？旧对话将清空，从下轮开始保存。")
                         : root.confirm-op == "plan-clear" ? "清空当前人格的全部约定？聊天记录和长期记忆仍保留。"
                         : root.confirm-op == "plan-delete" ? "删除这条约定？聊天原文仍保留。"
                         : root.confirm-op == "wipe-history" ? "删除本人格的当前会话和全部归档？长期记忆与约定保留。"
                         : root.confirm-op == "remove-thread" ? "永久删除这份归档？"
                         : root.confirm-op == "discard" ? "放弃未提交的编辑并返回？"
-                        : root.confirm-op == "private" ? (root.temporary ? "结束当前临时聊天并恢复已保存的会话？未保存内容会清空。" : "开始临时聊天？未保存的对话和输入将清空，已保存的会话保留。")
+                        : root.confirm-op == "private" ? (ChatState.temporary ? "结束当前临时聊天并恢复已保存的会话？未保存内容会清空。" : "开始临时聊天？未保存的对话和输入将清空，已保存的会话保留。")
                         : root.confirm-op == "wipe-facts" ? "忘记全部记忆？约定和聊天原文仍保留，已发送内容无法撤回。"
                         : "忘记所选记忆？聊天原文仍保留，已发送内容无法撤回。";
                 }
@@ -702,8 +651,8 @@ export component CompanionChat inherits Window {
                     QuietButton {
                         width: 64px; height: 28px; label: "确认"; danger: true;
                         activated => {
-                            if root.confirm-op == "discard" { root.reset-plan(); root.memory-input = ""; root.editing = -1; root.managing = false; root.action("close-archive"); }
-                            else { root.memory-action(root.confirm-op, root.confirm-index); }
+                            if root.confirm-op == "discard" { ChatState.reset-plan(); ChatState.memory-input = ""; ChatState.editing = -1; ChatState.managing = false; ChatState.action("close-archive"); }
+                            else { ChatState.memory-action(root.confirm-op, root.confirm-index); }
                             root.confirm-op = "";
                         }
                     }
@@ -714,7 +663,7 @@ export component CompanionChat inherits Window {
         // =====================================================================
         // 4A. Memory Management View (Restyled Borderless Shadow Cards)
         // =====================================================================
-        if root.managing: Rectangle {
+        if ChatState.managing: Rectangle {
             vertical-stretch: 1;
             background: root.canvas-bg;
 
@@ -729,7 +678,7 @@ export component CompanionChat inherits Window {
                     padding: 16px;
                     spacing: 12px;
 
-                    if root.storage-error: Rectangle {
+                    if ChatState.storage-error: Rectangle {
                         border-radius: 14px;
                         background: root.bubble-ai-bg;
                         drop-shadow-color: root.bubble-shadow;
@@ -741,55 +690,55 @@ export component CompanionChat inherits Window {
                         }
                     }
 
-                    if !root.storage-error: controls := VerticalLayout {
+                    if !ChatState.storage-error: controls := VerticalLayout {
                         spacing: 12px;
-                        property <bool> unlocked: !root.plan-dirty && !root.saving && root.confirm-op == "" && root.memory-input == "" && root.editing < 0;
+                        property <bool> unlocked: !root.plan-dirty && !ChatState.saving && root.confirm-op == "" && ChatState.memory-input == "" && ChatState.editing < 0;
 
-                        if !root.temporary: VerticalLayout {
+                        if !ChatState.temporary: VerticalLayout {
                             spacing: Theme.item-gap;
-                            Text { text: "私人约定 · " + root.persona; overflow: elide; color: Theme.text-primary; font-size: Theme.body-size; }
+                            Text { text: "私人约定 · " + ChatState.persona; overflow: elide; color: Theme.text-primary; font-size: Theme.body-size; }
                             Note { text: "仅在聊天窗口关心你。按本机时间填写，例如 2027-01-15 18:00。约定单独加密保存，不自动发送。回访后点「稍后」可延后 1 小时。"; }
                             HorizontalLayout {
                                 spacing: Theme.item-gap;
-                                QuietButton { horizontal-stretch: 1; label: root.plans-paused ? "恢复回访" : "暂停回访"; enabled: controls.unlocked; activated => { root.memory-action("plan-pause", -1); } }
-                                QuietButton { horizontal-stretch: 1; label: root.plans-suggest ? "关闭日期建议" : "开启日期建议"; enabled: controls.unlocked; activated => { root.memory-action("plan-suggest", -1); } }
-                                if root.plans.length > 0: QuietButton { horizontal-stretch: 1; label: "清空约定"; enabled: controls.unlocked; activated => { root.confirm-memory("plan-clear", -1); } }
+                                QuietButton { horizontal-stretch: 1; label: ChatState.plans-paused ? "恢复回访" : "暂停回访"; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-pause", -1); } }
+                                QuietButton { horizontal-stretch: 1; label: ChatState.plans-suggest ? "关闭日期建议" : "开启日期建议"; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-suggest", -1); } }
+                                if ChatState.plans.length > 0: QuietButton { horizontal-stretch: 1; label: "清空约定"; enabled: controls.unlocked; activated => { root.confirm-memory("plan-clear", -1); } }
                             }
-                            if root.plan-hint != "": QuietButton { label: "从最近的消息填写约定"; enabled: controls.unlocked; activated => { root.memory-action("plan-hint",-1); } }
+                            if ChatState.plan-hint != "": QuietButton { label: "从最近的消息填写约定"; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-hint",-1); } }
                             HorizontalLayout {
                                 spacing: Theme.item-gap;
                                 Note { width: Theme.row-height * 2; text: "事项"; vertical-alignment: center; }
-                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "事项"; placeholder-text: "例如，面试"; enabled: !root.saving && root.memory-input == ""; text <=> root.plan-topic; }
+                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "事项"; placeholder-text: "例如，面试"; enabled: !ChatState.saving && ChatState.memory-input == ""; text <=> ChatState.plan-topic; }
                             }
                             HorizontalLayout {
                                 spacing: Theme.item-gap;
                                 Note { width: Theme.row-height * 2; text: "事项时间"; vertical-alignment: center; }
-                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "事项时间"; placeholder-text: "年-月-日 时:分"; enabled: !root.saving && root.memory-input == ""; text <=> root.plan-event; }
+                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "事项时间"; placeholder-text: "年-月-日 时:分"; enabled: !ChatState.saving && ChatState.memory-input == ""; text <=> ChatState.plan-event; }
                             }
                             HorizontalLayout {
                                 spacing: Theme.item-gap;
                                 Note { width: Theme.row-height * 2; text: "提前鼓劲"; vertical-alignment: center; }
-                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "提前鼓劲"; placeholder-text: "可选，留空不提醒"; enabled: !root.saving && root.memory-input == ""; text <=> root.plan-cheer; }
+                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "提前鼓劲"; placeholder-text: "可选，留空不提醒"; enabled: !ChatState.saving && ChatState.memory-input == ""; text <=> ChatState.plan-cheer; }
                             }
                             HorizontalLayout {
                                 spacing: Theme.item-gap;
                                 Note { width: Theme.row-height * 2; text: "回访时间"; vertical-alignment: center; }
-                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "回访时间"; placeholder-text: "年-月-日 时:分"; enabled: !root.saving && root.memory-input == ""; text <=> root.plan-follow; }
+                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "回访时间"; placeholder-text: "年-月-日 时:分"; enabled: !ChatState.saving && ChatState.memory-input == ""; text <=> ChatState.plan-follow; }
                             }
                             HorizontalLayout {
                                 spacing: Theme.item-gap;
-                                QuietButton { horizontal-stretch: 1; label: root.plan-index < 0 ? "确认约定" : "确认改期"; primary: true; enabled: root.plan-dirty && !root.saving && root.confirm-op == ""; activated => { root.memory-action("plan-save",root.plan-index); } }
-                                QuietButton { horizontal-stretch: 1; label: "取消"; enabled: !root.saving; activated => { root.reset-plan(); } }
+                                QuietButton { horizontal-stretch: 1; label: ChatState.plan-index < 0 ? "确认约定" : "确认改期"; primary: true; enabled: root.plan-dirty && !ChatState.saving && root.confirm-op == ""; activated => { ChatState.memory-action("plan-save",ChatState.plan-index); } }
+                                QuietButton { horizontal-stretch: 1; label: "取消"; enabled: !ChatState.saving; activated => { ChatState.reset-plan(); } }
                             }
-                            for row[i] in root.plans: VerticalLayout {
+                            for row[i] in ChatState.plans: VerticalLayout {
                                 spacing: Theme.item-gap;
                                 Note { text: row; }
                                 HorizontalLayout {
                                     spacing: Theme.item-gap;
-                                    QuietButton { horizontal-stretch: 1; label: "聊聊"; enabled: controls.unlocked; activated => { root.memory-action("plan-talk",i); } }
-                                    QuietButton { horizontal-stretch: 1; label: "稍后"; enabled: controls.unlocked; activated => { root.memory-action("plan-later",i); } }
-                                    QuietButton { horizontal-stretch: 1; label: "改期"; enabled: controls.unlocked; activated => { root.memory-action("plan-edit",i); } }
-                                    QuietButton { horizontal-stretch: 1; label: "结束"; enabled: controls.unlocked; activated => { root.memory-action("plan-end",i); } }
+                                    QuietButton { horizontal-stretch: 1; label: "聊聊"; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-talk",i); } }
+                                    QuietButton { horizontal-stretch: 1; label: "稍后"; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-later",i); } }
+                                    QuietButton { horizontal-stretch: 1; label: "改期"; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-edit",i); } }
+                                    QuietButton { horizontal-stretch: 1; label: "结束"; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-end",i); } }
                                     QuietButton { horizontal-stretch: 1; label: "删除"; enabled: controls.unlocked; activated => { root.confirm-memory("plan-delete",i); } }
                                 }
                             }
@@ -805,7 +754,7 @@ export component CompanionChat inherits Window {
                                 padding: 14px;
                                 spacing: 4px;
                                 Text { text: "当前人格与渠道"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
-                                Note { text: root.channel; }
+                                Note { text: ChatState.channel; }
                             }
                         }
 
@@ -825,32 +774,32 @@ export component CompanionChat inherits Window {
                                     spacing: 8px;
                                     QuietButton {
                                         horizontal-stretch: 1;
-                                        label: root.history-on ? "关闭并删除历史" : "开启历史保存";
-                                        enabled: controls.unlocked && !root.temporary;
+                                        label: ChatState.history-on ? "关闭并删除历史" : "开启历史保存";
+                                        enabled: controls.unlocked && !ChatState.temporary;
                                         activated => {
-                                            if root.history-on || root.lines.length > 0 { root.confirm-memory("history", -1); }
-                                            else { root.memory-action("history", -1); }
+                                            if ChatState.history-on || ChatState.lines.length > 0 { root.confirm-memory("history", -1); }
+                                            else { ChatState.memory-action("history", -1); }
                                         }
                                     }
-                                    if root.history-on: QuietButton {
+                                    if ChatState.history-on: QuietButton {
                                         horizontal-stretch: 1;
                                         label: "清空历史";
-                                        enabled: controls.unlocked && !root.temporary;
+                                        enabled: controls.unlocked && !ChatState.temporary;
                                         activated => { root.confirm-memory("wipe-history", -1); }
                                     }
                                 }
-                                if root.history-on || root.memory-on || root.plans.length > 0 || root.plans-suggest: QuietButton {
-                                    label: root.temporary ? "退出临时聊天" : "进入临时聊天 · 不读写历史和记忆";
+                                if ChatState.history-on || ChatState.memory-on || ChatState.plans.length > 0 || ChatState.plans-suggest: QuietButton {
+                                    label: ChatState.temporary ? "退出临时聊天" : "进入临时聊天 · 不读写历史和记忆";
                                     enabled: controls.unlocked;
                                     activated => {
-                                        if root.temporary || root.draft != "" || (!root.history-on && root.lines.length > 0) { root.confirm-memory("private", -1); }
-                                        else { root.memory-action("private", -1); }
+                                        if ChatState.temporary || ChatState.draft != "" || (!ChatState.history-on && ChatState.lines.length > 0) { root.confirm-memory("private", -1); }
+                                        else { ChatState.memory-action("private", -1); }
                                     }
                                 }
                             }
                         }
 
-                        if !root.temporary: VerticalLayout {
+                        if !ChatState.temporary: VerticalLayout {
                             spacing: 12px;
 
                             // Long-term memory card
@@ -869,45 +818,45 @@ export component CompanionChat inherits Window {
                                         spacing: 8px;
                                         QuietButton {
                                             horizontal-stretch: 1;
-                                            label: root.memory-on ? "暂停记忆" : "开启记忆";
+                                            label: ChatState.memory-on ? "暂停记忆" : "开启记忆";
                                             enabled: controls.unlocked;
-                                            activated => { root.memory-action("enable", -1); }
+                                            activated => { ChatState.memory-action("enable", -1); }
                                         }
-                                        if root.memory-on: QuietButton {
+                                        if ChatState.memory-on: QuietButton {
                                             horizontal-stretch: 1;
-                                            label: root.share-on ? "停止发送记忆" : "允许发送相关记忆";
+                                            label: ChatState.share-on ? "停止发送记忆" : "允许发送相关记忆";
                                             enabled: controls.unlocked;
-                                            activated => { root.memory-action("share", -1); }
+                                            activated => { ChatState.memory-action("share", -1); }
                                         }
                                     }
-                                    if root.memory-on: VerticalLayout {
+                                    if ChatState.memory-on: VerticalLayout {
                                         spacing: 8px;
                                         HorizontalLayout {
                                             spacing: 8px;
                                             Note { text: "可选记忆建议 · 仅本地提取，需手动确认"; horizontal-stretch: 1; vertical-alignment: center; }
-                                            QuietButton { width: 84px; label: root.suggest-on ? "关闭建议" : "开启建议"; enabled: controls.unlocked; activated => { root.memory-action("suggest-toggle", -1); } }
+                                            QuietButton { width: 84px; label: ChatState.suggest-on ? "关闭建议" : "开启建议"; enabled: controls.unlocked; activated => { ChatState.memory-action("suggest-toggle", -1); } }
                                         }
-                                        for sug[i] in root.suggestions: HorizontalLayout {
+                                        for sug[i] in ChatState.suggestions: HorizontalLayout {
                                             spacing: 6px;
                                             Note { text: sug; color: root.fg-primary; horizontal-stretch: 1; vertical-alignment: center; }
-                                            QuietButton { width: 52px; label: "记住"; primary: true; enabled: controls.unlocked; activated => { root.memory-action("accept-suggestion", i); } }
-                                            QuietButton { width: 52px; label: "忽略"; enabled: controls.unlocked; activated => { root.memory-action("dismiss-suggestion", i); } }
+                                            QuietButton { width: 52px; label: "记住"; primary: true; enabled: controls.unlocked; activated => { ChatState.memory-action("accept-suggestion", i); } }
+                                            QuietButton { width: 52px; label: "忽略"; enabled: controls.unlocked; activated => { ChatState.memory-action("dismiss-suggestion", i); } }
                                         }
-                                        Note { text: root.editing < 0 ? "新记忆" : "编辑记忆"; }
-                                        SettingInput { input-label: "记忆内容"; placeholder-text: "例如，桌宠原型叫栗子 #桌宠"; enabled: !root.plan-dirty && !root.saving && root.confirm-op == ""; text <=> root.memory-input; }
+                                        Note { text: ChatState.editing < 0 ? "新记忆" : "编辑记忆"; }
+                                        SettingInput { input-label: "记忆内容"; placeholder-text: "例如，桌宠原型叫栗子 #桌宠"; enabled: !root.plan-dirty && !ChatState.saving && root.confirm-op == ""; text <=> ChatState.memory-input; }
                                         HorizontalLayout {
                                             spacing: 8px;
                                             QuietButton {
                                                 horizontal-stretch: 1;
-                                                label: root.editing < 0 ? "记住" : "保存修改";
+                                                label: ChatState.editing < 0 ? "记住" : "保存修改";
                                                 primary: true;
-                                                enabled: root.memory-input != "" && !root.saving && root.confirm-op == "" && (root.editing < 0 || root.memory-input != root.memories[root.editing].body);
-                                                activated => { root.memory-action(root.editing < 0 ? "add" : "edit", root.editing); }
+                                                enabled: ChatState.memory-input != "" && !ChatState.saving && root.confirm-op == "" && (ChatState.editing < 0 || ChatState.memory-input != ChatState.memories[ChatState.editing].body);
+                                                activated => { ChatState.memory-action(ChatState.editing < 0 ? "add" : "edit", ChatState.editing); }
                                             }
-                                            QuietButton { horizontal-stretch: 1; label: "取消"; enabled: !root.saving && root.confirm-op == ""; activated => { root.memory-input = ""; root.editing = -1; } }
-                                            if root.memories.length > 0: QuietButton { horizontal-stretch: 1; label: "全部忘记"; enabled: controls.unlocked; danger: true; activated => { root.confirm-memory("wipe-facts", -1); } }
+                                            QuietButton { horizontal-stretch: 1; label: "取消"; enabled: !ChatState.saving && root.confirm-op == ""; activated => { ChatState.memory-input = ""; ChatState.editing = -1; } }
+                                            if ChatState.memories.length > 0: QuietButton { horizontal-stretch: 1; label: "全部忘记"; enabled: controls.unlocked; danger: true; activated => { root.confirm-memory("wipe-facts", -1); } }
                                         }
-                                        for item[i] in root.memories: Rectangle {
+                                        for item[i] in ChatState.memories: Rectangle {
                                             border-radius: 10px;
                                             background: root.surface-bg;
                                             VerticalLayout {
@@ -917,7 +866,7 @@ export component CompanionChat inherits Window {
                                                 HorizontalLayout {
                                                     spacing: 6px;
                                                     Note { text: item.source; font-size: 11px; horizontal-stretch: 1; vertical-alignment: center; }
-                                                    QuietButton { width: 52px; height: 26px; label: "编辑"; enabled: controls.unlocked; activated => { root.editing = i; root.memory-input = item.body; mem-scroll.content-y = 0px; } }
+                                                    QuietButton { width: 52px; height: 26px; label: "编辑"; enabled: controls.unlocked; activated => { ChatState.editing = i; ChatState.memory-input = item.body; mem-scroll.content-y = 0px; } }
                                                     QuietButton { width: 52px; height: 26px; label: "忘记"; enabled: controls.unlocked; activated => { root.confirm-memory("forget", i); } }
                                                 }
                                             }
@@ -927,7 +876,7 @@ export component CompanionChat inherits Window {
                             }
 
                             // Archives card
-                            if root.archives.length > 0: Rectangle {
+                            if ChatState.archives.length > 0: Rectangle {
                                 border-radius: 14px;
                                 background: root.bubble-ai-bg;
                                 drop-shadow-color: root.bubble-shadow;
@@ -937,12 +886,12 @@ export component CompanionChat inherits Window {
                                     padding: 14px;
                                     spacing: 8px;
                                     Text { text: "会话归档 · 仅本地查看"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
-                                    for title[i] in root.archives: HorizontalLayout {
+                                    for title[i] in ChatState.archives: HorizontalLayout {
                                         spacing: 8px;
-                                        QuietButton { horizontal-stretch: 1; label: title; activated => { root.memory-action("view", i); } }
+                                        QuietButton { horizontal-stretch: 1; label: title; activated => { ChatState.memory-action("view", i); } }
                                         QuietButton { width: 58px; label: "删除"; enabled: controls.unlocked; activated => { root.confirm-memory("remove-thread", i); } }
                                     }
-                                    if root.archive-body != "": Note { text: root.archive-body; color: root.fg-primary; }
+                                    if ChatState.archive-body != "": Note { text: ChatState.archive-body; color: root.fg-primary; }
                                 }
                             }
 
@@ -960,16 +909,16 @@ export component CompanionChat inherits Window {
                                     Note { text: "仅处理未归纳的较早对话片段，保留来源范围与版本。摘要失败时继续发送最近几轮，绝不默默重发全部历史。"; }
                                     HorizontalLayout {
                                         spacing: 8px;
-                                        QuietButton { horizontal-stretch: 1; label: root.summary-on ? "关闭长对话压缩" : "开启长对话压缩"; enabled: controls.unlocked; activated => { root.memory-action("summary-toggle", -1); } }
-                                        if root.summary-on: QuietButton { horizontal-stretch: 1; label: root.model-summary-on ? "改用本地提取" : "授权模型滚动摘要"; enabled: controls.unlocked; activated => { root.memory-action("summary-model-toggle", -1); } }
+                                        QuietButton { horizontal-stretch: 1; label: ChatState.summary-on ? "关闭长对话压缩" : "开启长对话压缩"; enabled: controls.unlocked; activated => { ChatState.memory-action("summary-toggle", -1); } }
+                                        if ChatState.summary-on: QuietButton { horizontal-stretch: 1; label: ChatState.model-summary-on ? "改用本地提取" : "授权模型滚动摘要"; enabled: controls.unlocked; activated => { ChatState.memory-action("summary-model-toggle", -1); } }
                                     }
-                                    if root.summary-on: HorizontalLayout {
+                                    if ChatState.summary-on: HorizontalLayout {
                                         spacing: 8px;
-                                        QuietButton { horizontal-stretch: 1; label: root.model-summary-on ? "整理未归纳对话（模型）" : "整理未归纳对话（本地）"; enabled: controls.unlocked; activated => { root.memory-action("summarize", -1); } }
-                                        if root.summary-body != "": QuietButton { horizontal-stretch: 1; label: "清除摘要"; enabled: controls.unlocked; activated => { root.memory-action("summary-clear", -1); } }
+                                        QuietButton { horizontal-stretch: 1; label: ChatState.model-summary-on ? "整理未归纳对话（模型）" : "整理未归纳对话（本地）"; enabled: controls.unlocked; activated => { ChatState.memory-action("summarize", -1); } }
+                                        if ChatState.summary-body != "": QuietButton { horizontal-stretch: 1; label: "清除摘要"; enabled: controls.unlocked; activated => { ChatState.memory-action("summary-clear", -1); } }
                                     }
-                                    if root.summary-info != "": Note { text: root.summary-info; }
-                                    if root.summary-body != "": Note { text: root.summary-body; color: root.fg-primary; }
+                                    if ChatState.summary-info != "": Note { text: ChatState.summary-info; }
+                                    if ChatState.summary-body != "": Note { text: ChatState.summary-body; color: root.fg-primary; }
                                 }
                             }
 
@@ -984,13 +933,13 @@ export component CompanionChat inherits Window {
                                     padding: 14px;
                                     spacing: 8px;
                                     Text { text: "跨模型语感与防出戏"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
-                                    Note { text: root.voice-sample-count > 0
-                                        ? "已收录 " + root.voice-sample-count + " 条真实语感锚点。切换任意模型时都会自动无感热切，并带入这些原话锁住 TA 的语气。"
+                                    Note { text: ChatState.voice-sample-count > 0
+                                        ? "已收录 " + ChatState.voice-sample-count + " 条真实语感锚点。切换任意模型时都会自动无感热切，并带入这些原话锁住 TA 的语气。"
                                         : "在任意回复上点击「像 TA」，或从聊天记录导入人格，即可沉淀真实语感锚点；换模型也能保持同一个人。"; }
                                     HorizontalLayout {
                                         spacing: 8px;
-                                        QuietButton { horizontal-stretch: 1; label: root.ooc-retry-on ? "防出戏纠偏：开启" : "防出戏纠偏：关闭"; enabled: controls.unlocked; activated => { root.memory-action("ooc-retry-toggle", -1); } }
-                                        if root.voice-sample-count > 0: QuietButton { horizontal-stretch: 1; label: "清空语感样本"; enabled: controls.unlocked; activated => { root.memory-action("voice-clear", -1); } }
+                                        QuietButton { horizontal-stretch: 1; label: ChatState.ooc-retry-on ? "防出戏纠偏：开启" : "防出戏纠偏：关闭"; enabled: controls.unlocked; activated => { ChatState.memory-action("ooc-retry-toggle", -1); } }
+                                        if ChatState.voice-sample-count > 0: QuietButton { horizontal-stretch: 1; label: "清空语感样本"; enabled: controls.unlocked; activated => { ChatState.memory-action("voice-clear", -1); } }
                                     }
                                     Note { text: "开启防出戏纠偏后，若新模型偶发吐出 AI 客服腔、分点说教或禁语，会自动静默重生成一次再展示。"; }
                                 }
@@ -1007,8 +956,8 @@ export component CompanionChat inherits Window {
                                     padding: 14px;
                                     spacing: 8px;
                                     Text { text: "用量与预算 · 仅当前进程"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
-                                    if root.usage-report != "": Note { text: root.usage-report; }
-                                    QuietButton { label: root.budget-label; enabled: controls.unlocked; activated => { root.memory-action("budget-cycle", -1); } }
+                                    if ChatState.usage-report != "": Note { text: ChatState.usage-report; }
+                                    QuietButton { label: ChatState.budget-label; enabled: controls.unlocked; activated => { ChatState.memory-action("budget-cycle", -1); } }
                                 }
                             }
                         }
@@ -1020,7 +969,7 @@ export component CompanionChat inherits Window {
         // =====================================================================
         // 4B. 1-on-1 Continuous Timeline (Matches lumi_1_1.html)
         // =====================================================================
-        if !root.managing: timeline-wrap := Rectangle {
+        if !ChatState.managing: timeline-wrap := Rectangle {
             vertical-stretch: 1;
             min-height: 120px;
             background: root.canvas-bg;
@@ -1030,7 +979,7 @@ export component CompanionChat inherits Window {
                 clicked => { root.close-ctx(); }
             }
 
-            if root.lines.length == 0 && !root.pending && root.ready: VerticalLayout {
+            if ChatState.lines.length == 0 && !ChatState.pending && ChatState.ready: VerticalLayout {
                 padding: 28px;
                 alignment: center;
                 spacing: 10px;
@@ -1047,10 +996,10 @@ export component CompanionChat inherits Window {
                         LumiMascot {
                             x: (parent.width - self.width) / 2;
                             y: (parent.height - self.height) / 2;
-                            state: root.mascot-state;
-                            synced-face: root.island-face;
-                            has-synced-face: root.has-island-face;
-                            patted => { root.action("pat"); }
+                            state: ChatState.mascot-state;
+                            synced-face: ChatState.island-face;
+                            has-synced-face: ChatState.has-island-face;
+                            patted => { ChatState.action("pat"); }
                         }
                     }
                 }
@@ -1074,7 +1023,7 @@ export component CompanionChat inherits Window {
                 content-height: stack.preferred-height;
                 changed content-y => {
                     root.near-bottom = (stack.height + self.content-y - self.visible-height) < 64px;
-                    if root.near-bottom { root.action("clear-unread"); }
+                    if root.near-bottom { ChatState.action("clear-unread"); }
                 }
 
                 stack := VerticalLayout {
@@ -1092,7 +1041,7 @@ export component CompanionChat inherits Window {
                         }
                     }
 
-                    for line[i] in root.lines: VerticalLayout {
+                    for line[i] in ChatState.lines: VerticalLayout {
                         spacing: 0px;
 
                         // Time Pill
@@ -1140,7 +1089,7 @@ export component CompanionChat inherits Window {
                                     }
                                     TouchArea {
                                         mouse-cursor: pointer;
-                                        clicked => { root.msg-action("reedit", line.id); }
+                                        clicked => { ChatState.msg-action("reedit", line.id); }
                                     }
                                 }
                             }
@@ -1165,10 +1114,10 @@ export component CompanionChat inherits Window {
                                     x: (parent.width - self.width) / 2;
                                     y: (parent.height - self.height) / 2;
                                     small: true;
-                                    state: root.mascot-state == "happy" ? "happy" : "idle";
-                                    synced-face: root.island-face;
-                                    has-synced-face: root.has-island-face;
-                                    patted => { root.action("pat"); }
+                                    state: ChatState.mascot-state == "happy" ? "happy" : "idle";
+                                    synced-face: ChatState.island-face;
+                                    has-synced-face: ChatState.has-island-face;
+                                    patted => { ChatState.action("pat"); }
                                 }
                             }
 
@@ -1243,7 +1192,7 @@ export component CompanionChat inherits Window {
                                             }
                                             TouchArea {
                                                 mouse-cursor: pointer;
-                                                clicked => { root.msg-action("jump", line.quote-id); }
+                                                clicked => { ChatState.msg-action("jump", line.quote-id); }
                                             }
                                         }
 
@@ -1264,10 +1213,10 @@ export component CompanionChat inherits Window {
                                     alignment: line.mine ? end : start;
                                     opacity: bubble-touch.has-hover ? 1.0 : 0.0;
                                     animate opacity { duration: 140ms; }
-                                    ActionPill { text: "引用"; clicked => { root.msg-action("quote", line.id); } }
-                                    ActionPill { text: "复制"; clicked => { root.msg-action("copy", line.id); } }
-                                    if !line.mine: ActionPill { text: "像 TA"; clicked => { root.msg-action("like-voice", line.id); } }
-                                    if line.mine: ActionPill { text: "撤回"; danger: true; clicked => { root.msg-action("recall", line.id); } }
+                                    ActionPill { text: "引用"; clicked => { ChatState.msg-action("quote", line.id); } }
+                                    ActionPill { text: "复制"; clicked => { ChatState.msg-action("copy", line.id); } }
+                                    if !line.mine: ActionPill { text: "像 TA"; clicked => { ChatState.msg-action("like-voice", line.id); } }
+                                    if line.mine: ActionPill { text: "撤回"; danger: true; clicked => { ChatState.msg-action("recall", line.id); } }
                                 }
                             }
 
@@ -1291,7 +1240,7 @@ export component CompanionChat inherits Window {
                     }
 
                     // Live Typing Bubble
-                    if root.pending && root.ready: HorizontalLayout {
+                    if ChatState.pending && ChatState.ready: HorizontalLayout {
                         spacing: 9px;
                         alignment: start;
                         Rectangle {
@@ -1321,7 +1270,7 @@ export component CompanionChat inherits Window {
                                 padding-bottom: 10px;
                                 spacing: 6px;
                                 Text {
-                                    text: root.persona + " 正在输入…";
+                                    text: ChatState.persona + " 正在输入…";
                                     font-size: 12.5px;
                                     color: root.accent-c;
                                     vertical-alignment: center;
@@ -1333,7 +1282,7 @@ export component CompanionChat inherits Window {
             }
 
             // Unread Floating Pill
-            if root.has-unread && !root.near-bottom: Rectangle {
+            if ChatState.has-unread && !root.near-bottom: Rectangle {
                 x: (parent.width - self.width) / 2;
                 y: parent.height - self.height - 12px;
                 width: unread-lbl.preferred-width + 26px;
@@ -1356,7 +1305,7 @@ export component CompanionChat inherits Window {
                     clicked => {
                         root.near-bottom = true;
                         area.content-y = min(0px, area.visible-height - stack.height);
-                        root.action("clear-unread");
+                        ChatState.action("clear-unread");
                     }
                 }
             }
@@ -1365,32 +1314,32 @@ export component CompanionChat inherits Window {
         // =====================================================================
         // 5. Status Banners (Problem / Saving / Usage / Send Preview)
         // =====================================================================
-        if !root.managing && !root.temporary && root.ready && !root.pending && !root.saving && !root.storage-error && (root.plan-notice != "" || root.plan-hint != "") && !root.docked: HorizontalLayout {
+        if !ChatState.managing && !ChatState.temporary && ChatState.ready && !ChatState.pending && !ChatState.saving && !ChatState.storage-error && (ChatState.plan-notice != "" || ChatState.plan-hint != "") && !root.docked: HorizontalLayout {
             spacing: Theme.item-gap;
             padding: Theme.item-gap;
-            Note { text: root.plan-notice != "" ? root.plan-notice : "这条消息提到了日期，要一起定个回访时间吗？"; horizontal-stretch: 1; }
-            QuietButton { width: Theme.row-height * 2.5; label: "查看约定"; activated => { root.managing = true; root.action("close-archive"); } }
-            QuietButton { width: Theme.row-height * 1.6; label: "收起"; activated => { root.plan-notice = ""; root.plan-hint = ""; } }
+            Note { text: ChatState.plan-notice != "" ? ChatState.plan-notice : "这条消息提到了日期，要一起定个回访时间吗？"; horizontal-stretch: 1; }
+            QuietButton { width: Theme.row-height * 2.5; label: "查看约定"; activated => { ChatState.managing = true; ChatState.action("close-archive"); } }
+            QuietButton { width: Theme.row-height * 1.6; label: "收起"; activated => { ChatState.plan-notice = ""; ChatState.plan-hint = ""; } }
         }
-        if root.problem != "": Rectangle {
+        if ChatState.problem != "": Rectangle {
             background: root.surface-bg;
             HorizontalLayout {
                 padding-left: 14px; padding-right: 14px; padding-top: 7px; padding-bottom: 7px;
                 spacing: 8px;
-                Text { text: root.problem; font-size: 11.5px; color: #F87171; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
-                if !root.ready: QuietButton { width: 72px; height: 26px; label: "重新加载"; activated => { root.action("reload"); } }
+                Text { text: ChatState.problem; font-size: 11.5px; color: #F87171; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                if !ChatState.ready: QuietButton { width: 72px; height: 26px; label: "重新加载"; activated => { ChatState.action("reload"); } }
             }
         }
 
-        if root.saving: Rectangle {
+        if ChatState.saving: Rectangle {
             background: root.surface-bg;
             HorizontalLayout {
                 padding-left: 14px; padding-right: 14px; padding-top: 5px; padding-bottom: 5px;
-                Text { text: root.close-after-save ? "保存完成后将自动关闭…" : "正在加密保存…"; font-size: 11px; color: root.fg-secondary; }
+                Text { text: ChatState.close-after-save ? "保存完成后将自动关闭…" : "正在加密保存…"; font-size: 11px; color: root.fg-secondary; }
             }
         }
 
-        if !root.managing && root.preview != "": Rectangle {
+        if !ChatState.managing && ChatState.preview != "": Rectangle {
             background: root.accent-soft-c;
             ScrollView {
                 height: min(84px, details.preferred-height + 16px);
@@ -1399,7 +1348,7 @@ export component CompanionChat inherits Window {
                 details := Text {
                     x: 14px; y: 8px;
                     width: parent.visible-width - 28px;
-                    text: root.preview;
+                    text: ChatState.preview;
                     font-size: 11.5px;
                     color: root.accent-c;
                     wrap: word-wrap;
@@ -1411,8 +1360,8 @@ export component CompanionChat inherits Window {
         // 6. Resizable Standalone Bottom Composer (Matches lumi_1_1.html)
         // =====================================================================
         composer := Rectangle {
-            visible: !root.managing;
-            height: root.managing ? 0px : root.docked ? 112px : root.composer-height;
+            visible: !ChatState.managing;
+            height: ChatState.managing ? 0px : root.docked ? 112px : root.composer-height;
             background: root.composer-bg;
 
             // Subtle top divider
@@ -1471,17 +1420,17 @@ export component CompanionChat inherits Window {
                     HorizontalLayout {
                         spacing: 3px;
                         alignment: start;
-                        IconBtn {
+                        IconButton {
                             width: 28px; height: 26px;
                             label: "拍一拍 Lumi";
                             enabled: !root.confirming;
-                            clicked => { root.action("pat"); }
+                            clicked => { ChatState.action("pat"); }
                             Text { text: "👋"; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
                         }
-                        if root.lines.length > 0 || root.draft != "": IconBtn {
+                        if ChatState.lines.length > 0 || ChatState.draft != "": IconButton {
                             width: 28px; height: 26px;
                             label: "新会话";
-                            enabled: !root.confirming && !root.saving && !root.pending;
+                            enabled: !root.confirming && !ChatState.saving && !ChatState.pending;
                             clicked => { root.confirming = true; }
                             Path {
                                 x: 7px; y: 6px; width: 14px; height: 14px;
@@ -1494,7 +1443,7 @@ export component CompanionChat inherits Window {
                     }
 
                     Text {
-                        text: root.usage != "" && root.preview == "" ? root.usage : "右键消息可引用 / 撤回";
+                        text: ChatState.usage != "" && ChatState.preview == "" ? ChatState.usage : "右键消息可引用 / 撤回";
                         font-size: 11px;
                         color: root.fg-muted;
                         vertical-alignment: center;
@@ -1503,7 +1452,7 @@ export component CompanionChat inherits Window {
                 }
 
                 // Dismissible Quote Preview Strip
-                if root.quote-text != "": HorizontalLayout {
+                if ChatState.quote-text != "": HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 12px;
                     Rectangle {
@@ -1516,7 +1465,7 @@ export component CompanionChat inherits Window {
                             spacing: 6px;
                             Text { text: "引用:"; font-size: 11.5px; font-weight: 500; color: root.accent-c; vertical-alignment: center; }
                             Text {
-                                text: root.quote-sender + ": " + root.quote-text;
+                                text: ChatState.quote-sender + ": " + ChatState.quote-text;
                                 font-size: 11.5px;
                                 color: root.fg-secondary;
                                 overflow: elide;
@@ -1530,7 +1479,7 @@ export component CompanionChat inherits Window {
                                 vertical-alignment: center;
                                 TouchArea {
                                     mouse-cursor: pointer;
-                                    clicked => { root.action("clear-quote"); }
+                                    clicked => { ChatState.action("clear-quote"); }
                                 }
                             }
                         }
@@ -1542,26 +1491,26 @@ export component CompanionChat inherits Window {
                     vertical-stretch: 1;
                     min-height: 36px;
                     input := TextInput {
-                        changed has-focus => { if self.has-focus && root.plans.length > 0 { root.memory-action("plan-check",-1); } }
+                        changed has-focus => { if self.has-focus && ChatState.plans.length > 0 { ChatState.memory-action("plan-check",-1); } }
                         x: 14px;
                         y: 4px;
                         width: parent.width - 28px;
                         height: parent.height - 8px;
-                        text <=> root.draft;
+                        text <=> ChatState.draft;
                         font-size: 13.5px;
                         color: root.fg-primary;
                         wrap: word-wrap;
                         single-line: false;
                         horizontal-alignment: left;
                         vertical-alignment: top;
-                        enabled: !root.managing && !root.pending && !root.confirming;
+                        enabled: !ChatState.managing && !ChatState.pending && !root.confirming;
                         accessible-label: "输入消息";
                         key-pressed(event) => {
                             if event.text == Key.Escape {
                                 if root.ctx-open { root.close-ctx(); }
-                                else if root.search-open { root.search-open = false; }
+                                else if ChatState.search-open { ChatState.search-open = false; }
                                 else if root.docked { root.fold-chat(); }
-                                else { root.close-window(); }
+                                else { ChatState.close-window(); }
                                 return accept;
                             }
                             if event.text == Key.Return && !event.modifiers.shift {
@@ -1572,7 +1521,7 @@ export component CompanionChat inherits Window {
                         }
                         if self.text == "": Text {
                             x: 0px; y: 0px;
-                            text: "发消息给 " + root.persona + "... Enter 发送，Shift+Enter 换行";
+                            text: "发消息给 " + ChatState.persona + "... Enter 发送，Shift+Enter 换行";
                             font-size: 13px;
                             color: root.fg-muted;
                             wrap: word-wrap;
@@ -1588,7 +1537,7 @@ export component CompanionChat inherits Window {
                     alignment: space-between;
 
                     Text {
-                        text: "1 对 1 · " + (root.temporary ? "临时聊天" : root.history-on ? "本地加密保存" : "不保存历史") + (!root.temporary && root.share-on ? " · 记忆预览" : "");
+                        text: "1 对 1 · " + (ChatState.temporary ? "临时聊天" : ChatState.history-on ? "本地加密保存" : "不保存历史") + (!ChatState.temporary && ChatState.share-on ? " · 记忆预览" : "");
                         font-size: 11px;
                         color: root.fg-muted;
                         vertical-alignment: center;
@@ -1599,21 +1548,21 @@ export component CompanionChat inherits Window {
                         width: send-lbl.preferred-width + 26px;
                         height: 30px;
                         border-radius: 10px;
-                        background: root.pending ? root.surface-bg : root.send-bg;
-                        opacity: !root.saving && !root.confirming && root.ready && (root.pending || root.draft != "") ? (send-touch.has-hover ? 0.88 : 1.0) : 0.38;
+                        background: ChatState.pending ? root.surface-bg : root.send-bg;
+                        opacity: !ChatState.saving && !root.confirming && ChatState.ready && (ChatState.pending || ChatState.draft != "") ? (send-touch.has-hover ? 0.88 : 1.0) : 0.38;
                         send-lbl := Text {
-                            text: root.pending && root.ready ? "停止等待" : root.preview != "" ? "确认发送" : root.restored || (root.share-on && !root.temporary) ? "核对并发送" : root.lines.length == 0 ? "确认并发送" : "发送";
+                            text: ChatState.pending && ChatState.ready ? "停止等待" : ChatState.preview != "" ? "确认发送" : ChatState.restored || (ChatState.share-on && !ChatState.temporary) ? "核对并发送" : ChatState.lines.length == 0 ? "确认并发送" : "发送";
                             font-size: 12.5px;
                             font-weight: 500;
-                            color: root.pending ? root.fg-primary : root.send-fg;
+                            color: ChatState.pending ? root.fg-primary : root.send-fg;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
                         send-touch := TouchArea {
-                            enabled: !root.saving && !root.confirming && root.ready && (root.pending || root.draft != "");
+                            enabled: !ChatState.saving && !root.confirming && ChatState.ready && (ChatState.pending || ChatState.draft != "");
                             mouse-cursor: self.enabled ? pointer : default;
                             clicked => {
-                                if root.pending { root.action("stop"); }
+                                if ChatState.pending { ChatState.action("stop"); }
                                 else { root.submit(); }
                             }
                         }
@@ -1659,7 +1608,7 @@ export component CompanionChat inherits Window {
                 ctx-item-t := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
-                        root.msg-action(item.cmd, root.ctx-msg-id);
+                        ChatState.msg-action(item.cmd, root.ctx-msg-id);
                         root.close-ctx();
                     }
                 }
@@ -1679,7 +1628,7 @@ export component CompanionChat inherits Window {
                 ctx-voice-t := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
-                        root.msg-action("like-voice", root.ctx-msg-id);
+                        ChatState.msg-action("like-voice", root.ctx-msg-id);
                         root.close-ctx();
                     }
                 }
@@ -1699,7 +1648,7 @@ export component CompanionChat inherits Window {
                 ctx-recall-t := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
-                        root.msg-action("recall", root.ctx-msg-id);
+                        ChatState.msg-action("recall", root.ctx-msg-id);
                         root.close-ctx();
                     }
                 }
@@ -1710,9 +1659,9 @@ export component CompanionChat inherits Window {
     // =========================================================================
     // 8. Transient Auto-Dismiss Toast (AGENTS.md §8)
     // =========================================================================
-    if root.toast-visible && root.toast-text != "" && root.chat-reveal == 1: Rectangle {
+    if root.toast-visible && ChatState.toast-text != "" && root.chat-reveal == 1: Rectangle {
         x: parent.width - self.width - 18px;
-        y: parent.height - (root.managing ? 56px : root.composer-height + 46px);
+        y: parent.height - (ChatState.managing ? 56px : root.composer-height + 46px);
         width: toast-lbl.preferred-width + 26px;
         height: 32px;
         border-radius: 12px;
@@ -1721,11 +1670,39 @@ export component CompanionChat inherits Window {
         drop-shadow-blur: 18px;
         drop-shadow-offset-y: 6px;
         toast-lbl := Text {
-            text: root.toast-text;
+            text: ChatState.toast-text;
             font-size: 12px;
             color: root.fg-primary;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
+    }
+}
+
+export component CompanionChat inherits Window {
+    title: "Lumi 陪伴聊天";
+    in property <bool> docked;
+    in property <float> chat-reveal: 1;
+    in property <int> strip-edge;
+    callback dock-chat(bool);
+    callback fold-chat;
+    icon: @image-url("../../../../assets/Lumi_Glass_Icons/03_settings_center/lumi_settings_64x64.png");
+    default-font-family: "MiSans";
+    no-frame: true;
+    min-width: 340px;
+    min-height: 460px;
+    preferred-width: 426px;
+    preferred-height: 636px;
+    background: Theme.dark-mode ? (root.docked ? #000000 : #0D0D0F) : #FFFFFF;
+
+    CompanionChatView {
+        width: parent.width;
+        height: parent.height;
+        embedded: false;
+        docked: root.docked;
+        chat-reveal: root.chat-reveal;
+        strip-edge: root.strip-edge;
+        dock-chat(d) => { root.dock-chat(d); }
+        fold-chat => { root.fold-chat(); }
     }
 }

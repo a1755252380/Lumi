@@ -1,3 +1,4 @@
+pub(crate) mod ai_policy;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io,
@@ -181,6 +182,7 @@ struct Entry {
 impl Entry {
     fn start(
         &mut self,
+        root: &Path,
         slots: &Arc<SlotHub>,
         host_events: &Arc<Mutex<VecDeque<HostPluginEvent>>>,
     ) {
@@ -188,6 +190,7 @@ impl Entry {
             return;
         }
         match Worker::start(
+            root,
             self.candidate.clone(),
             Arc::clone(slots),
             Arc::clone(host_events),
@@ -308,6 +311,7 @@ impl Manager {
 
     fn request(&mut self, method: &str, params: Value) -> io::Result<Value> {
         match method {
+            "extensions.ai_policy" => self.ai_policy(&params),
             "extensions.list" => Ok(self.list()),
             "extensions.scan" => {
                 let reloaded = self.reload(None)?;
@@ -325,6 +329,7 @@ impl Manager {
                     return Err(invalid("unknown plugin"));
                 }
                 self.check_startup_release(id)?;
+                ai_policy::forget(&self.root, id)?;
                 self.stop(id)?;
                 Ok(self.list())
             }
@@ -338,6 +343,114 @@ impl Manager {
                     .find(|item| item.key.plugin_id == id && item.spec.id == slot_id)
                     .is_some_and(|item| self.slots.action(&item.key, None));
                 Ok(json!({"ok": ok}))
+            }
+            "extensions.widgets_snapshot" => {
+                let declarations: Vec<_> = self
+                    .entries
+                    .iter()
+                    .flat_map(|(id, entry)| {
+                        let name = entry.candidate.manifest.name.clone();
+                        entry
+                            .candidate
+                            .manifest
+                            .desktop_widgets
+                            .iter()
+                            .map(move |spec| {
+                                json!({
+                                    "plugin_id": id,
+                                    "plugin_name": name,
+                                    "spec": spec,
+                                })
+                            })
+                    })
+                    .collect();
+                let updates: Vec<_> = self
+                    .entries
+                    .iter()
+                    .flat_map(|(id, entry)| {
+                        entry
+                            .worker
+                            .as_ref()
+                            .map(|w| w.widgets())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(move |update| {
+                                json!({
+                                    "plugin_id": id,
+                                    "update": update,
+                                })
+                            })
+                    })
+                    .collect();
+                Ok(json!({"declarations": declarations, "updates": updates}))
+            }
+            "extensions.widget_action" => {
+                let id = request_id(&params)?;
+                let event: lumi_sdk::rpc::WidgetActionEvent =
+                    serde_json::from_value(params["event"].clone())?;
+                if !event.valid() {
+                    return Err(invalid("invalid desktop widget action"));
+                }
+                let ok = self
+                    .entries
+                    .get(id)
+                    .filter(|entry| {
+                        entry
+                            .candidate
+                            .manifest
+                            .capabilities
+                            .iter()
+                            .any(|cap| cap == lumi_sdk::rpc::DESKTOP_WIDGET_CAPABILITY)
+                    })
+                    .and_then(|entry| entry.worker.as_ref())
+                    .is_some_and(|worker| {
+                        if worker.status().state == "running" {
+                            worker.notify(lumi_sdk::rpc::WIDGET_ACTION, json!(event));
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                Ok(json!({"ok": ok}))
+            }
+            "extensions.open_standalone" => {
+                let id = request_id(&params)?;
+                let (ok, closed_seq) = self
+                    .entries
+                    .get(id)
+                    .filter(|entry| {
+                        entry
+                            .candidate
+                            .manifest
+                            .capabilities
+                            .iter()
+                            .any(|cap| cap == lumi_sdk::rpc::STANDALONE_WINDOW_CAPABILITY)
+                    })
+                    .and_then(|entry| entry.worker.as_ref())
+                    .map_or((false, 0), |worker| {
+                        if worker.status().state == "running" {
+                            let seq = worker.standalone_closed_seq();
+                            worker.notify(lumi_sdk::rpc::PANEL_OPEN_STANDALONE, json!({}));
+                            (true, seq)
+                        } else {
+                            (false, 0)
+                        }
+                    });
+                Ok(json!({"ok": ok, "closed_seq": closed_seq}))
+            }
+            "extensions.standalone_status" => {
+                let id = request_id(&params)?;
+                let (running, closed_seq) = self
+                    .entries
+                    .get(id)
+                    .and_then(|entry| entry.worker.as_ref())
+                    .map_or((false, 0), |worker| {
+                        (
+                            worker.status().state == "running",
+                            worker.standalone_closed_seq(),
+                        )
+                    });
+                Ok(json!({"running": running, "closed_seq": closed_seq}))
             }
             "extensions.overlay" => {
                 let entry = self.entries.get(request_id(&params)?)
@@ -355,6 +468,74 @@ impl Manager {
                     .is_some_and(|worker| {
                         if worker.status().state == "running" {
                             worker.notify(lumi_sdk::rpc::PANEL_EMBED, json!(embed));
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                Ok(json!({"ok": ok}))
+            }
+            "extensions.panel_mount" => {
+                let id = request_id(&params)?;
+                let mount: lumi_sdk::rpc::PanelMount =
+                    serde_json::from_value(params["mount"].clone())?;
+                let ok = self
+                    .entries
+                    .get(id)
+                    .filter(|entry| {
+                        entry
+                            .candidate
+                            .manifest
+                            .capabilities
+                            .iter()
+                            .any(|cap| cap == lumi_sdk::rpc::NATIVE_PANEL_CAPABILITY)
+                    })
+                    .and_then(|entry| entry.worker.as_ref())
+                    .is_some_and(|worker| {
+                        if worker.status().state == "running" {
+                            worker.notify(lumi_sdk::rpc::PANEL_MOUNT, json!(mount));
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                Ok(json!({"ok": ok}))
+            }
+            "extensions.panel_view" => {
+                let id = request_id(&params)?;
+                let since = params["since_revision"].as_u64().unwrap_or(0);
+                let reply = self
+                    .entries
+                    .get(id)
+                    .and_then(|entry| entry.worker.as_ref())
+                    .map_or_else(
+                        || json!({"running": false, "unchanged": false, "view": Value::Null}),
+                        |worker| worker.panel_view(since),
+                    );
+                Ok(reply)
+            }
+            "extensions.panel_event" => {
+                let id = request_id(&params)?;
+                let event: lumi_sdk::rpc::PanelEvent =
+                    serde_json::from_value(params["event"].clone())?;
+                if !event.valid() {
+                    return Err(invalid("invalid native panel event"));
+                }
+                let ok = self
+                    .entries
+                    .get(id)
+                    .filter(|entry| {
+                        entry
+                            .candidate
+                            .manifest
+                            .capabilities
+                            .iter()
+                            .any(|cap| cap == lumi_sdk::rpc::NATIVE_PANEL_CAPABILITY)
+                    })
+                    .and_then(|entry| entry.worker.as_ref())
+                    .is_some_and(|worker| {
+                        if worker.status().state == "running" {
+                            worker.notify(lumi_sdk::rpc::PANEL_EVENT, json!(event));
                             true
                         } else {
                             false
@@ -453,6 +634,13 @@ impl Manager {
                     "highlights": entry.candidate.manifest.highlights,
                     "latest_change": entry.candidate.manifest.latest_change,
                     "slots": entry.candidate.manifest.slots,
+                    "desktop_widgets": entry.candidate.manifest.desktop_widgets,
+                    "standalone_window": entry
+                        .candidate
+                        .manifest
+                        .capabilities
+                        .iter()
+                        .any(|cap| cap == lumi_sdk::rpc::STANDALONE_WINDOW_CAPABILITY),
                     "settings_sidebar": settings_sidebar(&entry.candidate.manifest),
                     "state": state,
                     "detail": detail,
@@ -578,7 +766,7 @@ impl Manager {
                     error: None,
                 };
                 if !self.unconfirmed.contains(&id) {
-                    entry.start(&self.slots, &self.host_events);
+                    entry.start(&self.root, &self.slots, &self.host_events);
                 }
                 self.entries.insert(id, entry);
                 reloaded += 1;
@@ -601,6 +789,9 @@ impl Manager {
         {
             candidate.effective_config()?;
         }
+        if self.entries.get(id).is_some_and(|old| Some(&old.candidate) != candidate.as_ref()) {
+            ai_policy::forget(&self.root,id)?;
+        }
         self.stop(id)?;
         self.entries.remove(id);
         if let Some(candidate) = candidate {
@@ -609,7 +800,7 @@ impl Manager {
                 worker: None,
                 error: None,
             };
-            entry.start(&self.slots, &self.host_events);
+            entry.start(&self.root, &self.slots, &self.host_events);
             self.entries.insert(id.to_owned(), entry);
         }
         Ok(())
@@ -715,7 +906,7 @@ impl Manager {
     }
 
     fn install_staged_plugin(&mut self, id: &str, staging: &std::path::Path) -> io::Result<Value> {
-        if let Err(err) = self.stop(id) {
+        if let Err(err) = ai_policy::forget(&self.root,id).and_then(|_| self.stop(id)) {
             let _ = std::fs::remove_dir_all(staging);
             return Err(err);
         }
@@ -761,6 +952,7 @@ impl Manager {
             return Err(invalid("内置功能可在设置中心关闭"));
         }
         self.check_startup_release(&id)?;
+        ai_policy::forget(&self.root,&id)?;
         self.stop(&id)?;
         // 再次核对停止前最后一笔接管是否已经落盘。
         if let Err(error) = self.check_startup_release(&id) {
@@ -800,11 +992,21 @@ fn settings_sidebar(manifest: &lumi_sdk::Manifest) -> Option<Value> {
     let panel = manifest.slots.iter().find(|slot| {
         slot.mode == lumi_sdk::SlotMode::Grid && slot.action.as_deref() == Some("open_panel")
     });
-    if manifest.settings_schema.is_empty() && panel.is_none() {
+    let native_panel = manifest
+        .capabilities
+        .iter()
+        .any(|cap| cap == lumi_sdk::rpc::NATIVE_PANEL_CAPABILITY);
+    let standalone_window = manifest
+        .capabilities
+        .iter()
+        .any(|cap| cap == lumi_sdk::rpc::STANDALONE_WINDOW_CAPABILITY);
+    if manifest.settings_schema.is_empty() && panel.is_none() && !native_panel {
         return None;
     }
     Some(json!({
         "panel_slot": panel.map(|slot| &slot.id),
+        "native_panel": native_panel,
+        "standalone_window": standalone_window,
         "icon": manifest.sidebar_icon,
     }))
 }
@@ -887,6 +1089,8 @@ mod tests {
         )).unwrap();
         m.validate().unwrap();
         assert_eq!(settings_sidebar(&m).unwrap()["panel_slot"], "manager_entry");
+        assert_eq!(settings_sidebar(&m).unwrap()["native_panel"], false);
+        assert_eq!(settings_sidebar(&m).unwrap()["standalone_window"], true);
         m.capabilities.clear();
         assert!(settings_sidebar(&m).is_none());
         m.capabilities.push("settings-sidebar".into());
@@ -894,6 +1098,10 @@ mod tests {
         assert!(settings_sidebar(&m).unwrap()["panel_slot"].is_null());
         m.settings_schema.clear();
         assert!(settings_sidebar(&m).is_none());
+        m.capabilities.push(lumi_sdk::rpc::NATIVE_PANEL_CAPABILITY.into());
+        m.capabilities.push(lumi_sdk::rpc::STANDALONE_WINDOW_CAPABILITY.into());
+        assert_eq!(settings_sidebar(&m).unwrap()["native_panel"], true);
+        assert_eq!(settings_sidebar(&m).unwrap()["standalone_window"], true);
     }
 
     fn modify_event(paths: Vec<PathBuf>) -> Event {

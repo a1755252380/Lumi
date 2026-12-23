@@ -6,7 +6,7 @@ use std::{
 };
 
 use lumi_core::{
-    avoidance::{ForegroundState, ForegroundWindow, foreground_window},
+    avoidance::{ForegroundState, ForegroundWindow, foreground_window, is_taskbar_window},
     config::{AppConfig, DockAutoHideSpeed, DockBarConfig, DockEdge, DockHideMode, DockItemConfig, DockWidgetKind},
     display::{Monitor, ScreenEdge, primary_monitor, to_pixels, topology},
     event::PluginDockWidget,
@@ -302,6 +302,7 @@ struct Runtime {
     app_click: Option<AppClick>,
     volume: Option<VolumeMonitor>,
     tracked_foreground: HWND,
+    last_app_foreground: HWND,
     light: bool,
     real_backdrop_blur: bool,
     glass_refraction: bool,
@@ -411,6 +412,7 @@ impl Runtime {
             app_click: None,
             volume: None,
             tracked_foreground: HWND::default(),
+            last_app_foreground: HWND::default(),
             light: theme::is_apps_light_theme(),
             real_backdrop_blur: config.aesthetics.real_backdrop_blur,
             glass_refraction: config.aesthetics.glass_refraction,
@@ -566,7 +568,26 @@ impl Runtime {
 
     fn update_visibility(&mut self) -> Result<()> {
         if self.visible {
-            let foreground = foreground_window(unsafe { GetForegroundWindow() });
+            let active = unsafe { GetForegroundWindow() };
+            let effective = if is_taskbar_window(active) {
+                // 点击任务栏切换窗口时，若原前景应用窗口仍可见且未最小化，沿用其前景状态，
+                // 避免误判为回到桌面导致已收起的 Dock 闪现并在鼠标上移时被置顶。
+                if !self.last_app_foreground.is_invalid()
+                    && unsafe {
+                        IsWindow(self.last_app_foreground).as_bool()
+                            && IsWindowVisible(self.last_app_foreground).as_bool()
+                            && !IsIconic(self.last_app_foreground).as_bool()
+                    }
+                {
+                    self.last_app_foreground
+                } else {
+                    active
+                }
+            } else {
+                self.last_app_foreground = active;
+                active
+            };
+            let foreground = foreground_window(effective);
             let cursor = cursor();
             let island_owns_pointer = cursor.is_some_and(|point| self.island_regions.iter()
                 .flatten().any(|&region| in_rect(region, point)));
@@ -717,6 +738,13 @@ impl Runtime {
             }
             POINTER_UP if self.bar(hwnd).is_some() => {
                 let screen = overlay_point(msg.lParam);
+                // Windows 可能合并移动消息，松手坐标也要参与拖动阈值和跨栏判定。
+                let bar = self
+                    .bars
+                    .iter_mut()
+                    .find(|bar| bar.window.hwnd() == hwnd)
+                    .unwrap();
+                bar.drag_to(screen, &self.displays)?;
                 if self.cross_drop(config_path, hwnd, screen)? {
                     self.app_click = None;
                     return Ok(true);
@@ -735,14 +763,8 @@ impl Runtime {
                     let (x, y) = bar.local_point(point);
                     bar.layout.hit(x, y)
                 });
-                let mut click = bar.drag.is_none() && hit.is_some_and(|(container, item)| {
-                    item.is_some_and(|index| matches!(
-                        bar.layout.containers[container].items[index].config,
-                        DockItemConfig::Widget { .. }
-                    ))
-                });
+                let mut click = bar.take_widget_click(hit);
                 if bar.drag.is_some() {
-                    bar.drag_to(screen, &self.displays)?;
                     click = bar.drag.as_ref().is_some_and(|drag| {
                         !drag.active && matches!(
                             drag.kind,
@@ -1294,6 +1316,7 @@ struct DockBar {
     edge_deadline: Option<EdgeDeadline>,
     edge_anchor: Option<i32>,
     drag: Option<Drag>,
+    pressed_widget: Option<(usize, usize)>,
     hover: Option<(usize, Option<usize>)>,
     pointer_over: bool,
     hover_pending: bool,
@@ -1336,6 +1359,7 @@ impl DockBar {
             edge_deadline: None,
             edge_anchor: None,
             drag: None,
+            pressed_widget: None,
             hover: None,
             pointer_over: false,
             hover_pending: false,
@@ -1393,8 +1417,6 @@ impl DockBar {
 
     fn reveal_sensors(&self) -> impl Iterator<Item = RECT> {
         let primary = self.sensor();
-        let work_edge = self.reveal_sensor(self.monitor.work);
-        let work_edge = (work_edge != primary).then_some(work_edge);
         let hint_trigger = (!self.promoted && self.has_edge_hint())
             .then(|| {
                 Placement::for_dock_with_length(
@@ -1406,7 +1428,8 @@ impl DockBar {
             })
             .flatten()
             .map(|hint| hint.trigger);
-        std::iter::once(primary).chain(work_edge).chain(hint_trigger)
+        // 仅使用物理屏幕边缘与提示条触发，避免工作区边缘（任务栏上沿/最大化窗口底边）误唤出 Dock。
+        std::iter::once(primary).chain(hint_trigger)
     }
 
     fn has_edge_hint(&self) -> bool {
@@ -1493,11 +1516,16 @@ impl DockBar {
             });
             let wants_reveal = hit.is_some() && (self.promoted || !island_owns_pointer);
             let timing = edge_timing(self.config.auto_hide_speed);
+            // 与系统任务栏同边时使用较长的交界驻留时间，减少划向任务栏切换窗口时的误唤出。
+            let on_taskbar_edge =
+                has_taskbar_on_edge(self.wake_edge(), self.monitor.area, self.monitor.work);
             let delay = if !wants_reveal {
                 timing.hide
-            } else if hit.is_some_and(|(sensor, point)| {
-                self.seam_sensors(sensor).any(|segment| in_rect(segment, point))
-            }) {
+            } else if on_taskbar_edge
+                || hit.is_some_and(|(sensor, point)| {
+                    self.seam_sensors(sensor).any(|segment| in_rect(segment, point))
+                })
+            {
                 timing.seam
             } else {
                 timing.reveal
@@ -1573,6 +1601,7 @@ impl DockBar {
     }
 
     fn finish_exit(&mut self) {
+        self.pressed_widget = None;
         self.backdrop = None;
         self.window.set_visible(false);
         self._subclass.state.hit_regions.borrow_mut().clear();
@@ -1585,6 +1614,7 @@ impl DockBar {
     }
 
     fn rebuild(&mut self) {
+        self.pressed_widget = None;
         self.layout = DockLayout::new(&self.config, monitor_size_dips(&self.monitor));
         self.hover = None;
         self.dirty = true;
@@ -1655,7 +1685,15 @@ impl DockBar {
         }
     }
 
+    // 捕获丢失或按下落在穿透间隙时，单独的松手消息不能触发组件。
+    fn take_widget_click(&mut self, hit: Option<(usize, Option<usize>)>) -> bool {
+        self.pressed_widget
+            .take()
+            .is_some_and(|(group, index)| hit == Some((group, Some(index))))
+    }
+
     fn begin_drag(&mut self, origin: POINT, client: POINT, alt: bool) {
+        self.pressed_widget = None;
         if self.reveal.is_active() {
             return;
         }
@@ -1678,31 +1716,31 @@ impl DockBar {
                 ],
             }
         });
-        let item = (!alt)
-            .then(|| {
-                let (container, Some(index)) = self.layout.hit(x, y)? else {
-                    return None;
-                };
-                let [cx, cy] = self.layout.item_center(container, index);
-                matches!(
-                    self.layout.containers[container].items[index].config,
-                    DockItemConfig::App { .. }
-                )
-                .then_some(DragKind::Item {
-                    container,
-                    index,
-                    point: origin,
-                    grab: [cx - x, cy - y],
-                    redraw: false,
-                })
+        let hit = self.layout.hit(x, y);
+        let item = if !alt
+            && kind.is_none()
+            && let Some((container, Some(index))) = hit
+        {
+            if matches!(
+                self.layout.containers[container].items[index].config,
+                DockItemConfig::Widget { .. }
+            ) {
+                self.pressed_widget = Some((container, index));
+                return;
+            }
+            let [cx, cy] = self.layout.item_center(container, index);
+            Some(DragKind::Item {
+                container,
+                index,
+                point: origin,
+                grab: [cx - x, cy - y],
+                redraw: false,
             })
-            .flatten();
+        } else {
+            None
+        };
         let kind = kind.or(item).or_else(|| {
-            (alt || self
-                .layout
-                .hit(x, y)
-                .is_some_and(|(_, item)| item.is_none()))
-            .then(|| {
+            (alt || hit.is_some_and(|(_, item)| item.is_none())).then(|| {
                 let width = (self.bounds.right - self.bounds.left).max(1);
                 let height = (self.bounds.bottom - self.bounds.top).max(1);
                 DragKind::Move {
@@ -1965,6 +2003,7 @@ impl DockBar {
     }
 
     fn cancel_drag(&mut self) -> Result<()> {
+        self.pressed_widget = None;
         if let Some(drag) = self.drag.take() {
             if let DragKind::Item {
                 container,
@@ -2454,6 +2493,16 @@ fn nearest_edge(bounds: RECT, work: RECT, limit: i32) -> DockEdge {
     .map_or(DockEdge::Floating, |(_, _, edge)| edge)
 }
 
+fn has_taskbar_on_edge(edge: DockEdge, area: RECT, work: RECT) -> bool {
+    match edge {
+        DockEdge::Bottom => work.bottom < area.bottom,
+        DockEdge::Top => work.top > area.top,
+        DockEdge::Left => work.left > area.left,
+        DockEdge::Right => work.right < area.right,
+        DockEdge::Floating => false,
+    }
+}
+
 fn hover_can_reveal(mode: DockHideMode, edge: DockEdge, maximized: bool) -> bool {
     mode == DockHideMode::AlwaysHide || edge != DockEdge::Floating || !maximized
 }
@@ -2923,18 +2972,20 @@ mod tests {
     }
 
     #[test]
-    fn bottom_dock_accepts_both_edges_and_stays_open_across_the_taskbar_gap() {
+    fn bottom_dock_wakes_only_at_physical_edge_and_stays_open_across_the_taskbar_gap() {
         let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
         let work = RECT { bottom: 1032, ..screen };
         let dock = RECT { left: 600, top: 940, right: 1320, bottom: 1024 };
         let physical_edge = reveal_region(DockEdge::Bottom, dock, screen, 3, false);
-        let work_edge = reveal_region(DockEdge::Bottom, dock, work, 3, false);
         let open_region = reveal_region(DockEdge::Bottom, dock, screen, 3, true);
         assert!(in_rect(physical_edge, POINT { x: 960, y: 1079 }));
-        assert!(in_rect(work_edge, POINT { x: 960, y: 1031 }));
-        assert!(!in_rect(work_edge, POINT { x: 580, y: 1031 }));
+        // 最大化窗口底边 / 任务栏上沿不再触发底部 Dock 唤醒。
+        assert!(!in_rect(physical_edge, POINT { x: 960, y: 1031 }));
         assert!(in_rect(open_region, POINT { x: 960, y: 1055 }));
         assert!(in_rect(open_region, POINT { x: 960, y: 990 }));
+        assert!(has_taskbar_on_edge(DockEdge::Bottom, screen, work));
+        assert!(!has_taskbar_on_edge(DockEdge::Top, screen, work));
+        assert!(!has_taskbar_on_edge(DockEdge::Bottom, screen, screen));
     }
 
     #[test]

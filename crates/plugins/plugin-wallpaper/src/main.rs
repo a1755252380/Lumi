@@ -1093,6 +1093,9 @@ fn main() -> io::Result<()> {
                             }
                         }
                     }
+                    rpc::PANEL_OPEN_STANDALONE => {
+                        let _ = cmd_tx.send(UiCommand::OpenPanel);
+                    }
                     ACTION_INVOKE => {
                         let action = serde_json::from_value::<SlotAction>(call.params);
                         let handled = match action.as_ref().map(|a| a.action.as_str()) {

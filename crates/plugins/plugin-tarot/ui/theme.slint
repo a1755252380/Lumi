@@ -1,0 +1,61 @@
+export global TarotTheme {
+    in-out property <bool> dark-mode: true;
+
+    // Typography
+    out property <string> font-serif: "Noto Serif SC";
+    out property <string> font-sans: "Microsoft YaHei";
+
+    // Page & Panel backgrounds
+    out property <brush> bg-page: dark-mode
+        ? @linear-gradient(155deg, #1b213a 0%, #0b0d17 55%, #05060b 100%)
+        : @linear-gradient(155deg, #fdf9f1 0%, #f3ece0 55%, #e6dac4 100%);
+
+    out property <color> panel-bg: dark-mode ? #0f121ecc : #fffcf6d9;
+    out property <color> panel-border: dark-mode ? #d8b67940 : #8b65303d;
+    out property <color> panel-shadow: dark-mode ? #000000c8 : #4834182e;
+
+    // Surface & Borders
+    out property <color> surface: dark-mode ? #ffffff0a : #8b65300d;
+    out property <color> surface-hover: dark-mode ? #d8b6791a : #8b65301a;
+    out property <color> surface-border: dark-mode ? #d8b6792e : #8b653033;
+
+    // Typography colors
+    out property <color> text-primary: dark-mode ? #f5efe6 : #241e17;
+    out property <color> text-secondary: dark-mode ? #bbb2a2 : #635543;
+    out property <color> text-muted: dark-mode ? #7c7468 : #93836e;
+
+    // Gold accents
+    out property <color> gold: dark-mode ? #d8b679 : #8c652f;
+    out property <color> gold-bright: dark-mode ? #f5dea9 : #6a491b;
+    out property <color> gold-soft: dark-mode ? #d8b67924 : #8b65301f;
+    out property <color> gold-strong: dark-mode ? #d8b67942 : #8b653036;
+    out property <color> gold-border: dark-mode ? #d8b67975 : #8b65306b;
+
+    // Crimson (Reversed pill)
+    out property <color> crimson: dark-mode ? #e59393 : #a84949;
+    out property <color> crimson-soft: dark-mode ? #e5939324 : #a849491c;
+    out property <color> crimson-border: dark-mode ? #e5939361 : #a8494957;
+
+    // Ambient dust RGB
+    out property <color> dust-base: dark-mode ? #eed094 : #9e7234;
+
+    // Card front tokens
+    out property <brush> card-bg: dark-mode
+        ? @linear-gradient(165deg, #191e32 0%, #101322 60%, #151a2c 100%)
+        : @linear-gradient(165deg, #fbf6eb 0%, #f1e6d2 62%, #e8dabf 100%);
+    out property <brush> card-inner-bg: dark-mode
+        ? @linear-gradient(180deg, #232a46 0%, #121525 74%, #0c0e19 100%)
+        : @linear-gradient(180deg, #fffaf0 0%, #f3e8d2 74%, #e5d5b5 100%);
+    out property <color> card-border: dark-mode ? #d8b67994 : #8b65308a;
+    out property <color> card-text: dark-mode ? #f5ecd9 : #2a2117;
+    out property <color> card-sub: dark-mode ? #c8b082 : #7a5c32;
+
+    // Empty drawn table slot
+    out property <color> empty-slot-bg: dark-mode ? #d8b67908 : #8b653008;
+    out property <color> empty-slot-border: dark-mode ? #d8b6793d : #8b65303d;
+
+    // Radii
+    out property <length> radius-panel: 30px;
+    out property <length> radius-card: 16px;
+    out property <length> radius-pill: 999px;
+}

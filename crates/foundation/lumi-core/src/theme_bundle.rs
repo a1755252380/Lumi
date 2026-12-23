@@ -546,11 +546,17 @@ fn apply_custom_theme_scoped(config: &mut AppConfig, scope: ThemeApplyScope) -> 
 
 fn default_dock_surface(material: DockMaterial) -> (f32, f32) {
     match material {
-        DockMaterial::Transparent | DockMaterial::AmbientAura => (0.0, 0.0),
+        DockMaterial::Transparent | DockMaterial::Borderless | DockMaterial::AmbientAura => {
+            (0.0, 0.0)
+        }
         DockMaterial::AppleGlass
         | DockMaterial::ModularPills
         | DockMaterial::FrostedIsland
         | DockMaterial::PrismGlass
+        | DockMaterial::LiquidGlass
+        | DockMaterial::Metal
+        | DockMaterial::Paper
+        | DockMaterial::Mica
         | DockMaterial::MultiGrid => (0.7, 1.0),
     }
 }

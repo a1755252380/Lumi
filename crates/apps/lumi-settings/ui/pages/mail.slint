@@ -1,9 +1,10 @@
+import {
+    SettingSelect, QuietButton, JellySegment, JellyToggle, SettingCard,
+    SettingInput, Card as FieldCard, Theme
+} from "@aether-ui";
 import { SettingsDrawerForm } from "../overlays.slint";
-import { SettingSelect } from "../setting-select.slint";
-import { QuietButton, JellySegment, JellyToggle, SettingCard, SettingInput } from "../components.slint";
-import { FieldList, FieldCard } from "../fields.slint";
+import { FieldList } from "../fields.slint";
 import { Settings } from "../settings.slint";
-import { Theme } from "../theme.slint";
 
 export component MailPage inherits VerticalLayout {
     spacing: Theme.section-gap;

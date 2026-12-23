@@ -3,6 +3,8 @@
 mod backup;
 mod config;
 mod login;
+#[cfg(all(test, windows))]
+mod panel_test;
 mod platform;
 mod registry;
 mod report;
@@ -40,6 +42,7 @@ slint::include_modules!();
 
 enum UiCommand {
     ShowManager,
+    ShowStandalone,
     Feedback(String),
     History(String, Vec<report::Run>),
     PreviewTest(String),
@@ -64,6 +67,7 @@ enum UiCommand {
 
 enum HostCommand {
     Overlay(rpc::PanelOverlay),
+    StandaloneClosed,
     UpsertSlot(SlotUpdate),
     RemoveSlot(SlotAddress),
 }
@@ -225,11 +229,16 @@ fn main() -> io::Result<()> {
             {
                 let manager_weak = manager.as_weak();
                 let timer = toast_timer.clone();
+                let closed_tx = host_tx.clone();
                 manager.window().on_close_requested(move || {
                     timer.stop();
                     if let Some(win) = manager_weak.upgrade() {
+                        let was_standalone = !win.get_embedded();
                         win.set_toast_visible(false);
                         let _ = win.hide();
+                        if was_standalone {
+                            let _ = closed_tx.send(HostCommand::StandaloneClosed);
+                        }
                     }
                     CloseRequestResponse::HideWindow
                 });
@@ -436,8 +445,7 @@ fn main() -> io::Result<()> {
     let mut last_backup_label = String::new();
     let ui_timer = Timer::default();
     let ui_tx_clone = ui_tx.clone();
-    let mut embedded_parent: Option<isize> = None;
-    let mut saved_window_style: Option<isize> = None;
+    let panel = lumi_sdk::panel::EmbedController::default();
     let manager_slot_loop = manager_slot.clone();
     ui_timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
         while let Ok(cmd) = ui_rx.try_recv() {
@@ -448,15 +456,21 @@ fn main() -> io::Result<()> {
                         continue;
                     };
                     refresh_manager_model();
-                    if let Some(parent) = embedded_parent {
-                        if !focus_parent_window(parent) {
-                            detach_manager_window(&win, &mut embedded_parent, saved_window_style);
-                            let _ = win.show();
-                        }
-                    } else {
+                    if !panel.bring_host_to_front() {
+                        panel.detach(&*win);
                         win.set_embedded(false);
                         let _ = win.show();
                     }
+                }
+                UiCommand::ShowStandalone => {
+                    let Some(win) = ensure_manager(theme_is_light, &last_backup_label, running)
+                    else {
+                        continue;
+                    };
+                    refresh_manager_model();
+                    panel.detach(&*win);
+                    win.set_embedded(false);
+                    let _ = win.show();
                 }
                 UiCommand::OverlayResult(answer) => {
                     let matches = pending_removal.borrow().as_ref()
@@ -475,17 +489,14 @@ fn main() -> io::Result<()> {
                         };
                         win.set_dark_mode(embed.dark_mode);
                         win.set_accent_index(embed.accent_index);
-                        if embedded_parent != Some(embed.parent_hwnd as isize) {
+                        if !panel.is_embedded() {
                             refresh_manager_model();
                         }
-                        embed_manager_window(
-                            &win,
-                            embed,
-                            &mut embedded_parent,
-                            &mut saved_window_style,
-                        );
+                        win.set_embedded(true);
+                        panel.attach(&*win, embed, |win| win.set_embedded(false));
                     } else if let Some(win) = manager_slot_loop.borrow().clone() {
-                        detach_manager_window(&win, &mut embedded_parent, saved_window_style);
+                        panel.detach(&*win);
+                        win.set_embedded(false);
                     }
                 }
                 UiCommand::ApplySettings(new_cfg) => {
@@ -683,7 +694,8 @@ fn main() -> io::Result<()> {
                     control.request_abort();
                     toast_timer.stop();
                     if let Some(win) = manager_slot_loop.borrow().clone() {
-                        detach_manager_window(&win, &mut embedded_parent, saved_window_style);
+                        panel.detach(&*win);
+                        win.set_embedded(false);
                     }
                     let _ = slint::quit_event_loop();
                 }
@@ -902,6 +914,9 @@ fn run_ipc_loop(
                 HostCommand::Overlay(overlay) => {
                     let _ = client.notify(rpc::PANEL_OVERLAY, json!(overlay));
                 }
+                HostCommand::StandaloneClosed => {
+                    let _ = client.notify(rpc::PANEL_STANDALONE_CLOSED, json!({}));
+                }
                 HostCommand::UpsertSlot(update) => {
                     let _ = client.notify(SLOT_UPSERT, json!(update));
                 }
@@ -998,6 +1013,9 @@ fn run_ipc_loop(
                     let _ = ui_tx.send(UiCommand::OverlayResult(answer));
                 }
             }
+            rpc::PANEL_OPEN_STANDALONE => {
+                let _ = ui_tx.send(UiCommand::ShowStandalone);
+            }
             rpc::PANEL_EMBED => {
                 if let Ok(embed) = serde_json::from_value::<rpc::PanelEmbed>(msg.params) {
                     let _ = ui_tx.send(UiCommand::EmbedPanel(embed));
@@ -1018,162 +1036,11 @@ fn run_ipc_loop(
 }
 
 #[cfg(windows)]
-fn manager_hwnd(window: &slint::Window) -> Option<windows::Win32::Foundation::HWND> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let handle = window.window_handle();
-    let raw = handle.window_handle().ok()?.as_raw();
-    match raw {
-        RawWindowHandle::Win32(h) => Some(windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _)),
-        _ => None,
-    }
-}
-
-#[cfg(windows)]
-fn embed_manager_window(
-    win: &ManagerWindow,
-    embed: rpc::PanelEmbed,
-    embedded_parent: &mut Option<isize>,
-    saved_style: &mut Option<isize>,
-) {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, IsWindow, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
-        SW_SHOWNOACTIVATE, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS, WS_DLGFRAME,
-        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
-    };
-
-    let parent = HWND(embed.parent_hwnd as *mut _);
-    if !unsafe { IsWindow(parent).as_bool() } {
-        return;
-    }
-    win.set_embedded(true);
-    let parent_key = embed.parent_hwnd as isize;
-    let strip = (WS_POPUP.0
-        | WS_CAPTION.0
-        | WS_DLGFRAME.0
-        | WS_THICKFRAME.0
-        | WS_MINIMIZEBOX.0
-        | WS_MAXIMIZEBOX.0
-        | WS_SYSMENU.0
-        | WS_BORDER.0) as isize;
-    let enforce_child = |child: HWND,
-                         embedded_parent: &mut Option<isize>,
-                         saved_style: &mut Option<isize>| {
-        unsafe {
-            let current = GetWindowLongPtrW(child, GWL_STYLE);
-            let _ = saved_style.get_or_insert(current);
-            let child_style = (current & !strip) | (WS_CHILD.0 | WS_CLIPSIBLINGS.0) as isize;
-            if current != child_style {
-                SetWindowLongPtrW(child, GWL_STYLE, child_style);
-            }
-            if *embedded_parent != Some(parent_key) {
-                let _ = SetParent(child, parent);
-                *embedded_parent = Some(parent_key);
-            }
-        }
-    };
-
-    // 若 HWND 已存在，先切换为子窗口并挂接到宿主，避免首次 win.show() 闪出独立顶层窗口。
-    if let Some(child) = manager_hwnd(win.window()) {
-        enforce_child(child, embedded_parent, saved_style);
-    }
-    // 必须调用 Slint 的 win.show()，否则 Slint 内部仍认为窗口隐藏而不会创建渲染表面或绘制内容。
-    if !win.window().is_visible() {
-        let _ = win.show();
-    }
-    let Some(child) = manager_hwnd(win.window()) else {
-        return;
-    };
-    // win.show() 后再次强制校验无标题栏子窗口样式，防止 winit 恢复装饰边框。
-    enforce_child(child, embedded_parent, saved_style);
-    let width = embed.width.max(1);
-    let height = embed.height.max(1);
-    unsafe {
-        let _ = SetWindowPos(
-            child,
-            None,
-            embed.x,
-            embed.y,
-            width,
-            height,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
-        );
-        let _ = ShowWindow(child, SW_SHOWNOACTIVATE);
-    }
-    win.window()
-        .set_size(slint::PhysicalSize::new(width as u32, height as u32));
-    win.window().request_redraw();
-}
-
-#[cfg(windows)]
-fn detach_manager_window(
-    win: &ManagerWindow,
-    embedded_parent: &mut Option<isize>,
-    saved_style: Option<isize>,
-) {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, WS_VISIBLE,
-    };
-
-    if embedded_parent.take().is_some() {
-        if let Some(child) = manager_hwnd(win.window()) {
-            unsafe {
-                let _ = ShowWindow(child, SW_HIDE);
-                let _ = SetParent(child, HWND(std::ptr::null_mut()));
-                if let Some(orig) = saved_style {
-                    // 恢复原样式时清除 WS_VISIBLE，避免脱离瞬间闪出空白顶层窗口框。
-                    SetWindowLongPtrW(child, GWL_STYLE, orig & !(WS_VISIBLE.0 as isize));
-                    let _ = SetWindowPos(
-                        child,
-                        None,
-                        0,
-                        0,
-                        820,
-                        600,
-                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                    );
-                }
-            }
-        }
-        win.set_embedded(false);
-        let _ = win.hide();
-    }
-}
-
-#[cfg(windows)]
-fn focus_parent_window(parent_key: isize) -> bool {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
-    };
-
-    let parent = HWND(parent_key as *mut _);
-    unsafe {
-        if !IsWindow(parent).as_bool() {
-            return false;
-        }
-        let _ = ShowWindow(
-            parent,
-            if IsIconic(parent).as_bool() {
-                SW_RESTORE
-            } else {
-                SW_SHOW
-            },
-        );
-        let _ = SetForegroundWindow(parent);
-        true
-    }
-}
-
-#[cfg(windows)]
 fn drag_standalone_window(window: &slint::Window) {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, HTCAPTION, WM_NCLBUTTONDOWN};
-    if let Some(hwnd) = manager_hwnd(window) {
+    if let Some(hwnd) = lumi_sdk::panel::hwnd(window) {
         unsafe {
             let _ = ReleaseCapture();
             let _ = SendMessageW(
@@ -1188,28 +1055,6 @@ fn drag_standalone_window(window: &slint::Window) {
 
 #[cfg(not(windows))]
 fn drag_standalone_window(_window: &slint::Window) {}
-
-#[cfg(not(windows))]
-fn embed_manager_window(
-    _win: &ManagerWindow,
-    _embed: rpc::PanelEmbed,
-    _embedded_parent: &mut Option<isize>,
-    _saved_style: &mut Option<isize>,
-) {
-}
-
-#[cfg(not(windows))]
-fn detach_manager_window(
-    _win: &ManagerWindow,
-    _embedded_parent: &mut Option<isize>,
-    _saved_style: Option<isize>,
-) {
-}
-
-#[cfg(not(windows))]
-fn focus_parent_window(_parent_key: isize) -> bool {
-    false
-}
 
 #[cfg(test)]
 mod tests {

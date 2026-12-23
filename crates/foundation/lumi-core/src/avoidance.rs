@@ -54,6 +54,27 @@ fn classify(app_open: bool, fullscreen: bool) -> ForegroundState {
     }
 }
 
+fn is_taskbar_class(class: &[u16]) -> bool {
+    [
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "TaskListThumbnailWnd",
+        "NotifyIconOverflowWindow",
+    ]
+    .into_iter()
+    .any(|name| class.iter().copied().eq(name.encode_utf16()))
+}
+
+/// 判断窗口是否为系统任务栏及其切换预览/溢出托盘表面。
+pub fn is_taskbar_window(window: HWND) -> bool {
+    if window.is_invalid() {
+        return false;
+    }
+    let mut class = [0u16; 256];
+    let len = unsafe { GetClassNameW(window, &mut class) } as usize;
+    len > 0 && is_taskbar_class(&class[..len])
+}
+
 fn excluded(pid: u32, own_pid: u32, class: &[u16]) -> bool {
     pid == own_pid
         || [
@@ -231,6 +252,10 @@ mod tests {
             &"WorkerW".encode_utf16().collect::<Vec<_>>()
         ));
         assert!(!excluded(2, 1, &[]));
+        assert!(is_taskbar_class(&"Shell_TrayWnd".encode_utf16().collect::<Vec<_>>()));
+        assert!(is_taskbar_class(&"Shell_SecondaryTrayWnd".encode_utf16().collect::<Vec<_>>()));
+        assert!(is_taskbar_class(&"TaskListThumbnailWnd".encode_utf16().collect::<Vec<_>>()));
+        assert!(!is_taskbar_class(&"Progman".encode_utf16().collect::<Vec<_>>()));
     }
 
     #[test]

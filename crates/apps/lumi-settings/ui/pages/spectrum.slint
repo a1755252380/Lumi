@@ -1,7 +1,7 @@
-import { SettingCard, LiveStage, MockDesktopWindow, MiniTaskbar, QuietButton, JellyToggle, SettingInput } from "../components.slint";
-import { FieldCard, FieldList, FieldRow } from "../fields.slint";
+import { SettingCard, QuietButton, JellyToggle, SettingInput, Card as FieldCard, Theme } from "@aether-ui";
+import { LiveStage, MockDesktopWindow, MiniTaskbar } from "../components.slint";
+import { FieldRow } from "../fields.slint";
 import { Settings } from "../settings.slint";
-import { Theme } from "../theme.slint";
 
 component WorkWindow inherits MockDesktopWindow {
     x: 18px;
@@ -171,15 +171,42 @@ export component SpectrumPage inherits VerticalLayout {
             }
         }
     }
+    // 保持 Rust 字段索引不变，桌面工具栏覆盖的选项按需展开。
+    property <bool> details;
     FieldCard {
-        for offset in 3: FieldRow { index: offset; divided: offset > 0; }
-        for offset in max(0, Settings.spectrum-position-section - 4): FieldRow {
-            index: 4 + offset;
+        for field[i] in [0, 1, 2, 5, 6]: FieldRow { index: field; divided: i > 0; }
+    }
+    FieldCard {
+        for field[i] in [17, 14, 15, 16, 21, 22]: FieldRow { index: field; divided: i > 0; }
+    }
+    FieldCard {
+        HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            Text {
+                text: "外观与布局";
+                font-size: Theme.body-size;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: root.details ? "收起" : "展开";
+                    activated => { root.details = !root.details; }
+                }
+            }
         }
     }
-    FieldList { start: Settings.spectrum-position-section + 1; end: Settings.spectrum-color-section; }
-    FieldList { start: Settings.spectrum-color-section + 1; }
-    FieldCard {
+    if root.details: FieldCard {
+        for field[i] in [4, 7, 8, 9, 10, 11, 12, 18, 19, 20, 24, 25]: FieldRow {
+            index: field;
+            divided: i > 0;
+        }
+    }
+    if root.details: FieldCard {
         HorizontalLayout {
             height: Theme.row-height;
             padding-left: Theme.row-inset;

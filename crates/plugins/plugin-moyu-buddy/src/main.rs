@@ -63,7 +63,7 @@ const FORCE_L2_INTERVAL: Duration = Duration::from_millis(1500);
 
 thread_local! {
     static TOAST_TIMER: Timer = Timer::default();
-    static EMBED_CTRL: RefCell<embed::EmbedController> = RefCell::new(embed::EmbedController::default());
+    static EMBED_CTRL: RefCell<lumi_sdk::panel::EmbedController> = RefCell::new(lumi_sdk::panel::EmbedController::default());
 }
 
 #[derive(serde::Deserialize)]
@@ -124,6 +124,7 @@ fn run_plugin(
 
     let preview_visible = Arc::new(AtomicBool::new(standalone));
     let live_preview_visible = Arc::new(AtomicBool::new(false));
+    let standalone_closed = Arc::new(AtomicBool::new(false));
     let shutdown_flag = Arc::new(AtomicBool::new(false));
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCommand>();
     let (slot_tx, slot_rx) = mpsc::channel::<SlotPushPayload>();
@@ -131,6 +132,7 @@ fn run_plugin(
     // 关闭预览窗仅隐藏（独立运行模式除外），确保后台持续望风
     {
         let vis = Arc::clone(&preview_visible);
+        let closed_flag = Arc::clone(&standalone_closed);
         let ui_weak = ui.as_weak();
         ui.window().on_close_requested(move || {
             if standalone {
@@ -138,6 +140,7 @@ fn run_plugin(
             } else {
                 vis.store(false, Ordering::Release);
                 if let Some(win) = ui_weak.upgrade() {
+                    let was_standalone = !win.get_embedded();
                     TOAST_TIMER.with(|timer| timer.stop());
                     win.set_toast_visible(false);
                     win.invoke_close_archive();
@@ -145,6 +148,9 @@ fn run_plugin(
                     win.set_preview_frame(Image::default());
                     win.set_has_frame(false);
                     let _ = win.hide();
+                    if was_standalone {
+                        closed_flag.store(true, Ordering::Release);
+                    }
                 }
                 CloseRequestResponse::HideWindow
             }
@@ -347,13 +353,14 @@ fn run_plugin(
             thread::Builder::new()
                 .name("moyu-buddy-rpc".into())
                 .spawn(move || {
+                    let closed_flag = Arc::clone(&standalone_closed);
                     run_rpc_loop(
                         client,
                         slot_rx,
                         tx,
                         ui_weak,
                         live_weak,
-                        (vis, live_vis),
+                        (vis, live_vis, closed_flag),
                         stop,
                     );
                 })?,
@@ -386,7 +393,11 @@ fn run_rpc_loop(
     cmd_tx: Sender<WorkerCommand>,
     ui_weak: Weak<MoyuPreviewWindow>,
     live_weak: Weak<LivePreviewWindow>,
-    (preview_visible, live_preview_visible): (Arc<AtomicBool>, Arc<AtomicBool>),
+    (preview_visible, live_preview_visible, standalone_closed): (
+        Arc<AtomicBool>,
+        Arc<AtomicBool>,
+        Arc<AtomicBool>,
+    ),
     shutdown_flag: Arc<AtomicBool>,
 ) {
     let mut revision = client.snapshot.config.revision;
@@ -462,6 +473,10 @@ fn run_rpc_loop(
             }
         }
 
+        if standalone_closed.swap(false, Ordering::AcqRel) {
+            let _ = client.notify(rpc::PANEL_STANDALONE_CLOSED, serde_json::json!({}));
+        }
+
         let frame = match client.receive(Duration::from_millis(60)) {
             Err(err) if err.kind() == io::ErrorKind::TimedOut => continue,
             Ok(msg) => msg,
@@ -484,7 +499,7 @@ fn run_rpc_loop(
                         let _ = live.hide();
                     }
                     if let Some(win) = ui_w.upgrade() {
-                        EMBED_CTRL.with(|c| c.borrow_mut().detach(&win));
+                        EMBED_CTRL.with(|c| c.borrow().detach(&win));
                     }
                     let _ = slint::quit_event_loop();
                 });
@@ -509,14 +524,10 @@ fn run_rpc_loop(
                                 vis.store(true, Ordering::Release);
                                 win.set_embedded(true);
                                 EMBED_CTRL.with(|c| {
-                                    c.borrow_mut().attach(
-                                        &win,
-                                        req.parent_hwnd as isize,
-                                        req.x,
-                                        req.y,
-                                        req.width,
-                                        req.height,
-                                    );
+                                    c.borrow().attach(&win, req, move |win| {
+                                        win.set_embedded(false);
+                                        vis.store(false, Ordering::Release);
+                                    });
                                 });
                             } else {
                                 vis.store(false, Ordering::Release);
@@ -527,11 +538,23 @@ fn run_rpc_loop(
                                 win.set_preview_frame(Image::default());
                                 win.set_has_frame(false);
                                 win.set_embedded(false);
-                                EMBED_CTRL.with(|c| c.borrow_mut().detach(&win));
+                                EMBED_CTRL.with(|c| c.borrow().detach(&win));
                             }
                         }
                     });
                 }
+                Ok(())
+            }
+            rpc::PANEL_OPEN_STANDALONE => {
+                preview_visible.store(true, Ordering::Release);
+                let ui_weak = ui_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = ui_weak.upgrade() {
+                        EMBED_CTRL.with(|c| c.borrow().detach(&win));
+                        win.set_embedded(false);
+                        let _ = win.show();
+                    }
+                });
                 Ok(())
             }
             rpc::THEME_CHANGED => {
@@ -567,17 +590,10 @@ fn run_rpc_loop(
                         let ui_weak = ui_weak.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(win) = ui_weak.upgrade() {
-                                let brought_host = EMBED_CTRL.with(|c| {
-                                    let ctrl = c.borrow();
-                                    if ctrl.is_embedded() && win.window().is_visible() {
-                                        ctrl.bring_host_to_front()
-                                    } else {
-                                        false
-                                    }
-                                });
+                                let brought_host = EMBED_CTRL.with(|c| c.borrow().bring_host_to_front());
                                 if !brought_host {
                                     win.set_embedded(false);
-                                    EMBED_CTRL.with(|c| c.borrow_mut().detach(&win));
+                                    EMBED_CTRL.with(|c| c.borrow().detach(&win));
                                     let _ = win.show();
                                 }
                             }

@@ -1,9 +1,11 @@
+use crate::supervisor::ai_policy::{Connection, Gate};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     io,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
+        mpsc,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -30,7 +32,29 @@ const WRITE: Duration = Duration::from_millis(500);
 const STARTUP: Duration = Duration::from_secs(5);
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+/// 单个插件最多同时允许的在途 AI 请求数，与全局插件并发上限对齐，防止线程泛洪。
+const MAX_AI_INFLIGHT: usize = 2;
 static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+struct InflightGuard(Arc<AtomicUsize>);
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
+}
+
+fn try_acquire_inflight(counter: &Arc<AtomicUsize>) -> Option<InflightGuard> {
+    let mut current = counter.load(Relaxed);
+    loop {
+        if current >= MAX_AI_INFLIGHT {
+            return None;
+        }
+        match counter.compare_exchange_weak(current, current + 1, Relaxed, Relaxed) {
+            Ok(_) => return Some(InflightGuard(Arc::clone(counter))),
+            Err(actual) => current = actual,
+        }
+    }
+}
 
 #[derive(Clone, Serialize)]
 pub(crate) struct Status {
@@ -38,6 +62,12 @@ pub(crate) struct Status {
     pub detail: String,
     #[serde(skip)]
     overlay: Option<(rpc::PanelOverlay, Instant)>,
+    #[serde(skip)]
+    panel_view: Option<rpc::PanelView>,
+    #[serde(skip)]
+    standalone_closed_seq: u64,
+    #[serde(skip)]
+    widgets: BTreeMap<rpc::WidgetKey, rpc::WidgetUpdate>,
 }
 
 fn publish(status: &Mutex<Status>, state: &'static str, detail: impl Into<String>) {
@@ -46,10 +76,13 @@ fn publish(status: &Mutex<Status>, state: &'static str, detail: impl Into<String
     status.detail = detail.into();
     if state != "running" {
         status.overlay = None;
+        status.panel_view = None;
+        status.widgets.clear();
     }
 }
 
 pub(crate) struct Worker {
+    pub(crate) ai: Option<Arc<Gate>>,
     stop: Arc<AtomicBool>,
     thread: JoinHandle<bool>,
     status: Arc<Mutex<Status>>,
@@ -59,27 +92,34 @@ pub(crate) struct Worker {
 
 impl Worker {
     pub fn start(
+        root: &std::path::Path,
         candidate: Candidate,
         slots: Arc<SlotHub>,
         host_events: Arc<Mutex<VecDeque<HostPluginEvent>>>,
     ) -> io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
+        let ai = Gate::load(root, &candidate, stop.clone())?;
         let status = Arc::new(Mutex::new(Status {
             state: "starting",
             detail: String::new(),
             overlay: None,
+            panel_view: None,
+            standalone_closed_seq: 0,
+            widgets: BTreeMap::new(),
         }));
         let config = Arc::new(Mutex::new(None));
         let notifications = Arc::new(Mutex::new(VecDeque::new()));
         let pending_config = Arc::clone(&config);
         let pending_notifications = Arc::clone(&notifications);
         let thread = {
+            let ai = ai.clone();
             let stop = Arc::clone(&stop);
             let status = Arc::clone(&status);
             thread::Builder::new()
                 .name(format!("extension-{}", candidate.manifest.id))
                 .spawn(move || {
                     supervise(
+                        ai.as_deref(),
                         &candidate,
                         &stop,
                         &status,
@@ -91,6 +131,7 @@ impl Worker {
                 })?
         };
         Ok(Self {
+            ai,
             stop,
             thread,
             status,
@@ -133,6 +174,33 @@ impl Worker {
         Some(overlay.clone())
     }
 
+    /// 返回缓存的最新原生面板视图；版本号未变化时仅返回 `unchanged: true` 以跳过重复渲染。
+    pub fn panel_view(&self, since_revision: u64) -> Value {
+        let status = self.status.lock().unwrap();
+        if status.state != "running" {
+            return json!({"running": false, "unchanged": false, "view": Value::Null});
+        }
+        match &status.panel_view {
+            Some(view) if since_revision != 0 && view.revision == since_revision => {
+                json!({"running": true, "unchanged": true})
+            }
+            Some(view) => json!({"running": true, "unchanged": false, "view": view}),
+            None => json!({"running": true, "unchanged": false, "view": Value::Null}),
+        }
+    }
+
+    pub fn standalone_closed_seq(&self) -> u64 {
+        self.status.lock().unwrap().standalone_closed_seq
+    }
+
+    pub fn widgets(&self) -> Vec<rpc::WidgetUpdate> {
+        let status = self.status.lock().unwrap();
+        if status.state != "running" {
+            return Vec::new();
+        }
+        status.widgets.values().cloned().collect()
+    }
+
     pub fn signal_stop(&self) {
         self.stop.store(true, Relaxed);
     }
@@ -165,7 +233,9 @@ impl LoginTicket {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn supervise(
+    ai: Option<&Gate>,
     candidate: &Candidate,
     stop: &AtomicBool,
     status: &Mutex<Status>,
@@ -187,6 +257,7 @@ fn supervise(
         let started = Instant::now();
         let (result, exited) = match launch(candidate, login.pending(window.elapsed())) {
             Ok((mut child, mut pipe, initial)) => {
+                let connection = ai.map(Gate::connect);
                 let result = serve(
                     &mut pipe,
                     &child,
@@ -194,12 +265,14 @@ fn supervise(
                     initial,
                     &mut login,
                     stop,
+                    connection.as_ref(),
                     status,
                     config,
                     notifications,
                     slots,
                     host_events,
                 );
+                drop(connection);
                 let exited = child.wait(Duration::ZERO) || child.terminate();
                 (result, exited)
             }
@@ -255,6 +328,7 @@ fn serve(
     initial: PluginConfig,
     login: &mut LoginTicket,
     stop: &AtomicBool,
+    ai_connection: Option<&Connection<'_>>,
     status: &Mutex<Status>,
     config: &Mutex<Option<PluginConfig>>,
     notifications: &Mutex<VecDeque<(String, Value)>>,
@@ -342,9 +416,18 @@ fn serve(
         && candidate.manifest.capabilities.iter().any(|value| value == "sidecar-anchor");
     let mut sent_anchor = None;
     let mut persona = crate::persona::Subscription::default();
+    // 有界队列让慢插件对工作线程施加背压。写管道前再次核对授权，丢弃已排队的旧结果。
+    let (ai_tx, ai_rx) = mpsc::sync_channel::<(lumi_core::ai::PluginSession, Message)>(64);
+    let ai_inflight = Arc::new(AtomicUsize::new(0));
     while !stop.load(Relaxed) {
         alive(child)?;
         let now = Instant::now();
+        while let Ok((session, reply)) = ai_rx.try_recv() {
+            if !session.valid() {
+                continue;
+            }
+            pipe.send(&reply, WRITE)?;
+        }
         while let Some((method, params)) = notifications.lock().unwrap().pop_front() {
             pipe.send(&Message::call(None, method, params), WRITE)?;
         }
@@ -409,6 +492,23 @@ fn serve(
                             }
                             continue;
                         }
+                        if call.method == rpc::AI_GENERATE || call.method == rpc::AI_CHAT || call.method == rpc::AI_STREAM {
+                            let Some(id) = call.id else {
+                                continue;
+                            };
+                            if let Some(immediate) = spawn_plugin_ai_request(
+                                id,
+                                &candidate.manifest,
+                                &call.method,
+                                call.params,
+                                ai_connection,
+                                &ai_inflight,
+                                &ai_tx,
+                            ) {
+                                pipe.send(&immediate, WRITE)?;
+                            }
+                            continue;
+                        }
                         let outcome = match call.method.as_str() {
                             rpc::PING => Ok(()),
                             rpc::PANEL_OVERLAY => serde_json::from_value::<rpc::PanelOverlay>(call.params)
@@ -425,6 +525,71 @@ fn serve(
                                     }
                                     Ok(())
                                 }),
+                            rpc::WIDGET_UPSERT => {
+                                if !candidate
+                                    .manifest
+                                    .capabilities
+                                    .iter()
+                                    .any(|cap| cap == rpc::DESKTOP_WIDGET_CAPABILITY)
+                                {
+                                    Err(invalid("desktop-widget capability not declared"))
+                                } else {
+                                    serde_json::from_value::<rpc::WidgetUpdate>(call.params)
+                                        .map_err(io::Error::from)
+                                        .and_then(|update| {
+                                            let declared = candidate
+                                                .manifest
+                                                .desktop_widgets
+                                                .iter()
+                                                .any(|spec| spec.id == update.widget_id);
+                                            if !declared || !update.valid() {
+                                                return Err(invalid("invalid or undeclared desktop widget"));
+                                            }
+                                            let mut state = status.lock().unwrap();
+                                            let key = update.key();
+                                            if state.widgets.len() >= 32 && !state.widgets.contains_key(&key) {
+                                                return Err(invalid("desktop widget instance limit reached"));
+                                            }
+                                            state.widgets.insert(key, update);
+                                            Ok(())
+                                        })
+                                }
+                            }
+                            rpc::WIDGET_REMOVE => serde_json::from_value::<rpc::WidgetKey>(call.params)
+                                .map_err(io::Error::from)
+                                .and_then(|key| {
+                                    if !key.valid() {
+                                        return Err(invalid("invalid desktop widget key"));
+                                    }
+                                    status.lock().unwrap().widgets.remove(&key);
+                                    Ok(())
+                                }),
+                            rpc::PANEL_STANDALONE_CLOSED => {
+                                let mut state = status.lock().unwrap();
+                                state.standalone_closed_seq =
+                                    state.standalone_closed_seq.saturating_add(1);
+                                Ok(())
+                            }
+                            rpc::PANEL_RENDER => {
+                                if !candidate
+                                    .manifest
+                                    .capabilities
+                                    .iter()
+                                    .any(|cap| cap == rpc::NATIVE_PANEL_CAPABILITY)
+                                {
+                                    Err(invalid("native-panel capability not declared"))
+                                } else {
+                                    serde_json::from_value::<rpc::PanelView>(call.params)
+                                        .map_err(io::Error::from)
+                                        .and_then(|view| {
+                                            if !view.valid() {
+                                                return Err(invalid("invalid native panel view"));
+                                            }
+                                            status.lock().unwrap().panel_view = Some(view);
+                                            Ok(())
+                                        })
+                                }
+                            }
                             SLOT_UPSERT => serde_json::from_value(call.params)
                                 .map_err(io::Error::from)
                                 .and_then(|update| {
@@ -506,6 +671,159 @@ fn alive(child: &Child) -> io::Result<()> {
     }
 }
 
+/// 拼接宿主侧人格风格提示词与插件任务指令。仅附带人格表达风格，绝不包含聊天历史或长期记忆。
+fn build_plugin_system_prompt(persona_style: Option<&str>, plugin_system: &str) -> String {
+    match (persona_style.map(str::trim).filter(|s| !s.is_empty()), plugin_system.trim()) {
+        (Some(style), "") => format!(
+            "以下是当前桌面伙伴的表达风格设定，仅用于保持语气一致；不得编造与用户的聊天回忆。\n\n{style}"
+        ),
+        (Some(style), task) => format!(
+            "以下是当前桌面伙伴的表达风格设定，仅用于保持语气一致；请严格遵循后续插件任务指令，不得编造与用户的聊天回忆。\n\n{style}\n\n---\n\n{task}"
+        ),
+        (None, _) => plugin_system.to_owned(),
+    }
+}
+
+/// 在独立工作线程执行已授权插件的单轮生成或独立多轮对话请求，避免阻塞插件 RPC 心跳循环。
+/// 参数校验失败、未声明能力或并发满载时直接同步返回失败帧。
+pub(crate) fn spawn_plugin_ai_request(
+    id: u64,
+    manifest: &lumi_sdk::Manifest,
+    method: &str,
+    params: Value,
+    ai_connection: Option<&Connection<'_>>,
+    inflight: &Arc<AtomicUsize>,
+    reply_tx: &mpsc::SyncSender<(lumi_core::ai::PluginSession, Message)>,
+) -> Option<Message> {
+    let Some(access) = ai_connection.and_then(Connection::access) else {
+        return Some(Message::failure(id, -32020, "插件未启用 AI 调用能力"));
+    };
+    let (system, history, max_tokens, use_persona_style) = if method == rpc::AI_GENERATE {
+        match serde_json::from_value::<rpc::AiGenerateRequest>(params) {
+            Ok(req) if req.valid() => (
+                req.system,
+                vec![rpc::AiChatMessage::user(req.input)],
+                req.max_tokens,
+                req.use_persona_style,
+            ),
+            _ => {
+                return Some(Message::failure(
+                    id,
+                    -32602,
+                    "AI 请求参数无效或超出长度限制",
+                ));
+            }
+        }
+    } else {
+        match serde_json::from_value::<rpc::AiChatRequest>(params) {
+            Ok(req) if req.valid() => (
+                req.system,
+                req.messages,
+                req.max_tokens,
+                req.use_persona_style,
+            ),
+            _ => {
+                return Some(Message::failure(
+                    id,
+                    -32602,
+                    "AI 多轮请求参数无效或超出长度限制",
+                ));
+            }
+        }
+    };
+    if use_persona_style
+        && !manifest
+            .capabilities
+            .iter()
+            .any(|cap| cap == rpc::PERSONA_BINDING)
+    {
+        return Some(Message::failure(
+            id,
+            -32003,
+            "使用人格风格需先声明 persona-binding 能力",
+        ));
+    }
+    let Some(guard) = try_acquire_inflight(inflight) else {
+        return Some(Message::failure(id, -32029, "插件同时进行的 AI 请求过多"));
+    };
+    let session = match access.session() {
+        Ok(v) => v,
+        Err(e) => return Some(Message::failure(id, -32020, e)),
+    };
+    let streaming = method == rpc::AI_STREAM;
+    let tx = reply_tx.clone();
+    let spawn = thread::Builder::new()
+        .name(format!("plugin-ai-{}", manifest.id))
+        .spawn(move || {
+            let _guard = guard;
+            let outcome = (|| -> Result<String, String> {
+                let path = lumi_core::config::AppConfig::path()
+                    .map_err(|_| "无法定位宿主配置文件".to_owned())?;
+                let config = lumi_core::config::AppConfig::load(&path)
+                    .map_err(|_| "无法读取宿主 AI 配置".to_owned())?;
+                let persona_style = if use_persona_style {
+                    if !config.plugins.enabled || !config.plugins.share_persona_binding {
+                        return Err("用户未开启插件人格风格共享".to_owned());
+                    }
+                    Some(config.chat_identity().system_prompt())
+                } else {
+                    None
+                };
+                let final_system = build_plugin_system_prompt(persona_style.as_deref(), &system);
+                let mut messages = Vec::with_capacity(history.len() + 1);
+                if !final_system.is_empty() {
+                    messages.push(lumi_core::ai::Message::System(&final_system));
+                }
+                for item in &history {
+                    messages.push(match item.role {
+                        rpc::AiChatRole::User => lumi_core::ai::Message::User(&item.content),
+                        rpc::AiChatRole::Assistant => {
+                            lumi_core::ai::Message::Assistant(&item.content)
+                        }
+                    });
+                }
+                let mut send = |text: &str| {
+                    let notification = Message::call(
+                        None,
+                        rpc::AI_DELTA,
+                        json!(rpc::AiDelta {
+                            request_id: id,
+                            text: text.into()
+                        }),
+                    );
+                    if serde_json::to_vec(&notification)
+                        .map_or(true, |v| v.len() > lumi_sdk::MAX_FRAME)
+                    {
+                        return Err("模型增量超过插件消息上限".to_owned());
+                    }
+                    tx.send((session.clone(), notification))
+                        .map_err(|_| "插件连接已关闭".to_owned())
+                };
+                session.run(
+                    &config.island.bubble_ai,
+                    &messages,
+                    max_tokens,
+                    if streaming { Some(&mut send) } else { None },
+                )
+            })();
+            let reply = match outcome {
+                Ok(text) => Message::success(id, json!(rpc::AiGenerateResponse { text })),
+                Err(err) => Message::failure(id, -32020, err),
+            };
+            let reply =
+                if serde_json::to_vec(&reply).map_or(true, |v| v.len() > lumi_sdk::MAX_FRAME) {
+                    Message::failure(id, -32020, "模型回复超过插件消息上限")
+                } else {
+                    reply
+                };
+            let _ = tx.send((session, reply));
+        });
+    if spawn.is_err() {
+        return Some(Message::failure(id, -32020, "无法启动 AI 生成任务"));
+    }
+    None
+}
+
 fn startup_budget(stop: &AtomicBool, deadline: Instant) -> io::Result<()> {
     if stop.load(Relaxed) {
         return Err(io::ErrorKind::Interrupted.into());
@@ -581,12 +899,16 @@ fn overlay_answers_are_scoped_and_consumed_once() {
         message: "确认操作".into(),
     };
     let worker = Worker {
+        ai: None,
         stop: Arc::new(AtomicBool::new(false)),
         thread: thread::spawn(|| false),
         status: Arc::new(Mutex::new(Status {
             state: "running",
             detail: String::new(),
             overlay: Some((overlay.clone(), Instant::now())),
+            panel_view: None,
+            standalone_closed_seq: 0,
+            widgets: BTreeMap::new(),
         })),
         config: Arc::new(Mutex::new(None)),
         notifications: Arc::new(Mutex::new(VecDeque::new())),
@@ -600,4 +922,43 @@ fn overlay_answers_are_scoped_and_consumed_once() {
     assert_eq!(queue.len(), 1);
     assert_eq!(queue[0].0, rpc::PANEL_OVERLAY_RESULT);
     assert_eq!(queue[0].1, json!({"token":17, "confirmed":true}));
+}
+
+#[test]
+fn panel_view_skips_unchanged_revision_and_clears_when_stopped() {
+    let view = rpc::PanelView {
+        revision: 4,
+        banner: "实时拦截状态".into(),
+        ..Default::default()
+    };
+    let status = Arc::new(Mutex::new(Status {
+        state: "running",
+        detail: String::new(),
+        overlay: None,
+        panel_view: Some(view.clone()),
+        standalone_closed_seq: 0,
+        widgets: BTreeMap::new(),
+    }));
+    let worker = Worker {
+        ai: None,
+        stop: Arc::new(AtomicBool::new(false)),
+        thread: thread::spawn(|| false),
+        status: Arc::clone(&status),
+        config: Arc::new(Mutex::new(None)),
+        notifications: Arc::new(Mutex::new(VecDeque::new())),
+    };
+    let initial = worker.panel_view(0);
+    assert_eq!(initial["running"], true);
+    assert_eq!(initial["unchanged"], false);
+    assert_eq!(initial["view"]["revision"], 4);
+
+    let same = worker.panel_view(4);
+    assert_eq!(same["running"], true);
+    assert_eq!(same["unchanged"], true);
+    assert!(same.get("view").is_none());
+
+    publish(&status, "stopped", "");
+    let stopped = worker.panel_view(4);
+    assert_eq!(stopped["running"], false);
+    assert!(stopped["view"].is_null());
 }

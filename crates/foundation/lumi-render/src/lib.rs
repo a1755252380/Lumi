@@ -1,7 +1,9 @@
 pub mod anim;
+pub mod backdrop;
 pub mod canvas;
 pub mod device;
 pub mod layout;
 pub mod offscreen;
+pub mod wallpaper;
 pub mod window;
 pub mod widgets;

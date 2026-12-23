@@ -1,8 +1,7 @@
+import { AiPermissions } from "ai_permissions.slint";
+import { Theme, JellyToggle, QuietButton, SettingInput, TactileSlider, StringSelect, Card as FieldCard } from "@aether-ui";
 import { PersonaSelector } from "persona.slint";
-import { Theme } from "../theme.slint";
-import { JellyToggle, QuietButton, SettingInput, TactileSlider } from "../components.slint";
-import { StringSelect } from "../setting-select.slint";
-import { FieldCard, FieldRow } from "../fields.slint";
+import { FieldRow } from "../fields.slint";
 import { Settings, BubbleProviderItem } from "../settings.slint";
 
 struct SimAction {
@@ -328,6 +327,7 @@ export component AiServicePage inherits VerticalLayout {
     changed channel-error => { if channel-error != "" { url-field.focus(); } }
     private property <bool> working: Settings.bubble-ai-testing || Settings.bubble-ai-fetching-models || Settings.bubble-ai-refilling;
     spacing: Theme.section-gap;
+    AiPermissions {}
     FieldCard {
         VerticalLayout {
             padding: Theme.row-inset;

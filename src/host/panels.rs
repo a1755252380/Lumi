@@ -1,7 +1,8 @@
 use std::{cell::Cell, os::windows::io::AsRawHandle, path::PathBuf, process::Command};
 
 use lumi_core::settings_ipc::{
-    OPEN_SALARY_SETTINGS, SETTINGS_MESSAGE_CLASS, SETTINGS_TITLE, UPDATE_DIALOG_TITLE,
+    OPEN_SALARY_SETTINGS, OPEN_WIDGET_PANEL, SETTINGS_MESSAGE_CLASS, SETTINGS_TITLE,
+    UPDATE_DIALOG_TITLE, WIDGET_PANEL_MESSAGE_CLASS, WIDGET_PANEL_TITLE,
 };
 use windows::{
     Win32::{
@@ -58,7 +59,14 @@ impl PanelWindows {
 
 impl Drop for PanelWindows {
     fn drop(&mut self) {
-        let processes = [SETTINGS_TITLE, UPDATE_DIALOG_TITLE, crate::modules::mail::TITLE, lumi_core::settings_ipc::CHAT_TITLE].map(|title| unsafe {
+        let processes = [
+            SETTINGS_TITLE,
+            UPDATE_DIALOG_TITLE,
+            WIDGET_PANEL_TITLE,
+            crate::modules::mail::TITLE,
+            lumi_core::settings_ipc::CHAT_TITLE,
+        ]
+        .map(|title| unsafe {
             let hwnd = FindWindowW(None, title).ok()?;
             let mut pid = 0;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -121,6 +129,45 @@ pub fn request_salary_page() -> bool {
             && FindWindowW(SETTINGS_MESSAGE_CLASS, None)
                 .and_then(|hwnd| PostMessageW(hwnd, message, WPARAM(0), LPARAM(0)))
                 .is_ok()
+    }
+}
+
+/// 打开或聚焦指定桌面组件的独立轻量属性浮窗（不最小化其他窗口、不进入全屏编辑模式）。
+pub fn open_widget_panel(index: usize, anchor_x: i32, anchor_y: i32) {
+    let packed = ((anchor_x.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16) as usize)
+        | (((anchor_y.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16) as usize) << 16);
+    unsafe {
+        let message = RegisterWindowMessageW(OPEN_WIDGET_PANEL);
+        if message != 0
+            && let Ok(hwnd) = FindWindowW(WIDGET_PANEL_MESSAGE_CLASS, None)
+            && PostMessageW(hwnd, message, WPARAM(index), LPARAM(packed as isize)).is_ok()
+        {
+            if let Ok(win) = FindWindowW(None, WIDGET_PANEL_TITLE) {
+                let _ = ShowWindowAsync(win, if IsIconic(win).as_bool() { SW_RESTORE } else { SW_SHOW });
+                let _ = SetForegroundWindow(win);
+            }
+            return;
+        }
+    }
+    match settings_exe().and_then(|exe| {
+        Command::new(exe)
+            .arg("--widget-panel")
+            .arg(index.to_string())
+            .arg(anchor_x.to_string())
+            .arg(anchor_y.to_string())
+            .spawn()
+    }) {
+        Ok(child) => {
+            let job = PANEL_JOB.get();
+            if !job.is_invalid()
+                && let Err(error) = unsafe {
+                    AssignProcessToJobObject(job, HANDLE(child.as_raw_handle().cast()))
+                }
+            {
+                eprintln!("Unable to attach widget panel to the Lumi process job: {error}");
+            }
+        }
+        Err(error) => eprintln!("Unable to launch Lumi widget panel: {error}"),
     }
 }
 

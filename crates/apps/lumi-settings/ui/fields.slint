@@ -1,8 +1,11 @@
-import { Theme } from "theme.slint";
-import { JellyToggle, JellySegment, TactileSlider, SettingCard, QuietButton, VisualCard, HotkeyRecorder, OptionItem, HelpTooltip } from "components.slint";
-import { OptionSelect } from "setting-select.slint";
-import { SettingInput } from "components.slint";
+import {
+    Card as FieldCard, Theme, JellyToggle, JellySegment, TactileSlider,
+    SettingCard, QuietButton, VisualCard, HotkeyRecorder, OptionItem,
+    HelpTooltip, OptionSelect, SettingInput
+} from "@aether-ui";
 import { FacePreview, Field, Settings } from "settings.slint";
+
+export { FieldCard }
 
 component ChoiceGrid inherits Rectangle {
     in property <[OptionItem]> options;
@@ -99,16 +102,6 @@ component ExpressionGrid inherits Rectangle {
     }
 }
 
-
-export component FieldCard inherits Rectangle {
-    border-radius: Theme.card-radius;
-    background: Theme.bg-card;
-    drop-shadow-color: Theme.card-shadow;
-    drop-shadow-offset-y: 4px;
-    drop-shadow-blur: 13px;
-    VerticalLayout { @children }
-}
-
 export component FieldRow inherits VerticalLayout {
     in property <int> index;
     in property <bool> divided: true;
@@ -169,6 +162,7 @@ export component FieldRow inherits VerticalLayout {
             }
             QuietButton {
                 label: "应用";
+                emphasized: entry.text != root.field.key;
                 activated => { Settings.taskbar-text(root.index, entry.text); }
             }
         }

@@ -5,8 +5,9 @@ edition = "2024"
 
 [dependencies]
 lumi-core = { path = "../lumi-core" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp"] }
 windows = { workspace = true, features = [
-    "Win32_System_SystemInformation", "Foundation_Numerics", "Win32_Foundation", "Win32_Graphics_Direct2D",
+    "Win32_System_Registry", "Win32_System_SystemInformation", "Foundation_Numerics", "Win32_Foundation", "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition",
     "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",

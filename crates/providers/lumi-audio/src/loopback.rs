@@ -586,6 +586,13 @@ fn capture_loop(
             stream.run(&enumerator, control, output, &options)
         })();
         if control.interrupted() {
+            if !control.stop.load(Ordering::Acquire) {
+                // 重连换源/切设备时立即清零当前帧，避免多源混音或界面残留断连前最后一帧。
+                output.idle();
+                if let Some(view) = &options.preview {
+                    view.publish(preview::IDLE, &[0.0; 64]);
+                }
+            }
             last_fast_retry = None;
             continue;
         }
@@ -603,6 +610,10 @@ fn capture_loop(
         {
             // Reopen immediately after the first invalidation. Back off if a
             // replacement also fails so a disappearing device cannot spin.
+            output.idle();
+            if let Some(view) = &options.preview {
+                view.publish(preview::IDLE, &[0.0; 64]);
+            }
             last_fast_retry = Some(now);
             continue;
         }
@@ -778,6 +789,22 @@ mod tests {
                 LumiEvent::SpectrumReady(_),
                 LumiEvent::SpectrumIdle,
             ]
+        ));
+    }
+
+    #[test]
+    fn forced_idle_on_reconnect_clears_active_state_without_duplicates() {
+        let events = RefCell::new(Vec::new());
+        let mut output = Output::new(|event| events.borrow_mut().push(event));
+        let mut analyzer = SpectrumAnalyzer::default();
+        analyzer.push_iter((0..3_200).map(|i| 0.5 * (i as f32 * 0.06).sin()));
+        let now = Instant::now();
+        output.update(&analyzer, true, now);
+        output.idle();
+        output.idle();
+        assert!(matches!(
+            &events.borrow()[..],
+            [LumiEvent::SpectrumReady(_), LumiEvent::SpectrumIdle]
         ));
     }
 }

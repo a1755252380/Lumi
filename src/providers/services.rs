@@ -175,20 +175,32 @@ impl Services {
         }
     }
 
-    pub(crate) fn sync_loopback(&mut self, scene: &Scene, config: &AppConfig, events: &EventSink) {
-        let enabled = config.visualizer.enabled
-            || scene.dock.uses_spectrum()
-            || (scene.visible && scene.state.media.as_ref().is_some_and(|media| media.is_playing));
+    /// 统一判定当前是否存在活跃的频谱消费者。返回 `true` 表示本次从运行转为停止。
+    pub(crate) fn sync_loopback(&mut self, scene: &Scene, config: &AppConfig, events: &EventSink) -> bool {
+        let demand = LoopbackDemand {
+            desktop_spectrum: config.visualizer.enabled
+                && config.visualizer.mount != "embedded_only"
+                && scene.spectrum_allowed,
+            island_media: scene.visible
+                && scene.island_allowed
+                && scene.state.media.as_ref().is_some_and(|media| media.is_playing),
+            dock_spectrum: scene.dock.uses_spectrum() && scene.overlays_allowed,
+            widget_music: config.widgets.enabled
+                && config.widgets.shows(1)
+                && scene.show_windows
+                && !(scene.foreground.state == lumi_core::avoidance::ForegroundState::Fullscreen
+                    && config.widgets.fullscreen_pause),
+        };
         let v = &config.visualizer;
-        if !enabled {
-            self.loopback = None;
+        if !demand.needs_capture() {
+            let stopped = self.loopback.take().is_some();
             self.loopback_requested = None;
-            return;
+            return stopped;
         }
         if self.loopback_requested.as_ref().is_some_and(|(source, response, saver)| {
             source == &v.source && response == &v.response && *saver == v.battery_saver
         }) {
-            return;
+            return false;
         }
         self.loopback = None;
         self.loopback_requested = None;
@@ -199,6 +211,7 @@ impl Services {
             }
             Err(error) => eprintln!("Unable to start the spectrum capture: {error}"),
         }
+        false
     }
 
     pub(crate) fn configure(
@@ -265,7 +278,7 @@ impl Services {
         }
 
         let needs_media = config.island.enabled
-            || (config.widgets.enabled && config.widgets.lyric_card_enabled)
+            || (config.widgets.enabled && config.widgets.shows(1))
             || (config.visualizer.enabled && config.visualizer.sync_album_color);
         let with_indicators = config.island.enabled && config.island.show_system_indicators;
         if !needs_media {
@@ -544,4 +557,43 @@ pub fn companion_asset(config_path: &Path, relative: &str) -> PathBuf {
     }
     let local = Path::new("assets").join(relative);
     if local.exists() { local } else { installed }
+}
+
+/// 频谱专属采集的活跃消费者快照；最后一个消费者关闭或全部暂停后立即释放 WASAPI 回环。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LoopbackDemand {
+    pub(crate) desktop_spectrum: bool,
+    pub(crate) island_media: bool,
+    pub(crate) dock_spectrum: bool,
+    pub(crate) widget_music: bool,
+}
+
+impl LoopbackDemand {
+    pub(crate) fn needs_capture(self) -> bool {
+        self.desktop_spectrum || self.island_media || self.dock_spectrum || self.widget_music
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LoopbackDemand;
+
+    #[test]
+    fn loopback_releases_only_after_the_last_active_consumer_stops() {
+        let mut demand = LoopbackDemand {
+            desktop_spectrum: true,
+            island_media: true,
+            dock_spectrum: true,
+            widget_music: true,
+        };
+        assert!(demand.needs_capture());
+        demand.desktop_spectrum = false;
+        assert!(demand.needs_capture());
+        demand.island_media = false;
+        assert!(demand.needs_capture());
+        demand.dock_spectrum = false;
+        assert!(demand.needs_capture());
+        demand.widget_music = false;
+        assert!(!demand.needs_capture());
+    }
 }

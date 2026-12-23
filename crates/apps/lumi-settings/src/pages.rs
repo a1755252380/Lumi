@@ -88,38 +88,22 @@ fn set_dock_edge(config: &mut AppConfig, dock: usize, edge: DockEdge) {
 fn set_dock_material(config: &mut AppConfig, dock: usize, material: DockMaterial) {
     let style = container_mut(config, dock);
     style.material = material;
+    // 换材质只调整外观，保留多行、固定网格和各容器独立的布局，并清理旧材质遗留的覆盖色；
+    // 五套新材质均不启用会在 Win11 24H2/25H2 圆角外溢出直角框的 BlurBehind 副窗。
     style.opacity = 0.0;
-    if matches!(material, DockMaterial::FrostedIsland | DockMaterial::PrismGlass | DockMaterial::AmbientAura) {
-        style.reflection = false;
-    }
-    match material {
-        DockMaterial::Transparent => {
-            style.glass = 0.0;
-            style.border = 0.0;
-            style.rows = 1;
-        }
-        DockMaterial::AppleGlass
-        | DockMaterial::ModularPills
-        | DockMaterial::FrostedIsland
-        | DockMaterial::PrismGlass
-        | DockMaterial::MultiGrid => {
-            style.glass = 0.7;
-            style.corner_radius = 22.0;
-            style.border = 1.0;
-            if material == DockMaterial::MultiGrid {
-                if style.rows == 1 {
-                    style.rows = 2;
-                    style.columns.get_or_insert(style.slot_count.unwrap_or(6));
-                }
-            } else {
-                style.rows = 1;
-            }
-        }
-        DockMaterial::AmbientAura => {
-            style.glass = 0.0;
-            style.border = 0.0;
-            style.rows = 1;
-        }
+    style.tint_rgb = None;
+    style.border_rgb = None;
+    style.real_backdrop_blur = false;
+    if matches!(
+        material.surface(),
+        DockMaterial::Transparent | DockMaterial::Borderless
+    ) {
+        style.glass = 0.0;
+        style.border = 0.0;
+    } else {
+        style.glass = 0.7;
+        style.corner_radius = 22.0;
+        style.border = 1.0;
     }
 }
 
@@ -242,6 +226,7 @@ pub(super) enum Control {
     Hotkey(Binding<String>),
     TaskbarText(Binding<String>),
     OpenDiagnostics,
+    OpenDeviceAudit,
     OpenDataDirectory,
     ExpressionPreviews(&'static str),
     Section,
@@ -433,6 +418,7 @@ impl Tab {
                 }
                 Control::Hotkey(binding) | Control::TaskbarText(binding) => binding.reset(config, dock, defaults),
                 Control::OpenDiagnostics
+                | Control::OpenDeviceAudit
                 | Control::OpenDataDirectory
                 | Control::ResetAll
                 | Control::ExpressionPreviews(_)
@@ -563,8 +549,9 @@ const PROGRAM_TAB: usize = 10;
 pub(super) const EXTENSIONS_TAB: usize = 11;
 pub(super) const PLUGIN_SETTINGS_TAB: usize = 12;
 pub(super) const AESTHETICS_TAB: usize = 17;
+pub(super) const CHAT_TAB: usize = 18;
 
-pub(super) const TABS: [Tab; 18] = [
+pub(super) const TABS: [Tab; 19] = [
     Tab {
         nav: "灵动岛交互",
         title: "灵动岛 · 交互与动效",
@@ -998,8 +985,8 @@ pub(super) const TABS: [Tab; 18] = [
         description: "",
         rows: &[
             toggle!(
-                "任务栏美化（关闭恢复原生）",
-                "",
+                "任务栏美化与增强（关闭一键恢复原生）",
+                "关闭后立即撤销外观、隐藏、按钮隐藏、信息组件与手势并恢复原生，同时保留当前方案与规则",
                 taskbar.enabled
             ),
             toggle!(
@@ -1022,12 +1009,14 @@ pub(super) const TABS: [Tab; 18] = [
             toggle!("智能场景", "关闭后固定使用桌面材质", taskbar.smart_scenes),
             choices!("普通窗口", "", taskbar.window_mode, &[
                 ("跟随桌面", "inherit"), ("全透明", "clear"), ("毛玻璃", "blur"),
-                ("亚克力", "acrylic"), ("系统默认", "normal")
+                ("亚克力", "acrylic"), ("系统默认", "normal"), ("云母", "mica"),
+                ("纯色", "solid"), ("渐变", "gradient")
             ]),
             choices!("开始菜单与搜索", "", taskbar.search_mode, TASKBAR_MODES),
             choices!("全屏", "", taskbar.fullscreen_mode, &[
                 ("跟随游戏模式", "inherit"), ("全透明", "clear"), ("毛玻璃", "blur"),
-                ("亚克力", "acrylic"), ("系统默认", "normal")
+                ("亚克力", "acrylic"), ("系统默认", "normal"), ("云母", "mica"),
+                ("纯色", "solid"), ("渐变", "gradient")
             ]),
             Row {
                 title: "应用与屏幕规则",
@@ -1131,17 +1120,16 @@ pub(super) const TABS: [Tab; 18] = [
             choice_row!(
                 "容器材质",
                 "",
-                |config, dock| container(config, dock).material,
+                |config, dock| container(config, dock).material.surface(),
                 set_dock_material,
                 |_, _, _| true,
                 [
                     ("纯透明", DockMaterial::Transparent),
-                    ("苹果玻璃", DockMaterial::AppleGlass),
-                    ("模块化胶囊", DockMaterial::ModularPills),
-                    ("雾面悬浮岛", DockMaterial::FrostedIsland),
-                    ("液态棱镜胶囊", DockMaterial::PrismGlass),
-                    ("无界极光", DockMaterial::AmbientAura),
-                    ("多行矩阵", DockMaterial::MultiGrid),
+                    ("流体毛玻璃", DockMaterial::LiquidGlass),
+                    ("哑光云母", DockMaterial::Mica),
+                    ("阳极氧化金属", DockMaterial::Metal),
+                    ("墨水屏/暖纸", DockMaterial::Paper),
+                    ("无界悬浮", DockMaterial::Borderless),
                 ]
             ),
             choice_row!(
@@ -1706,6 +1694,12 @@ pub(super) const TABS: [Tab; 18] = [
                 presets: false,
             },
             Row {
+                title: "设备监听查看",
+                description: "",
+                control: Control::OpenDeviceAudit,
+                presets: false,
+            },
+            Row {
                 title: "恢复全部主配置默认",
                 description: "",
                 control: Control::ResetAll,
@@ -1800,7 +1794,9 @@ pub(super) const TABS: [Tab; 18] = [
                 &[
                     ("极简大字", "minimal_typo"),
                     ("翻页双卡", "flip_card"),
-                    ("玻璃胶囊", "glass_pill")
+                    ("玻璃胶囊", "glass_pill"),
+                    ("现代时钟", "modern"),
+                    ("衬线时钟", "serif")
                 ]
             ),
             slider!("时钟水平位置", "", widgets.clock_x_pct, 8, 92, 2, "%", false),
@@ -1828,6 +1824,12 @@ pub(super) const TABS: [Tab; 18] = [
             toggle!("显示倒数日卡片", "", widgets.countdown_enabled),
             slider!("倒数日水平位置", "", widgets.countdown_x_pct, 10, 90, 2, "%", false),
             slider!("倒数日垂直位置", "", widgets.countdown_y_pct, 10, 90, 2, "%", false),
+            section("陪伴聊天卡片"),
+            toggle!(
+                "显示陪伴聊天卡片",
+                "在桌面壁纸层展示当前陪伴人格与最新寄语，自动联动主题材质与全屏暂停",
+                widgets.companion_enabled
+            ),
         ],
     },
     Tab {
@@ -1891,6 +1893,12 @@ pub(super) const TABS: [Tab; 18] = [
                 ]
             ),
         ],
+    },
+    Tab {
+        nav: "陪伴聊天",
+        title: "陪伴聊天",
+        description: "",
+        rows: &[],
     },
 ];
 
@@ -2236,7 +2244,7 @@ mod tests {
 
         (material.write)(&mut config, 1, 1);
         let style = container(&config, 1);
-        assert_eq!(style.material, DockMaterial::AppleGlass);
+        assert_eq!(style.material, DockMaterial::LiquidGlass);
         assert_eq!(
             (
                 style.opacity,
@@ -2257,30 +2265,29 @@ mod tests {
     }
 
     #[test]
-    fn dock_material_choices_include_native_styles_and_grid_presets() {
+    fn dock_material_choices_preserve_grid_and_transparency() {
         let mut config = AppConfig::default();
         let Control::Choices(material) = &TABS[DOCK_TAB].rows[1].control else {
-            panic!("missing material choice");
+            panic!("missing material choice")
         };
-        for (index, expected) in [
-            DockMaterial::ModularPills,
-            DockMaterial::FrostedIsland,
-            DockMaterial::PrismGlass,
-            DockMaterial::AmbientAura,
-            DockMaterial::MultiGrid,
-        ].into_iter().enumerate() {
-            (material.write)(&mut config, 0, index + 2);
-            assert_eq!(container(&config, 0).material, expected);
-        }
-        assert_eq!((container(&config, 0).rows, container(&config, 0).columns), (2, Some(6)));
         container_mut(&mut config, 0).rows = 3;
-        container_mut(&mut config, 0).columns = Some(4);
-        (material.write)(&mut config, 0, 6);
-        assert_eq!((container(&config, 0).rows, container(&config, 0).columns), (3, Some(4)));
-
-        container_mut(&mut config, 0).rows = 1;
-        (material.write)(&mut config, 0, 6);
-        assert_eq!((container(&config, 0).rows, container(&config, 0).columns), (2, Some(4)));
+        for (index, expected) in [
+            DockMaterial::Transparent,
+            DockMaterial::LiquidGlass,
+            DockMaterial::Mica,
+            DockMaterial::Metal,
+            DockMaterial::Paper,
+            DockMaterial::Borderless,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            (material.write)(&mut config, 0, index);
+            let style = container(&config, 0);
+            assert_eq!(style.material, expected);
+            assert_eq!(style.rows, 3);
+            assert_eq!(expected.surface(), expected);
+        }
     }
 
     #[test]

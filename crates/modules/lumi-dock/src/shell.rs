@@ -648,24 +648,87 @@ pub(crate) fn launch(owner: HWND, target: &str) {
     };
 }
 
-pub(crate) fn launch_app(target: &str) {
+// 只给本地绝对路径的 EXE 指定工作目录。快捷方式保留自身的起始位置，
+// 系统外壳、协议和网络路径沿用原有启动方式。
+fn executable_directory(target: &str) -> Option<&str> {
+    let path = Path::new(target);
+    if !path.is_absolute()
+        || !matches!(path.components().next()?, std::path::Component::Prefix(p)
+            if matches!(p.kind(), std::path::Prefix::Disk(_)))
+        || !path.extension()?.eq_ignore_ascii_case("exe")
+        || is_explorer_exe(&normalized(target))
+    {
+        return None;
+    }
+    path.parent()?.to_str()
+}
+
+fn desktop_shell() -> Result<windows::Win32::UI::Shell::IShellDispatch2> {
+    use windows::Win32::{
+        System::Com::{CLSCTX_LOCAL_SERVER, IServiceProvider},
+        UI::Shell::{
+            IShellBrowser, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser,
+            SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+        },
+    };
+    // 在启动线程的 STA 中取得当前桌面的 Shell，避免把 Lumi 的环境和权限传给启动器。
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let empty = windows::core::VARIANT::default();
+        let mut hwnd = 0;
+        let desktop =
+            windows.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)?;
+        let services: IServiceProvider = desktop.cast()?;
+        let browser: IShellBrowser = services.QueryService(&SID_STopLevelBrowser)?;
+        let view = browser.QueryActiveShellView()?;
+        let dispatch: windows::Win32::System::Com::IDispatch =
+            view.GetItemObject(SVGIO_BACKGROUND)?;
+        let background: IShellFolderViewDual = dispatch.cast()?;
+        background.Application()?.cast()
+    }
+}
+
+fn open_app(target: &str) -> Result<()> {
+    use windows::core::{BSTR, VARIANT};
+    let _apartment = ComApartment::new();
+    let directory = executable_directory(target);
+    if let Some(dir) = directory
+        && _apartment.0
+        && let Ok(shell) = desktop_shell()
+    {
+        // 一旦提交就不再重试，避免启动器退出很快或用户取消时发生双开。
+        return unsafe {
+            shell.ShellExecute(
+                &BSTR::from(target),
+                &VARIANT::default(),
+                &VARIANT::from(dir),
+                &VARIANT::from("open"),
+                &VARIANT::from(SW_SHOWNORMAL.0),
+            )
+        };
+    }
     let name = wide(&target_path(target));
+    let dir = directory.map(wide);
+    let mut launch = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(name.as_ptr()),
+        lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // 字符串缓冲区在同步调用返回之前保持有效。
+    unsafe { ShellExecuteExW(&mut launch) }
+}
+
+pub(crate) fn launch_app(target: &str) {
+    let target = target.to_owned();
     if let Err(error) = thread::Builder::new()
         .name("dock-launch".into())
-        .spawn(move || {
-            let _apartment = ComApartment::new();
-            let mut launch = SHELLEXECUTEINFOW {
-                cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-                fMask: SEE_MASK_NOASYNC,
-                lpVerb: w!("open"),
-                lpFile: PCWSTR(name.as_ptr()),
-                nShow: SW_SHOWNORMAL.0,
-                ..Default::default()
-            };
-            match unsafe { ShellExecuteExW(&mut launch) } {
-                Ok(()) => crate::sounds::opened(),
-                Err(error) => eprintln!("Unable to open Dock item: {error}"),
-            }
+        .spawn(move || match open_app(&target) {
+            Ok(()) => crate::sounds::opened(),
+            Err(error) => eprintln!("Unable to open Dock item: {error}"),
         })
     {
         eprintln!("Unable to start Dock launch worker: {error}");
@@ -926,6 +989,31 @@ mod tests {
     }
 
     #[test]
+    fn local_executables_keep_their_parent_directory() {
+        assert_eq!(
+            executable_directory(r"C:\中文 应用\Launcher.EXE"),
+            Some(r"C:\中文 应用")
+        );
+        for target in [
+            "app.exe",
+            "shell:AppsFolder\\Vendor.App",
+            "https://example.org/app.exe",
+            r"C:\Apps\Link.lnk",
+            r"C:\Windows\Explorer.EXE",
+            r"\\server\share\file.exe",
+        ] {
+            assert_eq!(executable_directory(target), None, "{target}");
+        }
+    }
+
+    #[test]
+    #[ignore = "需要当前用户的交互式 Explorer 桌面"]
+    fn native_desktop_shell_available() {
+        let _com = ComApartment::new();
+        desktop_shell().unwrap();
+    }
+
+    #[test]
     fn explorer_never_restores_hidden_shell_windows() {
         for target in [
             "explorer.exe",
@@ -942,16 +1030,20 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "需要交互式 Windows 桌面且未打开文件夹，会通过 Dock 启动路径打开资源管理器"]
+    #[ignore = "需要交互式 Windows 桌面，会通过 Dock 启动路径打开一个新资源管理器窗口"]
     fn explorer_launch_opens_a_real_folder_without_restoring_shell_helpers() {
         let target = "explorer.exe";
         let identity = AppIdentity::new(target);
+        // 模拟没有匹配快照时的启动分支，只接受本次新建的窗口，保留用户现有窗口。
+        let existing = running_windows(false);
         let folder = || {
-            running_windows(false)
-                .into_iter()
-                .find(|window| identity.matches(window))
+            running_windows(false).into_iter().find(|window| {
+                identity.matches(window)
+                    && !existing
+                        .iter()
+                        .any(|old| old.hwnd == window.hwnd && old.pid == window.pid)
+            })
         };
-        assert!(folder().is_none(), "请先关闭已有的文件夹窗口");
         activate(target, Some(&identity), None);
         for _ in 0..100 {
             thread::sleep(std::time::Duration::from_millis(100));

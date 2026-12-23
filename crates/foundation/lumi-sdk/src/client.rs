@@ -71,6 +71,30 @@ impl Client {
         self.request(rpc::READY, Value::Null)
     }
 
+    /// 发起单轮 AI 文本生成请求并返回 RPC 请求 ID；调用方需在主循环中继续处理宿主消息并按 ID 匹配回复。
+    pub fn ai_generate(&mut self, request: &rpc::AiGenerateRequest) -> io::Result<u64> {
+        if !request.valid() {
+            return Err(invalid("invalid ai.generate request"));
+        }
+        self.request(rpc::AI_GENERATE, serde_json::to_value(request)?)
+    }
+
+    /// 发起插件独立多轮 AI 对话请求并返回 RPC 请求 ID；会话历史由插件自行维护，宿主不读写陪伴记忆。
+    pub fn ai_chat(&mut self, request: &rpc::AiChatRequest) -> io::Result<u64> {
+        if !request.valid() {
+            return Err(invalid("invalid ai.chat request"));
+        }
+        self.request(rpc::AI_CHAT, serde_json::to_value(request)?)
+    }
+
+    /// 开始流式会话，按 request_id 接收 ai.delta 通知，最后用完整响应替换预览。
+    pub fn ai_stream(&mut self, request: &rpc::AiChatRequest) -> io::Result<u64> {
+        if !request.valid() {
+            return Err(invalid("invalid ai.chat request"));
+        }
+        self.request(rpc::AI_STREAM, serde_json::to_value(request)?)
+    }
+
     pub fn request(&mut self, method: &str, params: Value) -> io::Result<u64> {
         let id = self.next_id;
         self.next_id = id

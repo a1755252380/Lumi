@@ -2755,6 +2755,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reversal_preserves_size_and_velocity_at_each_stage() {
+        for elapsed in [65, 130, 195] {
+            let mut state = IslandState::new(&Island::default());
+            let idle = state.current_size_dips();
+            state.toggle_expand();
+            state.advance(Duration::from_millis(elapsed));
+            let size = state.current_size_dips();
+            let (mut width, mut height) = (state.width, state.height);
+            width.target(idle.0);
+            height.target(idle.1);
+            state.toggle_expand();
+            assert_eq!(state.current_size_dips(), size);
+            let dt = Duration::from_millis(16);
+            width.advance(dt);
+            height.advance(dt);
+            state.advance(dt);
+            assert_eq!(
+                state.current_size_dips(),
+                (width.position(), height.position())
+            );
+            for _ in 0..120 {
+                state.advance(Duration::from_millis(16));
+            }
+            assert_eq!(state.current_size_dips(), idle);
+            assert!(!state.is_size_animating());
+        }
+    }
+
+    #[test]
     fn timing_changes_live_without_snapping() {
         let mut config = Island { expand_duration_ms: 600, leave_grace_ms: 300, ..Island::default() };
         let mut state = IslandState::new(&config);

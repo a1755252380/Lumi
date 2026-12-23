@@ -23,13 +23,14 @@ pub const ACTION_TOGGLE_DOCK: usize = 2;
 pub const ACTION_TOGGLE_TASKBAR: usize = 3;
 const OWNER: windows::core::PCWSTR = windows::core::w!("Lumi.Taskbar.Region.v1");
 
-/// 宿主取得单实例锁后执行。窗口属性随 Explorer 窗口销毁，异常退出时只恢复曾由微光接管的矩形。
+/// 宿主取得单实例锁后执行。窗口属性随 Explorer 窗口销毁，异常退出时恢复曾由微光接管的矩形、工作区与原生按钮注册表项。
 pub fn recover_layout() {
     for (bar, _) in state_machine::snapshot(false) {
         if bar.is_current() {
             recover_window(bar.hwnd);
         }
     }
+    super::chrome::recover_orphaned_state(set_workarea);
 }
 
 fn recover_window(hwnd: HWND) {
@@ -60,6 +61,7 @@ const READY: u32 = WM_APP + 53;
 enum Request {
     Scan,
     Click(u32, POINT, i16, Instant),
+    UpdateConfig(Box<Taskbar>),
 }
 thread_local! {
     static INPUT:RefCell<Option<mpsc::SyncSender<Request>>>=const {RefCell::new(None)};
@@ -242,11 +244,9 @@ fn click(
         let Some(tree) = content(ui, hwnd) else {
             return;
         };
-        let scale = lumi_core::display::monitor_info(MonitorFromWindow(
-            hwnd,
-            MONITOR_DEFAULTTONEAREST,
-        ))
-        .map_or(1., |m| m.dpi as f32 / 96.);
+        let scale =
+            lumi_core::display::monitor_info(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST))
+                .map_or(1., |m| m.dpi as f32 / 96.);
         let is_blank = tree.blank(p, rect);
         let is_clock = message == WM_LBUTTONUP && c.clock_double_click && tree.on_clock(p, scale);
         if !is_blank && !is_clock {
@@ -382,7 +382,12 @@ fn scan(ui: &IUIAutomation, c: &Taskbar) -> Vec<Bar> {
     } else {
         None
     };
-    for (bar, scene) in state_machine::snapshot(true) {
+    let need_smart = c.smart_scenes
+        || matches!(
+            c.hide_mode.as_str(),
+            "maximized" | "fullscreen" | "overlap" | "app"
+        );
+    for (bar, scene) in state_machine::snapshot(need_smart) {
         let hwnd = bar.hwnd;
         let mut r = RECT::default();
         // SAFETY: 仅支持底部横向任务栏，避开系统自动隐藏移出屏幕时的过渡位置。
@@ -488,6 +493,17 @@ fn set_workarea(rect: RECT) -> bool {
     }
 }
 
+fn system_autohide_enabled() -> bool {
+    use windows::Win32::UI::Shell::{ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
+    let mut data = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: ABM_GETSTATE 仅读取系统任务栏自动隐藏状态标志。
+    let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data) };
+    (state & ABS_AUTOHIDE as usize) != 0
+}
+
 #[derive(Default)]
 struct Surface {
     original: Option<Region>,
@@ -497,15 +513,32 @@ struct Surface {
     want_hidden: bool,
     since: Option<Instant>,
     progress: f32,
-    released_workarea: Option<RECT>,
+    released_workarea: Option<(RECT, RECT)>,
 }
 impl Surface {
     fn restore_workarea(&mut self) {
-        if let Some(original) = self.released_workarea.take() {
-            let _ = set_workarea(original);
+        if let Some((monitor_area, original)) = self.released_workarea.take() {
+            super::chrome::clear_workarea_entry(monitor_area);
+            // 仅在显示器边界未变更且工作区仍被扩展至底边时恢复，避免覆盖新分辨率或系统自动隐藏设置。
+            let still_matches = lumi_core::display::topology()
+                .into_iter()
+                .any(|d| d.area == monitor_area && d.work.bottom == monitor_area.bottom);
+            if still_matches {
+                let _ = set_workarea(original);
+            }
         }
     }
 
+    fn hide_overlays(&mut self) {
+        if let Some(overlay) = &mut self.overlay {
+            overlay.hide();
+        }
+        if let Some(widget) = &mut self.info_widget {
+            widget.hide();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn update(
         &mut self,
         bar: &Bar,
@@ -513,6 +546,8 @@ impl Surface {
         p: POINT,
         info_text: Option<&str>,
         light: bool,
+        game_mode_suspend: bool,
+        sys_autohide: bool,
     ) -> bool {
         let r = bar.rect;
         let h = r.bottom - r.top;
@@ -520,7 +555,9 @@ impl Surface {
         let inside_bar = inside(r, p)
             && (self.progress < 1.
                 || p.y >= r.bottom - (c.wake_edge as f32 * bar.scale).round() as i32);
-        let hide = !inside_bar
+        // 系统自身开启自动隐藏时让出区域裁剪与工作区释放，避免与 Explorer 动画抢夺。
+        let hide = !sys_autohide
+            && !inside_bar
             && bar.scene != TaskbarContext::StartSearch
             && match c.hide_mode.as_str() {
                 "auto" => true,
@@ -535,9 +572,10 @@ impl Surface {
             self.since = Some(now);
         }
         let delay = if hide { c.hide_delay } else { c.show_delay };
-        if self
-            .since
-            .is_some_and(|t| t.elapsed().as_millis() >= delay as u128)
+        if sys_autohide
+            || self
+                .since
+                .is_some_and(|t| t.elapsed().as_millis() >= delay as u128)
             || bar.scene == TaskbarContext::StartSearch
         {
             // 已取消任务栏动画效果，达到延迟后直接切换显示/隐藏状态。
@@ -547,15 +585,20 @@ impl Surface {
         if next != self.applied {
             self.set(HWND(bar.hwnd as *mut _), next);
         }
-        // 按需同步渐变材质覆盖层。
-        let policy = state_machine::Policy::new_for_theme(c, false, light);
-        let active_mode = if c.hover_mode != "inherit" && inside(r, p) {
-            c.hover_mode.as_str().into()
-        } else {
-            policy.resolve(bar.scene)
+        // 与 Runtime 共用同一份逐屏策略（含应用/屏幕规则、悬停、游戏模式与降级），避免渐变层与 SWCA 脱节。
+        let win = TaskbarWindow {
+            hwnd: HWND(bar.hwnd as *mut _),
+            pid: bar.pid,
         };
-        let chrome_needed =
-            super::chrome::ChromeOverlay::needed(c) && active_mode == super::TaskbarMode::Gradient && self.progress < 1.;
+        let policy = state_machine::Policy::new_for_theme(c, game_mode_suspend, light);
+        let active_mode = policy
+            .modes(&[(win, bar.scene)])
+            .into_iter()
+            .next()
+            .map_or(super::TaskbarMode::Normal, |(_, mode)| mode);
+        let chrome_needed = super::chrome::ChromeOverlay::needed(c)
+            && active_mode == super::TaskbarMode::Gradient
+            && self.progress < 1.;
         if chrome_needed {
             let full_shape = Shape {
                 width: r.right - r.left,
@@ -567,19 +610,14 @@ impl Surface {
                 self.overlay = super::chrome::ChromeOverlay::new();
             }
             if let Some(overlay) = &mut self.overlay {
-                overlay.sync(
-                    HWND(bar.hwnd as *mut _),
-                    r,
-                    visual_shape,
-                    c,
-                    light,
-                );
+                overlay.sync(HWND(bar.hwnd as *mut _), r, visual_shape, c, light);
             }
         } else if self.overlay.is_some() {
             self.overlay = None;
         }
         // 按需同步任务栏轻量信息组件（空间不足或全屏/隐藏时自动隐去，不遮挡原生图标）。
-        if c.info_widget_enabled
+        if c.enabled
+            && c.info_widget_enabled
             && self.progress < 0.05
             && bar.scene != TaskbarContext::Fullscreen
             && let (Some(text), Some(tree)) = (info_text, bar.content.as_ref())
@@ -593,13 +631,14 @@ impl Surface {
         } else if let Some(widget) = &mut self.info_widget {
             widget.hide();
         }
-        // 隐藏完成后按需释放本屏底部工作区，显示或关闭时立即还原。
-        if c.release_workarea && self.progress >= 1. {
+        // 隐藏完成后按需释放本屏底部工作区，显示、开启系统自动隐藏或关闭时立即还原。
+        if c.enabled && c.release_workarea && !sys_autohide && self.progress >= 1. {
             if self.released_workarea.is_none() && bar.work_area.bottom == bar.rect.top {
                 let mut expanded = bar.work_area;
                 expanded.bottom = bar.monitor_area.bottom;
                 if set_workarea(expanded) {
-                    self.released_workarea = Some(bar.work_area);
+                    super::chrome::persist_workarea_entry(bar.monitor_area, bar.work_area);
+                    self.released_workarea = Some((bar.monitor_area, bar.work_area));
                 }
             }
         } else if self.released_workarea.is_some() {
@@ -728,9 +767,7 @@ impl HotCornerState {
         }
         match hit {
             Some((hwnd, right, action)) => {
-                let same = self
-                    .active
-                    .is_some_and(|(h, r, _)| h == hwnd && r == right);
+                let same = self.active.is_some_and(|(h, r, _)| h == hwnd && r == right);
                 if !same {
                     self.active = Some((hwnd, right, Instant::now()));
                     self.fired = false;
@@ -751,44 +788,20 @@ impl HotCornerState {
     }
 }
 
-pub(super) struct Effects {
-    pub config: Taskbar,
-    host: HWND,
+struct Worker {
     alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
     tx: mpsc::SyncSender<Request>,
     rx: mpsc::Receiver<Vec<Bar>>,
-    bars: Vec<Bar>,
-    surfaces: HashMap<TaskbarWindow, Surface>,
-    hot_corners: HotCornerState,
-    shell_prefs: super::chrome::ShellPrefs,
-    sampler: Option<super::info_widget::MetricsSampler>,
-    light: bool,
-    hovered_any: bool,
-    last: Instant,
-    pending: bool,
 }
 
-impl Effects {
-    pub fn set_light(&mut self, light: bool) {
-        self.light = light;
-    }
-
-    pub fn start(host: HWND, c: &Taskbar, light: bool) -> Option<Self> {
-        let gestures = c.gestures_enabled();
-        let geometry = !matches!(c.hide_mode.as_str(), "system" | "always");
-        let hot_corners = c.hot_corners_enabled();
-        let chrome_or_shell = c.chrome_or_shell_enabled();
-        if !gestures && !geometry && !hot_corners && !chrome_or_shell {
-            return None;
-        }
-        let mut shell_prefs = super::chrome::ShellPrefs::default();
-        shell_prefs.apply(c);
+impl Worker {
+    fn start(host: HWND, c: &Taskbar) -> Option<Self> {
         let (tx, requests) = mpsc::sync_channel(12);
         let (results, rx) = mpsc::channel();
         let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let active = alive.clone();
         let target = host.0 as usize;
-        let cfg = c.clone();
+        let mut cfg = c.clone();
         std::thread::Builder::new()
             .name("lumi-taskbar-ui-automation".into())
             .spawn(move || {
@@ -822,6 +835,9 @@ impl Effects {
                                 Request::Click(m, p, d, t) => {
                                     click(&ui, &cfg, hwnd, (m, p, d, t), &mut last, &active)
                                 }
+                                Request::UpdateConfig(next) => {
+                                    cfg = *next;
+                                }
                             }
                         }
                     }
@@ -830,52 +846,184 @@ impl Effects {
             })
             .map_err(|e| eprintln!("任务栏增强线程启动失败：{e}"))
             .ok()?;
-        let mut pending = false;
+        Some(Self { alive, tx, rx })
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.alive
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+pub(super) struct Effects {
+    pub config: Taskbar,
+    host: HWND,
+    worker: Option<Worker>,
+    timer_ms: Option<u32>,
+    bars: Vec<Bar>,
+    surfaces: HashMap<TaskbarWindow, Surface>,
+    hot_corners: HotCornerState,
+    shell_prefs: super::chrome::ShellPrefs,
+    sampler: Option<super::info_widget::MetricsSampler>,
+    game_mode_suspend: bool,
+    light: bool,
+    hovered_any: bool,
+    last: Instant,
+    pending: bool,
+}
+
+impl Effects {
+    pub fn needed(c: &Taskbar) -> bool {
+        c.enabled
+            && (c.gestures_enabled()
+                || !matches!(c.hide_mode.as_str(), "system" | "always")
+                || c.hot_corners_enabled()
+                || c.chrome_or_shell_enabled())
+    }
+
+    pub(super) fn desired_timer_ms(c: &Taskbar) -> Option<u32> {
+        let geometry = !matches!(c.hide_mode.as_str(), "system" | "always");
+        let hot_corners = c.hot_corners_enabled();
         let need_timer = geometry
             || hot_corners
             || super::chrome::ChromeOverlay::needed(c)
             || c.hover_mode != "inherit"
             || c.info_widget_enabled;
-        if need_timer {
-            let fast_timer = !matches!(c.hide_mode.as_str(), "system" | "always")
-                || hot_corners
-                || c.hover_mode != "inherit";
-            // SAFETY: 该定时器随增强实例清理。
-            unsafe {
-                if SetTimer(
-                    host,
-                    EFFECT_TIMER,
-                    if fast_timer { 32 } else { 500 },
-                    None,
-                ) == 0
-                {
-                    return None;
-                }
-            }
-            pending = tx.try_send(Request::Scan).is_ok();
+        if !need_timer {
+            return None;
         }
-        if gestures {
-            INPUT.with(|slot| slot.replace(Some(tx.clone())));
+        let fast = geometry || hot_corners || c.hover_mode != "inherit";
+        Some(if fast { 32 } else { 500 })
+    }
+
+    fn scan_interval(&self) -> Duration {
+        let fast_scan = !matches!(self.config.hide_mode.as_str(), "system" | "always")
+            || super::chrome::ChromeOverlay::needed(&self.config)
+            || self.config.hover_mode != "inherit";
+        if fast_scan {
+            Duration::from_millis(450)
+        } else {
+            Duration::from_millis(self.config.info_widget_refresh_ms.max(500) as u64)
         }
-        Some(Self {
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_worker(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_timer(&self) -> bool {
+        self.timer_ms.is_some()
+    }
+
+    pub fn start(host: HWND, c: &Taskbar, game_mode_suspend: bool, light: bool) -> Option<Self> {
+        if !Self::needed(c) {
+            return None;
+        }
+        let mut instance = Self {
             config: c.clone(),
             host,
-            alive,
-            tx,
-            rx,
+            worker: None,
+            timer_ms: None,
             bars: Vec::new(),
             surfaces: HashMap::new(),
             hot_corners: HotCornerState::default(),
-            shell_prefs,
-            sampler: c
-                .info_widget_enabled
-                .then(super::info_widget::MetricsSampler::default),
+            shell_prefs: super::chrome::ShellPrefs::default(),
+            sampler: None,
+            game_mode_suspend,
             light,
             hovered_any: false,
             last: Instant::now(),
-            pending,
-        })
+            pending: false,
+        };
+        instance.reconfigure(c, game_mode_suspend, light);
+        Some(instance)
     }
+
+    /// 增量更新增强配置，避免改动无关滑块或材质时销毁重建覆盖层、闪烁隐藏区域或重复广播注册表变更。
+    pub fn reconfigure(&mut self, c: &Taskbar, game_mode_suspend: bool, light: bool) {
+        self.config = c.clone();
+        self.game_mode_suspend = game_mode_suspend;
+        self.light = light;
+        self.shell_prefs.apply(c);
+
+        let gestures = c.gestures_enabled();
+        let desired_timer = Self::desired_timer_ms(c);
+        let need_worker = gestures || desired_timer.is_some();
+
+        if need_worker {
+            if let Some(worker) = &self.worker {
+                let _ = worker
+                    .tx
+                    .try_send(Request::UpdateConfig(Box::new(c.clone())));
+            } else {
+                self.worker = Worker::start(self.host, c);
+            }
+        } else {
+            self.worker = None;
+            self.pending = false;
+            self.bars.clear();
+        }
+
+        if gestures {
+            let tx = self.worker.as_ref().map(|w| w.tx.clone());
+            INPUT.with(|slot| slot.replace(tx));
+        } else {
+            INPUT.with(|slot| slot.replace(None));
+            PRESS.set(None);
+        }
+
+        if self.timer_ms != desired_timer {
+            if self.timer_ms.is_some() {
+                let _ = unsafe { KillTimer(self.host, EFFECT_TIMER) };
+            }
+            self.timer_ms = desired_timer.filter(|&ms| {
+                // SAFETY: 定时器绑定在宿主窗口，实例销毁或关闭时清理。
+                unsafe { SetTimer(self.host, EFFECT_TIMER, ms, None) != 0 }
+            });
+        }
+
+        if c.info_widget_enabled {
+            if self.sampler.is_none() {
+                self.sampler = Some(super::info_widget::MetricsSampler::default());
+            }
+        } else {
+            self.sampler = None;
+        }
+
+        let no_hide = matches!(c.hide_mode.as_str(), "system" | "always");
+        let chrome_needed = super::chrome::ChromeOverlay::needed(c);
+        for (&win, surface) in &mut self.surfaces {
+            if no_hide {
+                surface.progress = 0.;
+                surface.want_hidden = false;
+                if surface.applied.is_some() && win.is_current() {
+                    surface.set(win.hwnd, None);
+                }
+                surface.restore_workarea();
+            } else if !c.release_workarea {
+                surface.restore_workarea();
+            }
+            if !chrome_needed {
+                surface.overlay = None;
+            }
+            if !c.info_widget_enabled {
+                surface.info_widget = None;
+            }
+        }
+
+        if desired_timer.is_some()
+            && !self.pending
+            && let Some(worker) = &self.worker
+        {
+            self.pending = worker.tx.try_send(Request::Scan).is_ok();
+            self.last = Instant::now();
+        }
+    }
+
     pub fn handle(&mut self, message: &MSG) -> bool {
         if message.hwnd != self.host
             || !(message.message == READY
@@ -883,7 +1031,9 @@ impl Effects {
         {
             return false;
         }
-        if let Ok(bars) = self.rx.try_recv() {
+        if let Some(worker) = &self.worker
+            && let Ok(bars) = worker.rx.try_recv()
+        {
             self.pending = false;
             self.bars = bars;
             self.surfaces.retain(|win, surface| {
@@ -899,20 +1049,25 @@ impl Effects {
                 }
             });
         }
-        if !self.pending && self.last.elapsed() >= Duration::from_millis(450) {
-            self.pending = self.tx.try_send(Request::Scan).is_ok();
+        if !self.pending
+            && self.last.elapsed() >= self.scan_interval()
+            && let Some(worker) = &self.worker
+        {
+            self.pending = worker.tx.try_send(Request::Scan).is_ok();
             self.last = Instant::now();
         }
         let mut p = POINT::default();
         if unsafe { GetCursorPos(&mut p) }.is_err() {
             return true;
         }
-        self.hot_corners.poll(&self.bars, &self.config, p, self.host);
+        self.hot_corners
+            .poll(&self.bars, &self.config, p, self.host);
         if self.config.hover_mode != "inherit" {
             let hovered_now = self.bars.iter().any(|b| inside(b.rect, p));
             if hovered_now != self.hovered_any {
                 self.hovered_any = hovered_now;
-                let _ = unsafe { PostMessageW(self.host, super::SHELL_REFRESH, WPARAM(0), LPARAM(0)) };
+                let _ =
+                    unsafe { PostMessageW(self.host, super::SHELL_REFRESH, WPARAM(0), LPARAM(0)) };
             }
         }
         let info_text = if let Some(sampler) = &mut self.sampler {
@@ -925,18 +1080,30 @@ impl Effects {
         } else {
             None
         };
+        let sys_autohide = system_autohide_enabled();
         for b in &self.bars {
             let win = TaskbarWindow {
                 hwnd: HWND(b.hwnd as *mut _),
                 pid: b.pid,
             };
             if win.is_current() {
-                let _ = self.surfaces.entry(win).or_default().update(
+                let surface = self.surfaces.entry(win).or_default();
+                // 实时核对任务栏窗口矩形：系统自动隐藏将其滑出屏幕时即刻隐去浮层，不等下轮 UIA 扫描。
+                let mut live_rect = RECT::default();
+                if unsafe { GetWindowRect(win.hwnd, &mut live_rect) }.is_ok()
+                    && live_rect.bottom > b.monitor_area.bottom
+                {
+                    surface.hide_overlays();
+                    continue;
+                }
+                let _ = surface.update(
                     b,
                     &self.config,
                     p,
                     info_text,
                     self.light,
+                    self.game_mode_suspend,
+                    sys_autohide,
                 );
             }
         }
@@ -945,11 +1112,12 @@ impl Effects {
 }
 impl Drop for Effects {
     fn drop(&mut self) {
-        self.alive
-            .store(false, std::sync::atomic::Ordering::Release);
+        self.worker = None;
         INPUT.with(|slot| slot.replace(None));
         PRESS.set(None);
-        let _ = unsafe { KillTimer(self.host, EFFECT_TIMER) };
+        if self.timer_ms.take().is_some() {
+            let _ = unsafe { KillTimer(self.host, EFFECT_TIMER) };
+        }
         self.shell_prefs.restore_all();
         for (win, surface) in &mut self.surfaces {
             surface.restore(*win);

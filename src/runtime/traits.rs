@@ -80,4 +80,16 @@ pub trait FeatureModule {
     fn on_action(&mut self, _action: &ModuleAction, _ctx: &mut RuntimeContext<'_>) -> bool {
         false
     }
+
+    /// Handle a Win32 host message routed from an interactive overlay window.
+    /// Return `true` if this module owns the target window and consumed the message.
+    fn on_window_message(
+        &mut self,
+        _message: u32,
+        _wparam: windows::Win32::Foundation::WPARAM,
+        _lparam: windows::Win32::Foundation::LPARAM,
+        _ctx: &mut RuntimeContext<'_>,
+    ) -> bool {
+        false
+    }
 }

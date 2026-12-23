@@ -1,4 +1,14 @@
 //! 通用模型请求，仅可在工作线程调用。
+mod access;
+mod diagnostic;
+pub use access::{PluginAccess, PluginSession};
+mod service;
+mod stream;
+mod structured;
+pub use service::{AiOptions, AiService, validate_credentials};
+pub use structured::parse_json_object;
+
+use diagnostic::Failure;
 use serde_json::{Value, json};
 use std::{ffi::c_void, ptr::null_mut};
 use windows::{
@@ -10,6 +20,10 @@ use windows::{
     },
     core::{HSTRING, PCWSTR, w},
 };
+
+fn network_error(e: windows::core::Error) -> Failure {
+    diagnostic::network(e.code().0 as u32 & 0xffff)
+}
 
 const MAX_HTTP_BODY: usize = 256 * 1024;
 fn parse_endpoint_for(base_url: &str, suffix: &str) -> Result<(bool, String, u16, String), String> {
@@ -25,15 +39,33 @@ fn parse_endpoint_for(base_url: &str, suffix: &str) -> Result<(bool, String, u16
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, ""),
     };
+    if host_port.contains(['@', '?', '#', '\\'])
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.chars().any(char::is_control)
+        || base_path.contains(['?', '#'])
+    {
+        return Err("接口地址无效，请使用不含凭据、查询参数或片段的 Base URL".into());
+    }
+    let default_port = if https { 443 } else { 80 };
     let (host, port) = match host_port.rsplit_once(':') {
-        Some((h, p)) if !h.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => (
-            h.to_owned(),
-            p.parse::<u16>().unwrap_or(if https { 443 } else { 80 }),
-        ),
-        _ => (host_port.to_owned(), if https { 443 } else { 80 }),
+        Some((h, p)) if !host_port.ends_with(']') => {
+            let port = p
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p > 0)
+                .ok_or("接口地址端口无效")?;
+            (h.to_owned(), port)
+        }
+        _ => (host_port.to_owned(), default_port),
     };
-    if host.is_empty() {
-        return Err("Base URL 缺少主机名".into());
+    if host.is_empty()
+        || (host.contains([':', '[', ']'])
+            && !host
+                .strip_prefix('[')
+                .and_then(|h| h.strip_suffix(']'))
+                .is_some_and(|h| h.parse::<std::net::Ipv6Addr>().is_ok()))
+    {
+        return Err("Base URL 主机名无效".into());
     }
     let normalized = base_path
         .strip_suffix("/chat/completions")
@@ -65,6 +97,32 @@ pub fn winhttp_request(
     body_bytes: Option<&[u8]>,
     timeout_ms: i32,
 ) -> Result<String, String> {
+    request_once(base_url, suffix, api_key, body_bytes, timeout_ms).map_err(|e| e.message)
+}
+
+fn request_once(
+    base_url: &str,
+    suffix: &str,
+    api_key: &str,
+    body_bytes: Option<&[u8]>,
+    timeout_ms: i32,
+) -> Result<String, Failure> {
+    let result = transport(base_url, suffix, api_key, body_bytes, timeout_ms, None);
+    #[cfg(not(test))]
+    if let Err(err) = &result {
+        diagnostic::log(err, body_bytes.is_some());
+    }
+    result
+}
+
+fn transport(
+    base_url: &str,
+    suffix: &str,
+    api_key: &str,
+    body_bytes: Option<&[u8]>,
+    timeout_ms: i32,
+    mut streaming: Option<(&mut stream::Stream, &mut stream::Emit<'_>)>,
+) -> Result<String, Failure> {
     let (https, host, port, path) = parse_endpoint_for(base_url, suffix)?;
     if api_key.chars().any(char::is_control) {
         return Err("API Key 包含非法控制字符".into());
@@ -88,9 +146,10 @@ pub fn winhttp_request(
             return Err("初始化 WinHTTP 失败".into());
         }
         let _session_guard = WinHttpGuard(session);
-        let _ = WinHttpSetTimeouts(session, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+        WinHttpSetTimeouts(session, timeout_ms, timeout_ms, timeout_ms, timeout_ms)
+            .map_err(network_error)?;
 
-        let host_h = HSTRING::from(host);
+        let host_h = HSTRING::from(host.as_str());
         let connect = WinHttpConnect(session, &host_h, port, 0);
         if connect.is_null() {
             return Err("无法建立目标主机连接".into());
@@ -122,10 +181,9 @@ pub fn winhttp_request(
             None => (None, 0),
         };
         WinHttpSendRequest(request, Some(headers.as_wide()), ptr, len, len, 0)
-            .map_err(|e| format!("发送请求失败（请检查网络或代理）：{e}"))?;
+            .map_err(network_error)?;
 
-        WinHttpReceiveResponse(request, null_mut())
-            .map_err(|e| format!("等待响应超时或中断：{e}"))?;
+        WinHttpReceiveResponse(request, null_mut()).map_err(network_error)?;
 
         let mut status: u32 = 0;
         let mut status_len = size_of::<u32>() as u32;
@@ -137,50 +195,96 @@ pub fn winhttp_request(
             &mut status_len,
             null_mut(),
         )
-        .map_err(|e| format!("读取响应头失败：{e}"))?;
+        .map_err(network_error)?;
 
+        let success = (200..300).contains(&status);
+        if success && let Some((state, _)) = &mut streaming {
+            state.accepted = true;
+        }
         let mut response_bytes = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {
             let mut read = 0u32;
-            if WinHttpReadData(
+            // 同步读取会等待指定长度或 EOF。SSE 只取已到达的字节，避免首段滞留到生成结束。
+            let mut available = chunk.len() as u32;
+            if success && streaming.is_some() {
+                windows::Win32::Networking::WinHttp::WinHttpQueryDataAvailable(
+                    request,
+                    &mut available,
+                )
+                .map_err(network_error)?;
+                if available == 0 {
+                    break;
+                }
+            }
+            let result = WinHttpReadData(
                 request,
                 chunk.as_mut_ptr().cast(),
-                chunk.len() as u32,
+                available.min(chunk.len() as u32),
                 &mut read,
-            )
-            .is_err()
-                || read == 0
-            {
+            );
+            if let Err(e) = result {
+                if (200..300).contains(&status) {
+                    return Err(network_error(e));
+                }
+                break;
+            }
+            if read == 0 {
                 break;
             }
             let take = (read as usize).min(MAX_HTTP_BODY.saturating_sub(response_bytes.len()));
             response_bytes.extend_from_slice(&chunk[..take]);
+            if success && let Some((state, emit)) = &mut streaming {
+                if state.feed(&response_bytes, &host, *emit)? {
+                    break;
+                }
+                if response_bytes.len() >= MAX_HTTP_BODY {
+                    return Err("模型流超过响应大小限制".into());
+                }
+            }
             if response_bytes.len() >= MAX_HTTP_BODY {
                 break;
             }
         }
 
+        if success
+            && let Some((state, _)) = streaming
+            && let Some(reply) = state.response()?
+        {
+            return Ok(reply);
+        }
         let body_text = String::from_utf8_lossy(&response_bytes).into_owned();
-        if !(200..300).contains(&status) {
-            let detail = serde_json::from_str::<Value>(&body_text)
-                .ok()
-                .and_then(|v| {
-                    v.get("error")
-                        .and_then(|e| {
-                            e.get("message")
-                                .and_then(Value::as_str)
-                                .or_else(|| e.as_str())
-                        })
-                        .or_else(|| v.get("message").and_then(Value::as_str))
-                        .map(|s| s.chars().take(80).collect::<String>())
-                })
-                .unwrap_or_else(|| body_text.trim().chars().take(80).collect());
-            return Err(if detail.is_empty() {
-                format!("接口返回 HTTP {status}")
-            } else {
-                format!("HTTP {status}：{detail}")
+        // 部分兼容中转即使返回错误对象也使用 HTTP 200。未知结果禁止重发。
+        let embedded = success
+            && body_text.contains(r#""error""#)
+            && serde_json::from_str::<Value>(&body_text).is_ok_and(|v| {
+                !v["error"].is_null() && v["choices"].is_null() && v["data"].is_null()
             });
+        if !success || embedded {
+            let mut buf = [0u16; 128];
+            let mut len = size_of_val(&buf) as u32;
+            let header = WinHttpQueryHeaders(
+                request,
+                windows::Win32::Networking::WinHttp::WINHTTP_QUERY_RETRY_AFTER,
+                PCWSTR::null(),
+                Some(buf.as_mut_ptr().cast()),
+                &mut len,
+                null_mut(),
+            )
+            .ok()
+            .map(|_| {
+                String::from_utf16_lossy(&buf[..len as usize / 2])
+                    .trim_end_matches(char::from(0))
+                    .trim()
+                    .to_owned()
+            });
+            let retry = header.as_deref().and_then(|s| s.parse().ok());
+            let mut failure = diagnostic::http(&host, status, &body_text, retry);
+            // 日期形式或不可解析的等待时间不能退回默认的短重试。
+            if header.is_some() && retry.is_none() {
+                failure.prevent_retry();
+            }
+            return Err(failure);
         }
         Ok(body_text)
     }
@@ -233,7 +337,9 @@ pub fn post_messages(
     max_tokens: u32,
     timeout_ms: i32,
 ) -> Result<ChatReply, String> {
-    post_messages_with_temperature(base_url, api_key, model, messages, max_tokens, timeout_ms, 0.85)
+    post_messages_with_temperature(
+        base_url, api_key, model, messages, max_tokens, timeout_ms, 0.85,
+    )
 }
 
 /// 支持按模型家族微调温度的对话请求，自动清洗推理模型残留的 `<think>` 标签。
@@ -246,31 +352,45 @@ pub fn post_messages_with_temperature(
     timeout_ms: i32,
     temperature: f32,
 ) -> Result<ChatReply, String> {
-    let payload = json!({
+    let payload = message_payload(model, messages, max_tokens, temperature);
+    parse_reply(&post_payload(base_url, api_key, &payload, timeout_ms).map_err(|e| e.message)?)
+}
+
+fn message_payload(
+    model: &str,
+    messages: &[Message<'_>],
+    max_tokens: u32,
+    temperature: f32,
+) -> Value {
+    json!({
         "model": model,
         "temperature": temperature,
         "max_tokens": max_tokens,
         "messages": messages
-    });
-    let body_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
-    let body_text = winhttp_request(
+    })
+}
+
+fn post_payload(
+    base_url: &str,
+    api_key: &str,
+    payload: &Value,
+    timeout_ms: i32,
+) -> Result<String, Failure> {
+    let body_bytes = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
+    request_once(
         base_url,
         "/chat/completions",
         api_key,
         Some(&body_bytes),
         timeout_ms,
-    )?;
-    parse_reply(&body_text)
+    )
 }
 
 /// 剥离推理模型混入正文的 `<think>...</think>` 或 `<thought>...</thought>` 思考过程。
 pub fn strip_thinking_tags(raw: &str) -> String {
     let mut text = raw.to_string();
     for (open, close) in [("<think>", "</think>"), ("<thought>", "</thought>")] {
-        loop {
-            let Some(start) = text.find(open) else {
-                break;
-            };
+        while let Some(start) = text.find(open) {
             if let Some(rel_end) = text[start + open.len()..].find(close) {
                 let end = start + open.len() + rel_end + close.len();
                 text.replace_range(start..end, "");
@@ -291,6 +411,10 @@ pub fn strip_thinking_tags(raw: &str) -> String {
 fn parse_reply(body_text: &str) -> Result<ChatReply, String> {
     let parsed: Value =
         serde_json::from_str(body_text).map_err(|e| format!("解析响应 JSON 失败：{e}"))?;
+    reply_from_value(&parsed)
+}
+
+fn reply_from_value(parsed: &Value) -> Result<ChatReply, String> {
     let raw_text = parsed
         .get("choices")
         .and_then(Value::as_array)

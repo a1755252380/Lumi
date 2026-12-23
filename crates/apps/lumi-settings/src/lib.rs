@@ -1,3 +1,4 @@
+mod ai_permissions;
 mod bubble_ai_tools;
 mod chat_request;
 mod appointments;
@@ -5,6 +6,7 @@ mod chat_memory;
 mod chat;
 pub use chat::run_chat;
 mod controller;
+mod device_audit;
 mod diagnostics;
 mod dock_canvas;
 mod extensions;
@@ -12,12 +14,16 @@ mod island_preview;
 mod mail;
 mod model;
 mod native;
+mod native_panel;
 mod pages;
 mod panel_overlay;
 mod quota;
 mod spectrum_canvas;
 mod updater;
 mod weather;
+mod widget_edit;
+mod widget_panel;
+pub use widget_panel::run_widget_panel_singleton;
 
 use std::error::Error;
 
@@ -62,12 +68,14 @@ fn run(open_salary: bool, open_update: bool) -> Result<(), Box<dyn Error>> {
     let ui = SettingsCenter::new()?;
     let controller = controller::Controller::new(config, path.clone(), native::MessageHost::new()?);
     controller.bind(&ui);
+    ai_permissions::bind(&ui);
     let weak_controller = std::rc::Rc::downgrade(&controller);
     let _extensions = extensions::bind(&ui, move |ui, message| {
         if let Some(controller) = weak_controller.upgrade() {
             controller.status(ui, message);
         }
     });
+    chat::bind_embedded(&ui);
     let weak_controller = std::rc::Rc::downgrade(&controller);
     updater::bind(&ui, !open_update, move |ui, message| {
         if let Some(controller) = weak_controller.upgrade() {

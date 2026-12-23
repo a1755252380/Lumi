@@ -1,0 +1,22 @@
+[package]
+name = "plugin-tarot"
+version = "1.1.2"
+metadata.lumi.package-source = "566b6f1d4a52e018a022c0e0096ecc9b5a981399618c6586bf1ba4d23fd116d3"
+edition = "2021"
+description = "Lumi · 星语 — 1909 经典韦特 78 张塔罗占卜（典藏沉浸版）Sidecar 插件"
+
+[[bin]]
+name = "plugin-tarot"
+path = "src/main.rs"
+
+[dependencies]
+lumi-sdk = { path = "../../foundation/lumi-sdk", features = ["panel"] }
+slint = "1.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.8"
+ureq = { version = "2", features = ["tls"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[build-dependencies]
+slint-build = "1.8"

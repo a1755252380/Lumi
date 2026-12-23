@@ -1,8 +1,6 @@
-import { FieldList, FieldCard, FieldRow } from "../fields.slint";
-import { VisualCard, SettingInput, QuietButton, SectionTabs } from "../components.slint";
-import { OptionSelect } from "../setting-select.slint";
+import { Card as FieldCard, VisualCard, SettingInput, QuietButton, SectionTabs, OptionSelect, Theme } from "@aether-ui";
+import { FieldList, FieldRow } from "../fields.slint";
 import { Settings } from "../settings.slint";
-import { Theme } from "../theme.slint";
 
 // 只在本窗口内保存触发点。规则列表由 Rust 重新生成，不能保留旧行的控件引用。
 export global TaskbarFocus {
@@ -28,7 +26,7 @@ component TaskbarMaterialCard inherits FieldCard {
                 property <int> option: row * 2 + column;
                 horizontal-stretch: 1;
                 height: 68px;
-                label: option == 0 && Settings.fields[9].on && Settings.fields[11].value > 0
+                label: option == 0 && (Settings.fields[9].on || Settings.fields[28].on) && Settings.fields[11].value > 0
                     ? "着色透明" : Settings.fields[root.index].options[option].label;
                 active: Settings.fields[root.index].value == self.option;
                 activated => { Settings.edit(root.index, self.option); }
@@ -142,15 +140,20 @@ component TaskbarLivePreview inherits FieldCard {
     private property <bool> preview-hidden: false;
     private property <bool> beautify-on: Settings.fields[0].on;
     private property <bool> smart-on: Settings.fields[4].on;
+    private property <int> desktop-mode: Settings.fields[30].on && !Theme.dark-mode && Settings.fields[31].value > 0
+        ? Settings.fields[31].value - 1 : Settings.fields[2].value;
+    private property <int> maximized-mode: Settings.fields[30].on && !Theme.dark-mode && Settings.fields[32].value > 0
+        ? Settings.fields[32].value - 1 : Settings.fields[3].value;
     private property <int> active-mode: !beautify-on ? 3
-        : (preview-maximized && smart-on ? Settings.fields[3].value : Settings.fields[2].value);
+        : (preview-maximized && smart-on ? maximized-mode : desktop-mode);
     private property <bool> tint-on: Settings.fields[9].on || Settings.fields[28].on;
+    private property <color> tint-base: Settings.fields[28].on ? Theme.accent-primary : Settings.taskbar-tint-color;
     private property <float> tint-alpha: clamp(Settings.fields[11].value / 100.0, 0.0, 1.0);
-    private property <bool> can-hide: Settings.fields[12].value > 1;
+    private property <bool> can-hide: beautify-on && Settings.fields[12].value > 1;
     private property <bool> is-hidden: can-hide && preview-hidden;
-    private property <string> info-sample: Settings.fields[40].value == 0 ? "↓1.2M ↑120K"
-        : Settings.fields[40].value == 1 ? "CPU 18% · 42%"
-        : "↓1.2M · CPU 18%";
+    private property <string> info-sample: Settings.fields[40].value == 0 ? "↓1.2 MB/s ↑120 KB/s"
+        : Settings.fields[40].value == 1 ? "CPU 18%  RAM 42%"
+        : "↓1.2M ↑120K · CPU 18%  RAM 42%";
 
     VerticalLayout {
         padding: Theme.row-inset;
@@ -166,7 +169,8 @@ component TaskbarLivePreview inherits FieldCard {
                 horizontal-stretch: 1;
             }
             Text {
-                text: (root.beautify-on ? Settings.fields[2].options[root.active-mode].label : "原生外观")
+                text: !root.beautify-on ? "已暂停 · 原生任务栏"
+                    : Settings.fields[2].options[root.active-mode].label
                     + " · " + Settings.fields[12].options[Settings.fields[12].value].label
                     + (Settings.fields[39].on ? " · 信息组件" : "");
                 color: Theme.text-secondary;
@@ -253,19 +257,19 @@ component TaskbarLivePreview inherits FieldCard {
                 height: 36px;
                 background: root.active-mode == 0 ? (
                         root.tint-on && Settings.fields[11].value > 0
-                            ? (Settings.fields[28].on ? Theme.accent-primary : #181818).transparentize(1.0 - root.tint-alpha * 0.72)
+                            ? root.tint-base.transparentize(1.0 - root.tint-alpha * 0.72)
                             : #00000000
                     )
                     : root.active-mode == 1 ? (Theme.dark-mode ? #FFFFFF22 : #FFFFFF59)
                     : root.active-mode == 2 ? (
                         root.tint-on
-                            ? (Settings.fields[28].on ? Theme.accent-primary : #1D202A).transparentize(1.0 - clamp(0.28 + root.tint-alpha * 0.62, 0.25, 0.92))
+                            ? root.tint-base.transparentize(1.0 - clamp(0.28 + root.tint-alpha * 0.62, 0.25, 0.92))
                             : (Theme.dark-mode ? #1E202AD9 : #F1F5F9D9)
                     )
                     : root.active-mode == 3 ? (Theme.dark-mode ? #20222AF2 : #EEF2F7F2)
                     : root.active-mode == 4 ? @linear-gradient(90deg, #302E47EA 0%, #263248EA 100%)
-                    : root.active-mode == 5 ? (Settings.fields[28].on ? Theme.accent-primary.darker(0.35) : (Theme.dark-mode ? #1B1D26 : #E5E7EB))
-                    : @linear-gradient(90deg, Theme.accent-primary.transparentize(1.0 - clamp(0.45 + root.tint-alpha * 0.55, 0.45, 1.0)) 0%, #2B4C7EE8 100%);
+                    : root.active-mode == 5 ? (root.tint-on ? root.tint-base : (Theme.dark-mode ? #1B1D26 : #E5E7EB))
+                    : @linear-gradient(90deg, root.tint-base.transparentize(1.0 - clamp(0.47 + root.tint-alpha * 0.53, 0.47, 1.0)) 0%, Settings.taskbar-gradient-end-color.transparentize(1.0 - clamp(0.47 + root.tint-alpha * 0.53, 0.47, 1.0)) 100%);
                 border-width: root.active-mode == 0 && !(root.tint-on && Settings.fields[11].value > 0) ? 0px : 1px;
                 border-color: #FFFFFF28;
 
@@ -276,7 +280,7 @@ component TaskbarLivePreview inherits FieldCard {
                     height: parent.height;
                     spacing: 8px;
                     alignment: start;
-                    if !Settings.fields[36].on: Rectangle {
+                    if !(root.beautify-on && Settings.fields[36].on): Rectangle {
                         y: (parent.height - self.height) / 2;
                         width: 46px; height: 20px;
                         border-radius: 5px;
@@ -289,7 +293,7 @@ component TaskbarLivePreview inherits FieldCard {
                             vertical-alignment: center;
                         }
                     }
-                    if Settings.fields[39].on && Settings.fields[41].value == 1: Rectangle {
+                    if root.beautify-on && Settings.fields[39].on && Settings.fields[41].value == 1: Rectangle {
                         y: (parent.height - self.height) / 2;
                         height: 20px;
                         width: left-info-text.preferred-width + 12px;
@@ -322,7 +326,7 @@ component TaskbarLivePreview inherits FieldCard {
                         background: #5B9BF8;
                     }
                     // 搜索按钮
-                    if !Settings.fields[37].on: Rectangle {
+                    if !(root.beautify-on && Settings.fields[37].on): Rectangle {
                         y: (parent.height - self.height) / 2;
                         width: 44px; height: 18px;
                         border-radius: 9px;
@@ -338,7 +342,7 @@ component TaskbarLivePreview inherits FieldCard {
                         }
                     }
                     // 任务视图按钮
-                    if !Settings.fields[38].on: Rectangle {
+                    if !(root.beautify-on && Settings.fields[38].on): Rectangle {
                         y: (parent.height - self.height) / 2;
                         width: 18px; height: 18px;
                         border-radius: 4px;
@@ -362,7 +366,7 @@ component TaskbarLivePreview inherits FieldCard {
                     height: parent.height;
                     spacing: 8px;
                     alignment: end;
-                    if Settings.fields[39].on && Settings.fields[41].value == 0: Rectangle {
+                    if root.beautify-on && Settings.fields[39].on && Settings.fields[41].value == 0: Rectangle {
                         y: (parent.height - self.height) / 2;
                         height: 20px;
                         width: right-info-text.preferred-width + 12px;
@@ -393,6 +397,13 @@ component TaskbarLivePreview inherits FieldCard {
 export component TaskbarSystemPage inherits VerticalLayout {
     spacing: Theme.section-gap;
     private property <int> tab: Settings.taskbar-tab;
+    private property <bool> has-gradient: Settings.fields[2].value == 6
+        || Settings.fields[3].value == 6
+        || Settings.fields[5].value == 7
+        || Settings.fields[6].value == 6
+        || Settings.fields[7].value == 7
+        || (Settings.fields[30].on && (Settings.fields[31].value == 7 || Settings.fields[32].value == 7))
+        || Settings.fields[33].value == 7;
     TaskbarLivePreview {}
     HorizontalLayout {
         spacing: Theme.item-gap;
@@ -464,9 +475,9 @@ export component TaskbarSystemPage inherits VerticalLayout {
         FieldCard {
             FieldRow { index: 28; divided: false; }
             if !Settings.fields[28].on: FieldRow { index: 9; }
-            if !Settings.fields[28].on && Settings.fields[9].on: FieldRow { index: 10; }
-            if Settings.fields[28].on || Settings.fields[9].on || Settings.fields[2].value == 6: FieldRow { index: 11; }
-            if Settings.fields[2].value == 6 || Settings.fields[3].value == 6: FieldRow { index: 29; }
+            if !Settings.fields[28].on && (Settings.fields[9].on || root.has-gradient): FieldRow { index: 10; }
+            if Settings.fields[28].on || Settings.fields[9].on || root.has-gradient: FieldRow { index: 11; }
+            if root.has-gradient: FieldRow { index: 29; }
         }
         FieldCard {
             FieldRow { index: 30; divided: false; }

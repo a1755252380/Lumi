@@ -169,10 +169,8 @@ export component JellySegment inherits Rectangle {
             text: option.label;
             horizontal-alignment: center;
             vertical-alignment: center;
-            color: !option.enabled ? Theme.text-muted
-                : index == root.selected ? Theme.accent-text
-                : segment-touch.has-hover ? Theme.text-secondary : Theme.text-muted;
-            font-weight: index == root.selected ? 700 : 400;
+            color: !option.enabled ? Theme.text-muted : index == root.selected || segment-touch.has-hover ? Theme.text-primary : Theme.text-secondary;
+            font-weight: index == root.selected ? 600 : 400;
             overflow: elide;
             font-size: root.inline-control ? 12px : 12.5px;
         }
@@ -311,9 +309,6 @@ export component SectionTabs inherits Rectangle {
                 if self.focus-requested { tab-focus.focus(); root.focus-target = -1; }
             }
             width: caption.preferred-width + (root.is-comet ? 16px : 24px);
-            border-radius: Theme.control-radius;
-            border-width: tab-focus.has-focus ? 1px : 0px;
-            border-color: Theme.accent-text;
             accessible-role: tab;
             accessible-label: label;
             accessible-enabled: root.enabled;

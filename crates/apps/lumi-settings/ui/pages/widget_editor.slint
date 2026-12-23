@@ -1,34 +1,529 @@
+import { Theme, JellyToggle, QuietButton, TactileSlider, SettingInput } from "@aether-ui";
 import { ScrollView } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
-import { JellyToggle, QuietButton, TactileSlider, SettingInput } from "../components.slint";
 
 export struct DesktopTile {
     image: image, left: float, top: float, wide: float, tall: float,
-    title: string, active: bool, locked: bool, scale: int,
+    title: string, active: bool, locked: bool, scale: int, kind: int,
 }
 export struct EditorTask { label: string, done: bool }
+
 component Caption inherits Text {
     color: Theme.text-primary;
     font-size: Theme.body-size;
     vertical-alignment: center;
     overflow: elide;
 }
+
 component Surface inherits Rectangle {
+    in property <bool> elevated: false;
+    in property <bool> pill: false;
     background: Theme.bg-card;
-    border-radius: Theme.card-radius;
+    border-radius: root.pill ? self.height / 2 : Theme.card-radius;
     border-width: 1px;
     border-color: Theme.border-strong;
+    drop-shadow-color: root.elevated ? Theme.card-shadow : transparent;
+    drop-shadow-blur: root.elevated ? 24px : 0px;
+    drop-shadow-offset-y: root.elevated ? 8px : 0px;
 }
+
+/// 统一风格的 16×16 线性矢量图标（不依赖系统符号字体，任意 DPI 下清晰锐利）
+component EditorGlyph inherits Rectangle {
+    in property <string> icon;
+    in property <color> tint: Theme.text-primary;
+    width: 16px;
+    height: 16px;
+    background: transparent;
+
+    if root.icon == "gear": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 8 5.2 A 2.8 2.8 0 1 0 8 10.8 A 2.8 2.8 0 1 0 8 5.2 M 8 1.5 L 8 3.3 M 8 12.7 L 8 14.5 M 1.5 8 L 3.3 8 M 12.7 8 L 14.5 8 M 3.4 3.4 L 4.7 4.7 M 11.3 11.3 L 12.6 12.6 M 12.6 3.4 L 11.3 4.7 M 4.7 11.3 L 3.4 12.6";
+    }
+    if root.icon == "lock": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.6px; fill: transparent;
+        commands: "M 5 7.2 L 5 5.2 A 3 3 0 0 1 11 5.2 L 11 7.2 M 3.8 7.2 L 12.2 7.2 L 12.2 13.5 L 3.8 13.5 Z M 8 9.8 L 8 11.4";
+    }
+    if root.icon == "unlock": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.6px; fill: transparent;
+        commands: "M 9.2 7.2 L 9.2 4.6 A 2.6 2.6 0 0 1 14 4.2 M 3.5 7.2 L 11.8 7.2 L 11.8 13.5 L 3.5 13.5 Z M 7.6 9.8 L 7.6 11.4";
+    }
+    if root.icon == "clock": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 8 2 A 6 6 0 1 0 8 14 A 6 6 0 1 0 8 2 M 8 4.6 L 8 8 L 10.6 9.5";
+    }
+    if root.icon == "music": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 6.5 12.2 L 6.5 4.2 L 13 3 L 13 10.8 M 4.8 10.7 A 1.7 1.7 0 1 0 4.8 14.1 A 1.7 1.7 0 1 0 4.8 10.7 M 11.3 9.3 A 1.7 1.7 0 1 0 11.3 12.7 A 1.7 1.7 0 1 0 11.3 9.3";
+    }
+    if root.icon == "hardware": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 4.5 4.5 L 11.5 4.5 L 11.5 11.5 L 4.5 11.5 Z M 6.8 6.8 L 9.2 6.8 L 9.2 9.2 L 6.8 9.2 Z M 6.5 2 L 6.5 4.5 M 9.5 2 L 9.5 4.5 M 6.5 11.5 L 6.5 14 M 9.5 11.5 L 9.5 14 M 2 6.5 L 4.5 6.5 M 2 9.5 L 4.5 9.5 M 11.5 6.5 L 14 6.5 M 11.5 9.5 L 14 9.5";
+    }
+    if root.icon == "countdown": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 4 2.2 L 12 2.2 M 4 13.8 L 12 13.8 M 4.8 2.2 L 4.8 4.8 L 8 8 L 4.8 11.2 L 4.8 13.8 M 11.2 2.2 L 11.2 4.8 L 8 8 L 11.2 11.2 L 11.2 13.8";
+    }
+    if root.icon == "calendar": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 2.5 4 L 13.5 4 L 13.5 13.5 L 2.5 13.5 Z M 2.5 7.2 L 13.5 7.2 M 5.5 2 L 5.5 4.5 M 10.5 2 L 10.5 4.5";
+    }
+    if root.icon == "weather": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 5.2 12.8 L 11.5 12.8 A 2.5 2.5 0 0 0 11.5 7.8 A 3.4 3.4 0 0 0 5 6.8 A 2.8 2.8 0 0 0 5.2 12.8";
+    }
+    if root.icon == "battery": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 2 5 L 12.2 5 L 12.2 11 L 2 11 Z M 14 6.8 L 14 9.2 M 4.5 7.2 L 4.5 8.8 M 7 7.2 L 7 8.8";
+    }
+    if root.icon == "todo": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 3 3 L 13 3 L 13 13 L 3 13 Z M 5.5 8.2 L 7.3 10 L 10.8 6.2";
+    }
+    if root.icon == "companion": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 2.5 3.5 L 13.5 3.5 L 13.5 10.8 L 7.4 10.8 L 4.4 13.5 L 4.4 10.8 L 2.5 10.8 Z";
+    }
+    if root.icon == "material": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 8 2.2 L 13.8 5.6 L 8 9 L 2.2 5.6 Z M 2.6 8.6 L 8 11.8 L 13.4 8.6 M 2.6 11.2 L 8 14.2 L 13.4 11.2";
+    }
+    if root.icon == "ambient": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 12.6 9.8 A 5.2 5.2 0 1 1 6.2 3.4 A 4.2 4.2 0 0 0 12.6 9.8 Z";
+    }
+    if root.icon == "reset": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 3.2 7.5 A 4.8 4.8 0 1 1 4.6 11.4 M 3.2 3.5 L 3.2 7.5 L 7.2 7.5";
+    }
+    if root.icon == "preview": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 1.8 8 Q 8 2.5 14.2 8 Q 8 13.5 1.8 8 Z M 8 6.2 A 1.8 1.8 0 1 0 8 9.8 A 1.8 1.8 0 1 0 8 6.2";
+    }
+}
+
+/// 底部极简 Dock 圆形图标按钮
+component DockIconBtn inherits Rectangle {
+    in property <string> icon;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <string> tip;
+    callback activated();
+    callback hover-changed(bool, string);
+    width: 34px;
+    height: 34px;
+    border-radius: 17px;
+    background: root.danger ? Theme.danger
+        : root.active ? Theme.accent-primary
+        : touch.has-hover ? Theme.accent-soft
+        : transparent;
+    animate background { duration: 150ms; }
+    EditorGlyph {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        icon: root.icon;
+        tint: root.danger || root.active ? Theme.accent-ink
+            : touch.has-hover ? Theme.accent-primary
+            : Theme.text-secondary;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activated(); }
+        changed has-hover => { root.hover-changed(self.has-hover, root.tip); }
+    }
+}
+
+/// 底部工具栏单行材质选择（宽屏工具栏用）
 component Materials inherits HorizontalLayout {
     in property <int> current;
     in property <bool> local;
     callback choose(int);
     spacing: 4px;
-    for name[i] in ["跟随","磨砂","玻璃","透明","实体"]: QuietButton {
+    for name[i] in ["跟随","毛玻璃","云母","金属","暖纸","无界"]: QuietButton {
         visible: i != 0 || root.local;
+        property <int> key-index: i < 2 ? i : i + 3;
         label: name;
-        emphasized: i == root.current;
-        activated => { root.choose(i); }
+        emphasized: self.key-index == root.current || (i == 1 && root.current == 2);
+        activated => { root.choose(self.key-index); }
+    }
+}
+
+/// 属性面板 2×3 弹性网格材质选择，任意宽度下绝不截断
+component MaterialGrid inherits VerticalLayout {
+    in property <int> current;
+    callback choose(int);
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 6px;
+        min-height: 32px;
+        for item in [
+            { name: "跟随", key: 0 },
+            { name: "毛玻璃", key: 1 },
+            { name: "云母", key: 5 },
+        ]: QuietButton {
+            horizontal-stretch: 1;
+            label: item.name;
+            emphasized: item.key == root.current || (item.key == 1 && root.current == 2);
+            activated => { root.choose(item.key); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        min-height: 32px;
+        for item in [
+            { name: "金属", key: 6 },
+            { name: "暖纸", key: 7 },
+            { name: "无界", key: 8 },
+        ]: QuietButton {
+            horizontal-stretch: 1;
+            label: item.name;
+            emphasized: item.key == root.current;
+            activated => { root.choose(item.key); }
+        }
+    }
+}
+
+/// 共用的组件属性编辑内容，同时服务于全屏桌面编辑器与独立轻量属性浮窗。
+/// 通过严格绑定 `contents.width: scroll.visible-width` 保证滑块、按钮、输入框在任何宽度下均不截断。
+component WidgetInspectorBody inherits Rectangle {
+    in property <int> selected: -1;
+    in property <bool> card-locked: false;
+    in property <int> card-scale: 100;
+    in property <int> material;
+    in property <int> global-material;
+    in property <int> opacity-value;
+    in property <int> clock-style;
+    in property <bool> seconds;
+    in property <bool> date-on;
+    in property <bool> hide-done;
+    in property <[string]> screens;
+    in property <int> target-screen;
+    in property <bool> secondary;
+    in property <bool> pause;
+    in property <bool> ambient;
+    in property <bool> avoid;
+    in property <[EditorTask]> tasks;
+    in-out property <string> event-name;
+    in-out property <string> event-date;
+    in-out property <string> task-text;
+    callback action(string, int);
+    callback resize-card(int, int);
+
+    scroll := ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, contents.preferred-height);
+        contents := VerticalLayout {
+            width: scroll.visible-width;
+            padding-right: 6px;
+            padding-bottom: 8px;
+            spacing: Theme.item-gap;
+            if root.selected == -2: VerticalLayout {
+                spacing: Theme.item-gap;
+                HorizontalLayout { Caption { text: "静默环境态"; horizontal-stretch: 1; } JellyToggle { label: "静默环境态"; checked: root.ambient; changed(v) => { root.action("ambient", v ? 1 : 0); } } }
+                Caption { text: "静默态平时柔和半透明，悬停组件即可浮现胶囊并直接拖动、缩放或调整属性；按住 Alt 拖动可暂停边缘吸附。"; wrap: word-wrap; }
+                HorizontalLayout { Caption { text: "默认副屏"; horizontal-stretch: 1; } JellyToggle { label: "默认副屏"; checked: root.secondary; changed(v) => { root.action("monitor", v ? 1 : 0); } } }
+                HorizontalLayout { Caption { text: "全屏时暂停"; horizontal-stretch: 1; } JellyToggle { label: "全屏时暂停"; checked: root.pause; changed(v) => { root.action("pause", v ? 1 : 0); } } }
+                HorizontalLayout { Caption { text: "避让灵动岛与 Dock"; horizontal-stretch: 1; } JellyToggle { label: "避让灵动岛与 Dock"; checked: root.avoid; changed(v) => { root.action("avoid", v ? 1 : 0); } } }
+                Caption { text: "拖动组件至任意显示器时将记住其所在屏幕；副屏断开时临时回到主屏。"; wrap: word-wrap; }
+            }
+            if root.selected >= 0: VerticalLayout {
+                spacing: Theme.item-gap;
+                Caption { text: "组件材质"; }
+                MaterialGrid { current: root.material; choose(k) => { root.action("material", k); } }
+                if root.material != 3 && root.material != 8 && (root.material != 0 || root.global-material != 8): VerticalLayout {
+                    spacing: 6px;
+                    Caption { text: "背景不透明度"; }
+                    TactileSlider { minimum: 10; value: root.opacity-value; unit: "%"; changed(v) => { root.action("opacity", v); } }
+                }
+                if root.screens.length > 2 || root.target-screen != 0: VerticalLayout {
+                    spacing: Theme.item-gap;
+                    Caption { text: root.target-screen < 0 ? "原显示器已断开，暂用主屏" : "所在显示器"; }
+                    for screen[i] in root.screens: QuietButton {
+                        label: screen;
+                        enabled: !root.card-locked;
+                        emphasized: root.target-screen == i;
+                        activated => {root.action("screen", i);}
+                    }
+                }
+                Caption { text: "尺寸与位置"; }
+                TactileSlider {
+                    minimum: 60; maximum: 180;
+                    value: root.card-scale; unit: "%";
+                    enabled: !root.card-locked;
+                    changed(v) => { root.resize-card(root.selected, v); }
+                }
+                for names[line] in [["左上","顶中","右上"],["左中","居中","右中"],["左下","底中","右下"]]: HorizontalLayout {
+                    min-height: 32px; spacing: 6px;
+                    for name[col] in names: QuietButton {
+                        horizontal-stretch: 1;
+                        label: name;
+                        enabled: !root.card-locked;
+                        activated => { root.action("anchor", line * 3 + col); }
+                    }
+                }
+                HorizontalLayout {
+                    min-height: 32px; spacing: 6px;
+                    QuietButton { horizontal-stretch: 1; label: "默认位置"; enabled: !root.card-locked; activated => { root.action("anchor", -1); } }
+                    QuietButton { horizontal-stretch: 1; label: "默认大小"; enabled: !root.card-locked; activated => { root.resize-card(root.selected, 100); } }
+                    QuietButton {
+                        horizontal-stretch: 1;
+                        label: root.card-locked ? "解锁" : "锁定";
+                        emphasized: root.card-locked;
+                        activated => { root.action("lock", root.selected); }
+                    }
+                }
+                if root.selected == 0: VerticalLayout {
+                    spacing: Theme.item-gap;
+                    HorizontalLayout {
+                        min-height: 32px; spacing: 6px;
+                        for name[i] in ["现代时钟","衬线时钟"]: QuietButton {
+                            horizontal-stretch: 1;
+                            label: name; emphasized: root.clock-style == i + 3;
+                            activated => { root.action("clock", i + 3); }
+                        }
+                    }
+                    HorizontalLayout {
+                        min-height: 32px; spacing: 6px;
+                        for name[i] in ["极简大字","翻页双卡","玻璃胶囊"]: QuietButton {
+                            horizontal-stretch: 1;
+                            label: name; emphasized: root.clock-style == i;
+                            activated => { root.action("clock", i); }
+                        }
+                    }
+                    HorizontalLayout { Caption { text: "显示秒数"; horizontal-stretch: 1; } JellyToggle { label: "显示秒数"; checked: root.seconds; changed(v) => { root.action("seconds", v ? 1 : 0); } } }
+                    HorizontalLayout { Caption { text: "显示日期与星期"; horizontal-stretch: 1; } JellyToggle { label: "显示日期与星期"; checked: root.date-on; changed(v) => { root.action("date", v ? 1 : 0); } } }
+                }
+                if root.selected == 3: VerticalLayout {
+                    spacing: Theme.item-gap;
+                    Caption { text: "倒数日标题和目标日期"; }
+                    SettingInput { input-label: "事件名称"; text <=> root.event-name; placeholder-text: "事件名称"; edited(v) => { root.action("event", 0); } }
+                    SettingInput { input-label: "目标日期"; text <=> root.event-date; placeholder-text: "YYYY-MM-DD"; edited(v) => { root.action("event", 0); } accepted => {root.action("event", 1);} }
+                }
+                if root.selected == 7: VerticalLayout {
+                    spacing: Theme.item-gap;
+                    HorizontalLayout { Caption { text: "隐藏已完成"; horizontal-stretch: 1; } JellyToggle { label: "隐藏已完成"; checked: root.hide-done; changed(v) => { root.action("hide", v ? 1 : 0); } } }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        SettingInput { input-label: "添加待办"; text <=> root.task-text; placeholder-text: "添加待办"; accepted => { root.action("add", 0); } }
+                        QuietButton { label: "添加"; activated => { root.action("add", 0); } }
+                    }
+                    for item[i] in root.tasks: HorizontalLayout {
+                        min-height: 32px; spacing: 6px;
+                        QuietButton { label: item.done ? "✓" : "○"; activated => { root.action("done", i); } }
+                        Caption { text: item.label; horizontal-stretch: 1; }
+                        QuietButton { label: "删除"; danger: true; activated => { root.action("delete", i); } }
+                    }
+                }
+                if root.selected == 8: VerticalLayout {
+                    spacing: Theme.item-gap;
+                    Caption { text: "自动跟随当前激活人格与灵动岛状态，切换主题包时保留开关与位置。"; wrap: word-wrap; }
+                    QuietButton { label: "打开陪伴聊天 ↗"; emphasized: true; activated => { root.action("open-chat", 0); } }
+                }
+                if root.selected == 1 || root.selected == 2 || root.selected == 5 || root.selected == 6: Caption {
+                    text: "调整样式、透明度、尺寸与位置后将即时应用到桌面组件。";
+                    wrap: word-wrap;
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+}
+
+/// 独立轻量组件属性浮窗（点击桌面组件右上角齿轮时直接弹出，不最小化其他窗口）
+export component WidgetPanelWindow inherits Window {
+    title: "Lumi · 组件属性";
+    no-frame: true;
+    background: transparent;
+    always-on-top: true;
+    in property <int> selected: 0;
+    in property <string> card-title: "组件属性";
+    in property <bool> card-locked: false;
+    in property <int> card-scale: 100;
+    in property <int> material;
+    in property <int> global-material;
+    in property <int> opacity-value;
+    in property <int> clock-style;
+    in property <bool> seconds;
+    in property <bool> date-on;
+    in property <bool> hide-done;
+    in property <[string]> screens;
+    in property <int> target-screen;
+    in property <bool> secondary;
+    in property <bool> pause;
+    in property <bool> ambient;
+    in property <bool> avoid;
+    in property <[EditorTask]> tasks;
+    in property <bool> save-failed;
+    in property <string> error-message;
+    in-out property <string> event-name;
+    in-out property <string> event-date;
+    in-out property <string> task-text;
+    in-out property <bool> dark;
+    in-out property <int> accent;
+    callback action(string, int);
+    callback resize-card(int, int);
+    callback close-panel();
+    callback move-window(float, float);
+    callback resize-panel(float);
+    changed dark => { Theme.dark-mode = root.dark; }
+    changed accent => { Theme.accent-index = root.accent; }
+    forward-focus: keys;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.modifiers.control && (event.text == "z" || event.text == "Z") {
+                root.action("undo",0); return accept;
+            }
+            if event.modifiers.control && (event.text == "y" || event.text == "Y") {
+                root.action("redo",0); return accept;
+            }
+            if event.text == Key.Escape {
+                root.close-panel();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    // 外层 16px 透明留白用于完整承接柔和外阴影
+    card := Surface {
+        elevated: true;
+        x: 16px;
+        y: 12px;
+        width: max(300px, root.width - 32px);
+        height: max(200px, root.height - 32px);
+
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: Theme.item-gap;
+
+            // 顶部标题栏：左键可拖拽移动整个属性浮窗
+            Rectangle {
+                height: 34px;
+                TouchArea {
+                    mouse-cursor: move;
+                    private property <length> start-x;
+                    private property <length> start-y;
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                            self.start-x = self.mouse-x;
+                            self.start-y = self.mouse-y;
+                        }
+                    }
+                    moved => {
+                        if self.pressed {
+                            root.move-window((self.mouse-x - self.start-x) / 1px, (self.mouse-y - self.start-y) / 1px);
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Caption {
+                        text: root.card-title;
+                        font-weight: 600;
+                        font-size: Theme.heading-size;
+                        horizontal-stretch: 1;
+                    }
+                    QuietButton {
+                        label: "关闭";
+                        activated => { root.close-panel(); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.item-gap;
+                QuietButton { label: "撤销"; enabled: root.can-undo; activated => {root.action("undo",0);} }
+                QuietButton { label: "重做"; enabled: root.can-redo; activated => {root.action("redo",0);} }
+                if root.save-failed: QuietButton { label: "重试"; activated => {root.action("retry",0);} }
+                if root.save-failed: QuietButton { label: "放弃草稿"; activated => {root.action("discard",0);} }
+            }
+            if root.error-message != "": Rectangle {
+                height: 36px;
+                border-radius: Theme.control-radius;
+                background: Theme.accent-soft;
+                Caption {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 100%;
+                    text: root.error-message;
+                    horizontal-alignment: center;
+                }
+            }
+
+            WidgetInspectorBody {
+                vertical-stretch: 1;
+                selected: root.selected;
+                card-locked: root.card-locked;
+                card-scale: root.card-scale;
+                material: root.material;
+                global-material: root.global-material;
+                opacity-value: root.opacity-value;
+                clock-style: root.clock-style;
+                seconds: root.seconds;
+                date-on: root.date-on;
+                hide-done: root.hide-done;
+                screens: root.screens;
+                target-screen: root.target-screen;
+                secondary: root.secondary;
+                pause: root.pause;
+                ambient: root.ambient;
+                avoid: root.avoid;
+                tasks: root.tasks;
+                event-name <=> root.event-name;
+                event-date <=> root.event-date;
+                task-text <=> root.task-text;
+                action(a, n) => { root.action(a, n); }
+                resize-card(i, s) => { root.resize-card(i, s); }
+            }
+        }
+
+        // 右侧边缘隐形调宽拖拽热区（宽度灵活变化，340px..=560px）
+        resize-edge := TouchArea {
+            x: parent.width - 8px;
+            y: 48px;
+            width: 10px;
+            height: max(40px, parent.height - 64px);
+            mouse-cursor: ew-resize;
+            private property <length> start-x;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    self.start-x = self.mouse-x;
+                }
+            }
+            moved => {
+                if self.pressed {
+                    root.resize-panel((self.mouse-x - self.start-x) / 1px);
+                }
+            }
+            Rectangle {
+                x: 4px;
+                y: (parent.height - 44px) / 2;
+                width: 3px;
+                height: 44px;
+                border-radius: 2px;
+                background: resize-edge.has-hover || resize-edge.pressed ? Theme.accent-primary : Theme.border-strong;
+                opacity: resize-edge.has-hover || resize-edge.pressed ? 0.9 : 0.35;
+                animate opacity { duration: 150ms; }
+            }
+        }
     }
 }
 
@@ -37,6 +532,10 @@ export component DesktopEditor inherits Window {
     no-frame: true;
     background: transparent;
     in property <[DesktopTile]> tiles;
+    in property <[string]> plans;
+    in-out property <string> plan-name;
+    in property <bool> trial;
+    in property <bool> adaptive;
     in property <[DesktopTile]> obstacles;
     in property <[EditorTask]> tasks;
     in property <int> selected: -1;
@@ -47,8 +546,11 @@ export component DesktopEditor inherits Window {
     in property <bool> seconds;
     in property <bool> date-on;
     in property <bool> hide-done;
+    in property <[string]> screens;
+    in property <int> target-screen;
     in property <bool> secondary;
     in property <bool> pause;
+    in property <bool> ambient;
     in property <bool> avoid;
     in property <bool> busy;
     in property <string> error-message;
@@ -61,6 +563,9 @@ export component DesktopEditor inherits Window {
     in-out property <bool> clean: false;
     changed clean => { root.action("preview", -1); }
     private property <bool> confirm-reset: false;
+    private property <bool> show-materials: false;
+    private property <string> dock-tip: "";
+    private property <length> panel-width: 420px;
     private property <bool> panel-left: root.selected >= 0 && root.tiles[root.selected].left * 1px > root.width / 2;
     callback action(string,int);
     callback place(int,float,float);
@@ -69,10 +574,23 @@ export component DesktopEditor inherits Window {
     changed dark => { Theme.dark-mode = root.dark; }
     changed accent => { Theme.accent-index = root.accent; }
     forward-focus: keys;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
     keys := FocusScope {
         key-pressed(event) => {
+            if root.trial {
+                if event.text == Key.Escape {root.action("discard-plan",0);}
+                return accept;
+            }
+            if event.modifiers.control && (event.text == "z" || event.text == "Z") {
+                root.action("undo",0); return accept;
+            }
+            if event.modifiers.control && (event.text == "y" || event.text == "Y") {
+                root.action("redo",0); return accept;
+            }
             if event.text == Key.Escape && !root.busy {
-                if root.clean {root.clean=false;}
+                if root.gesture >= 0 { root.gesture = -1; }
+                else if root.clean {root.clean=false;}
                 else if root.selected != -1 {root.action("select",-1);}
                 else {root.finish(false);}
                 return accept;
@@ -81,7 +599,7 @@ export component DesktopEditor inherits Window {
             return reject;
         }
     }
-    if root.guides && !root.clean: Rectangle {
+    if root.guides && !root.clean && !root.trial: Rectangle {
         for r in root.obstacles: Rectangle {
             x: r.left * 1px; y: r.top * 1px;
             width: r.wide * 1px; height: r.tall * 1px;
@@ -89,8 +607,12 @@ export component DesktopEditor inherits Window {
             background: Theme.accent-primary.with-alpha(0.12);
         }
     }
+    in property <int> view-screen;
+    private property <int> gesture: -1;
     for tile[i] in root.tiles: Rectangle {
-        visible: tile.active;
+        visible: tile.active && tile.wide > 0 && tile.tall > 0;
+        property <bool> manipulating: root.gesture == i;
+        changed manipulating => {if !self.manipulating { self.dx=0px; self.dy=0px; self.factor=1; }}
         property <length> dx;
         property <length> dy;
         property <float> factor: 1;
@@ -98,163 +620,403 @@ export component DesktopEditor inherits Window {
         y: tile.top * 1px + self.dy;
         width: tile.wide * self.factor * 1px;
         height: tile.tall * self.factor * 1px;
-        Image { source:tile.image; width:100%;height:100%;image-fit:fill; }
+        Image {
+            source:tile.image; width:100%;height:100%;image-fit:fill;
+            opacity: root.ambient && !drag.has-hover && root.selected != i ? 0.72 : 1.0;
+            animate opacity { duration: 240ms; easing: ease-out; }
+        }
         border-radius:Theme.card-radius;
-        border-color: !root.clean && (drag.has-hover || root.selected == i) ? Theme.accent-primary : transparent;
+        border-color: !root.clean && !root.trial && (drag.has-hover || root.selected == i) ? Theme.accent-primary : transparent;
         border-width:1px;
+        cycle-delay := Timer {
+            interval: 350ms;
+            running: false;
+            triggered => { self.running = false; if !root.clean && !root.trial && !root.busy {root.action("cycle",i);} }
+        }
         drag := TouchArea {
-            enabled: !root.clean && !root.busy;
+            enabled: !root.clean && !root.trial && !root.busy;
             mouse-cursor: tile.locked ? pointer : move;
             private property <length> start-x;
             private property <length> start-y;
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {root.action("select",i);}
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    root.gesture=i;
                     self.start-x=self.mouse-x; self.start-y=self.mouse-y;
                 }
-                if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && !tile.locked {
+                if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.gesture == i && !tile.locked {
+                    parent.dx += self.mouse-x - self.start-x;
+                    parent.dy += self.mouse-y - self.start-y;
+                    if abs(parent.dx) + abs(parent.dy) <= 2px && abs(self.mouse-x - self.start-x) + abs(self.mouse-y - self.start-y) <= 3px {
+                        cycle-delay.running = true;
+                    }
                     if abs(parent.dx) + abs(parent.dy) > 2px {
                         root.place(i,parent.x / 1px,parent.y / 1px);
                     }
                     parent.dx=0px; parent.dy=0px;
                 }
-                if event.kind == PointerEventKind.cancel {parent.dx=0px; parent.dy=0px;}
+                if event.kind == PointerEventKind.cancel || event.kind == PointerEventKind.up {root.gesture=-1;}
             }
             moved => {
-                if self.pressed && !tile.locked {
-                    parent.dx = round((parent.dx + self.mouse-x - self.start-x)/8px)*8px;
-                    parent.dy = round((parent.dy + self.mouse-y - self.start-y)/8px)*8px;
+                if self.pressed && root.gesture == i && !tile.locked {
+                    // 连续自由拖动，不再强制 8px 网格跳动，落点交由轻度边缘吸附处理
+                    parent.dx = parent.dx + self.mouse-x - self.start-x;
+                    parent.dy = parent.dy + self.mouse-y - self.start-y;
                 }
             }
-            double-clicked => { root.action("select",i); }
+            double-clicked => { cycle-delay.running = false; root.action("select",i); }
         }
-        if !root.clean: Rectangle {
-            visible: root.selected != i && (drag.has-hover || tools.has-hover);
-            height:30px;width:110px;x:parent.width - self.width;y:-6px;
-            background:Theme.bg-card;border-radius:Theme.control-radius;
+        if !root.clean && !root.trial && i == 0 && root.clock-style >= 3: QuietButton {
+            x:parent.width - self.width - min(108px,parent.width / 3); y:14px; height:26px;
+            label:"切换字体"; activated=>{root.action("clock",root.clock-style == 3 ? 4 : 3);}
+        }
+        // 右上角图标胶囊：与日常桌面悬浮胶囊 1:1 视觉统一（设置齿轮 + 锁定/解锁）
+        if !root.clean && !root.trial: Rectangle {
+            visible: root.selected != i && (drag.has-hover || tools.has-hover || gear-btn.has-hover || lock-btn.has-hover);
+            height: 32px; width: 76px; x: parent.width - self.width + 10px; y: -12px;
+            background: Theme.bg-card;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-color: Theme.card-shadow;
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 4px;
             tools := TouchArea {}
-            HorizontalLayout {
-                QuietButton {label:"编辑";activated=>{root.action("select",i);}}
-                QuietButton {label:tile.locked?"解锁":"锁定";activated=>{root.action("lock",i);}}
+            Rectangle {
+                x: 8px; y: 3px; width: 26px; height: 26px; border-radius: 13px;
+                background: gear-btn.has-hover ? Theme.accent-soft : transparent;
+                EditorGlyph {
+                    x: 5px; y: 5px;
+                    icon: "gear";
+                    tint: gear-btn.has-hover ? Theme.accent-primary : #8B82AD;
+                }
+                gear-btn := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.action("select", i); }
+                }
+            }
+            Rectangle {
+                x: 42px; y: 3px; width: 26px; height: 26px; border-radius: 13px;
+                background: lock-btn.has-hover ? Theme.accent-soft : transparent;
+                EditorGlyph {
+                    x: 5px; y: 5px;
+                    icon: tile.locked ? "lock" : "unlock";
+                    tint: tile.locked ? Theme.accent-primary : #F58220;
+                }
+                lock-btn := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.action("lock", i); }
+                }
             }
         }
 
-        if !root.clean && !tile.locked: TouchArea {
-            width:24px;height:24px;x:parent.width - self.width;y:parent.height - self.height;
-            mouse-cursor:nwse-resize;
-            Caption {text:"◢";color:Theme.accent-primary;horizontal-alignment:center;}
+        // 右下角圆弧缩放手柄：与日常桌面圆弧角标统一
+        if !root.clean && !root.trial && !tile.locked: resize-corner := TouchArea {
+            width: 22px; height: 22px; x: parent.width - 14px; y: parent.height - 14px;
+            mouse-cursor: nwse-resize;
+            Path {
+                width: 16px; height: 16px; x: 2px; y: 2px;
+                viewbox-width: 16; viewbox-height: 16;
+                stroke: resize-corner.has-hover || resize-corner.pressed ? Theme.accent-primary : Theme.text-secondary;
+                stroke-width: resize-corner.has-hover || resize-corner.pressed ? 2.4px : 2.0px;
+                fill: transparent;
+                commands: "M 13 4 A 9 9 0 0 1 4 13";
+            }
             private property <length> start;
             pointer-event(e)=>{
-                if e.kind==PointerEventKind.down {self.start=self.mouse-x + self.mouse-y;}
-                if e.kind==PointerEventKind.up {root.resize(i,round(tile.scale * parent.factor));parent.factor=1;}
-                if e.kind==PointerEventKind.cancel {parent.factor=1;}
+                if e.kind==PointerEventKind.down {root.gesture=i; self.start=self.mouse-x + self.mouse-y;}
+                if e.kind==PointerEventKind.up && root.gesture == i {root.resize(i,round(tile.scale * parent.factor));parent.factor=1;root.gesture=-1;}
+                if e.kind==PointerEventKind.cancel {parent.factor=1;root.gesture=-1;}
             }
             moved=>{
-                if self.pressed {parent.factor=clamp(parent.factor + (self.mouse-x + self.mouse-y - self.start) / ((tile.wide + tile.tall)*1px),60/tile.scale,180/tile.scale);}
+                if self.pressed && root.gesture == i {parent.factor=clamp(parent.factor + (self.mouse-x + self.mouse-y - self.start) / ((tile.wide + tile.tall)*1px),60/tile.scale,180/tile.scale);}
             }
             double-clicked=>{root.resize(i,100);}
         }
     }
 
-    if !root.clean: Surface {
-        x:12px;y:10px;width:226px;height:42px;
-        HorizontalLayout {padding:5px;spacing:5px;
-            QuietButton {label:"桌面选项";activated=>{root.action("select",-2);}}
-            QuietButton {label:"避让范围";emphasized:root.guides;activated=>{root.guides=!root.guides;}}
+    if !root.clean && !root.trial: Surface {
+        elevated: true;
+        pill: true;
+        x:14px;y:12px;width:214px;height:42px;
+        HorizontalLayout {padding-left:8px;padding-right:8px;padding-top:5px;padding-bottom:5px;spacing:6px;
+            QuietButton {horizontal-stretch:1;label:"桌面布局";emphasized:root.selected==-3;activated=>{root.action("select",root.selected==-3 ? -1 : -3);}}
+            QuietButton {horizontal-stretch:1;label:"桌面选项";emphasized:root.selected==-2;activated=>{root.action("select",root.selected==-2 ? -1 : -2);}}
         }
     }
-    if !root.clean: Surface {
-        x:root.width - self.width - 12px;y:10px;width:158px;height:42px;
-        HorizontalLayout {padding:5px;spacing:5px;
-            QuietButton {label:"取消";activated=>{root.finish(false);}}
-            QuietButton {label:root.busy?"保存中":"完成";emphasized:true;activated=>{root.finish(true);}}
+    if !root.clean && !root.trial && root.width >= 560px: Surface {
+        elevated: true;
+        pill: true;
+        x: root.width / 2 - self.width / 2; y:12px; width:144px; height:42px;
+        HorizontalLayout {padding-left:8px;padding-right:8px;padding-top:5px;padding-bottom:5px;spacing:6px;
+            QuietButton {horizontal-stretch:1;label:"撤销"; enabled:root.can-undo && !root.busy; activated=>{root.action("undo",0);}}
+            QuietButton {horizontal-stretch:1;label:"重做"; enabled:root.can-redo && !root.busy; activated=>{root.action("redo",0);}}
         }
     }
-    if root.clean: QuietButton {x:12px;y:12px;label:"返回编辑 (H)";activated=>{root.clean=false;}}
-    if !root.clean: Surface {
-        x:root.width/2 - self.width/2; y:root.height - self.height - 12px;
-        width:min(root.width - 24px,816px);height:86px;
-        VerticalLayout {padding:7px;spacing:5px;
-            HorizontalLayout {spacing:4px;
-                for tile[i] in root.tiles: QuietButton {
-                    label:tile.title; emphasized:tile.active;
-                    activated=>{root.action("toggle",i);}
+    if !root.clean && !root.trial: Surface {
+        elevated: true;
+        pill: true;
+        x:root.width - self.width - 14px;y:12px;width:152px;height:42px;
+        HorizontalLayout {padding-left:8px;padding-right:8px;padding-top:5px;padding-bottom:5px;spacing:6px;
+            QuietButton {horizontal-stretch:1;label:"取消";activated=>{root.finish(false);}}
+            QuietButton {horizontal-stretch:1;label:root.busy?"保存中":"完成";emphasized:true;activated=>{root.finish(true);}}
+        }
+    }
+    if root.trial: Surface {
+        pill: true;
+        x:(root.width - self.width)/2;y:Theme.row-inset;
+        width:min(root.width - 24px,380px);height:Theme.row-height + Theme.item-gap * 2;
+        elevated:true;
+        HorizontalLayout {
+            padding-left: 14px; padding-right: 10px; padding-top: 6px; padding-bottom: 6px; spacing: Theme.item-gap;
+            Caption {text:"布局预览";horizontal-stretch:1;}
+            QuietButton {label:"返回";activated=>{root.action("discard-plan",0);}}
+            QuietButton {label:"应用布局";emphasized:true;activated=>{root.action("apply-plan",0);}}
+        }
+    }
+    if root.clean: Surface {
+        elevated: true; pill: true;
+        x: 14px; y: 12px; width: 132px; height: 40px;
+        HorizontalLayout { padding: 5px; QuietButton { horizontal-stretch: 1; label: "返回编辑 (H)"; activated => { root.clean = false; } } }
+    }
+
+    // 底部 Dock 悬停小胶囊提示
+    if !root.clean && !root.trial && !root.show-materials && root.dock-tip != "": Surface {
+        elevated: true;
+        pill: true;
+        x: root.width / 2 - self.width / 2;
+        y: root.height - 102px;
+        width: max(120px, tip-label.preferred-width + 26px);
+        height: 30px;
+        tip-label := Caption {
+            width: 100%; height: 100%;
+            text: root.dock-tip;
+            horizontal-alignment: center;
+            font-size: 12px;
+        }
+    }
+
+    // 按需弹出的全局材质极简浮层（点击底部材质图标展开，选完自动收起）
+    if !root.clean && !root.trial && root.show-materials: Surface {
+        elevated: true;
+        pill: true;
+        x: root.width / 2 - self.width / 2;
+        y: root.height - 114px;
+        width: min(root.width - 28px, 440px);
+        height: 44px;
+        HorizontalLayout {
+            padding-left: 10px; padding-right: 10px; padding-top: 6px; padding-bottom: 6px; spacing: 6px;
+            Materials {
+                current: root.global-material;
+                choose(k) => { root.action("global", k); root.show-materials = false; }
+            }
+            Rectangle { width: 1px; background: Theme.border-subtle; }
+            QuietButton {
+                label: "全部跟随";
+                activated => { root.action("follow-all", 0); root.show-materials = false; }
+            }
+        }
+    }
+
+    // 极简单行图标 Dock（图标代替冗长文字，风格与桌面悬浮胶囊统一）
+    if !root.clean && !root.trial: Surface {
+        elevated: true;
+        pill: true;
+        x: root.width / 2 - self.width / 2;
+        y: root.height - self.height - 16px;
+        width: min(root.width - 28px, 566px);
+        height: 50px;
+        HorizontalLayout {
+            padding-left: 12px; padding-right: 12px; padding-top: 8px; padding-bottom: 8px;
+            spacing: 6px;
+            for item[i] in [
+                { icon: "clock", name: "艺术时钟" },
+                { icon: "music", name: "音乐唱片" },
+                { icon: "hardware", name: "硬件监控" },
+                { icon: "countdown", name: "倒数日" },
+                { icon: "calendar", name: "极简日历" },
+                { icon: "weather", name: "天气预报" },
+                { icon: "battery", name: "外设电量" },
+                { icon: "todo", name: "待办事项" },
+                { icon: "companion", name: "陪伴聊天" },
+            ]: DockIconBtn {
+                icon: item.icon;
+                active: i < root.tiles.length && root.tiles[i].active;
+                tip: item.name + (i < root.tiles.length && root.tiles[i].active ? " · 已开启" : " · 点击添加");
+                activated => { root.action("toggle", i); }
+                hover-changed(h, t) => { root.dock-tip = h ? t : ""; }
+            }
+            Rectangle { width: 1px; height: 22px; y: 6px; background: Theme.border-strong; }
+            DockIconBtn {
+                icon: "material";
+                active: root.show-materials;
+                tip: "全局材质与全部跟随";
+                activated => { root.show-materials = !root.show-materials; }
+                hover-changed(h, t) => { root.dock-tip = h ? t : ""; }
+            }
+            DockIconBtn {
+                icon: "ambient";
+                active: root.ambient;
+                tip: root.ambient ? "静默环境态 · 已开启（点击切清晰态）" : "清晰交互态（点击切静默态）";
+                activated => { root.action("ambient", root.ambient ? 0 : 1); }
+                hover-changed(h, t) => { root.dock-tip = h ? t : ""; }
+            }
+            DockIconBtn {
+                icon: "reset";
+                danger: root.confirm-reset;
+                tip: root.confirm-reset ? "再次点击确认重置全部布局" : "重置布局";
+                activated => {
+                    if root.confirm-reset { root.action("reset", 0); }
+                    root.confirm-reset = !root.confirm-reset;
                 }
+                hover-changed(h, t) => { root.dock-tip = h ? t : ""; }
             }
-            HorizontalLayout {spacing:6px;
-                Materials {current:root.global-material;choose(k)=>{root.action("global",k);}}
-                QuietButton {label:root.confirm-reset?"确认重置":"重置布局";activated=>{
-                    if root.confirm-reset {root.action("reset",0);}
-                    root.confirm-reset=!root.confirm-reset;
-                }}
-                QuietButton {label:"纯净预览 (H)";activated=>{root.clean=true;root.action("select",-1);}}
+            DockIconBtn {
+                icon: "preview";
+                tip: "纯净预览 (H)";
+                activated => { root.show-materials = false; root.clean = true; root.action("select", -1); }
+                hover-changed(h, t) => { root.dock-tip = h ? t : ""; }
             }
         }
     }
-    if root.selected != -1 && !root.clean: Surface {
-        x:root.panel-left ? 10px : root.width - self.width - 10px;
-        width:min(370px,root.width - 20px);y:60px;height:max(120px,root.height - 168px);
-        VerticalLayout {padding:Theme.row-inset;spacing:Theme.item-gap;
+    if root.selected != -1 && !root.clean && !root.trial: Surface {
+        elevated: true;
+        x: root.panel-left ? 14px : root.width - self.width - 14px;
+        width: clamp(root.panel-width, 340px, min(560px, root.width - 28px));
+        y: 62px;
+        height: max(180px, root.height - 172px);
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: Theme.item-gap;
             HorizontalLayout {
-                Caption {text:root.selected < 0 ? "桌面选项" : root.tiles[root.selected].title; font-weight:600;font-size:Theme.heading-size;horizontal-stretch:1;}
-                QuietButton {label:"关闭";activated=>{root.action("select",-1);}}
-            }
-            ScrollView {
-                content-height: contents.preferred-height;
-                contents := VerticalLayout {spacing:Theme.item-gap;
-                    if root.selected == -2: VerticalLayout {spacing:Theme.item-gap;
-                        HorizontalLayout {Caption{text:"使用副屏";} JellyToggle {label:"使用副屏";checked:root.secondary;changed(v)=>{root.action("monitor",v?1:0);}}}
-                        HorizontalLayout {Caption{text:"全屏时暂停";} JellyToggle {label:"全屏时暂停";checked:root.pause;changed(v)=>{root.action("pause",v?1:0);}}}
-                        HorizontalLayout {Caption{text:"避让灵动岛与 Dock";} JellyToggle {label:"避让灵动岛与 Dock";checked:root.avoid;changed(v)=>{root.action("avoid",v?1:0);}}}
-                        Caption{text:"任务栏工作区始终保留。副屏断开时临时回到主屏。";wrap:word-wrap;}
-                    }
-                    if root.selected >= 0: VerticalLayout {spacing:Theme.item-gap;
-                        Caption{text:"组件材质";}
-                        Materials {min-height:32px;current:root.material;local:true;choose(k)=>{root.action("material",k);}}
-                        if root.material != 3: VerticalLayout {
-                            Caption{text:"背景不透明度";}
-                            TactileSlider {minimum:10;value:root.opacity-value;unit:"%";changed(v)=>{root.action("opacity",v);}}
-                        }
-                        Caption{text:"尺寸与位置";}
-                        TactileSlider {minimum:60;maximum:180;value:root.tiles[root.selected].scale;unit:"%";enabled:!root.tiles[root.selected].locked;changed(v)=>{root.resize(root.selected,v);}}
-                        for names[line] in [["左上","顶中","右上"],["左中","居中","右中"],["左下","底中","右下"]]: HorizontalLayout {min-height:32px;spacing:5px;
-                            for name[col] in names: QuietButton {label:name;enabled:!root.tiles[root.selected].locked;activated=>{root.action("anchor",line*3+col);}}
-                        }
-                        HorizontalLayout {min-height:32px;spacing:5px;
-                            QuietButton {label:"默认位置";activated=>{root.action("anchor",-1);}}
-                            QuietButton {label:"默认大小";activated=>{root.resize(root.selected,100);}}
-                            QuietButton {label:root.tiles[root.selected].locked?"解锁":"锁定";activated=>{root.action("lock",root.selected);}}
-                        }
-                        if root.selected==0: VerticalLayout {spacing:Theme.item-gap;
-                            HorizontalLayout {min-height:32px;spacing:4px;for name[i] in ["极简大字","翻页双卡","玻璃胶囊"]:QuietButton {label:name; emphasized:root.clock-style==i;activated=>{root.action("clock",i);}}}
-                            HorizontalLayout {Caption{text:"显示秒数";} JellyToggle{label:"显示秒数";checked:root.seconds;changed(v)=>{root.action("seconds",v?1:0);}}}
-                            HorizontalLayout {Caption{text:"显示日期与星期";} JellyToggle{label:"显示日期与星期";checked:root.date-on;changed(v)=>{root.action("date",v?1:0);}}}
-                        }
-                        if root.selected==3: VerticalLayout {spacing:Theme.item-gap;
-                            Caption{text:"倒数日标题和目标日期";}
-                            SettingInput {input-label:"事件名称";text<=>root.event-name;placeholder-text:"事件名称";edited(v)=>{root.action("event",0);}}
-                            SettingInput {input-label:"目标日期";text<=>root.event-date;placeholder-text:"YYYY-MM-DD";edited(v)=>{root.action("event",0);}}
-                        }
-                        if root.selected==7: VerticalLayout {spacing:Theme.item-gap;
-                            HorizontalLayout {Caption{text:"隐藏已完成";} JellyToggle{label:"隐藏已完成";checked:root.hide-done;changed(v)=>{root.action("hide",v?1:0);}}}
-                            HorizontalLayout {spacing:6px;SettingInput{input-label:"添加待办";text<=>root.task-text;placeholder-text:"添加待办";accepted=>{root.action("add",0);}}
-                            QuietButton {label:"添加";activated=>{root.action("add",0);}}}
-                            for item[i] in root.tasks:HorizontalLayout {min-height:32px;spacing:4px;
-                                QuietButton {label:item.done?"✓":"○";activated=>{root.action("done",i);}}
-                                Caption{text:item.label;horizontal-stretch:1;}
-                                QuietButton {label:"删除";danger:true;activated=>{root.action("delete",i);}}
-                            }
-                        }
-                        if root.selected==1 || root.selected==2 || root.selected==5 || root.selected==6: Caption {
-                            text:"编辑时仅预览布局。退出后恢复宿主的实时数据。";wrap:word-wrap;
-                        }
-                    }
-                    Rectangle {vertical-stretch:1;}
+                Caption {
+                    text: root.selected == -3 ? "桌面布局" : root.selected < 0 ? "桌面选项" : root.tiles[root.selected].title;
+                    font-weight: 600;
+                    font-size: Theme.heading-size;
+                    horizontal-stretch: 1;
                 }
+                QuietButton { label: "关闭"; activated => { root.action("select", -1); } }
+            }
+            if root.selected <= -2 && root.screens.length > 2: HorizontalLayout {
+                Caption { text: "编辑屏幕"; }
+                for screen[i] in root.screens: QuietButton {
+                    visible: i > 0;
+                    label: "屏幕 " + i;
+                    emphasized: root.view-screen == i;
+                    activated => { root.action("view",i); }
+                }
+            }
+            if root.selected == -2: QuietButton {label:"避让范围";emphasized:root.guides;activated=>{root.guides=!root.guides;}}
+            if root.selected >= 0: HorizontalLayout {
+                spacing: Theme.item-gap;
+                QuietButton {label:"复制组件";activated=>{root.action("duplicate",root.selected);}}
+                QuietButton {label:"从桌面隐藏";activated=>{root.action("toggle",root.selected);}}
+            }
+            if root.selected == -3: layout-scroll := ScrollView {
+                vertical-stretch:1;
+                content-width:self.visible-width;
+                content-height:max(self.visible-height,layout-items.preferred-height);
+                layout-items := VerticalLayout {
+                    width:layout-scroll.visible-width;
+                    spacing:Theme.item-gap;
+                    padding-right:Theme.item-gap;
+                    Caption {text:"官方方案 · 先预览，再应用到当前屏幕";font-weight:600;}
+                    for names[row] in [["极简","工作","音乐"],["游戏","专注","陪伴"]]: HorizontalLayout {
+                        spacing:Theme.item-gap;
+                        for name[col] in names: QuietButton {
+                            label:name;horizontal-stretch:1;
+                            activated=>{root.action("preset",row*3+col);}
+                        }
+                    }
+                    HorizontalLayout {
+                        Caption {text:"根据壁纸增强文字对比度";horizontal-stretch:1;}
+                        JellyToggle {label:"壁纸适配";checked:root.adaptive;changed(on)=>{root.action("adaptive",on?1:0);}}
+                    }
+                    Caption {text:"我的布局 · 限本屏，完成后保存";font-weight:600;}
+                    HorizontalLayout {
+                        spacing:Theme.item-gap;
+                        SettingInput {horizontal-stretch:1;input-label:"布局名称";placeholder-text:"另存或改名，最多 24 字";text <=> root.plan-name;}
+                        QuietButton {label:"另存为";activated=>{root.action("save-plan",0);}}
+                    }
+                    for name[i] in root.plans: HorizontalLayout {
+                        spacing:Theme.item-gap;
+                        Caption {text:name;horizontal-stretch:1;}
+                        QuietButton {label:"预览";activated=>{root.action("try-plan",i);}}
+                        QuietButton {label:"改名";activated=>{root.action("rename-plan",i);}}
+                        QuietButton {label:"删除";danger:true;activated=>{root.action("delete-plan",i);}}
+                    }
+                    Caption {text:"组件实例 · 内容保留，可随时恢复";font-weight:600;}
+                    for tile[i] in root.tiles: HorizontalLayout {
+                        spacing:Theme.item-gap;
+                        Caption {text:tile.title;horizontal-stretch:1;}
+                        QuietButton {label:"复制";activated=>{root.action("duplicate",i);}}
+                        QuietButton {label:tile.active?"隐藏":"显示";emphasized:tile.active;activated=>{root.action("toggle",i);}}
+                    }
+                }
+            }
+            if root.selected != -3: WidgetInspectorBody {
+                vertical-stretch: 1;
+                selected: root.selected >= 0 ? root.tiles[root.selected].kind : root.selected;
+                card-locked: root.selected >= 0 ? root.tiles[root.selected].locked : false;
+                card-scale: root.selected >= 0 ? root.tiles[root.selected].scale : 100;
+                material: root.material;
+                global-material: root.global-material;
+                opacity-value: root.opacity-value;
+                clock-style: root.clock-style;
+                seconds: root.seconds;
+                date-on: root.date-on;
+                hide-done: root.hide-done;
+                screens: root.screens;
+                target-screen: root.target-screen;
+                secondary: root.secondary;
+                pause: root.pause;
+                ambient: root.ambient;
+                avoid: root.avoid;
+                tasks: root.tasks;
+                event-name <=> root.event-name;
+                event-date <=> root.event-date;
+                task-text <=> root.task-text;
+                action(a, n) => { root.action(a, a == "lock" ? root.selected : n); }
+                resize-card(i, s) => { root.resize(root.selected, s); }
+            }
+        }
+
+        // 内侧边缘拖拽手柄：支持无级调节属性面板宽度（340px..=560px）
+        edge-drag := TouchArea {
+            x: root.panel-left ? parent.width - 8px : -2px;
+            y: 44px;
+            width: 10px;
+            height: max(40px, parent.height - 64px);
+            mouse-cursor: ew-resize;
+            private property <length> start-x;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    self.start-x = self.mouse-x;
+                }
+            }
+            moved => {
+                if self.pressed {
+                    root.panel-width = clamp(
+                        root.panel-width + (root.panel-left ? (self.mouse-x - self.start-x) : (self.start-x - self.mouse-x)),
+                        340px,
+                        min(560px, root.width - 28px),
+                    );
+                }
+            }
+            Rectangle {
+                x: 4px;
+                y: (parent.height - 44px) / 2;
+                width: 3px;
+                height: 44px;
+                border-radius: 2px;
+                background: edge-drag.has-hover || edge-drag.pressed ? Theme.accent-primary : Theme.border-strong;
+                opacity: edge-drag.has-hover || edge-drag.pressed ? 0.9 : 0.35;
+                animate opacity { duration: 150ms; }
             }
         }
     }
     if root.error-message != "": Surface {
+        elevated: true;
         x:(root.width - self.width)/2; y:64px; width:min(root.width - 32px,460px);height:48px;
         Caption {text:root.error-message;horizontal-alignment:center;wrap:word-wrap;}
     }

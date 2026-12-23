@@ -1,0 +1,395 @@
+import {
+    Theme, PanelButton, FlatCard, CountButton, SettingInput, JellyToggle, IntervalBar, ScopedLoadingOverlay
+} from "@aether-ui";
+
+export struct NativePanelAction {
+    id: string,
+    label: string,
+    target-id: string,
+    primary: bool,
+    danger: bool,
+    enabled: bool,
+    submit-inputs: bool,
+    require-key: string,
+}
+
+export struct NativePanelInput {
+    key: string,
+    label: string,
+    placeholder: string,
+    value: string,
+    stretch: int,
+}
+
+export struct NativePanelFormRow {
+    inputs: [NativePanelInput],
+    actions: [NativePanelAction],
+}
+
+export struct NativePanelBadge {
+    text: string,
+    tone: int,
+}
+
+export struct NativePanelTextLine {
+    text: string,
+    tone: int,
+}
+
+export struct NativePanelToggle {
+    id: string,
+    label: string,
+    target-id: string,
+    checked: bool,
+    enabled: bool,
+}
+
+export struct NativePanelTimelineBar {
+    label: string,
+    start: float,
+    span: float,
+    duration: string,
+    failed: bool,
+}
+
+export struct NativePanelListItem {
+    id: string,
+    title: string,
+    highlight: int,
+    badges: [NativePanelBadge],
+    has-count-action: bool,
+    count-action: NativePanelAction,
+    has-toggle: bool,
+    toggle: NativePanelToggle,
+    actions: [NativePanelAction],
+    lines: [NativePanelTextLine],
+}
+
+export struct NativePanelSection {
+    kind: int,
+    id: string,
+    title: string,
+    body: string,
+    compact: bool,
+    empty-text: string,
+    form-rows: [NativePanelFormRow],
+    items: [NativePanelListItem],
+    has-footer-action: bool,
+    footer-action: NativePanelAction,
+    bars: [NativePanelTimelineBar],
+}
+
+export global NativePanel {
+    in property <bool> ready: false;
+    in property <bool> busy: false;
+    in property <string> busy-message: "";
+    in property <string> banner: "";
+    in property <int> input-tick: 0;
+    in property <[NativePanelAction]> toolbar-left: [];
+    in property <[NativePanelAction]> toolbar-right: [];
+    in property <[NativePanelSection]> sections: [];
+    pure callback key-filled(string, int) -> bool;
+    callback trigger(string, string, bool);
+    callback edit-input(string, string);
+}
+
+export component NativePanelView inherits Rectangle {
+    background: transparent;
+    min-height: content.preferred-height;
+
+    content := VerticalLayout {
+        width: parent.width;
+        spacing: 12px;
+
+    if !NativePanel.ready: FlatCard {
+        height: 160px;
+        Text {
+            text: "正在加载插件面板…";
+            color: Theme.text-subdued;
+            font-size: Theme.body-size;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    if NativePanel.ready && (NativePanel.toolbar-left.length > 0 || NativePanel.toolbar-right.length > 0): HorizontalLayout {
+        spacing: 8px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            spacing: 6px;
+            for act in NativePanel.toolbar-left: PanelButton {
+                dense: true;
+                text: act.label;
+                primary: act.primary;
+                danger: act.danger;
+                enabled: act.enabled && !NativePanel.busy && (act.require-key == "" || NativePanel.key-filled(act.require-key, NativePanel.input-tick));
+                clicked => { NativePanel.trigger(act.id, act.target-id, act.submit-inputs); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            for act in NativePanel.toolbar-right: PanelButton {
+                dense: true;
+                text: act.label;
+                primary: act.primary;
+                danger: act.danger;
+                enabled: act.enabled && !NativePanel.busy && (act.require-key == "" || NativePanel.key-filled(act.require-key, NativePanel.input-tick));
+                clicked => { NativePanel.trigger(act.id, act.target-id, act.submit-inputs); }
+            }
+        }
+    }
+
+    if NativePanel.ready && NativePanel.banner != "": Text {
+        text: NativePanel.banner;
+        font-size: Theme.caption-size;
+        color: Theme.text-subdued;
+        wrap: word-wrap;
+    }
+
+    if NativePanel.ready: VerticalLayout {
+        spacing: 12px;
+        for section in NativePanel.sections: VerticalLayout {
+            spacing: 10px;
+
+            // kind == 0: 内联表单卡片
+            if section.kind == 0: FlatCard {
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+
+                    for row in section.form-rows: HorizontalLayout {
+                        spacing: 8px;
+
+                        for inp in row.inputs: SettingInput {
+                            input-label: inp.label;
+                            placeholder-text: inp.placeholder;
+                            text: inp.value;
+                            clearable: true;
+                            enabled: !NativePanel.busy;
+                            horizontal-stretch: inp.stretch;
+                            edited(val) => { NativePanel.edit-input(inp.key, val); }
+                        }
+
+                        for act in row.actions: PanelButton {
+                            dense: true;
+                            text: act.label;
+                            primary: act.primary;
+                            danger: act.danger;
+                            enabled: act.enabled && !NativePanel.busy && (act.require-key == "" || NativePanel.key-filled(act.require-key, NativePanel.input-tick));
+                            clicked => { NativePanel.trigger(act.id, act.target-id, act.submit-inputs); }
+                        }
+                    }
+                }
+            }
+
+            // kind == 1: 卡片列表（含空态）
+            if section.kind == 1 && section.items.length == 0: FlatCard {
+                height: section.compact ? 180px : 160px;
+                Text {
+                    text: section.empty-text;
+                    color: Theme.text-subdued;
+                    font-size: Theme.body-size;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if section.kind == 1 && section.items.length > 0: VerticalLayout {
+                spacing: section.compact ? 8px : 10px;
+
+                for item in section.items: FlatCard {
+                    border-radius: section.compact ? Theme.tile-radius : Theme.card-radius;
+                    border-color: item.highlight == 1 ? Theme.amber
+                        : item.highlight == 2 ? Theme.mint
+                        : item.highlight == 3 ? Theme.accent-primary
+                        : item.highlight == 4 ? Theme.danger
+                        : Theme.border-faint;
+
+                    VerticalLayout {
+                        padding: section.compact ? 12px : 14px;
+                        spacing: section.compact ? 5px : 6px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: item.title;
+                                    font-size: section.compact ? Theme.body-size : Theme.subtitle-size;
+                                    font-weight: 700;
+                                    color: Theme.text-bright;
+                                    vertical-alignment: center;
+                                }
+                                for badge in item.badges: Rectangle {
+                                    border-radius: Theme.badge-radius;
+                                    background: badge.tone == 1 ? #E5A05526
+                                        : badge.tone == 2 ? #4CC38A24
+                                        : badge.tone == 3 ? Theme.accent-primary.transparentize(0.84)
+                                        : badge.tone == 4 ? #F0706A24
+                                        : Theme.bg-control;
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        padding-top: 2px;
+                                        padding-bottom: 2px;
+                                        Text {
+                                            text: badge.text;
+                                            font-size: Theme.hint-size;
+                                            font-weight: 600;
+                                            color: badge.tone == 1 ? Theme.amber
+                                                : badge.tone == 2 ? Theme.mint
+                                                : badge.tone == 3 ? Theme.accent-primary
+                                                : badge.tone == 4 ? Theme.danger
+                                                : Theme.text-secondary;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                if item.has-count-action: CountButton {
+                                    label: item.count-action.label;
+                                    clicked => {
+                                        NativePanel.trigger(
+                                            item.count-action.id,
+                                            item.count-action.target-id,
+                                            item.count-action.submit-inputs
+                                        );
+                                    }
+                                }
+                            }
+
+                            if item.has-toggle || item.actions.length > 0: HorizontalLayout {
+                                spacing: 6px;
+                                if item.has-toggle: VerticalLayout {
+                                    alignment: center;
+                                    JellyToggle {
+                                        label: item.toggle.label;
+                                        checked: item.toggle.checked;
+                                        enabled: item.toggle.enabled && !NativePanel.busy;
+                                        changed(_) => {
+                                            NativePanel.trigger(item.toggle.id, item.toggle.target-id, false);
+                                        }
+                                    }
+                                }
+                                for act in item.actions: PanelButton {
+                                    dense: true;
+                                    text: act.label;
+                                    primary: act.primary;
+                                    danger: act.danger;
+                                    enabled: act.enabled && !NativePanel.busy && (act.require-key == "" || NativePanel.key-filled(act.require-key, NativePanel.input-tick));
+                                    clicked => { NativePanel.trigger(act.id, act.target-id, act.submit-inputs); }
+                                }
+                            }
+                        }
+
+                        for line in item.lines: Text {
+                            text: line.text;
+                            font-size: Theme.hint-size;
+                            color: line.tone == 1 ? Theme.amber
+                                : line.tone == 2 ? Theme.mint
+                                : line.tone == 3 ? Theme.accent-primary
+                                : line.tone == 4 ? Theme.danger
+                                : Theme.text-subdued;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                if section.has-footer-action: HorizontalLayout {
+                    alignment: center;
+                    PanelButton {
+                        dense: true;
+                        text: section.footer-action.label;
+                        primary: section.footer-action.primary;
+                        danger: section.footer-action.danger;
+                        enabled: section.footer-action.enabled && !NativePanel.busy;
+                        clicked => {
+                            NativePanel.trigger(
+                                section.footer-action.id,
+                                section.footer-action.target-id,
+                                section.footer-action.submit-inputs
+                            );
+                        }
+                    }
+                }
+            }
+
+            // kind == 2: 时间轴区间条卡片
+            if section.kind == 2: FlatCard {
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: section.title;
+                        font-size: Theme.subtitle-size;
+                        font-weight: 600;
+                        color: Theme.text-bright;
+                    }
+                    for bar in section.bars: HorizontalLayout {
+                        height: 24px;
+                        spacing: 8px;
+                        Text {
+                            width: 150px;
+                            text: bar.label;
+                            font-size: Theme.caption-size;
+                            color: Theme.text-secondary;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            clip: true;
+                            IntervalBar {
+                                width: parent.width;
+                                y: 7px;
+                                start: bar.start;
+                                span: bar.span;
+                                fill: bar.failed ? Theme.danger : Theme.accent-primary;
+                            }
+                        }
+                        Text {
+                            width: 86px;
+                            text: bar.duration;
+                            font-size: Theme.caption-size;
+                            color: Theme.text-primary;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // kind == 3: 只读详情/日志卡片
+            if section.kind == 3: FlatCard {
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: section.title;
+                        font-size: Theme.subtitle-size;
+                        font-weight: 600;
+                        color: Theme.text-bright;
+                    }
+                    Text {
+                        text: section.body;
+                        font-family: "Cascadia Mono";
+                        font-size: Theme.caption-size;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+    }
+
+    if NativePanel.ready && NativePanel.busy: ScopedLoadingOverlay {
+        width: parent.width;
+        height: parent.height;
+        busy: NativePanel.busy;
+        message: NativePanel.busy-message != "" ? NativePanel.busy-message : "正在处理…";
+    }
+}

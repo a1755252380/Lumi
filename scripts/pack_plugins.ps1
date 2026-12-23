@@ -67,6 +67,12 @@ $Plugins = @(
         Dir = "crates/plugins/plugin-moyu-buddy"
         DisplayName = "摸鱼搭子"
         Description = "本地摄像头防偷窥望风与一键老板键：无痕隐身/最小化/关闭、精准静音、兜底工作软件与灵动岛小表情联动。"
+    },
+    @{
+        Package = "plugin-tarot"
+        Dir = "crates/plugins/plugin-tarot"
+        DisplayName = "星语"
+        Description = "星语是专为 Lumi 打造的沉浸式塔罗占卜插件。严格遵循传统物理法则：洗牌即锁死全套 78 张牌序与 50/50 正逆位，支持手动切牌、3×26 全牌展开选牌与单牌/圣三角/二选一牌阵，内置完整离线牌库并接入宿主统一 AI 调度与人格风格共享。"
     }
 )
 

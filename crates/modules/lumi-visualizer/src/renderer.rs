@@ -115,8 +115,10 @@ impl VisualizerRenderer {
             for (i, &level) in state.bars.iter().enumerate() {
                 let u = (i as f32 + 0.5) / count as f32;
                 let x = w * (0.03 + 0.94 * u);
-                let a = edge(u);
-                let hue = primary.lerp(secondary, u);
+                // 密集柱保留每个频段的独立高度，仅共用邻近色阶以复用渐变画刷。
+                let shade = if count > 64 { ((u * 32.).floor() + 0.5) / 32. } else { u };
+                let a = edge(shade);
+                let hue = primary.lerp(secondary, shade);
                 let energy = ((0.04 + level * 0.94) * config.presence_scale).min(1.) * a;
                 if style == FrostedPillars {
                     let width = (step * 0.66).min(h * 0.15);

@@ -1,0 +1,1303 @@
+import { TarotTheme } from "theme.slint";
+import {
+    DustParticle,
+    ShuffleCardItem,
+    TableCardItem,
+    TrailSparkItem,
+    SlotCardItem,
+    ReadingCardItem
+} from "types.slint";
+import {
+    GoldButton,
+    GhostButton,
+    SpreadCard,
+    RecChip,
+    SlotCardView,
+    ReadingCardView,
+    TokenConfirmModal
+} from "components.slint";
+
+export { TarotTheme, DustParticle, ShuffleCardItem, TableCardItem, TrailSparkItem, SlotCardItem, ReadingCardItem }
+
+export component MainWindow inherits Window {
+    title: "Lumi · 星语 — 1909 经典韦特 78 张塔罗占卜";
+    preferred-width: 1040px;
+    preferred-height: 760px;
+    min-width: 760px;
+    min-height: 600px;
+    background: transparent;
+
+    // --- Window / Host Embed State ---
+    in-out property <bool> embedded: false;
+    in-out property <bool> dark-mode <=> TarotTheme.dark-mode;
+
+    // --- Stage: "setup" | "shuffle" | "cut" | "draw" | "reveal" ---
+    in-out property <string> stage: "setup";
+    in-out property <float> stage-opacity: 1.0;
+    in-out property <float> stage-offset-y: 0.0;
+    in-out property <string> spread-key: "single"; // "single" | "trinity" | "choice"
+    in-out property <string> spread-name: "单牌 · 每日指引";
+    in-out property <int> spread-count: 1;
+    in-out property <string> question-text: "";
+    in-out property <string> active-question: "无题 · 静心感应";
+
+    // --- Header Lumi Mood (Windows-safe glyphs) ---
+    in-out property <string> lumi-face: "(·ω·)";
+    in-out property <string> lumi-text: "静候问卜";
+    in-out property <bool> mood-pop: false;
+
+    // --- Ambient Layer ---
+    in-out property <bool> enable-dust: true;
+    in-out property <float> astrolabe-angle: 0.0;
+    in-out property <[DustParticle]> dust-particles: [];
+
+    // --- Stage 1: Entrance ---
+    in-out property <int> lunar-phase-index: 3; // 0..7
+    in-out property <string> lunar-name: "盈凸月 · Waxing Gibbous";
+    in-out property <string> poetic-quote: "";
+    in-out property <[string]> rec-chips: [];
+    // Parallax & Float for Mini Altar
+    in-out property <float> altar-px: 0.0;
+    in-out property <float> altar-py: 0.0;
+    in-out property <float> altar-float-l: 0.0;
+    in-out property <float> altar-float-c: 0.0;
+    in-out property <float> altar-float-r: 0.0;
+
+    // --- Stage 2-A: Shuffle ---
+    in-out property <string> shuffle-caption: "正在洗匀全套 78 张牌灵…";
+    in-out property <[ShuffleCardItem]> shuffle-cards: [];
+
+    // --- Stage 2-B: Cut Ritual ---
+    in-out property <int> cut-index: 39;
+    in-out property <int> cut-step: 0; // 0 = idle, 1 = split apart, 2 = swapped glow
+    in-out property <float> cut-pct: 0.5;
+
+    // --- Stage 2-C: 3 Rows x 26 Cards Table ---
+    in-out property <string> table-status: "78 张牌已锁定展开，请凭直觉点选";
+    in-out property <bool> table-collapsing: false;
+    in-out property <float> table-card-w: 48.0;
+    in-out property <float> table-card-h: 82.0;
+    in-out property <float> table-row-h: 118.0;
+    in-out property <[TableCardItem]> row0-cards: [];
+    in-out property <[TableCardItem]> row1-cards: [];
+    in-out property <[TableCardItem]> row2-cards: [];
+    in-out property <bool> has-hovered-card: false;
+    in-out property <TableCardItem> hovered-card;
+
+    // --- Flying Bezier Card & Gold Dust Trail ---
+    in-out property <bool> is-flying: false;
+    in-out property <float> fly-x: 0.0;
+    in-out property <float> fly-y: 0.0;
+    in-out property <float> fly-w: 48.0;
+    in-out property <float> fly-h: 82.0;
+    in-out property <float> fly-rot: 0.0;
+    in-out property <[TrailSparkItem]> trail-sparks: [];
+
+    // --- Stage 2-C & 3: Slots & Reading ---
+    in-out property <string> slots-counter: "已抽 0 / 1";
+    in-out property <bool> show-flip-all: false;
+    in-out property <bool> focus-mode: false;
+    in-out property <[SlotCardItem]> slot-cards: [];
+    in-out property <int> next-slot-index: 0;
+    property <int> slot-capacity: Math.max(1, Math.floor((panel.content-w + 20px) / 200px));
+    property <int> slot-rows: Math.max(1, Math.ceil(root.spread-count / (root.slot-capacity * 1.0)));
+    property <int> slot-columns: Math.max(1, Math.ceil(root.spread-count / (root.slot-rows * 1.0)));
+    property <length> slot-card-w: Math.max(1px, Math.min(280px, (panel.content-w - (root.slot-columns - 1) * 20px) / root.slot-columns - 12px));
+    property <length> slot-view-w: root.slot-card-w + 12px;
+    property <length> slot-view-h: root.slot-card-w * 1.74 + 44px;
+    property <int> target-index: Math.max(0, Math.min(root.next-slot-index, root.spread-count - 1));
+    out property <int> slot-row-count: root.slot-rows;
+    out property <float> slot-target-width: root.slot-card-w / 1px;
+
+    function slot-row(index: int) -> int {
+        return Math.floor(index / (root.slot-columns * 1.0));
+    }
+    function slot-left(index: int) -> length {
+        let row = root.slot-row(index);
+        let count = Math.min(root.slot-columns, root.spread-count - row * root.slot-columns);
+        return (panel.content-w - count * root.slot-view-w - (count - 1) * 20px) / 2
+            + (index - row * root.slot-columns) * (root.slot-view-w + 20px);
+    }
+    in-out property <bool> show-reading: false;
+    in-out property <bool> ai-enabled: false;
+    in-out property <bool> ai-streaming: false;
+    in-out property <bool> ai-visible: false;
+    in-out property <bool> ai-available: false;
+    in-out property <string> ai-source: ""; // online | offline
+    in-out property <string> ai-error: "";
+    in-out property <string> ai-partial: "";
+    in-out property <bool> show-ai-partial: false;
+    in-out property <bool> ai-retry-confirm: false;
+    in-out property <string> ai-text: "";
+    in-out property <bool> cursor-blink: true;
+    in-out property <[ReadingCardItem]> reading-cards: [];
+
+    // --- AI Token Confirmation Modal ---
+    in-out property <bool> show-ai-confirm: false;
+
+    // --- Toast (Auto-dismiss per Lumi spec) ---
+    in-out property <string> toast-text: "";
+
+    // --- Callbacks to Rust ---
+    callback toggle-theme();
+    callback select-spread(string);
+    callback pick-rec-chip(string);
+    callback confirm-setup();
+    callback reset-reading();
+    callback update-cut-ratio(float);
+    callback perform-cut();
+    callback table-layout-resized(float);
+    callback hover-table-card(int, int); // (row, col), -1 clears
+    // 牌桌与目标牌位均使用主面板坐标。
+    callback click-table-card(int, float, float, float, float, float);
+    callback flip-slot(int);
+    callback flip-all();
+    callback request-ai();
+    callback confirm-ai-deduction();
+    callback cancel-ai-deduction();
+    callback pointer-parallax(float, float);
+
+    // Full background canvas
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: TarotTheme.bg-page;
+        clip: true;
+
+        // Global pointer tracker for Stage 1 mini altar parallax
+        TouchArea {
+            enabled: root.stage == "setup" && !root.show-ai-confirm;
+            moved => {
+                root.pointer-parallax(
+                    (self.mouse-x / 1px) / Math.max(1.0, (root.width / 1px)),
+                    (self.mouse-y / 1px) / Math.max(1.0, (root.height / 1px))
+                );
+            }
+        }
+
+        // =====================================================================
+        // AMBIENT LAYER: SLOW SPINNING ASTROLABE + FLOATING GOLD DUST
+        // =====================================================================
+        if root.enable-dust : Rectangle {
+            width: 100%;
+            height: 100%;
+            clip: true;
+
+            Image {
+                property <length> ring-size: Math.min(root.width * 0.92, 880px);
+                x: (parent.width - ring-size) / 2;
+                y: (parent.height - ring-size) / 2;
+                width: ring-size;
+                height: ring-size;
+                source: TarotTheme.dark-mode
+                    ? @image-url("../assets/astrolabe_dark.svg")
+                    : @image-url("../assets/astrolabe_light.svg");
+                opacity: 0.85;
+                transform-rotation: root.astrolabe-angle * 1deg;
+            }
+
+            for p in root.dust-particles : Rectangle {
+                x: p.x-pct * parent.width;
+                y: p.y-pct * parent.height;
+                width: p.radius * 2px;
+                height: p.radius * 2px;
+                border-radius: p.radius * 1px;
+                background: TarotTheme.dust-base;
+                opacity: p.alpha;
+            }
+        }
+
+        // =====================================================================
+        // MAIN FROSTED GLASS PANEL
+        // =====================================================================
+        panel := Rectangle {
+            property <length> inset: self.width < 720px ? 16px : 28px;
+            property <length> content-w: Math.max(1px, self.width - 2 * self.inset);
+            changed width => { root.table-layout-resized(self.content-w / 1px); }
+
+            x: root.embedded ? 8px : 14px;
+            y: root.embedded ? 8px : 16px;
+            width: root.embedded ? parent.width - 16px : parent.width - 28px;
+            height: root.embedded ? parent.height - 16px : parent.height - 32px;
+            border-radius: root.embedded ? 20px : TarotTheme.radius-panel;
+            background: TarotTheme.panel-bg;
+            border-width: 1px;
+            border-color: TarotTheme.panel-border;
+            drop-shadow-blur: 42px;
+            drop-shadow-offset-y: 18px;
+            drop-shadow-color: TarotTheme.panel-shadow;
+            clip: true;
+
+            VerticalLayout {
+                padding-left: panel.inset;
+                padding-right: panel.inset;
+                padding-top: 20px;
+                padding-bottom: 20px;
+                spacing: 14px;
+
+                // -------------------------------------------------------------
+                // HEADER: BRAND + LUMI KAOMOJI + THEME TOGGLE
+                // -------------------------------------------------------------
+                HorizontalLayout {
+                    height: 38px;
+                    alignment: space-between;
+
+                    // Brand
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            border-radius: 11px;
+                            background: TarotTheme.gold-soft;
+                            border-width: 1px;
+                            border-color: TarotTheme.gold-border;
+
+                            Image {
+                                x: 7px;
+                                y: 7px;
+                                width: 20px;
+                                height: 20px;
+                                source: @image-url("../assets/star_emblem.svg");
+                                colorize: TarotTheme.gold;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 9px;
+                            alignment: center;
+
+                            Text {
+                                text: "星语";
+                                color: TarotTheme.text-primary;
+                                font-family: TarotTheme.font-serif;
+                                font-size: 20px;
+                                font-weight: 700;
+                                letter-spacing: 2px;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: "1909 韦特 · 78 张典藏版";
+                                color: TarotTheme.text-muted;
+                                font-size: 11.5px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Header Right
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+
+                        // Lumi Mood Pill
+                        Rectangle {
+                            height: 30px;
+                            border-radius: 999px;
+                            background: root.mood-pop ? TarotTheme.gold-soft : TarotTheme.surface;
+                            border-width: 1px;
+                            border-color: root.mood-pop ? TarotTheme.gold-border : TarotTheme.surface-border;
+
+                            animate background, border-color { duration: 240ms; }
+
+                            HorizontalLayout {
+                                padding-left: 13px;
+                                padding-right: 13px;
+                                spacing: 6px;
+                                alignment: center;
+
+                                Text {
+                                    text: root.lumi-face;
+                                    color: TarotTheme.gold;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: root.lumi-text;
+                                    color: TarotTheme.text-secondary;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // Theme Toggle Button (Sun in dark mode / Moon in light mode)
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            border-radius: 11px;
+                            background: theme-ta.has-hover ? TarotTheme.surface-hover : TarotTheme.surface;
+                            border-width: 1px;
+                            border-color: theme-ta.has-hover ? TarotTheme.gold-border : TarotTheme.surface-border;
+
+                            animate background, border-color { duration: 200ms; }
+
+                            Image {
+                                x: 8px;
+                                y: 8px;
+                                width: 18px;
+                                height: 18px;
+                                source: TarotTheme.dark-mode
+                                    ? @image-url("../assets/icons/sun.svg")
+                                    : @image-url("../assets/icons/moon.svg");
+                                colorize: theme-ta.has-hover ? TarotTheme.gold : TarotTheme.text-secondary;
+                            }
+
+                            theme-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-theme(); }
+                            }
+                        }
+                    }
+                }
+
+                // -------------------------------------------------------------
+                // SUMMARY BAR (STAGE 2 & 3)
+                // -------------------------------------------------------------
+                if root.stage != "setup" : Rectangle {
+                    height: 46px;
+                    border-radius: 16px;
+                    background: TarotTheme.surface;
+                    border-width: 1px;
+                    border-color: TarotTheme.surface-border;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 12px;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            horizontal-stretch: 1;
+
+                            Rectangle {
+                                height: 24px;
+                                y: (parent.height - 24px) / 2;
+                                border-radius: 999px;
+                                background: TarotTheme.gold-soft;
+                                border-width: 1px;
+                                border-color: TarotTheme.gold-border;
+
+                                HorizontalLayout {
+                                    padding-left: 11px;
+                                    padding-right: 11px;
+                                    alignment: center;
+                                    Text {
+                                        text: root.spread-name;
+                                        color: TarotTheme.gold-bright;
+                                        font-family: TarotTheme.font-serif;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: root.active-question;
+                                color: TarotTheme.text-primary;
+                                font-size: 13.5px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            GhostButton {
+                                text: "重新问卜";
+                                clicked => { root.reset-reading(); }
+                            }
+                        }
+                    }
+                }
+
+                // -------------------------------------------------------------
+                // SCROLLABLE MAIN CONTENT AREA
+                // -------------------------------------------------------------
+                main-flick := Flickable {
+                    vertical-stretch: 1;
+                    content-width: panel.content-w;
+                    content-height: content-col.preferred-height + 28px;
+
+                    content-col := VerticalLayout {
+                        width: panel.content-w;
+                        y: root.stage-offset-y * 1px;
+                        opacity: root.stage-opacity;
+                        spacing: 18px;
+                        alignment: start;
+
+                        // =====================================================
+                        // STAGE 1: IMMERSIVE ENTRANCE (SETUP)
+                        // =====================================================
+                        if root.stage == "setup" : VerticalLayout {
+                            spacing: 18px;
+                            alignment: center;
+                            padding-top: 12px;
+                            padding-bottom: 16px;
+
+                            // Lunar Phase Badge (Crisp SVG Lunar Icons)
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 30px;
+                                    border-radius: 999px;
+                                    background: TarotTheme.gold-soft;
+                                    border-width: 1px;
+                                    border-color: TarotTheme.gold-border;
+
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 15px;
+                                        spacing: 8px;
+                                        alignment: center;
+
+                                        Image {
+                                            width: 16px;
+                                            height: 16px;
+                                            y: (parent.height - self.height) / 2;
+                                            source: root.lunar-phase-index == 0 ? @image-url("../assets/icons/lunar_0.svg")
+                                                : root.lunar-phase-index == 1 ? @image-url("../assets/icons/lunar_1.svg")
+                                                : root.lunar-phase-index == 2 ? @image-url("../assets/icons/lunar_2.svg")
+                                                : root.lunar-phase-index == 3 ? @image-url("../assets/icons/lunar_3.svg")
+                                                : root.lunar-phase-index == 4 ? @image-url("../assets/icons/lunar_4.svg")
+                                                : root.lunar-phase-index == 5 ? @image-url("../assets/icons/lunar_5.svg")
+                                                : root.lunar-phase-index == 6 ? @image-url("../assets/icons/lunar_6.svg")
+                                                : @image-url("../assets/icons/lunar_7.svg");
+                                        }
+
+                                        Text {
+                                            text: root.lunar-name;
+                                            color: TarotTheme.gold-bright;
+                                            font-family: TarotTheme.font-serif;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Poetic Quote
+                            HorizontalLayout {
+                                alignment: center;
+                                Text {
+                                    max-width: 500px;
+                                    text: root.poetic-quote;
+                                    color: TarotTheme.text-primary;
+                                    font-family: TarotTheme.font-serif;
+                                    font-size: 16.5px;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            // Mini Parallax Floating Altar (3 miniature RWS backs)
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 170px;
+                                    height: 82px;
+
+                                    // Left card
+                                    Image {
+                                        x: (parent.width - 42px) / 2 - 32px - root.altar-px * 0.7px;
+                                        y: 10px + root.altar-float-l * 1px - root.altar-py * 0.6px;
+                                        width: 42px;
+                                        height: 68px;
+                                        source: @image-url("../assets/card_back.svg");
+                                        transform-rotation: (-14.0 - root.altar-px * 0.3) * 1deg;
+                                    }
+
+                                    // Right card
+                                    Image {
+                                        x: (parent.width - 42px) / 2 + 32px + root.altar-px * 0.7px;
+                                        y: 10px + root.altar-float-r * 1px - root.altar-py * 0.6px;
+                                        width: 42px;
+                                        height: 68px;
+                                        source: @image-url("../assets/card_back.svg");
+                                        transform-rotation: (14.0 + root.altar-px * 0.3) * 1deg;
+                                    }
+
+                                    // Center card (on top)
+                                    Image {
+                                        x: (parent.width - 44px) / 2 + root.altar-px * 0.4px;
+                                        y: 4px + root.altar-float-c * 1px + root.altar-py * 0.4px;
+                                        width: 44px;
+                                        height: 70px;
+                                        source: @image-url("../assets/card_back.svg");
+                                    }
+                                }
+                            }
+
+                            // Spread Selection Grid (max 640px centered)
+                            HorizontalLayout {
+                                alignment: center;
+                                HorizontalLayout {
+                                    width: Math.min(panel.content-w, 640px);
+                                    spacing: 12px;
+
+                                    SpreadCard {
+                                        horizontal-stretch: 1;
+                                        title: "单牌 · 每日指引";
+                                        subtitle: "映照当下核心能量与直觉提示";
+                                        active: root.spread-key == "single";
+                                        clicked => { root.select-spread("single"); }
+                                    }
+
+                                    SpreadCard {
+                                        horizontal-stretch: 1;
+                                        title: "圣三角 · 时序脉络";
+                                        subtitle: "过去、现在与未来的流动轨迹";
+                                        active: root.spread-key == "trinity";
+                                        clicked => { root.select-spread("trinity"); }
+                                    }
+
+                                    SpreadCard {
+                                        horizontal-stretch: 1;
+                                        title: "二选一 · 岔路抉择";
+                                        subtitle: "洞察两条路径的过程与归宿";
+                                        active: root.spread-key == "choice";
+                                        clicked => { root.select-spread("choice"); }
+                                    }
+                                }
+                            }
+
+                            // Question Input Box
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: Math.min(panel.content-w, 640px);
+                                    height: 48px;
+                                    border-radius: 16px;
+                                    background: q-input.has-focus ? TarotTheme.surface-hover : TarotTheme.surface;
+                                    border-width: 1px;
+                                    border-color: q-input.has-focus ? TarotTheme.gold-border : TarotTheme.surface-border;
+
+                                    animate border-color, background { duration: 220ms; }
+
+                                    if root.question-text == "" : Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: "静心默念或写下你此刻的困惑（可选）";
+                                        color: TarotTheme.text-muted;
+                                        font-size: 14px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    q-input := TextInput {
+                                        x: 18px;
+                                        y: 0px;
+                                        width: parent.width - 36px;
+                                        height: parent.height;
+                                        text <=> root.question-text;
+                                        color: TarotTheme.text-primary;
+                                        font-size: 14.5px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        single-line: true;
+                                        accepted => { root.confirm-setup(); }
+                                    }
+                                }
+                            }
+
+                            // Recommended Question Chips
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 8px;
+
+                                for chip in root.rec-chips : RecChip {
+                                    text: chip;
+                                    clicked => { root.pick-rec-chip(chip); }
+                                }
+                            }
+
+                            // Primary Confirm CTA
+                            HorizontalLayout {
+                                alignment: center;
+                                padding-top: 6px;
+                                GoldButton {
+                                    text: "确认并开始洗牌";
+                                    has-icon: true;
+                                    icon: @image-url("../assets/icons/sparkle.svg");
+                                    clicked => { root.confirm-setup(); }
+                                }
+                            }
+                        }
+
+                        // =====================================================
+                        // STAGE 2-A: MANDATORY 1.86s SHUFFLE STAGE
+                        // =====================================================
+                        if root.stage == "shuffle" : VerticalLayout {
+                            spacing: 24px;
+                            padding-top: 48px;
+                            padding-bottom: 48px;
+                            alignment: center;
+
+                            Text {
+                                text: root.shuffle-caption;
+                                color: TarotTheme.gold-bright;
+                                font-family: TarotTheme.font-serif;
+                                font-size: 15px;
+                                horizontal-alignment: center;
+                                letter-spacing: 1px;
+                            }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 280px;
+                                    height: 190px;
+
+                                    for sc in root.shuffle-cards : Image {
+                                        property <length> cw: 86px * sc.scale;
+                                        property <length> ch: 148px * sc.scale;
+                                        x: (parent.width - cw) / 2 + sc.offset-x * 1px;
+                                        y: (parent.height - ch) / 2 + sc.offset-y * 1px;
+                                        width: cw;
+                                        height: ch;
+                                        source: sc.glow
+                                            ? @image-url("../assets/card_back_glow.svg")
+                                            : @image-url("../assets/card_back.svg");
+                                        transform-rotation: sc.angle * 1deg;
+                                    }
+                                }
+                            }
+                        }
+
+                        // =====================================================
+                        // STAGE 2-B: MANUAL CUT RITUAL STAGE
+                        // =====================================================
+                        if root.stage == "cut" : VerticalLayout {
+                            spacing: 22px;
+                            padding-top: 28px;
+                            padding-bottom: 36px;
+                            alignment: center;
+
+                            Text {
+                                text: "轻移指尖择点，点击切开牌堆";
+                                color: TarotTheme.gold-bright;
+                                font-family: TarotTheme.font-serif;
+                                font-size: 15px;
+                                horizontal-alignment: center;
+                                letter-spacing: 1px;
+                            }
+
+                            // Cut Stack Box with physical deck thickness shadows
+                            HorizontalLayout {
+                                alignment: center;
+                                cut-box := Rectangle {
+                                    width: 260px;
+                                    height: 204px;
+
+                                    // Deck thickness shadow under bottom packet
+                                    if root.cut-step == 0 : Rectangle {
+                                        x: (parent.width - 112px) / 2;
+                                        y: 22px;
+                                        width: 112px;
+                                        height: 184px;
+                                        border-radius: 11px;
+                                        background: #1b243f;
+                                        border-width: 1px;
+                                        border-color: #d9cfb888;
+                                        drop-shadow-blur: 24px;
+                                        drop-shadow-offset-y: 12px;
+                                        drop-shadow-color: #000000aa;
+                                    }
+
+                                    // Bottom packet (moves slightly left on step 1, rises to top on step 2)
+                                    if root.cut-step != 2 : Image {
+                                        x: (parent.width - 112px) / 2 + (root.cut-step == 1 ? -24px : 0px);
+                                        y: 16px + (root.cut-step == 1 ? -4px : 0px);
+                                        width: 112px;
+                                        height: 186px;
+                                        source: @image-url("../assets/card_back.svg");
+                                        transform-rotation: root.cut-step == 1 ? -3deg : 0deg;
+
+                                        animate x, y, transform-rotation { duration: 380ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                    }
+
+                                    // Top packet (slides right & up on step 1, drops underneath on step 2)
+                                    Image {
+                                        x: (parent.width - 112px) / 2 + (root.cut-step == 1 ? 92px : 0px);
+                                        y: root.cut-step == 1 ? -14px : (root.cut-step == 2 ? 16px : (4px - root.cut-pct * 10px));
+                                        width: 112px;
+                                        height: 186px;
+                                        source: @image-url("../assets/card_back.svg");
+                                        transform-rotation: root.cut-step == 1 ? 8deg : 0deg;
+
+                                        animate x, y, transform-rotation { duration: 380ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                    }
+
+                                    // Swapped bottom packet now on top in step 2 with golden completion aura
+                                    if root.cut-step == 2 : Rectangle {
+                                        x: (parent.width - 112px) / 2;
+                                        y: 4px;
+                                        width: 112px;
+                                        height: 186px;
+                                        border-radius: 11px;
+                                        background: #10162a;
+                                        border-width: 1.5px;
+                                        border-color: TarotTheme.gold-bright;
+                                        drop-shadow-blur: 28px;
+                                        drop-shadow-color: #d8b67978;
+                                        clip: true;
+
+                                        Image {
+                                            width: 100%;
+                                            height: 100%;
+                                            source: @image-url("../assets/card_back.svg");
+                                        }
+                                    }
+
+                                    // Golden Cut Blade
+                                    if root.cut-step == 0 : Rectangle {
+                                        x: (parent.width - 164px) / 2;
+                                        y: 40px + root.cut-pct * 108px;
+                                        width: 164px;
+                                        height: 2.5px;
+                                        background: @linear-gradient(90deg, transparent 0%, TarotTheme.gold-bright 30%, #fff7df 50%, TarotTheme.gold-bright 70%, transparent 100%);
+                                        drop-shadow-blur: 10px;
+                                        drop-shadow-color: TarotTheme.gold-bright;
+                                    }
+
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        moved => {
+                                            if root.cut-step == 0 {
+                                                root.update-cut-ratio(Math.max(0.0, Math.min(1.0, (self.mouse-y / 1px) / 204.0)));
+                                            }
+                                        }
+                                        clicked => { root.perform-cut(); }
+                                    }
+                                }
+                            }
+
+                            // Cut Rail Slider
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: Math.min(panel.content-w, 400px);
+                                    height: 36px;
+                                    border-radius: 999px;
+                                    background: TarotTheme.surface;
+                                    border-width: 1px;
+                                    border-color: TarotTheme.surface-border;
+
+                                    // Track
+                                    Rectangle {
+                                        x: 16px;
+                                        y: (parent.height - 4px) / 2;
+                                        width: parent.width - 32px;
+                                        height: 4px;
+                                        border-radius: 2px;
+                                        background: #d8b67938;
+                                    }
+
+                                    // Thumb
+                                    Rectangle {
+                                        x: 16px + root.cut-pct * (parent.width - 32px) - 8px;
+                                        y: (parent.height - 16px) / 2;
+                                        width: 16px;
+                                        height: 16px;
+                                        border-radius: 8px;
+                                        background: TarotTheme.gold-bright;
+                                        border-width: 2px;
+                                        border-color: #121626;
+                                        drop-shadow-blur: 10px;
+                                        drop-shadow-color: TarotTheme.gold-bright;
+                                    }
+
+                                    rail-ta := TouchArea {
+                                        mouse-cursor: ew-resize;
+                                        moved => {
+                                            if self.pressed && root.cut-step == 0 {
+                                                root.update-cut-ratio(Math.max(0.0, Math.min(1.0, ((self.mouse-x / 1px) - 16.0) / Math.max(1.0, (parent.width / 1px) - 32.0))));
+                                            }
+                                        }
+                                        pointer-event(ev) => {
+                                            if ev.kind == PointerEventKind.down && root.cut-step == 0 {
+                                                root.update-cut-ratio(Math.max(0.0, Math.min(1.0, ((self.mouse-x / 1px) - 16.0) / Math.max(1.0, (parent.width / 1px) - 32.0))));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: "切点位置：第 " + root.cut-index + " 张（点击牌堆或下方按钮完成切牌）";
+                                color: TarotTheme.text-secondary;
+                                font-family: TarotTheme.font-serif;
+                                font-size: 12.5px;
+                                horizontal-alignment: center;
+                            }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                GoldButton {
+                                    text: "在此处切牌";
+                                    small: true;
+                                    has-icon: true;
+                                    icon: @image-url("../assets/icons/cut_blade.svg");
+                                    enabled: root.cut-step == 0;
+                                    clicked => { root.perform-cut(); }
+                                }
+                            }
+                        }
+
+                        if root.stage == "draw" || root.stage == "reveal" : draw-content := VerticalLayout {
+                            spacing: 18px;
+                            property <length> panel-x: main-flick.x + content-col.x + self.x;
+                            property <length> panel-y: main-flick.y + main-flick.content-y + content-col.y + self.y;
+                            property <length> target-x: self.panel-x + slots-section.x + slot-grid.x + root.slot-left(root.target-index) + 6px;
+                            property <length> target-y: self.panel-y + slots-section.y + slot-grid.y + root.slot-row(root.target-index) * (root.slot-view-h + 20px) + 34px;
+
+                            // =====================================================
+                            // STAGE 2-C: 3 ROWS x 26 CARDS FULL 78-CARD TABLE
+                            // =====================================================
+                            if root.stage == "draw" : table-section := VerticalLayout {
+                                spacing: 8px;
+                                opacity: root.table-collapsing ? 0.0 : 1.0;
+
+                                animate opacity { duration: 420ms; easing: ease-out; }
+
+                                Text {
+                                    text: root.table-status;
+                                    color: TarotTheme.gold-bright;
+                                    font-family: TarotTheme.font-serif;
+                                    font-size: 13.5px;
+                                    horizontal-alignment: center;
+                                }
+
+                                // Row 0 (cards 0..25)
+                                row0-box := Rectangle {
+                                    height: root.table-row-h * 1px;
+                                    width: 100%;
+
+                                    for tc in root.row0-cards : Rectangle {
+                                        property <length> cw: root.table-card-w * tc.scale * 1px;
+                                        property <length> ch: root.table-card-h * tc.scale * 1px;
+                                        x: parent.width / 2 + tc.x-px * 1px - cw / 2;
+                                        y: parent.height - ch - 8px + tc.y-px * 1px;
+                                        width: cw;
+                                        height: ch;
+                                        opacity: tc.drawn ? 0.35 : tc.opacity;
+
+                                        if tc.drawn : Rectangle {
+                                            width: 100%;
+                                            height: 100%;
+                                            border-radius: 7px;
+                                            background: TarotTheme.empty-slot-bg;
+                                            border-width: 1px;
+                                            border-color: TarotTheme.empty-slot-border;
+                                        }
+
+                                        if !tc.drawn && !tc.hovered : Image {
+                                            width: 100%;
+                                            height: 100%;
+                                            source: @image-url("../assets/card_back.svg");
+                                            transform-rotation: tc.rot-deg * 1deg;
+                                        }
+
+                                        TouchArea {
+                                            enabled: !tc.drawn && !root.is-flying;
+                                            mouse-cursor: pointer;
+                                            changed has-hover => {
+                                                if self.has-hover {
+                                                    root.hover-table-card(0, tc.col);
+                                                } else {
+                                                    root.hover-table-card(-1, -1);
+                                                }
+                                            }
+                                            clicked => {
+                                                root.click-table-card(
+                                                        tc.deck-index,
+                                                        (draw-content.panel-x + table-section.x + row0-box.x + parent.x) / 1px,
+                                                        (draw-content.panel-y + table-section.y + row0-box.y + parent.y) / 1px,
+                                                        draw-content.target-x / 1px,
+                                                        draw-content.target-y / 1px,
+                                                        root.slot-card-w / 1px
+                                                    );
+                                            }
+                                        }
+                                    }
+
+                                    // Hovered card drawn on top of Row 0 with golden glow border
+                                    if root.has-hovered-card && root.hovered-card.row == 0 : Image {
+                                        property <length> cw: root.table-card-w * root.hovered-card.scale * 1px;
+                                        property <length> ch: root.table-card-h * root.hovered-card.scale * 1px;
+                                        x: parent.width / 2 + root.hovered-card.x-px * 1px - cw / 2;
+                                        y: parent.height - ch - 8px + root.hovered-card.y-px * 1px;
+                                        width: cw;
+                                        height: ch;
+                                        source: @image-url("../assets/card_back_glow.svg");
+                                        transform-rotation: root.hovered-card.rot-deg * 1deg;
+                                    }
+                                }
+
+                                // Row 1 (cards 26..51)
+                                row1-box := Rectangle {
+                                    height: root.table-row-h * 1px;
+                                    width: 100%;
+
+                                    for tc in root.row1-cards : Rectangle {
+                                        property <length> cw: root.table-card-w * tc.scale * 1px;
+                                        property <length> ch: root.table-card-h * tc.scale * 1px;
+                                        x: parent.width / 2 + tc.x-px * 1px - cw / 2;
+                                        y: parent.height - ch - 8px + tc.y-px * 1px;
+                                        width: cw;
+                                        height: ch;
+                                        opacity: tc.drawn ? 0.35 : tc.opacity;
+
+                                        if tc.drawn : Rectangle {
+                                            width: 100%;
+                                            height: 100%;
+                                            border-radius: 7px;
+                                            background: TarotTheme.empty-slot-bg;
+                                            border-width: 1px;
+                                            border-color: TarotTheme.empty-slot-border;
+                                        }
+
+                                        if !tc.drawn && !tc.hovered : Image {
+                                            width: 100%;
+                                            height: 100%;
+                                            source: @image-url("../assets/card_back.svg");
+                                            transform-rotation: tc.rot-deg * 1deg;
+                                        }
+
+                                        TouchArea {
+                                            enabled: !tc.drawn && !root.is-flying;
+                                            mouse-cursor: pointer;
+                                            changed has-hover => {
+                                                if self.has-hover {
+                                                    root.hover-table-card(1, tc.col);
+                                                } else {
+                                                    root.hover-table-card(-1, -1);
+                                                }
+                                            }
+                                            clicked => {
+                                                root.click-table-card(
+                                                        tc.deck-index,
+                                                        (draw-content.panel-x + table-section.x + row1-box.x + parent.x) / 1px,
+                                                        (draw-content.panel-y + table-section.y + row1-box.y + parent.y) / 1px,
+                                                        draw-content.target-x / 1px,
+                                                        draw-content.target-y / 1px,
+                                                        root.slot-card-w / 1px
+                                                    );
+                                            }
+                                        }
+                                    }
+
+                                    if root.has-hovered-card && root.hovered-card.row == 1 : Image {
+                                        property <length> cw: root.table-card-w * root.hovered-card.scale * 1px;
+                                        property <length> ch: root.table-card-h * root.hovered-card.scale * 1px;
+                                        x: parent.width / 2 + root.hovered-card.x-px * 1px - cw / 2;
+                                        y: parent.height - ch - 8px + root.hovered-card.y-px * 1px;
+                                        width: cw;
+                                        height: ch;
+                                        source: @image-url("../assets/card_back_glow.svg");
+                                        transform-rotation: root.hovered-card.rot-deg * 1deg;
+                                    }
+                                }
+
+                                // Row 2 (cards 52..77)
+                                row2-box := Rectangle {
+                                    height: root.table-row-h * 1px;
+                                    width: 100%;
+
+                                    for tc in root.row2-cards : Rectangle {
+                                        property <length> cw: root.table-card-w * tc.scale * 1px;
+                                        property <length> ch: root.table-card-h * tc.scale * 1px;
+                                        x: parent.width / 2 + tc.x-px * 1px - cw / 2;
+                                        y: parent.height - ch - 8px + tc.y-px * 1px;
+                                        width: cw;
+                                        height: ch;
+                                        opacity: tc.drawn ? 0.35 : tc.opacity;
+
+                                        if tc.drawn : Rectangle {
+                                            width: 100%;
+                                            height: 100%;
+                                            border-radius: 7px;
+                                            background: TarotTheme.empty-slot-bg;
+                                            border-width: 1px;
+                                            border-color: TarotTheme.empty-slot-border;
+                                        }
+
+                                        if !tc.drawn && !tc.hovered : Image {
+                                            width: 100%;
+                                            height: 100%;
+                                            source: @image-url("../assets/card_back.svg");
+                                            transform-rotation: tc.rot-deg * 1deg;
+                                        }
+
+                                        TouchArea {
+                                            enabled: !tc.drawn && !root.is-flying;
+                                            mouse-cursor: pointer;
+                                            changed has-hover => {
+                                                if self.has-hover {
+                                                    root.hover-table-card(2, tc.col);
+                                                } else {
+                                                    root.hover-table-card(-1, -1);
+                                                }
+                                            }
+                                            clicked => {
+                                                root.click-table-card(
+                                                        tc.deck-index,
+                                                        (draw-content.panel-x + table-section.x + row2-box.x + parent.x) / 1px,
+                                                        (draw-content.panel-y + table-section.y + row2-box.y + parent.y) / 1px,
+                                                        draw-content.target-x / 1px,
+                                                        draw-content.target-y / 1px,
+                                                        root.slot-card-w / 1px
+                                                    );
+                                            }
+                                        }
+                                    }
+
+                                    if root.has-hovered-card && root.hovered-card.row == 2 : Image {
+                                        property <length> cw: root.table-card-w * root.hovered-card.scale * 1px;
+                                        property <length> ch: root.table-card-h * root.hovered-card.scale * 1px;
+                                        x: parent.width / 2 + root.hovered-card.x-px * 1px - cw / 2;
+                                        y: parent.height - ch - 8px + root.hovered-card.y-px * 1px;
+                                        width: cw;
+                                        height: ch;
+                                        source: @image-url("../assets/card_back_glow.svg");
+                                        transform-rotation: root.hovered-card.rot-deg * 1deg;
+                                    }
+                                }
+                            }
+
+                            // =====================================================
+                            // STAGE 2-C & 3: SLOTS SECTION
+                            // =====================================================
+                            slots-section := VerticalLayout {
+                                spacing: 18px;
+                                padding-top: 6px;
+
+                                // Slots Status Bar
+                                HorizontalLayout {
+                                    height: 36px;
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: root.slots-counter;
+                                        color: TarotTheme.text-secondary;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                    }
+
+                                    if root.show-flip-all : GoldButton {
+                                        text: "一键翻开全部";
+                                        small: true;
+                                        has-icon: true;
+                                        icon: @image-url("../assets/icons/sparkle.svg");
+                                        clicked => { root.flip-all(); }
+                                    }
+                                }
+
+                                slot-grid := Rectangle {
+                                    width: 100%;
+                                    height: root.slot-rows * root.slot-view-h + (root.slot-rows - 1) * 20px;
+                                    background: transparent;
+
+                                    for card[index] in root.slot-cards : SlotCardView {
+                                        x: root.slot-left(index);
+                                        y: root.slot-row(index) * (root.slot-view-h + 20px);
+                                        card: card;
+                                        card-width: root.slot-card-w;
+                                        focus-mode: root.focus-mode;
+                                        flip-clicked(idx) => { root.flip-slot(idx); }
+                                    }
+                                }
+
+                                // =================================================
+                                // READING PANEL & STREAMING AI SYNTHESIS
+                                // =================================================
+                                if root.show-reading : VerticalLayout {
+                                    spacing: 16px;
+                                    padding-top: 14px;
+
+                                    // Divider
+                                    Rectangle {
+                                        height: 1px;
+                                        background: TarotTheme.surface-border;
+                                    }
+
+                                    // Reading Header
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        height: 36px;
+
+                                        Text {
+                                            text: "星语解读";
+                                            color: TarotTheme.gold;
+                                            font-family: TarotTheme.font-serif;
+                                            font-size: 15px;
+                                            font-weight: 700;
+                                            letter-spacing: 1px;
+                                            vertical-alignment: center;
+                                        }
+
+                                        if root.ai-error == "" && (root.ai-available || !root.ai-visible) : GoldButton {
+                                            text: root.ai-streaming ? "推演中…"
+                                                : root.ai-visible ? "重新推演"
+                                                : root.ai-available ? "生成 AI 深度推演" : "生成离线推演";
+                                            small: true;
+                                            has-icon: true;
+                                            icon: @image-url("../assets/icons/ai_stars.svg");
+                                            enabled: root.ai-enabled && !root.ai-streaming;
+                                            clicked => { root.request-ai(); }
+                                        }
+                                    }
+
+                                    // 失败时保留在线片段，离线解读继续可用。重试需要再次确认用量。
+                                    if root.ai-error != "" : Rectangle {
+                                        border-radius: 16px;
+                                        background: TarotTheme.surface;
+                                        border-width: 1px;
+                                        border-color: TarotTheme.crimson-border;
+
+                                        VerticalLayout {
+                                            padding: 16px;
+                                            spacing: 10px;
+                                            Text {
+                                                text: "AI 推演未完成";
+                                                color: TarotTheme.crimson;
+                                                font-size: 14px;
+                                                font-weight: 700;
+                                            }
+                                            Text {
+                                                text: root.ai-error;
+                                                color: TarotTheme.text-secondary;
+                                                font-size: 12.5px;
+                                                wrap: word-wrap;
+                                            }
+                                            Text {
+                                                text: "已为你准备离线解读。重新推演会发起新的 AI 请求。";
+                                                color: TarotTheme.text-muted;
+                                                font-size: 12px;
+                                                wrap: word-wrap;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                alignment: start;
+                                                if root.ai-available : GoldButton {
+                                                    text: "重新推演";
+                                                    small: true;
+                                                    clicked => { root.request-ai(); }
+                                                }
+                                                if root.ai-partial != "" : GhostButton {
+                                                    text: root.show-ai-partial ? "收起在线片段" : "查看在线片段";
+                                                    clicked => { root.show-ai-partial = !root.show-ai-partial; }
+                                                }
+                                            }
+                                            if root.show-ai-partial && root.ai-partial != "" : Text {
+                                                text: root.ai-partial;
+                                                color: TarotTheme.text-primary;
+                                                font-size: 13px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+
+                                    if root.ai-visible : Rectangle {
+                                        border-radius: 18px;
+                                        background: TarotTheme.surface;
+                                        border-width: 1px;
+                                        border-color: TarotTheme.gold-border;
+
+                                        VerticalLayout {
+                                            padding: 18px;
+                                            spacing: 8px;
+                                            Text {
+                                                text: root.ai-source == "offline" ? "离线综合解读"
+                                                    : root.ai-streaming ? "在线推演中" : "在线推演结果";
+                                                color: TarotTheme.gold;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                            }
+                                            Text {
+                                                text: root.ai-streaming && root.cursor-blink
+                                                    ? (root.ai-text + " |")
+                                                    : root.ai-text;
+                                                color: TarotTheme.text-primary;
+                                                font-size: 13.5px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 12px;
+                                        for rc in root.reading-cards : ReadingCardView {
+                                            item: rc;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Flying Bezier Card & Gold Dust Trail Overlay (panel-relative)
+            for sp in root.trail-sparks : Rectangle {
+                x: sp.x-px * 1px - 3px;
+                y: sp.y-px * 1px - 3px;
+                width: 6px * sp.scale;
+                height: 6px * sp.scale;
+                border-radius: 3px;
+                background: TarotTheme.gold-bright;
+                opacity: sp.alpha;
+            }
+
+            if root.is-flying : Image {
+                x: root.fly-x * 1px;
+                y: root.fly-y * 1px;
+                width: root.fly-w * 1px;
+                height: root.fly-h * 1px;
+                source: @image-url("../assets/card_back_glow.svg");
+                transform-rotation: root.fly-rot * 1deg;
+            }
+
+            // Lightweight Auto-Dismiss Toast (Lumi Spec 5.2)
+            if root.toast-text != "" : Rectangle {
+                x: (parent.width - 280px) / 2;
+                y: parent.height - 56px;
+                width: 280px;
+                height: 36px;
+                border-radius: 999px;
+                background: TarotTheme.panel-bg;
+                border-width: 1px;
+                border-color: TarotTheme.gold-border;
+                drop-shadow-blur: 18px;
+                drop-shadow-color: #00000080;
+
+                Text {
+                    text: root.toast-text;
+                    color: TarotTheme.gold-bright;
+                    font-size: 12.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // =====================================================================
+        // FULL-WINDOW MODAL OVERLAY (AI Token Consumption Confirmation)
+        // =====================================================================
+        if root.show-ai-confirm : TokenConfirmModal {
+            spread-name: root.spread-name;
+            card-count: root.spread-count;
+            retry: root.ai-retry-confirm;
+            confirm-clicked => { root.confirm-ai-deduction(); }
+            cancel-clicked => { root.cancel-ai-deduction(); }
+        }
+    }
+}

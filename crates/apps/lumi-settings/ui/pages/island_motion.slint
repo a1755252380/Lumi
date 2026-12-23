@@ -1,7 +1,10 @@
-import { FieldCard, FieldRow, FieldList } from "../fields.slint";
-import { JellySegment, JellyToggle, QuietButton, OrderArrowButton, DragGripIcon, SettingCard, LiveStage, MockDesktopWindow } from "../components.slint";
+import {
+    Card as FieldCard, JellySegment, JellyToggle, QuietButton, OrderArrowButton,
+    DragGripIcon, SettingCard, Theme
+} from "@aether-ui";
+import { FieldRow, FieldList } from "../fields.slint";
+import { LiveStage, MockDesktopWindow } from "../components.slint";
 import { IslandSlotPosition, Settings } from "../settings.slint";
-import { Theme } from "../theme.slint";
 
 component IslandStage inherits LiveStage {
     height: Theme.island-stage-height;

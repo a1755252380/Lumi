@@ -550,12 +550,20 @@ fn compute_icon_restore(
     displaced: &mut HashMap<String, DisplacedIcon>,
 ) -> Vec<(usize, POINT)> {
     let mut moves = Vec::new();
+    let mut restored = Vec::new();
     for (key, record) in displaced.drain() {
         let Some(icon) = icons.iter().find(|item| item.key == key) else {
             continue;
         };
-        // 仅在图标仍停留在我们放置的位置时归位，尊重用户的手动拖动。
-        if close_to(icon.pos, record.placed, spacing) {
+        // 保留当前占用快照，即使前一项归位失败，也不能把下一项移到它上面。
+        let target = shifted_rect(icon, record.original);
+        if close_to(icon.pos, record.placed, spacing)
+            && !icons
+                .iter()
+                .any(|other| other.index != icon.index && rects_intersect(target, other.rect))
+            && !restored.iter().any(|&rect| rects_intersect(target, rect))
+        {
+            restored.push(target);
             moves.push((icon.index, record.original));
         }
     }
@@ -688,6 +696,19 @@ mod tests {
         assert_eq!(moves, vec![(1, POINT { x: 640, y: 730 })]);
         assert_eq!(displaced["blocked.lnk"].original, POINT { x: 640, y: 930 });
         assert_eq!(displaced["blocked.lnk"].placed, POINT { x: 640, y: 730 });
+    }
+
+    #[test]
+    fn restore_skips_an_original_slot_taken_by_another_icon() {
+        let mut displaced = HashMap::from([(
+            "auto".into(),
+            DisplacedIcon {
+                original: POINT { x: 640, y: 930 },
+                placed: POINT { x: 640, y: 730 },
+            },
+        )]);
+        let icons = [icon(0, "auto", 640, 730), icon(1, "new", 650, 930)];
+        assert!(compute_icon_restore(&icons, (80, 100), &mut displaced).is_empty());
     }
 
     #[test]

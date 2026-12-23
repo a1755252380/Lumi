@@ -1042,7 +1042,19 @@ impl DockLayout {
         let mut shapes = Vec::new();
         for container in &self.containers {
             let style = &container.style;
-            if !style.real_backdrop_blur || style.material == DockMaterial::Transparent {
+            // 五套新材质及纯透明统一由前景 Direct2D 原生抗锯齿圆角渲染，
+            // 不再启用会在 Win11 24H2/25H2 圆角外溢出直角模糊框的 BlurBehind 副窗。
+            if !style.real_backdrop_blur
+                || matches!(
+                    style.material,
+                    DockMaterial::Transparent
+                        | DockMaterial::LiquidGlass
+                        | DockMaterial::Mica
+                        | DockMaterial::Borderless
+                        | DockMaterial::Metal
+                        | DockMaterial::Paper
+                )
+            {
                 continue;
             }
             let radius = self.corner_radius(container);
@@ -1082,6 +1094,44 @@ impl DockLayout {
         };
         match style.material {
             DockMaterial::Transparent => Ok(()),
+            DockMaterial::Borderless => Ok(()),
+            DockMaterial::LiquidGlass
+            | DockMaterial::Mica
+            | DockMaterial::Metal
+            | DockMaterial::Paper => {
+                let key = match style.material {
+                    DockMaterial::Metal => "metal",
+                    DockMaterial::Paper => "paper",
+                    DockMaterial::Mica => "mica",
+                    _ => "glass",
+                };
+                let alpha = (style.glass / 0.7).clamp(0., 1.);
+                if let Some(rgb) = style.tint_rgb
+                    && style.opacity > 0.
+                {
+                    canvas.solid_round_rect(rounded(bounds, radius), color(rgb, style.opacity))?;
+                }
+                let border = style.border * self.fit;
+                lumi_render::widgets::draw_surface(
+                    canvas,
+                    bounds,
+                    radius,
+                    light,
+                    key,
+                    alpha,
+                    if style.border_rgb.is_some() {
+                        0.
+                    } else {
+                        border
+                    },
+                )?;
+                if let Some(rgb) = style.border_rgb
+                    && border > 0.
+                {
+                    canvas.stroke_round_rect(rounded(bounds, radius), color(rgb, alpha), border)?;
+                }
+                Ok(())
+            }
             DockMaterial::AppleGlass | DockMaterial::MultiGrid => glass(bounds),
             DockMaterial::ModularPills => {
                 if container.fixed_grid(self.edge) {
@@ -1277,7 +1327,7 @@ impl DockLayout {
                     DockItemConfig::App { target, .. } => {
                         let running = item.running(data.windows);
                         let rgb = data.icons.as_ref().and_then(|icons| icons.dominant_rgb(target)).unwrap_or(accent);
-                        let ambient = style.material == DockMaterial::AmbientAura;
+                        let ambient = matches!(style.material,DockMaterial::AmbientAura | DockMaterial::Borderless);
                         if ambient || (style.material == DockMaterial::PrismGlass && (running.is_some() || hovered)) {
                             let extent = if ambient { 0.91 } else { 0.73 };
                             let depth = if ambient { 0.75 } else { 0.34 };

@@ -71,6 +71,15 @@ pub(crate) struct Drag {
     hit_wall: i8,
 }
 
+fn passed_drag_threshold(origin: POINT, cursor: POINT) -> bool {
+    cursor.x.abs_diff(origin.x).max(cursor.y.abs_diff(origin.y)) >= 6
+}
+
+// 动画切页或内容刷新可能把另一个按钮移到指针下。拖动、滑页和拖动进度条单独结算。
+fn released_action(pressed: Option<IslandHit>, released: Option<IslandHit>) -> Option<IslandHit> {
+    released.filter(|hit| pressed.as_ref() == Some(hit))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum ContentDrag {
     Seek,
@@ -332,7 +341,7 @@ pub struct Scene {
     pub(crate) spectrum: Option<DesktopSpectrum>,
     spectrum_idle_timer: bool,
     pub(crate) overlays_allowed: bool,
-    show_windows: bool,
+    pub(crate) show_windows: bool,
     pub(crate) settings_preview: bool,
     pub(crate) oled_offset: Option<usize>,
     pub(crate) island_allowed: bool,
@@ -353,7 +362,7 @@ pub struct Scene {
     pub(crate) lyric_deadline: Option<Instant>,
     pub(crate) monitor: HMONITOR,
     spectrum_monitor: HMONITOR,
-    spectrum_allowed: bool,
+    pub(crate) spectrum_allowed: bool,
     spectrum_battery: bool,
     pub(crate) docked_by_drag: bool,
     pub(crate) drag: Option<Drag>,
@@ -361,18 +370,18 @@ pub struct Scene {
     pub(crate) seek_reply: Option<mpsc::Receiver<WinResult<bool>>>,
     pub(crate) seek_toast_shown: bool,
     pub(crate) suppress_click: bool,
-    pressed_slot: Option<lumi_sdk::slots::SlotKey>,
+    pressed_hit: Option<IslandHit>,
     pub(crate) island_topmost: bool,
     island_base_topmost: bool,
-    foreground: ForegroundWindow,
+    pub(crate) foreground: ForegroundWindow,
     top_windows: Option<(RECT, Vec<RECT>)>,
     avoidance: Avoidance,
     pub(crate) running_frames: Option<FrameTimer>,
     pub(crate) visible: bool,
     /// 陪伴聊天正融合停靠在岛内时置为 true，保留原生缩略内容并暂停展开命中。
     pub(crate) chat_docked: bool,
-    /// 仅在聊天面板已到位后切换透明背景，按聊天主题选择前景色。
-    pub(crate) chat_strip_light: Option<bool>,
+    /// 聊天面板到位后切换透明背景，前景和机器人共用主岛当前主题。
+    pub(crate) chat_strip_ready: bool,
     pub(crate) chat_strip_progress: f32,
     pub(crate) tick: Instant,
 }
@@ -437,7 +446,7 @@ impl Scene {
             seek_reply: None,
             seek_toast_shown: false,
             suppress_click: false,
-            pressed_slot: None,
+            pressed_hit: None,
             island_topmost: true,
             island_base_topmost: true,
             foreground: ForegroundWindow::default(),
@@ -446,7 +455,7 @@ impl Scene {
             running_frames: None,
             visible: false,
             chat_docked: false,
-            chat_strip_light: None,
+            chat_strip_ready: false,
             chat_strip_progress: 0.,
             tick: Instant::now(),
         }
@@ -700,7 +709,7 @@ impl Scene {
             self.reset_spectrum_window();
             self.spectrum = None;
             self.state.clear_spectrum();
-        } else if previous.visualizer.style != config.visualizer.style
+        } else if previous.visualizer.topmost != config.visualizer.topmost
             || previous.visualizer.mount != config.visualizer.mount
             || previous.visualizer.can_edit_layout() != config.visualizer.can_edit_layout()
             || previous.general.exclude_from_capture != config.general.exclude_from_capture
@@ -731,6 +740,7 @@ impl Scene {
     }
 
     pub(crate) fn display_changed(&mut self, config: &Island) {
+        self.cancel_robot_press();
         self.stop_frames();
         self.island_bounds = None;
         self.bubble_island_hit = None;
@@ -1020,6 +1030,7 @@ impl Scene {
     }
 
     pub(crate) fn hide_island(&mut self) {
+        self.cancel_robot_press();
         self.hide_bubble(None, false);
         self.dock.set_island_regions(None, None);
         self.stop_frames();
@@ -1829,6 +1840,15 @@ impl Scene {
         );
     }
 
+    pub(crate) fn set_light_mode(&mut self, light: bool, animate: bool) -> bool {
+        let changed = self.state.set_light_mode(light, animate);
+        // 全屏避让或岛体隐藏时没有绘制帧，独立聊天窗口仍需收到主题变化。
+        if changed {
+            crate::modules::chat::sync_face(&self.state, false);
+        }
+        changed
+    }
+
     pub(crate) fn redraw(&mut self, host: HWND, config: &Island) -> WinResult<()> {
         self.sync_avoidance(config);
         self.advance_gaze(Duration::ZERO);
@@ -1864,7 +1884,7 @@ impl Scene {
                 }
             } else {
                 self.chat_docked = false;
-                self.chat_strip_light = None;
+                self.chat_strip_ready = false;
                 self.state.collapse();
             }
         }
@@ -2037,13 +2057,13 @@ impl Scene {
                 bounds
             }
         };
-        let strip_light = self.chat_strip_light;
+        let strip_ready = self.chat_strip_ready;
         let progress = self.chat_strip_progress;
         // 展开期间固定交换链大小，按实际屏幕坐标对齐聊天面板，兼容负坐标副屏。
         let geometry = |dpi, state: &IslandState| {
             let mut bounds = compute_bounds(dpi, state);
             let mut frame = IslandFrame::new(monitor, dpi, state);
-            if strip_light.is_some() {
+            if strip_ready {
                 let compact = state.target_bounds(monitor, dpi);
                 let width = to_pixels(392., dpi);
                 let left = ((compact.left + compact.right - width) / 2)
@@ -2065,8 +2085,8 @@ impl Scene {
                           frame: &IslandFrame,
                           state: &IslandState| {
             window.draw_in_bounds(bounds, dpi, device, |canvas, _, _| {
-                if let Some(light) = strip_light {
-                    frame.draw_chat_strip(canvas, state, config, light)
+                if strip_ready {
+                    frame.draw_chat_strip(canvas, state, config, state.light_mode)
                 } else {
                     draw_island(canvas, frame, state, config)
                 }
@@ -2136,7 +2156,7 @@ impl Scene {
         } else if self.bubble_window.is_some() {
             self.hide_bubble(Some(host), !config.robot_bubbles);
         }
-        crate::modules::chat::sync_face(self.state.robot.sync_face(), false);
+        crate::modules::chat::sync_face(&self.state, false);
         Ok(())
     }
 
@@ -2225,7 +2245,9 @@ impl Scene {
                 .map_or_else(|| frame_interval(60), |tick| now - tick);
             spectrum.state.update_bars(bars, elapsed.as_secs_f32());
             spectrum.state.update_borderless(&bars, elapsed.as_secs_f32(), &config.visualizer);
-            self.redraw_spectrum(host, config);
+            if spectrum.audio_frame_due(now) {
+                self.redraw_spectrum(host, config);
+            }
         }
         Ok(())
     }
@@ -2236,7 +2258,7 @@ impl Scene {
             return Ok(());
         };
         let was_active = spectrum.state.active;
-        spectrum.state.set_idle();
+        spectrum.state.enter_idle();
         spectrum.tick = None;
         self.redraw_spectrum(host, config);
         if let Some(device) = &self.device {
@@ -2257,20 +2279,30 @@ impl Scene {
         let allowed = self.spectrum_allowed
             && config.visualizer.enabled
             && config.visualizer.mount != "embedded_only";
-        let breathing = allowed && !self.spectrum_battery
-            && config.visualizer.idle_breathing
-            && self.spectrum.as_ref().is_some_and(|spectrum| {
-                !spectrum.state.active && !spectrum.window_failed
-            });
-        if breathing != self.spectrum_idle_timer {
-            if breathing {
+        let breathing = !self.spectrum_battery && config.visualizer.idle_breathing;
+        let poll_active = allowed && self.spectrum.as_ref().is_some_and(|s| !s.window_failed);
+        let visible = allowed && self.spectrum.as_mut().is_some_and(|spectrum| {
+            let show_idle =
+                breathing || (config.visualizer.can_edit_layout() && spectrum.tools_visible());
+            !spectrum.window_failed && spectrum.visible_at(show_idle, Instant::now())
+        });
+        if poll_active != self.spectrum_idle_timer {
+            if poll_active {
                 self.spectrum_idle_timer = set_timer(host, SPECTRUM_IDLE_TIMER, 40).is_ok();
             } else {
                 let _ = unsafe { KillTimer(host, SPECTRUM_IDLE_TIMER) };
                 self.spectrum_idle_timer = false;
             }
         }
-        if !allowed {
+        if !visible {
+            if let Some(spectrum) = &mut self.spectrum {
+                if !poll_active {
+                    spectrum.hide_tools();
+                }
+                if let Some(window) = &mut spectrum.window {
+                    window.set_visible(false);
+                }
+            }
             return;
         }
         let Some(spectrum) = &mut self.spectrum else {
@@ -2279,7 +2311,13 @@ impl Scene {
         if !spectrum.state.active {
             let now = Instant::now();
             let dt = spectrum.tick.replace(now).map_or(0.04, |last| (now - last).as_secs_f32().min(0.1));
-            spectrum.state.update_idle(dt, &config.visualizer);
+            spectrum.state.update_idle_with_breathing(
+                dt,
+                &config.visualizer,
+                breathing
+                    || spectrum.editing()
+                    || (config.visualizer.can_edit_layout() && spectrum.tools_visible()),
+            );
         }
         if !spectrum.window_failed
             && let Err(error) = spectrum.draw(
@@ -2304,10 +2342,18 @@ impl Scene {
         }
     }
 
-    pub(crate) fn tick_spectrum_idle(&mut self, host: HWND, config: &AppConfig) {
-        if self.spectrum_idle_timer {
+    pub(crate) fn tick_spectrum_idle(&mut self, host: HWND, config: &AppConfig) -> Option<Visualizer> {
+        if !self.spectrum_idle_timer {
+            return None;
+        }
+        let monitor = self.spectrum_monitor;
+        let spectrum = self.spectrum.as_mut()?;
+        let update = spectrum.poll_tools(monitor, &config.visualizer, self.state.light_mode);
+        // 播放时由音频帧驱动，悬停检查不得额外提交一帧。
+        if !spectrum.state.active {
             self.redraw_spectrum(host, config);
         }
+        update
     }
 
     pub(crate) fn pin_desktop_spectrum(&self, editing: bool) {
@@ -2388,13 +2434,10 @@ impl Scene {
         self.timeline_signals
             .touch
             .press(hit == Some(IslandHit::PokeRobot), Instant::now());
-        self.pressed_slot = match hit {
-            Some(IslandHit::PluginSlot(key)) => Some(key),
-            _ => None,
-        };
+        self.pressed_hit = hit.clone();
         if matches!(self.state.mode(), IslandMode::Idle | IslandMode::Peek) {
             if !self.avoidance.is_squeezed()
-                && matches!(self.hit(point), Some(IslandHit::ToggleExpand))
+                && matches!(hit, Some(IslandHit::ToggleExpand))
             {
                 self.start_drag_at(point);
                 self.redraw(host, config)?;
@@ -2404,7 +2447,7 @@ impl Scene {
         if self.state.mode() != IslandMode::Expanded {
             return Ok(());
         }
-        match self.hit(point) {
+        match hit {
             Some(IslandHit::DragHandle) => {
                 self.start_drag_at(point);
             }
@@ -2618,11 +2661,7 @@ impl Scene {
             return true;
         }
         let held = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
-        let moved = drag.active
-            || (cursor.x - drag.origin.x)
-                .abs()
-                .max((cursor.y - drag.origin.y).abs())
-                >= 6;
+        let moved = drag.active || passed_drag_threshold(drag.origin, cursor);
         if !held {
             if moved {
                 self.finish_drag_with(drag, cursor, config);
@@ -2818,6 +2857,7 @@ impl Scene {
     }
 
     pub(crate) fn cancel_robot_press(&mut self) {
+        self.pressed_hit = None;
         if self.timeline_signals.touch.cancel_press() {
             self.suppress_click = true;
         }
@@ -2830,7 +2870,7 @@ impl Scene {
         point: POINT,
         services: &Services,
     ) -> WinResult<Option<IslandHit>> {
-        let pressed_slot = self.pressed_slot.take();
+        let pressed = self.pressed_hit.take();
         // 规范 4.4：触发长按抚摸阈值（>= 450ms）后松手置位 suppress_click，避免误触发单击戳一戳。
         if self.timeline_signals.touch.release(Instant::now()) {
             self.suppress_click = true;
@@ -2839,29 +2879,25 @@ impl Scene {
             self.hover(Some(point));
             return Ok(None);
         }
-        if let Some(drag) = self.drag.take()
-            && drag.active
-        {
-            let mut cursor = POINT::default();
-            if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
-                self.finish_drag_with(drag, cursor, config);
-            } else {
+        if let Some(drag) = self.drag.take() {
+            // 按下和松开可能落在同一帧内，用松开消息的位置补判，不采样事后移动的鼠标。
+            let mut cursor = point;
+            let located = self.window.as_ref().is_some_and(|window| {
+                unsafe { ClientToScreen(window.hwnd(), &mut cursor) }.as_bool()
+            });
+            if !located {
                 self.state.cancel_drag();
+                return Ok(None);
             }
-            return Ok(None);
+            if drag.active || passed_drag_threshold(drag.origin, cursor) {
+                self.finish_drag_with(drag, cursor, config);
+                return Ok(None);
+            }
         }
         if std::mem::take(&mut self.suppress_click) {
             return Ok(None);
         }
-        let hit = self.hit(point);
-        let released_slot = match &hit {
-            Some(IslandHit::PluginSlot(key)) => Some(key),
-            _ => None,
-        };
-        // 列表刷新或插件重载可能把另一条记录移动到按下的位置。
-        if pressed_slot.as_ref() != released_slot {
-            return Ok(None);
-        }
+        let hit = released_action(pressed, self.hit(point));
         if hit == Some(IslandHit::PokeRobot) {
             self.timeline_signals.poke_pulse = true;
             if config.robot_expressions {
@@ -3042,4 +3078,34 @@ impl Scene {
 
 #[path = "scene_bubble.rs"]
 mod scene_bubble;
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+
+    #[test]
+    fn release_requires_the_original_action() {
+        use IslandHit::*;
+        assert_eq!(
+            released_action(Some(OpenChat), Some(OpenChat)),
+            Some(OpenChat)
+        );
+        assert_eq!(released_action(Some(OpenChat), Some(OpenSettings)), None);
+        assert_eq!(
+            released_action(Some(PanelPage(1)), Some(PanelPage(2))),
+            None
+        );
+        assert_eq!(released_action(Some(PokeRobot), Some(ToggleExpand)), None);
+        assert_eq!(released_action(None, Some(MediaNext)), None);
+        assert_eq!(released_action(Some(MediaNext), None), None);
+    }
+
+    #[test]
+    fn fast_release_uses_the_same_threshold_on_negative_monitors() {
+        let start = POINT { x: -100, y: 3 };
+        assert!(!passed_drag_threshold(start, POINT { x: -105, y: -2 }));
+        assert!(passed_drag_threshold(start, POINT { x: -106, y: 3 }));
+        assert!(passed_drag_threshold(start, POINT { x: -100, y: -3 }));
+    }
+}
 

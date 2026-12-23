@@ -1435,6 +1435,17 @@ body {
   transform: translateY(0);
 }
 
+.ae-loading-card .ae-loading-bar {
+  height: 8px;
+  background: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+}
+
+.ae-loading-card .ae-loading-bar-fill {
+  background: linear-gradient(90deg, var(--accent-primary) 0%, #c4b5fd 100%);
+  box-shadow: 0 0 10px var(--accent-primary);
+}
+
 .ae-loading-actions {
   display: flex;
   justify-content: center;

@@ -6,7 +6,7 @@
 
 ## 引入
 
-适用于 Slint 主窗口、仓库内 Sidecar 和外部 Slint 工程。无界面插件继续只用 SDK。设置中心原有 Theme、QuietButton、SettingsDrawer 导入路径通过转导保留。正式设置中心与三个 Slint 插件已接入共享控件。示例中的方案名称是窗口内演示数据，不写入配置。
+适用于 Slint 主窗口、仓库内 Sidecar 和外部 Slint 工程。无界面插件继续只用 SDK。设置中心和四个 Slint 插件通过 `@aether-ui` 导入公共控件。示例中的方案名称是窗口内演示数据，不写入配置。
 
 ## 正式设置中心
 
@@ -77,6 +77,45 @@ export component Panel inherits Window {
 ```
 
 Rust 侧在 on_save 中立即置 busy，后台完成 IO 后通过弱引用回到事件循环，核对任务和页面仍有效，清除 busy，再调用 invoke_report。失败时保留输入并显示错误。按钮、弹窗、遮罩自身不执行 IO。
+
+## 从设置中心迁入的公共控件
+
+以下属性均为输入。调用方在回调中更新自己的状态。表中的插槽对应 Slint 的 `@children`。
+
+| 组件 | 输入属性与插槽 | 回调 |
+|---|---|---|
+| Card | 垂直布局插槽，沿用原 FieldCard 的圆角和阴影 | 无 |
+| SettingCard | `heading, description: string`，`inline-control, checked: bool`，内容插槽 | `toggled(bool)` |
+| VisualCard | `label: string`，`active, enabled: bool`，预览插槽 | `activated()` |
+| IconButton | `label: string`，`active, enabled, danger: bool`，`hover-bg, active-bg, active-fg, fg, fg-hover: color`，图标插槽 | `clicked()` |
+| ActionPill | `text: string`，`danger: bool`，`fg, fg-hover, hover-bg: color` | `clicked()` |
+| TactileSlider | `value, minimum, maximum, step: int`，`unit, display-value: string`，`presets: [int]`，`enabled, compact: bool` | `changed(int)` |
+| HotkeyRecorder | `value: string`，Esc 取消录制 | `recorded(string)` |
+| OrderArrowButton | `up, enabled: bool` | `activated()` |
+| DragGripIcon | `active, hovered: bool`，仅绘制手柄 | 无 |
+| ProgressBar | `progress: float`，范围 0–1，沿用更新下载条的最小 4% 显示宽度和 160ms 动画。关闭动效时立即更新 | 无 |
+
+## 插件面板公共控件
+
+四个 Slint 插件直接从 `@aether-ui` 导入 `Theme`。窗口接收宿主的明暗模式与强调色，控件读取同一份主题。固定紫色的壁纸操作沿用 `Theme.violet` 系列。字号、圆角和阴影使用对应角色的属性，例如 `Theme.caption-size`、`Theme.card-radius` 和 `Theme.card-blur`。
+
+| 场景 | 公共组件与使用约定 |
+| --- | --- |
+| 紧凑工具栏 | `CompactButton` 支持强调、弱强调、危险、透明和窄边距。`CompactToggle` 通过 `toggled(bool)` 请求切换，`CompactSegment` 通过 `changed(int)` 返回索引。由调用者更新选中状态，禁用时不响应点击 |
+| 面板操作 | `PanelButton` 的 `dense` 选择 30px 或 32px 款式。`SelectableButton` 支持选中态与键盘激活。`CountButton` 显示可点击的警示计数，`WindowCloseButton` 只发出关闭请求 |
+| 容器 | `CardSurface` 保留阴影和自由定位，`OutlinedCard` 增加细边框，`FlatCard` 仅保留边框。需要自动纵向排列时使用 `Card` |
+| 排序与时间轴 | `DotGrip` 只负责手柄和高亮，外层处理指针捕获与排序。`IntervalBar` 显示归一化起点和跨度，外层裁剪越界区间。普通完成比例使用 `ProgressBar` |
+| 居中轻提示 | `PanelToast` 接收消息和可用宽度。仅用于已有单次计时器控制显隐的页面，新消息重置倒计时，窗口关闭时停止计时。需要内置计时器时使用 `Toast` |
+
+```slint
+import { CompactToggle, IntervalBar, Theme } from "@aether-ui";
+
+export component PanelExample inherits VerticalLayout {
+    in-out property <bool> enabled: true;
+    CompactToggle { checked: root.enabled; toggled(value) => { root.enabled = value; } }
+    IntervalBar { start: 0.2; span: 0.5; fill: root.enabled ? Theme.accent-primary : Theme.text-muted; }
+}
+```
 
 ## 组件约定
 

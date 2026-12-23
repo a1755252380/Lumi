@@ -1,9 +1,8 @@
-import { Modal, LoadingOverlay } from "../../../../foundation/aether-ui/ui/index.slint";
+import {
+    Modal, LoadingOverlay, Theme, JellyToggle, JellySegment,
+    TactileSlider, QuietButton, SettingInput, StringSelect, Card as FieldCard
+} from "@aether-ui";
 import { ScrollView, TextEdit } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
-import { JellyToggle, JellySegment, TactileSlider, QuietButton, SettingInput } from "../components.slint";
-import { StringSelect } from "../setting-select.slint";
-import { FieldCard } from "../fields.slint";
 import { Settings } from "../settings.slint";
 
 component Hint inherits Text {

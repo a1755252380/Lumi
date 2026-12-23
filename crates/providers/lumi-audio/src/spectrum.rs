@@ -333,7 +333,7 @@ impl SpectrumAnalyzer {
         let attack = 1.0 - (-dt / self.response.0).exp();
         let release = (-dt / self.response.1).exp();
         for (index, level) in levels.into_iter().enumerate() {
-            let target = level * self.detail_gain * quiet_gain;
+            let target = (level * self.detail_gain * quiet_gain).clamp(0.0, 1.0);
             let bar = &mut self.bars[index];
             *bar = if target > *bar {
                 *bar + (target - *bar) * attack
@@ -510,5 +510,25 @@ mod tests {
         feed_sine(&mut analyzer, 440.0);
         analyzer.push_silence(RATE as usize / 2);
         assert!(!analyzer.is_sleeping());
+    }
+
+    #[test]
+    fn output_stays_within_unit_range_across_quiet_to_loud_transients() {
+        for preset in ["soft", "balanced", "beat"] {
+            let mut analyzer = SpectrumAnalyzer::default();
+            analyzer.set_response(preset);
+            // 先喂弱音拉高 detail_gain，再突然接入满幅与异常采样，确保输出严格落在 [0.0, 1.0]。
+            analyzer.push_iter((0..analyzer.hop * 40).map(|i| 0.015 * (TAU * 440.0 * i as f32 / RATE as f32).sin()));
+            analyzer.push_samples(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY]);
+            analyzer.push_iter((0..analyzer.hop * 10).map(|i| if i % 2 == 0 { 1.0 } else { -1.0 }));
+            assert!(
+                analyzer.bars().iter().all(|v| (0.0..=1.0).contains(v)),
+                "{preset}: bars out of range"
+            );
+            assert!(
+                analyzer.peaks().iter().all(|v| (0.0..=1.0).contains(v)),
+                "{preset}: peaks out of range"
+            );
+        }
     }
 }

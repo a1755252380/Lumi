@@ -4,7 +4,7 @@ use std::{
 };
 
 use lumi_core::{
-    config::{AppConfig, ConfigResult},
+    config::{AppConfig, ConfigResult, DesktopWidgets},
     event::LumiEvent,
     settings_ipc::{SETTINGS_TITLE, UPDATE_DIALOG_TITLE},
 };
@@ -85,4 +85,161 @@ pub fn open_update_settings() {
 
 pub fn open_update_dialog() {
     super::panels::open_panel(UPDATE_DIALOG_TITLE, "--update-dialog");
+}
+
+// 桌面直接操作只拥有位置、大小和锁定状态，不允许旧的宿主快照覆盖浮窗或其他模块。
+fn save_widget_geometry(
+    path: &Path,
+    old: &DesktopWidgets,
+    next: &DesktopWidgets,
+) -> ConfigResult<()> {
+    let guard = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("widgets.lock"))?;
+    guard.lock()?;
+    let mut disk = AppConfig::load(path)?;
+    let widgets = &mut disk.widgets;
+    // 宿主只写几何变化。副本按稳定槽位合并，避免覆盖浮窗里更新的内容。
+    for i in 0..old.slot_count() {
+        if i >= next.slot_count() || i >= widgets.slot_count() || old.kind(i) != widgets.kind(i) {
+            return Err("组件列表已变化，请重新操作".into());
+        }
+        let (a, b) = (old.card(i), next.card(i));
+        let c = widgets.card_mut(i);
+        let moving = (a.center, &a.monitor) != (b.center, &b.monitor);
+        let scaling = a.scale != b.scale || (i == 0 && old.clock_scale != next.clock_scale);
+        if (moving || scaling) && c.locked && !a.locked {
+            return Err("组件已被锁定".into());
+        }
+        if moving {
+            if (c.center, &c.monitor) != (a.center, &a.monitor)
+                && (c.center, &c.monitor) != (b.center, &b.monitor)
+            {
+                return Err("组件已在其他窗口移动".into());
+            }
+            c.center = b.center;
+            c.monitor.clone_from(&b.monitor);
+        }
+        if a.locked != b.locked {
+            c.locked = b.locked;
+        }
+        if scaling {
+            let (prior, desired, value) = if i == 0 {
+                (old.clock_scale, next.clock_scale, &mut widgets.clock_scale)
+            } else {
+                (a.scale, b.scale, &mut c.scale)
+            };
+            if *value != prior && *value != desired {
+                return Err("组件大小已在其他窗口更改".into());
+            }
+            *value = desired;
+        }
+    }
+    disk.save(path)
+}
+
+/// 单个后台写入任务，连续操作只保留下一次要写入的最终状态。
+#[derive(Default)]
+pub(crate) struct WidgetWrites {
+    running: Option<std::thread::JoinHandle<bool>>,
+    queued: Option<(DesktopWidgets, DesktopWidgets)>,
+}
+
+impl WidgetWrites {
+    pub(crate) fn submit(
+        &mut self,
+        path: &Path,
+        events: &super::EventSink,
+        old: DesktopWidgets,
+        next: DesktopWidgets,
+    ) {
+        if self.running.is_some() {
+            if let Some((_, last)) = &mut self.queued {
+                *last = next;
+            } else {
+                self.queued = Some((old, next));
+            }
+            return;
+        }
+        let path = path.to_owned();
+        let sink = events.clone();
+        self.running = Some(std::thread::spawn(move || {
+            let saved = save_widget_geometry(&path, &old, &next).is_ok();
+            sink.send(LumiEvent::ConfigChanged);
+            saved
+        }));
+    }
+
+    pub(crate) fn ready(&mut self, path: &Path, events: &super::EventSink) -> Result<bool, ()> {
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+        {
+            return Ok(false);
+        }
+        if let Some(worker) = self.running.take()
+            && !worker.join().unwrap_or(false)
+        {
+            self.queued = None;
+            return Err(());
+        }
+        if let Some((old, next)) = self.queued.take() {
+            self.submit(path, events, old, next);
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn finish(self, path: &Path) -> ConfigResult<()> {
+        if let Some(worker) = self.running
+            && !worker.join().unwrap_or(false)
+        {
+            return Err("组件布局未保存".into());
+        }
+        if let Some((old, next)) = self.queued {
+            save_widget_geometry(path, &old, &next)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_widgets_save_merges_panel_changes_and_rejects_stale_moves() {
+        let dir = std::env::temp_dir().join(format!("lumi-geometry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let mut config = AppConfig::default();
+        let copy = config.widgets.duplicate(7).unwrap();
+        let old = config.widgets.clone();
+        let mut next = old.clone();
+        next.cards[8].center = Some([500, 400]);
+        next.card_mut(copy).center = Some([7654, 3210]);
+        next.card_mut(copy).scale = 140;
+        next.card_mut(copy).locked = true;
+        config.widgets.card_mut(copy).opacity = 44;
+        config.widgets.cards[8].opacity = 30;
+        config.general.autostart = true;
+        config.save(&path).unwrap();
+        save_widget_geometry(&path, &old, &next).unwrap();
+        let saved = AppConfig::load(&path).unwrap();
+        assert_eq!(saved.widgets.card(copy).center, Some([7654, 3210]));
+        assert_eq!(saved.widgets.card(copy).scale, 140);
+        assert!(saved.widgets.card(copy).locked);
+        assert_eq!(saved.widgets.card(copy).opacity, 44);
+        assert_eq!(saved.widgets.cards[8].opacity, 30);
+        assert_eq!(saved.widgets.cards[8].center, next.cards[8].center);
+        assert!(saved.general.autostart);
+        next.cards[8].center = Some([20, 20]);
+        assert!(save_widget_geometry(&path, &old, &next).is_err());
+        assert_eq!(AppConfig::load(&path).unwrap(), saved);
+        std::fs::remove_file(path.with_extension("widgets.lock")).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
 }

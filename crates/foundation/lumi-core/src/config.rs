@@ -159,7 +159,7 @@ pub struct DesktopWidgets {
     pub fullscreen_pause: bool,
     /// 艺术桌面时钟开关。
     pub clock_enabled: bool,
-    /// 时钟风格：minimal_typo / flip_card / glass_pill。
+    /// 时钟风格：modern / serif / minimal_typo / flip_card / glass_pill。
     pub clock_style: String,
     /// 时钟水平位置百分比（0..=100）。
     pub clock_x_pct: u32,
@@ -190,8 +190,19 @@ pub struct DesktopWidgets {
     pub weather_enabled: bool,
     pub battery_enabled: bool,
     pub todo_enabled: bool,
-    pub cards: [crate::desktop_layout::Card; 8],
+    /// 陪伴聊天桌面小组件开关（默认关闭）。
+    pub companion_enabled: bool,
+    #[serde(deserialize_with = "crate::desktop_layout::deserialize_cards")]
+    pub cards: [crate::desktop_layout::Card; crate::desktop_layout::COUNT],
+    #[serde(skip_serializing_if="Vec::is_empty")]
+    pub instances: Vec<crate::desktop_layout::Instance>,
+    #[serde(skip_serializing_if="Vec::is_empty")]
+    pub layouts: Vec<crate::desktop_layout::SavedLayout>,
+    #[serde(skip_serializing_if="std::ops::Not::not")]
+    pub adaptive_ink:bool,
     pub material: String,
+    /// 静默时降低卡片不透明度，指针靠近恢复；旧配置保持清晰。
+    pub ambient: bool,
     pub avoid: bool,
     pub todos: Vec<crate::desktop_layout::Todo>,
 }
@@ -203,7 +214,7 @@ impl Default for DesktopWidgets {
             monitor: "primary".into(),
             fullscreen_pause: true,
             clock_enabled: true,
-            clock_style: "minimal_typo".into(),
+            clock_style: "modern".into(),
             clock_x_pct: 50,
             clock_y_pct: 22,
             clock_scale: 100,
@@ -224,8 +235,11 @@ impl Default for DesktopWidgets {
             weather_enabled: false,
             battery_enabled: false,
             todo_enabled: false,
+            companion_enabled: false,
             cards: Default::default(),
+            instances:vec![],layouts:vec![],adaptive_ink:false,
             material: "glass".into(),
+            ambient: false,
             avoid: true,
             todos: Vec::new(),
         }
@@ -487,31 +501,48 @@ pub const TASKBAR_GESTURE_ACTIONS: [&str; 8] = [
 ];
 
 impl Taskbar {
-    /// 任务栏和灵动岛按需共享宿主的鼠标钩子。
+    /// 任务栏和灵动岛按需共享宿主的鼠标钩子。关闭总开关时立即释放钩子，同时保留各子项配置。
     pub fn gestures_enabled(&self) -> bool {
-        self.middle_open
-            || self.double_desktop
-            || self.wheel_volume
-            || self.wheel_desktop
-            || self.wheel_brightness
-            || self.clock_double_click
+        self.enabled
+            && (self.middle_open
+                || self.double_desktop
+                || self.wheel_volume
+                || self.wheel_desktop
+                || self.wheel_brightness
+                || self.clock_double_click)
     }
 
     /// 是否启用了任务栏热角动作。
     pub fn hot_corners_enabled(&self) -> bool {
-        self.corner_bl_action != "none" || self.corner_br_action != "none"
+        self.enabled && (self.corner_bl_action != "none" || self.corner_br_action != "none")
+    }
+
+    /// 任一场景、浅色独立配置、悬停或规则使用了渐变材质时返回 true。
+    pub fn uses_gradient(&self) -> bool {
+        self.desktop_mode == "gradient"
+            || self.maximized_mode == "gradient"
+            || self.window_mode == "gradient"
+            || self.search_mode == "gradient"
+            || self.fullscreen_mode == "gradient"
+            || (self.separate_theme_modes
+                && (self.light_desktop_mode == "gradient"
+                    || self.light_maximized_mode == "gradient"))
+            || self.hover_mode == "gradient"
+            || (self.smart_scenes
+                && self
+                    .validated_rules()
+                    .is_ok_and(|rules| rules.iter().any(|(_, mode)| mode == "gradient")))
     }
 
     /// 是否启用了需要独立覆盖层或 Shell 原生按钮隐藏的扩展。
     pub fn chrome_or_shell_enabled(&self) -> bool {
-        self.desktop_mode == "gradient"
-            || self.maximized_mode == "gradient"
-            || self.window_mode == "gradient"
-            || self.hover_mode != "inherit"
-            || self.hide_widgets
-            || self.hide_search
-            || self.hide_task_view
-            || self.info_widget_enabled
+        self.enabled
+            && (self.uses_gradient()
+                || self.hover_mode != "inherit"
+                || self.hide_widgets
+                || self.hide_search
+                || self.hide_task_view
+                || self.info_widget_enabled)
     }
 
     /// 校验按应用隐藏列表，只接受安全的 .exe 文件名。
@@ -600,7 +631,7 @@ impl Taskbar {
                 && !key.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
                 && !key.chars().any(char::is_control);
             if !(display || app) || !modes.contains(&mode.as_str()) {
-                return Err("使用应用名或 DISPLAY 编号，材质可选 clear、blur、acrylic、normal");
+                return Err("使用应用名或 DISPLAY 编号，材质可选 clear、blur、acrylic、normal、mica、solid、gradient");
             }
             if rules.iter().any(|(old, _)| old == &key) { return Err("任务栏规则中的应用或屏幕重复"); }
             rules.push((key, mode));
@@ -1346,6 +1377,8 @@ pub struct Visualizer {
     /// Manually set width and height in DIPs.
     pub size: Option<[f32; 2]>,
     pub drag_unlocked: bool,
+    pub topmost: bool,
+    pub flipped: bool,
     pub color_rgb: Option<[u8; 3]>,
 }
 impl Visualizer {
@@ -1470,6 +1503,8 @@ impl Default for Visualizer {
             position: None,
             size: None,
             drag_unlocked: false,
+            topmost: false,
+            flipped: false,
             color_rgb: None,
         }
     }
@@ -1962,6 +1997,23 @@ pub enum DockMaterial {
     PrismGlass,
     AmbientAura,
     MultiGrid,
+    LiquidGlass,
+    Mica,
+    Metal,
+    Paper,
+    Borderless,
+}
+
+impl DockMaterial {
+    /// 旧预设保留序列化名称和布局语义，在六项选择器中映射到最接近的材质。
+    pub fn surface(self) -> Self {
+        match self {
+            Self::AppleGlass | Self::PrismGlass | Self::MultiGrid => Self::LiquidGlass,
+            Self::FrostedIsland | Self::ModularPills => Self::Mica,
+            Self::AmbientAura => Self::Borderless,
+            other => other,
+        }
+    }
 }
 
 /// 每种 Dock 边缘提示样式的默认几何与透明度预设。
@@ -2960,10 +3012,14 @@ mod tests {
 
     #[test]
     fn spectrum_settings_survive_restart() {
+        let old = AppConfig::parse("[visualizer]").unwrap().visualizer;
+        assert!(!old.topmost && !old.flipped);
         let config = AppConfig::parse(r#"[visualizer]
 source = "cloudmusic.exe"
 response = "beat"
 display = "secondary"
+topmost = true
+flipped = true
 live_preview = false
 battery_saver = false
 pause_fullscreen = false

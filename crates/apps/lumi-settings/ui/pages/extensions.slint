@@ -1,14 +1,18 @@
-import { JellyToggle, PluginIconBox, QuietButton, SettingCard, SettingInput, TactileSlider } from "../components.slint";
-import { FieldCard } from "../fields.slint";
-import { StringSelect } from "../setting-select.slint";
+import {
+    JellyToggle, PluginIconBox, QuietButton, SettingCard, SettingInput,
+    TactileSlider, Card as FieldCard, StringSelect, Theme
+} from "@aether-ui";
 import { Settings } from "../settings.slint";
-import { Theme } from "../theme.slint";
+
+import { NativePanelView } from "../native_panel.slint";
 
 export struct SidebarPlugin {
     id: string,
     title: string,
     icon: string,
     panel-slot: string,
+    native-panel: bool,
+    standalone-window: bool,
     running: bool,
 }
 
@@ -31,6 +35,7 @@ export struct ExtensionEntry {
     running: bool,
     is-dev: bool,
     in-sidebar: bool,
+    standalone-window: bool,
     icon-key: string,
     icon-image: image,
     has-custom-icon: bool,
@@ -62,8 +67,10 @@ export struct StorePluginEntry {
     action-label: string,
     installed: bool,
     updatable: bool,
+    running: bool,
     is-dev: bool,
     in-sidebar: bool,
+    standalone-window: bool,
     icon-key: string,
     icon-image: image,
     has-custom-icon: bool,
@@ -100,6 +107,7 @@ export global Extensions {
     in property <[ExtensionRow]> entry-rows;
     in property <[SidebarPlugin]> sidebar-plugins;
     in property <SidebarPlugin> active-plugin;
+    in-out property <bool> active-detached;
     in property <[StorePluginEntry]> store-entries;
     in property <[StorePluginRow]> store-rows;
     in-out property <bool> detail-open;
@@ -121,6 +129,9 @@ export global Extensions {
     in property <string> updating-plugin;
     in property <float> update-progress;
     in property <string> update-status;
+    in property <int> updatable-count;
+    in property <int> batch-update-index;
+    in property <int> batch-update-total;
     in property <int> request-revision;
     in property <bool> web-active;
     in property <string> feature-id;
@@ -1052,6 +1063,16 @@ export component PluginDetailModal inherits FocusScope {
                         enabled: !Extensions.busy;
                         activated => { Extensions.request("store_install", root.item.id); }
                     }
+                    if !root.is-updating && root.item.installed && !root.item.in-sidebar && root.item.running && root.item.standalone-window: QuietButton {
+                        label: "独立窗口 ↗";
+                        width: self.min-width;
+                        height: 32px;
+                        enabled: !Extensions.busy;
+                        activated => {
+                            root.dismissed();
+                            Extensions.request("open_standalone", root.item.id);
+                        }
+                    }
                     if !root.is-updating && root.item.installed && !root.item.updatable && !root.item.in-sidebar: QuietButton {
                         label: "打开配置";
                         emphasized: true;
@@ -1196,8 +1217,9 @@ export component ExtensionsPage inherits VerticalLayout {
 }
 
 export component BuiltinFeaturePage inherits VerticalLayout {
-    property <bool> show-embedded-panel: Extensions.active-plugin.panel-slot != "" && Extensions.plugin-tab == 0;
-    if root.show-embedded-panel && !Extensions.active-plugin.running: SettingCard {
+    property <bool> has-panel: Extensions.active-plugin.panel-slot != "" || Extensions.active-plugin.native-panel;
+    property <bool> show-panel: root.has-panel && Extensions.plugin-tab == 0;
+    if root.show-panel && !Extensions.active-plugin.running: SettingCard {
         heading: Extensions.active-plugin.title + "未运行";
         description: "启动后即可在此查看管理面板";
         QuietButton {
@@ -1209,8 +1231,21 @@ export component BuiltinFeaturePage inherits VerticalLayout {
             activated => { Extensions.request("reload", Extensions.feature-id); }
         }
     }
-    if !root.show-embedded-panel && Extensions.selected == Extensions.feature-id: FeatureForm {}
-    if !root.show-embedded-panel && Extensions.selected != Extensions.feature-id: SettingCard {
+    if root.show-panel && Extensions.active-plugin.running && Extensions.active-plugin.native-panel: NativePanelView {}
+    if root.show-panel && Extensions.active-plugin.running && !Extensions.active-plugin.native-panel && Extensions.active-detached: SettingCard {
+        heading: Extensions.active-plugin.title + "已在独立窗口中打开";
+        description: "关闭设置中心不会影响独立窗口；如需继续在设置中心内操作，可随时收回。";
+        QuietButton {
+            label: "收回至设置中心";
+            emphasized: true;
+            width: self.min-width;
+            height: 28px;
+            enabled: !Extensions.busy;
+            activated => { Extensions.request("recall_panel", Extensions.feature-id); }
+        }
+    }
+    if !root.show-panel && Extensions.selected == Extensions.feature-id: FeatureForm {}
+    if !root.show-panel && Extensions.selected != Extensions.feature-id: SettingCard {
         heading: Extensions.feature-error == "" ? "正在读取设置…" : "无法读取设置";
         description: Extensions.feature-error;
         if Extensions.feature-error != "": QuietButton {

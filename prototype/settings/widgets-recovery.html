@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'none'">
+<title>Lumi · 桌面编辑与恢复</title>
+<link rel="stylesheet" href="style.css">
+<style>
+body {flex-direction:column;padding:var(--gap);gap:var(--gap)}
+nav,section,footer {display:flex;align-items:center;gap:10px}
+strong {font-size:16px;margin-right:auto}
+section {flex:1;align-items:stretch}
+.mock-display {background:var(--wall);flex:1;position:relative;border-radius:var(--radius);padding:var(--inset);overflow:hidden}
+#clock {position:absolute;background:var(--card);padding:18px;border-radius:var(--radius);box-shadow:0 8px 24px var(--shadow);touch-action:none;cursor:move;text-align:center;width:184px}
+#clock b {font-size:42px;font-weight:500;display:block}
+.mock-display:last-child {filter:hue-rotate(35deg)}
+#clock[data-locked=true] {cursor:default}
+#clock[data-silent=true] {pointer-events:none;opacity:.72}
+footer {flex-wrap:wrap;background:var(--card);border-radius:var(--radius);padding:var(--inset)}
+output {margin-left:auto;color:var(--sub)}
+</style>
+<nav><strong>编辑桌面 · 双屏模拟</strong><button id="back">撤销</button><button id="forward">重做</button>
+<button id="reset">重置布局</button><button id="cancel">取消</button><button id="save" class="primary">完成</button></nav>
+<section>
+<div class="mock-display">主屏<div id="clock"><b>10∶28</b>12 月 24 日　星期四</div></div>
+<div class="mock-display">副屏</div>
+</section>
+<footer>艺术时钟<select id="display" aria-label="目标显示器"><option>主屏</option><option>副屏</option></select>
+<button id="lock"></button><button id="silent"></button>
+<span id="task">整理周报</span><button id="remove">删除待办</button>
+<label>倒数日 <input id="date" type="date"></label><output id="status" aria-live="polite"></output></footer>
+<small>仅使用模拟数据，刷新即清空。拖动时钟可跨屏，Esc 取消拖动。Ctrl + Z / Y 撤销或重做，完成后也可撤销重置。</small>
+<script src="widgets-recovery.js"></script>
+</html>

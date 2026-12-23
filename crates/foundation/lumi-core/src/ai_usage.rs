@@ -1,6 +1,8 @@
 //! 进程内分项 AI 用量统计与预算护栏。
 //! 仅记录数值计数与状态，绝不保存对话正文、提示词或凭据。
-//! 跨进程统计尚未汇总时，报告中明确标明仅覆盖当前进程范围。
+//! 跨进程日账本独立于原有进程预算。
+#[path = "ai_shared.rs"]
+pub mod shared;
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -13,16 +15,18 @@ pub enum UsageKind {
     L2,
     L3,
     Summary,
+    ConnectionTest,
 }
 
 impl UsageKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Chat,
         Self::ImportAnalysis,
         Self::LineGen,
         Self::L2,
         Self::L3,
         Self::Summary,
+        Self::ConnectionTest,
     ];
 
     pub const fn index(self) -> usize {
@@ -33,6 +37,7 @@ impl UsageKind {
             Self::L2 => 3,
             Self::L3 => 4,
             Self::Summary => 5,
+            Self::ConnectionTest => 6,
         }
     }
 
@@ -44,6 +49,7 @@ impl UsageKind {
             Self::L2 => "L2 补货",
             Self::L3 => "L3 实时",
             Self::Summary => "对话摘要",
+            Self::ConnectionTest => "渠道测试",
         }
     }
 }
@@ -71,7 +77,7 @@ impl KindStats {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageSnapshot {
     pub scope: &'static str,
-    pub by_kind: [(UsageKind, KindStats); 6],
+    pub by_kind: [(UsageKind, KindStats); UsageKind::ALL.len()],
     pub in_flight_reserved: u64,
     pub budget_tokens: Option<u64>,
 }
@@ -136,7 +142,7 @@ impl UsageSnapshot {
 
 #[derive(Default)]
 struct LedgerInner {
-    stats: [KindStats; 6],
+    stats: [KindStats; UsageKind::ALL.len()],
     in_flight_reserved: u64,
     budget_tokens: Option<u64>,
 }
@@ -219,7 +225,12 @@ impl UsageLedger {
         estimated_input: usize,
     ) {
         if let Ok(mut guard) = self.inner.lock() {
-            record_into(&mut guard.stats[kind.index()], input, output, estimated_input as u64);
+            record_into(
+                &mut guard.stats[kind.index()],
+                input,
+                output,
+                estimated_input as u64,
+            );
         }
     }
 
@@ -245,8 +256,9 @@ fn record_into(
     match input {
         Some(v) => target.input_tokens = target.input_tokens.saturating_add(v),
         None => {
-            target.estimated_input_tokens =
-                target.estimated_input_tokens.saturating_add(estimated_input);
+            target.estimated_input_tokens = target
+                .estimated_input_tokens
+                .saturating_add(estimated_input);
             target.unknown_input_count = target.unknown_input_count.saturating_add(1);
         }
     }
@@ -308,6 +320,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn connection_test_is_counted_separately() {
+        let ledger = UsageLedger::new(Some(32));
+        ledger
+            .reserve(UsageKind::ConnectionTest, 8, 16)
+            .unwrap()
+            .commit(Some(8), Some(1));
+        let snapshot = ledger.snapshot();
+        assert_eq!(snapshot.total_counted(), 9);
+        assert_eq!(snapshot.stats(UsageKind::Chat).requests, 0);
+        assert!(snapshot.format_report().contains("渠道测试"));
+        assert!(ledger.reserve(UsageKind::ConnectionTest, 8, 16).is_err());
+    }
+
+    #[test]
     fn ledger_tracks_categories_and_unknown_usage() {
         let ledger = UsageLedger::new(None);
         let r1 = ledger.reserve(UsageKind::Chat, 120, 200).unwrap();
@@ -329,7 +355,10 @@ mod tests {
         assert_eq!(snap.stats(UsageKind::Summary).unknown_input_count, 1);
         assert_eq!(snap.stats(UsageKind::Summary).unknown_output_count, 1);
         assert_eq!(snap.stats(UsageKind::L3).unknown_input_count, 1);
-        assert_eq!(snap.stats(UsageKind::ImportAnalysis).unknown_output_count, 1);
+        assert_eq!(
+            snap.stats(UsageKind::ImportAnalysis).unknown_output_count,
+            1
+        );
 
         let report = snap.format_report();
         assert!(report.contains("当前进程统计"));

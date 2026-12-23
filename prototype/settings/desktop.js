@@ -219,12 +219,14 @@ function taskbar() {
   const beautify = !!val(0),
     smart = !!val(4),
     previewMax = !!v.taskPreviewMax,
-    canHide = val(12) > 1,
+    canHide = beautify && val(12) > 1,
     isHidden = canHide && !!v.taskPreviewHidden;
   const activeMode = !beautify ? 3 : previewMax && smart ? val(3) : val(2);
   const tintOn = !!(val(9) || val(28));
   const opacity = Math.max(0, Math.min(1, (val(11) || 0) / 100));
-  const tintBase = val(28) ? "147,128,237" : "24,24,24";
+  const tintHex = /^#[0-9a-fA-F]{6}$/.test(val(10) || "") ? val(10) : "#181818";
+  const hexRgb = (h) => `${parseInt(h.slice(1, 3), 16)},${parseInt(h.slice(3, 5), 16)},${parseInt(h.slice(5, 7), 16)}`;
+  const tintBase = val(28) ? "147,128,237" : hexRgb(tintHex);
   const endHex = /^#[0-9a-fA-F]{6}$/.test(val(29) || "") ? val(29) : "#2B4C7E";
   const barStyles = [
     tintOn && opacity > 0
@@ -236,20 +238,16 @@ function taskbar() {
       : "background:rgba(30,32,42,.84);backdrop-filter:blur(14px);border-top:1px solid rgba(255,255,255,.16)",
     "background:rgba(32,34,42,.95);border-top:1px solid rgba(255,255,255,.14)",
     "background:linear-gradient(90deg,rgba(48,46,71,.92),rgba(38,50,72,.92));border-top:1px solid rgba(255,255,255,.16)",
-    val(28)
-      ? "background:color-mix(in srgb,var(--accent) 65%,#111);border-top:1px solid rgba(255,255,255,.16)"
+    tintOn
+      ? `background:rgb(${tintBase});border-top:1px solid rgba(255,255,255,.16)`
       : "background:#1b1d26;border-top:1px solid rgba(255,255,255,.14)",
-    `background:linear-gradient(90deg,rgba(147,128,237,${Math.min(1, 0.45 + opacity * 0.55).toFixed(2)}),${endHex}e8);border-top:1px solid rgba(255,255,255,.18)`,
+    `background:linear-gradient(90deg,rgba(${tintBase},${Math.min(1, 0.47 + opacity * 0.53).toFixed(2)}),rgba(${hexRgb(endHex)},${Math.min(1, 0.47 + opacity * 0.53).toFixed(2)}));border-top:1px solid rgba(255,255,255,.18)`,
   ];
-  const infoText = ["↓1.2M ↑120K", "CPU 18% · 42%", "↓1.2M · CPU 18%"][val(40) || 0];
+  const infoText = ["↓1.2 MB/s ↑120 KB/s", "CPU 18%  RAM 42%", "↓1.2M ↑120K · CPU 18%  RAM 42%"][val(40) || 0];
   const infoBadge = '<span class="tpInfo">' + infoText + "</span>";
-  const summary = [
-    beautify ? fields[3][2][3][activeMode] : "原生外观",
-    fields[3][12][3][val(12)],
-    val(39) ? "信息组件" : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const summary = !beautify
+    ? "已暂停 · 原生任务栏"
+    : [fields[3][2][3][activeMode], fields[3][12][3][val(12)], val(39) ? "信息组件" : ""].filter(Boolean).join(" · ");
   const preview =
     card(
       '<div class="pad">' +
@@ -273,17 +271,17 @@ function taskbar() {
             barStyles[activeMode] +
             '">' +
             '<div class="tpLeft">' +
-            (!val(36) ? '<span class="tpWeather">☀ 23°</span>' : "") +
-            (val(39) && val(41) === 1 ? infoBadge : "") +
+            (!beautify || !val(36) ? '<span class="tpWeather">☀ 23°</span>' : "") +
+            (beautify && val(39) && val(41) === 1 ? infoBadge : "") +
             "</div>" +
             '<div class="tpCenter">' +
             '<i class="tpStart"></i>' +
-            (!val(37) ? '<span class="tpSearch">搜索</span>' : "") +
-            (!val(38) ? '<i class="tpTaskView"></i>' : "") +
+            (!beautify || !val(37) ? '<span class="tpSearch">搜索</span>' : "") +
+            (!beautify || !val(38) ? '<i class="tpTaskView"></i>' : "") +
             '<i style="background:#9380ED"></i><i style="background:#4CC38A"></i><i style="background:#E5A055"></i>' +
             "</div>" +
             '<div class="tpRight">' +
-            (val(39) && val(41) === 0 ? infoBadge : "") +
+            (beautify && val(39) && val(41) === 0 ? infoBadge : "") +
             '<span class="tpClock">12:30</span>' +
             "</div></div>") +
         "</div></div>",
@@ -298,7 +296,7 @@ function taskbar() {
     const items = fields[3][i][3].map((name, j) =>
       button(
         (j < 4 ? '<i style="background:' + colors[j] + '"></i>' : "") +
-          (j === 0 && val(9) && val(11) > 0 ? "着色透明" : name),
+          (j === 0 && tintOn && val(11) > 0 ? "着色透明" : name),
         "set:3." + i + ":" + j,
         val(i) === j ? "on" : "",
       ),
@@ -324,6 +322,14 @@ function taskbar() {
     return (
       preview + list(16, val(16) && drop(23), 17, val(17) && drop(24), 25, 18, 19, 20, drop(26), drop(27))
     );
+  const hasGradient =
+    val(2) === 6 ||
+    val(3) === 6 ||
+    val(5) === 7 ||
+    val(6) === 6 ||
+    val(7) === 7 ||
+    (val(30) && (val(31) === 7 || val(32) === 7)) ||
+    val(33) === 7;
   return (
     preview +
     list(0, 1) +
@@ -347,9 +353,9 @@ function taskbar() {
     list(
       28,
       !val(28) && 9,
-      !val(28) && val(9) && 10,
-      (val(28) || val(9) || val(2) === 6) && 11,
-      (val(2) === 6 || val(3) === 6) && 29,
+      !val(28) && (val(9) || hasGradient) && 10,
+      (val(28) || val(9) || hasGradient) && 11,
+      hasGradient && 29,
     ) +
     list(30, val(30) && drop(31), val(30) && drop(32), 34, 35)
   );

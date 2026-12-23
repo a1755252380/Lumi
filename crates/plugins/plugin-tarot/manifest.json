@@ -1,0 +1,73 @@
+{
+  "manifest_version": 1,
+  "id": "tarot",
+  "name": "星语",
+  "version": "1.1.2",
+  "kind": "sidecar",
+  "runtime": "Sidecar",
+  "entry": "plugin-tarot.exe",
+  "icon": {
+    "key": "orbit",
+    "file": "assets/icon.png",
+    "accent": "#D8B679"
+  },
+  "sidebar_icon": "M 12 2 L 14.4 9.6 L 22 12 L 14.4 14.4 L 12 22 L 9.6 14.4 L 2 12 L 9.6 9.6 Z",
+  "summary": "1909 经典韦特 78 张塔罗占卜，含星尘星盘、物理切牌、3 排全牌桌与 3D 翻牌。",
+  "description": "Lumi · 星语典藏沉浸版：原生 Rust + Slint 复刻 1909 经典韦特 78 张塔罗占卜全流程，支持动态月相、黑曜金/羊皮卷双主题、强制洗牌与物理切牌仪式、78 张 3 排直觉选牌、贝塞尔飞牌与 3D 翻牌、离线 78 牌详解与宿主 AI 深度推演。",
+  "highlights": [
+    "完整 78 张 1909 经典韦特塔罗（22 大阿卡纳 + 56 小阿卡纳）与三层原画容灾",
+    "洗牌锁序 + 物理切牌 + 3 排 78 张全牌桌 + 贝塞尔飞牌与 3D 翻牌动效",
+    "支持设置中心侧边栏嵌入、独立顶层窗口、深浅主题联动与宿主 AI 推演"
+  ],
+  "latest_change": "AI 深度推演支持流式显示，断流后切换到离线解读，重置牌阵不再显示旧回复。",
+  "protocol": {
+    "min": 1,
+    "max": 1
+  },
+  "capabilities": [
+    "settings-sidebar",
+    "standalone-window",
+    "ai-generate"
+  ],
+  "slots": [
+    {
+      "id": "tarot_entry",
+      "mode": "grid",
+      "group": "tarot",
+      "priority": 10,
+      "template": "status",
+      "action": "open_panel"
+    }
+  ],
+  "settings_schema": [
+    {
+      "key": "default_spread",
+      "label": "默认牌阵",
+      "type": "enum",
+      "options": [
+        "single",
+        "trinity",
+        "choice"
+      ],
+      "default": "single"
+    },
+    {
+      "key": "enable_dust",
+      "label": "启用星尘微粒与星盘动效",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "fetch_rws_images",
+      "label": "联网加载 1909 韦特原画并本地缓存",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "use_host_ai",
+      "label": "优先使用 Lumi 宿主 AI 深度推演",
+      "type": "boolean",
+      "default": true
+    }
+  ]
+}

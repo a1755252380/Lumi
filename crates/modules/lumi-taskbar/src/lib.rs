@@ -71,10 +71,7 @@ impl Style {
         if tint.is_some()
             && matches!(
                 self.mode,
-                TaskbarMode::Clear
-                    | TaskbarMode::Acrylic
-                    | TaskbarMode::Mica
-                    | TaskbarMode::Solid
+                TaskbarMode::Clear | TaskbarMode::Acrylic | TaskbarMode::Mica | TaskbarMode::Solid
             )
         {
             self.light = false;
@@ -114,11 +111,12 @@ impl TaskbarController {
 
     pub fn configure(&mut self, config: &Taskbar, game_mode_suspend: bool, light: bool) {
         let login = std::mem::take(&mut self.login_pending);
-        if self.effects.as_ref().is_none_or(|e| e.config != *config) {
+        if !effects::Effects::needed(config) {
             self.effects = None;
-            self.effects = effects::Effects::start(self.host, config, light);
         } else if let Some(effects) = &mut self.effects {
-            effects.set_light(light);
+            effects.reconfigure(config, game_mode_suspend, light);
+        } else {
+            self.effects = effects::Effects::start(self.host, config, game_mode_suspend, light);
         }
         let policy = Policy::new_for_theme(config, game_mode_suspend, light);
         // 全部场景均为系统默认时，不启动 Explorer 扩展或注册全局事件。
@@ -642,6 +640,11 @@ mod tests {
     fn disabled_configuration_never_starts_a_runtime() {
         let config = Taskbar {
             enabled: false,
+            desktop_mode: "gradient".into(),
+            hover_mode: "acrylic".into(),
+            hide_mode: "auto".into(),
+            middle_open: true,
+            info_widget_enabled: true,
             ..Default::default()
         };
         let mut controller = TaskbarController::new(HWND::default());
@@ -649,5 +652,29 @@ mod tests {
         controller.shell_changed();
         controller.window_changed();
         assert!(controller.runtime.is_none());
+        assert!(controller.effects.is_none());
+        assert!(!config.gestures_enabled());
+        assert!(!config.hot_corners_enabled());
+        assert!(!config.chrome_or_shell_enabled());
+    }
+
+    #[test]
+    fn shell_prefs_only_starts_zero_worker_or_timer() {
+        let config = Taskbar {
+            enabled: true,
+            desktop_mode: "normal".into(),
+            maximized_mode: "normal".into(),
+            hide_widgets: false,
+            hide_search: false,
+            hide_task_view: false,
+            ..Default::default()
+        };
+        assert!(!effects::Effects::needed(&config));
+        let mut reg_only = config.clone();
+        reg_only.hide_widgets = true;
+        assert!(effects::Effects::needed(&reg_only));
+        // 仅隐藏原生按钮无需 UIA 线程或定时器，避免常驻空转。
+        assert_eq!(effects::Effects::desired_timer_ms(&reg_only), None);
+        assert!(!reg_only.gestures_enabled());
     }
 }

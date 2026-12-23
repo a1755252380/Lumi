@@ -48,19 +48,43 @@ impl Default for VisualizerState {
 
 impl VisualizerState {
     pub fn update_idle(&mut self, dt: f32, config: &Visualizer) {
-        if config.idle_breathing {
+        self.update_idle_with_breathing(dt, config, config.idle_breathing);
+    }
+
+    /// 静音态更新：仅在允许呼吸时通过 `BorderlessState` 自身的静音淡入生成涟漪；
+    /// 关闭呼吸或电池省电暂停呼吸时输入全零，避免静音下残留静态波浪。
+    pub fn update_idle_with_breathing(&mut self, dt: f32, config: &Visualizer, breathing: bool) {
+        if breathing {
             self.idle_phase = (self.idle_phase + dt * 1.2) % std::f32::consts::TAU;
+            let bins = std::array::from_fn(|index| {
+                let x = index as f32 / (BANDS - 1) as f32;
+                (0.035 + 0.064 * (self.idle_phase + x * 9.0).sin().powi(2))
+                    * (0.45 + 0.55 * (std::f32::consts::PI * x).sin())
+            });
+            self.update_bars(bins, 0.08);
         } else {
             self.idle_phase = 0.0;
+            self.bars.fill(0.0);
+            self.peaks.fill(0.0);
+            self.fall_speed.fill(0.0);
         }
-        let bins = std::array::from_fn(|index| {
-            let x = index as f32 / (BANDS - 1) as f32;
-            (0.035 + 0.064 * (self.idle_phase + x * 9.0).sin().powi(2))
-                * (0.45 + 0.55 * (std::f32::consts::PI * x).sin())
-        });
-        self.update_bars(bins, 0.08);
         self.active = false;
-        self.update_borderless(&bins, if config.idle_breathing { dt } else { 0.08 }, config);
+        if let Some(mut cfg) = VisualizerConfig::from_core(config) {
+            cfg.idle_breathing = breathing;
+            self.borderless
+                .get_or_insert_with(|| BorderlessState::new(cfg.bar_count))
+                .update(&[0.0; BANDS], dt, &cfg);
+        } else {
+            self.borderless = None;
+        }
+    }
+
+    /// 播放切入静音时保留无界渲染状态，让呼吸涟漪通过 `silence_secs` 平滑淡入而不突跳。
+    pub fn enter_idle(&mut self) {
+        self.bars.fill(0.0);
+        self.peaks.fill(0.0);
+        self.fall_speed.fill(0.0);
+        self.active = false;
     }
 
     pub fn update_borderless(&mut self, bins: &[f32], dt: f32, config: &Visualizer) {
@@ -169,6 +193,7 @@ pub fn draw_visualizer(
     config: &Visualizer,
     light_mode: bool,
 ) -> Result<()> {
+    let flipped = config.flipped;
     let mode = if light_mode { ThemeMode::Light } else { ThemeMode::Dark };
     let preset = ColorPalette::preset(&config.palette);
     let custom = config.color_rgb;
@@ -177,8 +202,15 @@ pub fn draw_visualizer(
         config.color_rgb = custom.or(album);
         if let Some(state) = &state.borderless {
             let mut backend = Direct2d { canvas, result: Ok(()) };
-            VisualizerRenderer::render(&mut backend, RenderViewport { width, height }, state, &config, mode);
-            return backend.result;
+            let render = || {
+                VisualizerRenderer::render(&mut backend, RenderViewport { width, height }, state, &config, mode);
+                backend.result
+            };
+            return if flipped {
+                canvas.with_jelly_transform(0., height / 2., 1., -1., 0., 0., render)
+            } else {
+                render()
+            };
         }
         return Ok(());
     }
@@ -194,21 +226,23 @@ pub fn draw_drag_frame(canvas: &Canvas, width: f32, height: f32) -> Result<()> {
     frame.radiusY = 8.0;
     canvas.solid_round_rect(frame, color([0.08, 0.12, 0.17], 0.18))?;
     canvas.stroke_round_rect(frame, color([0.65, 0.84, 1.0], 0.62), 1.0)?;
+    if width >= 100. && height >= 40. {
+        let label = pill(width / 2. - 44., 9., width / 2. + 44., 31.);
+        canvas.solid_round_rect(label, color([0.08, 0.12, 0.17], 0.8))?;
+        canvas.label_regular(&format!("{width:.0} × {height:.0}"), label.rect, 12.,
+            color([0.9, 0.96, 1.0], 1.0))?;
+    }
     let edge = color([0.65, 0.84, 1.0], 0.9);
     for x in [4.0, width - 4.0] {
         for y in [4.0, height - 4.0] {
             canvas.solid_round_rect(pill(x - 2.5, y - 2.5, x + 2.5, y + 2.5), edge)?;
         }
     }
-    let label = pill(12.0, 10.0, width.min(181.0) - 2.0, 31.0_f32.min(height - 2.0));
-    if width >= 181.0 && label.rect.bottom > label.rect.top {
-        canvas.solid_round_rect(label, color([0.08, 0.12, 0.17], 0.8))?;
-        canvas.label_regular(
-            "拖动框内移动 · 边缘缩放",
-            label.rect,
-            12.0,
-            color([0.9, 0.96, 1.0], 1.0),
-        )?;
+    for x in [4., width - 4.] {
+        canvas.solid_round_rect(pill(x - 1.5, height / 2. - 8., x + 1.5, height / 2. + 8.), edge)?;
+    }
+    for y in [4., height - 4.] {
+        canvas.solid_round_rect(pill(width / 2. - 8., y - 1.5, width / 2. + 8., y + 1.5), edge)?;
     }
     Ok(())
 }
@@ -216,6 +250,29 @@ pub fn draw_drag_frame(canvas: &Canvas, width: f32, height: f32) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dense_style_switches_keep_rendering() -> Result<()> {
+        let surface = lumi_render::offscreen::OffscreenSurface::new(960, 190)?;
+        let mut pixels = vec![0; 960 * 190 * 4];
+        let mut config = Visualizer { enabled: true, bar_count: 256, ..Default::default() };
+        let mut state = VisualizerState::default();
+        for style in ["frosted_pillars", "mirrored_strings", "frosted_pillars"] {
+            config.style = style.into();
+            let start = std::time::Instant::now();
+            for frame in 0..30 {
+                let bins = std::array::from_fn(|i| ((i + frame) % BANDS) as f32 / BANDS as f32);
+                state.update_bars(bins, 0.016);
+                state.update_borderless(&bins, 0.016, &config);
+                surface.draw_rgba(96, &mut pixels, |canvas| {
+                    draw_visualizer(canvas, 960., 190., &state, &config, false)
+                })?;
+                assert!(pixels.chunks_exact(4).any(|p| p[3] > 0));
+            }
+            eprintln!("{style}: {:?}/frame", start.elapsed() / 30);
+        }
+        Ok(())
+    }
 
     #[test]
     fn desktop_styles_draw_visible_pixels_when_playing_and_idle() -> Result<()> {
@@ -304,6 +361,59 @@ mod tests {
         assert!(!state.active);
         assert_eq!(state.bars, [0.0; BANDS]);
         assert_eq!(state.peaks, [0.0; BANDS]);
+    }
+
+    #[test]
+    fn idle_without_breathing_stays_completely_silent() {
+        let mut state = VisualizerState::default();
+        let config = Visualizer {
+            idle_breathing: false,
+            ..Default::default()
+        };
+        for _ in 0..15 {
+            state.update_idle(0.04, &config);
+        }
+        assert!(!state.active);
+        assert!(state.bars.iter().all(|&b| b == 0.0));
+        let borderless = state.borderless.as_ref().expect("borderless state");
+        assert!(borderless.bars.iter().all(|&b| b == 0.0));
+        assert!(borderless.peaks.iter().all(|&p| p == 0.0));
+    }
+
+    #[test]
+    fn enter_idle_preserves_borderless_and_fades_in_breathing_smoothly() {
+        let mut state = VisualizerState::default();
+        let config = Visualizer {
+            idle_breathing: true,
+            ..Default::default()
+        };
+        state.update_borderless(&[0.0; BANDS], 0.04, &config);
+        state.active = true;
+        state.enter_idle();
+        assert!(!state.active);
+        assert!(state.borderless.is_some());
+        state.update_idle(0.04, &config);
+        let first_peak = state
+            .borderless
+            .as_ref()
+            .unwrap()
+            .bars
+            .iter()
+            .copied()
+            .fold(0.0_f32, f32::max);
+        for _ in 0..25 {
+            state.update_idle(0.04, &config);
+        }
+        let steady_peak = state
+            .borderless
+            .as_ref()
+            .unwrap()
+            .bars
+            .iter()
+            .copied()
+            .fold(0.0_f32, f32::max);
+        assert!(first_peak < 0.02, "first idle frame jumped too high: {first_peak}");
+        assert!(steady_peak > first_peak, "breathing did not fade in: {first_peak} -> {steady_peak}");
     }
 }
 

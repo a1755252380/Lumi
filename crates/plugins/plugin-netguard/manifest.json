@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "netguard",
   "name": "静界",
-  "version": "1.0.2",
+  "version": "1.0.4",
   "kind": "sidecar",
   "runtime": "Sidecar",
   "entry": "plugin-netguard.exe",
@@ -25,7 +25,9 @@
   },
   "capabilities": [
     "sidecar-anchor",
-    "settings-sidebar"
+    "settings-sidebar",
+    "native-panel",
+    "standalone-window"
   ],
   "sidebar_icon": "M 12 3 L 19 6 V 12 C 19 16.5 16 19.5 12 21 C 8 19.5 5 16.5 5 12 V 6 Z M 9 9 L 15 15 M 15 9 L 9 15",
   "slots": [

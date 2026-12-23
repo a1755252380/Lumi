@@ -105,6 +105,9 @@ impl Scene {
             self.companion.ignored(Instant::now());
             self.draw_bubble_overlay(host, config)?;
             self.sync_frames()?;
+        } else {
+            // 旧 WM_TIMER 可能在续期后才送达，按当前气泡的剩余时间重新挂载。
+            self.arm_bubble_timer(host)?;
         }
         Ok(())
     }

@@ -1,4 +1,4 @@
-use crate::{CompanionChat, Theme, native};
+use crate::{ChatState, CompanionChat, Theme, native};
 use lumi_core::{
     expressions::FACES,
     settings_ipc::{
@@ -73,7 +73,7 @@ unsafe extern "system" fn receive(
                 if let Some(weak) = slot.borrow().clone() {
                     slint::Timer::single_shot(Duration::ZERO, move || {
                         if let Some(motion) = weak.upgrade() {
-                            motion.apply_face(face);
+                            motion.apply_face(face, lp.0);
                         }
                     });
                 }
@@ -85,11 +85,23 @@ unsafe extern "system" fn receive(
     unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
 }
 
-/// 深浅色主题切换时，用新前景色重绘已同步的灵动岛表情。
+/// 配置与历史加载在后台完成，晚到的结果不能覆盖宿主已经解析的壁纸主题。
+pub(super) fn apply_profile_theme(ui: &CompanionChat, fallback_dark: bool) {
+    let dark = CHAT.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|w| w.upgrade())
+            .and_then(|motion| motion.host_dark.get())
+            .unwrap_or(fallback_dark)
+    });
+    ui.global::<Theme>().set_dark_mode(dark);
+}
+
+/// 前台切换时仅请求宿主同步，不在收到回包时再次发送请求。
 pub(super) fn refresh_face() {
     CHAT.with(|slot| {
         if let Some(motion) = slot.borrow().as_ref().and_then(|w| w.upgrade()) {
-            motion.apply_face(motion.face.get());
+            motion.apply_face(motion.face.get(), 0);
             if motion.docked_host.get()
                 && let Some(ui) = motion.ui.upgrade()
             {
@@ -126,7 +138,8 @@ pub(super) fn bind(ui: &CompanionChat, attempts: u8) {
     let Some(hwnd) = native::hwnd(ui.window()) else {
         // 首轮调度可能早于窗口创建。只在初始化阶段短暂重试，关闭后弱引用失效。
         if attempts == 0 {
-            ui.set_problem("聊天窗口尚未就绪，无法切换到岛内".into());
+            ui.global::<ChatState>()
+                .set_problem("聊天窗口尚未就绪，无法切换到岛内".into());
             return;
         }
         let weak = ui.as_weak();
@@ -141,20 +154,7 @@ pub(super) fn bind(ui: &CompanionChat, attempts: u8) {
     // SAFETY: 在窗口所属线程安装，不向系统借出 Rust 指针。
     let msg = unsafe { RegisterWindowMessageW(CHAT_DOCK) };
     let face_msg = unsafe { RegisterWindowMessageW(CHAT_FACE) };
-    let motion = Rc::new(Morph {
-        ui: ui.as_weak(),
-        hwnd,
-        dock_msg: msg,
-        face_msg,
-        host: Cell::new(None),
-        timer: Default::default(),
-        layout: Cell::new(ChatDockLayout::default()),
-        progress: Cell::new(0.),
-        docked_host: Cell::new(false),
-        standalone_style: Cell::new(None),
-        face: Cell::new(ChatFaceSync::default()),
-        rendered_face: Cell::new(None),
-    });
+    let motion = Rc::new(Morph::new(ui, hwnd, msg, face_msg));
     CHAT.with(|slot| slot.replace(Some(Rc::downgrade(&motion))));
     let installed = msg != 0
         && unsafe { SetWindowSubclass(hwnd, Some(receive), msg as usize, face_msg as usize) }
@@ -179,7 +179,8 @@ pub(super) fn bind(ui: &CompanionChat, attempts: u8) {
                 }
                 .is_err()
             {
-                ui.set_problem("无法连接灵动岛，请确认 Lumi 正在运行".into());
+                ui.global::<ChatState>()
+                    .set_problem("无法连接灵动岛，请确认 Lumi 正在运行".into());
             }
         } else {
             pop.animate(End::Pop);
@@ -210,7 +211,7 @@ pub(super) fn bind(ui: &CompanionChat, attempts: u8) {
 
 fn pop_out(ui: &CompanionChat, hwnd: HWND) {
     ui.set_docked(false);
-    native::set_topmost(ui.window(), ui.get_pinned());
+    native::set_topmost(ui.window(), ui.global::<ChatState>().get_pinned());
     let scale = ui.window().scale_factor();
     let pos = ui.window().position();
     let size: PhysicalSize = slint::LogicalSize::new(426., 636.).to_physical(scale);
@@ -257,11 +258,39 @@ struct Morph {
     docked_host: Cell<bool>,
     standalone_style: Cell<Option<u32>>,
     face: Cell<ChatFaceSync>,
+    host_dark: Cell<Option<bool>>,
     rendered_face: Cell<Option<(ChatFaceSync, bool)>>,
 }
 
 // 两个方向共用同一条时间轴，反向时从当前帧接续，避免打断动画后尺寸跳变。
 const MORPH_MS: f32 = 520.;
+
+#[cfg(test)]
+pub(super) fn verify_theme_sync(ui: &CompanionChat, render: impl Fn(&str, u32, u32)) {
+    use lumi_core::settings_ipc::{WALLPAPER_THEME_DARK, WALLPAPER_THEME_LIGHT};
+    let motion = Rc::new(Morph::new(ui, HWND::default(), 0, 0));
+    CHAT.with(|slot| slot.replace(Some(Rc::downgrade(&motion))));
+    let face = ChatFaceSync {
+        expression: Some(lumi_core::expressions::Expression::Love as usize),
+        frame: 0,
+    };
+    let draft = ui.global::<ChatState>().get_draft();
+    for (theme, dark, stage) in [
+        (WALLPAPER_THEME_DARK, true, "chat-follow-dark"),
+        (WALLPAPER_THEME_LIGHT, false, "chat-follow-light"),
+    ] {
+        motion.apply_face(face, theme as isize);
+        apply_profile_theme(ui, !dark);
+        assert_eq!(ui.global::<Theme>().get_dark_mode(), dark);
+        assert_eq!(motion.rendered_face.get(), Some((face, dark)));
+        assert!(ui.global::<ChatState>().get_has_island_face());
+        assert_eq!(ui.global::<ChatState>().get_draft(), draft);
+        render(stage, 392, 470);
+    }
+    motion.apply_face(ChatFaceSync::default(), 0);
+    assert!(!ui.global::<ChatState>().get_has_island_face());
+    CHAT.with(|slot| slot.replace(None));
+}
 
 fn expansion(progress: f32) -> f32 {
     let t = progress.clamp(0., 1.);
@@ -269,6 +298,24 @@ fn expansion(progress: f32) -> f32 {
 }
 
 impl Morph {
+    fn new(ui: &CompanionChat, hwnd: HWND, dock_msg: u32, face_msg: u32) -> Self {
+        Self {
+            ui: ui.as_weak(),
+            hwnd,
+            dock_msg,
+            face_msg,
+            host: Cell::new(None),
+            timer: Default::default(),
+            layout: Cell::new(ChatDockLayout::default()),
+            progress: Cell::new(0.),
+            docked_host: Cell::new(false),
+            standalone_style: Cell::new(None),
+            face: Cell::new(ChatFaceSync::default()),
+            host_dark: Cell::new(None),
+            rendered_face: Cell::new(None),
+        }
+    }
+
     fn notify_undock(&self) {
         if self.docked_host.replace(false) && self.dock_msg != 0 {
             let _ = unsafe {
@@ -279,26 +326,38 @@ impl Morph {
         }
     }
 
-    fn apply_face(&self, face: ChatFaceSync) {
+    fn apply_face(&self, face: ChatFaceSync, theme: isize) {
+        use lumi_core::settings_ipc::{WALLPAPER_THEME_DARK, WALLPAPER_THEME_LIGHT};
         self.face.set(face);
         let Some(ui) = self.ui.upgrade() else { return };
+        // 旧宿主传零时保留本地回退。先切换窗口颜色，再按相同主题生成 SVG。
+        match theme as usize {
+            WALLPAPER_THEME_DARK => self.host_dark.set(Some(true)),
+            WALLPAPER_THEME_LIGHT => self.host_dark.set(Some(false)),
+            _ => {}
+        }
+        if let Some(dark) = self.host_dark.get()
+            && dark != ui.global::<Theme>().get_dark_mode()
+        {
+            ui.global::<Theme>().set_dark_mode(dark);
+        }
         let dark = ui.global::<Theme>().get_dark_mode();
         if self.rendered_face.get() == Some((face, dark)) {
             return;
         }
         self.rendered_face.set(Some((face, dark)));
         let Some(artwork) = face.expression.and_then(|idx| FACES.get(idx)) else {
-            ui.set_has_island_face(false);
+            ui.global::<ChatState>().set_has_island_face(false);
             return;
         };
         let ink = if dark { "#FFFFFF" } else { "#141417" };
         if let Ok(image) =
             slint::Image::load_from_svg_data(artwork.svg_frame(ink, face.frame).as_bytes())
         {
-            ui.set_island_face(image);
-            ui.set_has_island_face(true);
+            ui.global::<ChatState>().set_island_face(image);
+            ui.global::<ChatState>().set_has_island_face(true);
         } else {
-            ui.set_has_island_face(false);
+            ui.global::<ChatState>().set_has_island_face(false);
         }
     }
 
@@ -378,10 +437,11 @@ impl Morph {
 
     fn open(self: &Rc<Self>, layout: ChatDockLayout, pos: PhysicalPosition) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if !(48..=768).contains(&layout.dpi) || ui.get_managing() {
+        if !(48..=768).contains(&layout.dpi) || ui.global::<ChatState>().get_managing() {
             self.docked_host.set(true);
             self.notify_undock();
-            ui.set_problem("请先返回聊天页，并确认灵动岛已显示".into());
+            ui.global::<ChatState>()
+                .set_problem("请先返回聊天页，并确认灵动岛已显示".into());
             self.show();
             return;
         }
@@ -390,7 +450,7 @@ impl Morph {
         self.host.set(unsafe { FindWindowW(HOST_CLASS, None) }.ok());
         self.island_frame(true);
         self.docked_host.set(true);
-        ui.set_search_open(false);
+        ui.global::<ChatState>().set_search_open(false);
         ui.set_strip_edge(layout.edge as i32);
         ui.set_docked(true);
         self.frame(&ui, self.progress.get());

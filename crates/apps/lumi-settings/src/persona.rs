@@ -193,121 +193,26 @@ fn parse(raw: &str) -> Result<Persona, String> {
     }
     Ok(p)
 }
-// 人格分析与场景台词使用结构化输出。仅官方渠道附加专有参数，避免兼容接口拒绝请求。
-fn structured_payload(url: &str, model: &str, system: &str, data: &str) -> serde_json::Value {
-    let mut body = serde_json::json!({
-        "model":model,"temperature":0.25,"max_tokens":4096,
-        "messages":[{"role":"system","content":system},{"role":"user","content":data}]
-    });
-    let url = url.trim().trim_end_matches('/');
-    let base = url.strip_suffix("/chat/completions").unwrap_or(url);
-    if matches!(
-        base,
-        "https://api.deepseek.com" | "https://api.deepseek.com/v1"
-    ) {
-        body["response_format"] = serde_json::json!({"type":"json_object"});
-        if model.starts_with("deepseek-v4") {
-            body["thinking"] = serde_json::json!({"type":"disabled"});
-        }
-    }
-    body
-}
-
-// 仅使用最终答案，绝不以推理内容代替结果，也不在错误中回显服务响应和聊天原文。
-fn structured_answer(raw: &str) -> Result<String, String> {
-    let response: serde_json::Value =
-        serde_json::from_str(raw).map_err(|_| "AI 服务返回的响应无法解析，请检查接口地址和代理")?;
-    let choice = &response["choices"][0];
-    match choice["finish_reason"].as_str() {
-        Some("length") => {
-            return Err("模型达到输出上限，结果被截断。请缩短样本或改用非推理模型".into());
-        }
-        Some("content_filter") => return Err("模型未通过内容过滤，请检查样本后再试".into()),
-        _ => {}
-    }
-    let msg = &choice["message"];
-    if msg["refusal"].as_str().is_some_and(|v| !v.is_empty()) {
-        return Err("模型拒绝了本次请求，请检查样本后再试".into());
-    }
-    let text = match &msg["content"] {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Array(parts) => parts
-            .iter()
-            .filter(|v| v["type"] == "text" || v["type"] == "output_text")
-            .filter_map(|v| v["text"].as_str())
-            .collect::<String>(),
-        v if v.is_object() => v.to_string(),
-        serde_json::Value::Null if choice.is_object() => String::new(),
-        _ => return Err("接口缺少聊天回答，请检查模型是否兼容 Chat Completions".into()),
-    };
-    if text.trim().is_empty() {
-        if msg["reasoning_content"]
-            .as_str()
-            .is_some_and(|v| !v.is_empty())
-        {
-            return Err("模型只返回了推理内容，没有最终答案。请切换非推理模型后重试".into());
-        }
-        return Err("模型返回了空白答案，请重试或切换人格模型".into());
-    }
-    let answer = text
-        .rsplit_once("</think>")
-        .map_or(text.as_str(), |(_, tail)| tail);
-    let obj = crate::bubble_ai_tools::parse_json_object(answer).ok_or_else(|| {
-        let incomplete = answer.find('{').is_some_and(|start| {
-            serde_json::from_str::<serde_json::Value>(&answer[start..]).is_err_and(|e| e.is_eof())
-        });
-        if incomplete {
-            "模型返回的 JSON 不完整，请重试或切换人格模型"
-        } else {
-            "模型回答未包含有效的 JSON 对象，请重试或切换人格模型"
-        }
-    })?;
-    Ok(obj.to_string())
-}
-
 fn request_structured(
     kind: lumi_core::ai_usage::UsageKind,
-    url: &str,
-    key: &str,
-    model: &str,
+    service: &lumi_core::ai::AiService,
     system: &str,
     data: &str,
 ) -> Result<String, String> {
-    let estimated = lumi_core::chat_context::estimate_cost(system)
-        + lumi_core::chat_context::estimate_cost(data);
-    let reservation = lumi_core::ai_usage::global().reserve(kind, estimated, 4096)?;
-    let body = structured_payload(url, model, system, data).to_string();
-    let raw =
-        lumi_core::ai::winhttp_request(url, "/chat/completions", key, Some(body.as_bytes()), 60000)
-            .map_err(|e| match e.split('：').next() {
-                Some("HTTP 401" | "HTTP 403") => "人格 AI 鉴权失败，请检查密钥和模型权限",
-                Some("HTTP 429") => "人格 AI 请求受限，请检查额度或稍后重试",
-                Some("HTTP 400") => "模型拒绝了请求参数，请检查渠道及模型设置",
-                _ => "人格 AI 请求失败，请检查服务配置和网络",
-            })?;
-    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
-        reservation.commit(
-            parsed["usage"]["prompt_tokens"].as_u64(),
-            parsed["usage"]["completion_tokens"].as_u64(),
-        );
-    } else {
-        reservation.commit(None, None);
-    }
-    structured_answer(&raw)
+    let options = lumi_core::ai::AiOptions::new(kind, 4096, 60000).temperature(0.25);
+    service.generate_json(system, data, options).map(|v| v.to_string())
 }
 
 fn generate(ai: &BubbleAi, text: &str) -> Result<Persona, String> {
     let selected = ai.for_task(lumi_core::config::AiTask::Persona)?;
-    let (url, model, key) = crate::bubble_ai_tools::validate_credentials(&selected)?;
+    let service = lumi_core::ai::AiService::from_selected(&selected)?;
     let sample = serde_json::to_string(&presets()["lumi"]).map_err(|e| e.to_string())?;
     let system = format!(
         "仅输出一个合法 JSON 人格包。严格沿用下列字段、事件名和类型。改写名称、人设、台词和参数，百分比0到100，每句最多22字，禁用词不得出现在台词中，不要输出代码围栏或隐私数据。示例 {sample}"
     );
     let raw = request_structured(
         lumi_core::ai_usage::UsageKind::ImportAnalysis,
-        &url,
-        &key,
-        &model,
+        &service,
         &system,
         text,
     )?;

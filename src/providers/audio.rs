@@ -23,7 +23,7 @@ use crate::{
 };
 
 pub struct SpectrumCapture {
-    workers: Vec<LoopbackCapture>,
+    workers: Vec<(bool, LoopbackCapture)>,
     pending: Arc<Mutex<Option<LumiEvent>>>,
 }
 
@@ -34,9 +34,10 @@ impl SpectrumCapture {
         let sources = config.source.split(',').collect::<Vec<_>>();
         let frames = Arc::new(Mutex::new(vec![None::<[f32; 64]>; sources.len()]));
         for (index, source) in sources.into_iter().enumerate() {
+            let is_system = source == "system";
             let mailbox = Arc::clone(&pending);
             let frames = Arc::clone(&frames);
-            workers.push(LoopbackCapture::configured(
+            workers.push((is_system, LoopbackCapture::configured(
                 source.into(), config.response.clone(), config.battery_saver, move |event| {
                     // 每个进程独立重连，取各频段最大值，单个播放器暂停不能清空其他音源。
                     let Ok(mut frames) = frames.lock() else { return };
@@ -59,13 +60,18 @@ impl SpectrumCapture {
                         pending.take();
                     }
                 },
-            )?);
+            )?));
         }
         Ok(Self { workers, pending })
     }
 
+    /// 仅对系统输出源响应默认播放设备变更；进程回环不绑定物理端点，避免误重连造成瞬断。
     pub fn reconnect(&self) {
-        for worker in &self.workers { worker.reconnect(); }
+        for (is_system, worker) in &self.workers {
+            if *is_system {
+                worker.reconnect();
+            }
+        }
     }
 
     pub fn take(&self) -> Option<LumiEvent> {
