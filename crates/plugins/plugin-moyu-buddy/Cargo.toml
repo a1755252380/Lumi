@@ -1,7 +1,7 @@
 [package]
 name = "plugin-moyu-buddy"
-version = "1.2.2"
-metadata.lumi.package-source = "f2ea69be5914eacbd7357475121a3da0a4dd3dcd3f7deece2bdf606a90fde471"
+version = "1.2.3"
+metadata.lumi.package-source = "a1257f83d3fb5bac1ab0c9ab7f9e89d4838b05f01fa0875e0efdba13a27d8ce7"
 edition = "2024"
 description = "Lumi Sidecar 插件：摸鱼搭子（本地摄像头防偷窥望风、无痕隐身/最小化/关闭、精准静音、兜底工作软件与灵动岛小表情联动）"
 

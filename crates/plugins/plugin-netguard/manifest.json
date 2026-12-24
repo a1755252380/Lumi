@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "netguard",
   "name": "静界",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "kind": "sidecar",
   "runtime": "Sidecar",
   "entry": "plugin-netguard.exe",
