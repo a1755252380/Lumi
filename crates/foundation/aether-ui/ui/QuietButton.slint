@@ -17,8 +17,11 @@ export component QuietButton inherits Rectangle {
     horizontal-stretch: 0;
     vertical-stretch: 0;
     Rectangle {
-        width: parent.width - (area.pressed ? 4px : 0px);
-        height: parent.height - (area.pressed ? 3px : 0px);
+        // 只为按压量做动画。切换弹窗步骤时，背景必须与新的布局及点击区域同步。
+        private property <float> press: area.pressed ? 1 : 0;
+        animate press { duration: Theme.anim-duration; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+        width: parent.width - 4px * press;
+        height: parent.height - 3px * press;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: Theme.control-radius;
@@ -28,7 +31,6 @@ export component QuietButton inherits Rectangle {
         drop-shadow-color: root.ghost || !root.enabled || area.pressed ? transparent : Theme.card-shadow;
         drop-shadow-offset-y: 2px;
         drop-shadow-blur: 6px;
-        animate width, height { duration: Theme.anim-duration; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
     }
 
     caption := Text {

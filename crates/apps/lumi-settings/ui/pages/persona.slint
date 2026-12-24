@@ -1,9 +1,12 @@
 import {
     Modal, LoadingOverlay, Theme, JellyToggle, JellySegment,
-    TactileSlider, QuietButton, SettingInput, StringSelect, Card as FieldCard
+    TactileSlider, QuietButton, SettingInput, StringSelect
 } from "@aether-ui";
 import { ScrollView, TextEdit } from "std-widgets.slint";
-import { Settings } from "../settings.slint";
+import { ArchiveDialog } from "persona_archive.slint";
+import { Settings, ReviewEntry } from "../settings.slint";
+import { PersonaCard, PersonaDetailDialog } from "persona_grid.slint";
+export { PersonaCard, PersonaDetailDialog }
 
 component Hint inherits Text {
     wrap: word-wrap;
@@ -12,17 +15,96 @@ component Hint inherits Text {
     vertical-alignment: center;
 }
 
+component HistoryCount inherits Rectangle {
+    in property <string> caption;
+    in property <int> amount;
+    in property <color> tint;
+    horizontal-stretch: 1;
+    border-radius: Theme.preview-radius;
+    background: root.tint.with-alpha(0.12);
+    VerticalLayout {
+        padding: Theme.item-gap;
+        spacing: Theme.marker-radius;
+        Text {
+            text: root.amount;
+            color: Theme.text-primary;
+            font-size: Theme.title-size;
+            font-weight: 650;
+            horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: Theme.chip-radius;
+            Rectangle {
+                width: Theme.marker-size;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: root.tint;
+                y: (parent.height - self.height) / 2;
+            }
+            Hint { text: root.caption; color: Theme.text-secondary; font-size: Theme.caption-size; }
+        }
+    }
+}
+
+component HistoryMetrics inherits VerticalLayout {
+    private property <int> section: 0;
+    private property <[ReviewEntry]> entries: section == 0 ? Settings.review-usage : Settings.review-speech;
+    spacing: Theme.item-gap;
+    JellySegment {
+        selected: root.section;
+        options: [
+            { label: "预计用量", enabled: true, selected: root.section == 0 },
+            { label: "说话习惯", enabled: true, selected: root.section == 1 },
+            { label: "本地对照", enabled: Settings.history-reference != "", selected: root.section == 2 }
+        ];
+        changed(i) => { root.section = i; }
+    }
+    Rectangle {
+        background: Theme.visual-card-bg;
+        border-radius: Theme.preview-radius;
+        VerticalLayout {
+            padding: Theme.item-gap;
+            spacing: Theme.item-gap;
+            for pair in (root.section == 2 ? 0 : floor(root.entries.length / 2)): HorizontalLayout {
+                spacing: Theme.section-gap;
+                for column in [0,1]: HorizontalLayout {
+                    width: (parent.width - Theme.section-gap) / 2;
+                    spacing: Theme.item-gap;
+                    Hint { text: root.entries[pair * 2 + column].title; color: Theme.text-secondary; horizontal-stretch: 1; }
+                    Hint { text: root.entries[pair * 2 + column].body; font-weight: 650; horizontal-alignment: right; }
+                }
+            }
+            if root.section == 1 && root.entries.length > 6: HorizontalLayout {
+                spacing: Theme.item-gap;
+                Hint { text: root.entries[6].title; color: Theme.text-secondary; }
+                Hint { text: root.entries[6].body; color: Theme.accent-text; horizontal-stretch: 1; }
+            }
+            if root.section == 2: Hint { text: Settings.history-reference; }
+        }
+    }
+    Hint {
+        color: Theme.text-secondary;
+        font-size: Theme.caption-size;
+        text: root.section == 0 ? "重试另计 · 分析时点「取消」可暂停"
+            : root.section == 1 ? "统计包含学习对话和仅统计的发言" : "仅供本地对照，不发送、不参与统计";
+    }
+}
+
 component HistoryForm inherits VerticalLayout {
     spacing: Theme.item-gap;
 
-    HorizontalLayout { spacing: Theme.item-gap;
-        SettingInput { input-label: "关系"; placeholder-text: "关系，如大学同学（可选）"; text <=> Settings.history-relationship; }
-        SettingInput { input-label: "简短描述"; placeholder-text: "简短描述（可选），如平时爱接梗，安慰人时很认真"; text <=> Settings.history-description; }
-    }
     if Settings.history-summary == "": VerticalLayout {
         spacing: Theme.item-gap;
-        if Settings.history-info == "": Hint { text: "复制模板到记事本，替换示例后另存为 UTF-8 编码的 .txt 文件（最多 8 MiB）。每行一条，保留日期、时间、昵称和冒号，昵称可含空格。"; }
-        if Settings.history-info == "": Hint { text: Settings.history-template; color: Theme.text-secondary; }
+        if Settings.history-info == "": Hint { text: "UTF-8 文本 · 合计最多 8 MiB · 每行一条消息"; }
+        if Settings.history-info == "": Rectangle {
+            background: Theme.accent-soft;
+            border-radius: Theme.preview-radius;
+            VerticalLayout {
+                padding: Theme.item-gap;
+                Hint { text: Settings.history-template; color: Theme.accent-text; }
+            }
+        }
         HorizontalLayout { spacing: Theme.item-gap;
             QuietButton { label: "复制模板"; activated => { Settings.history-action("copy"); } }
             QuietButton { label: Settings.history-info == "" ? "选择 TXT" : "更换 TXT"; activated => { Settings.history-action("load"); } }
@@ -31,7 +113,7 @@ component HistoryForm inherits VerticalLayout {
     }
     if Settings.history-info != "": VerticalLayout {
         spacing: Theme.item-gap;
-        Hint { text: Settings.history-info; }
+        if Settings.history-summary == "": Hint { text: Settings.history-info; color: Theme.accent-text; }
         if Settings.history-summary == "": VerticalLayout {
             spacing: Theme.item-gap;
             HorizontalLayout { spacing: Theme.item-gap;
@@ -39,20 +121,119 @@ component HistoryForm inherits VerticalLayout {
                 StringSelect { horizontal-stretch: 1; label: "分析对象"; model: Settings.history-people; current-index: Settings.history-index;
                     selected(i, _) => { Settings.history-index = i; } }
             }
-            Hint { text: "将使用所选昵称命名人格，生成后可改名。"; color: Theme.text-secondary; }
             HorizontalLayout { spacing: Theme.item-gap;
                 SettingInput { input-label: "开始日期"; placeholder-text: "YYYY-MM-DD"; text <=> Settings.history-start; }
                 Hint { text: "至"; }
                 SettingInput { input-label: "结束日期"; placeholder-text: "YYYY-MM-DD"; text <=> Settings.history-end; }
             }
         }
+        if Settings.history-summary == "": HorizontalLayout { spacing: Theme.item-gap;
+            SettingInput { input-label: "关系"; placeholder-text: "关系，如大学同学（可选）"; text <=> Settings.history-relationship; }
+            SettingInput { input-label: "简短描述"; placeholder-text: "说话特点（可选）"; text <=> Settings.history-description; }
+        }
         if Settings.history-summary != "": VerticalLayout {
             spacing: Theme.item-gap;
-            Hint { text: "本地统计    " + Settings.history-people[Settings.history-index] + " · " + Settings.history-summary; }
-            if Settings.history-reference != "": Hint { text: "本地对照 · 以下留出原话不发给模型，也不参与统计\n" + Settings.history-reference; color: Theme.text-secondary; }
-            Hint { text: "以下为按时间抽取的片段。“目标”用于分析，“上下文”仅帮助理解。"; color: Theme.text-secondary; }
-            Hint { text: "请确认有权使用这些记录。生成时会将关系、描述、统计及下方双方对话发送至人格 AI 服务。自动遮盖可能遗漏隐私，请先检查并删除敏感内容。"; }
-            TextEdit { height: Theme.body-size * 10; font-size: Theme.body-size; text <=> Settings.history-sample; }
+            if !Settings.review-open: VerticalLayout {
+                spacing: Theme.item-gap;
+                HorizontalLayout {
+                    spacing: Theme.item-gap;
+                    Hint { text: Settings.history-people[Settings.history-index]; color: Theme.accent-text; font-size: Theme.section-title-size; font-weight: 650; }
+                    Hint { text: Settings.history-start + " 至 " + Settings.history-end; color: Theme.text-secondary; horizontal-stretch: 1; }
+                }
+                JellySegment {
+                    selected: Settings.review-mode;
+                    options: [
+                        {label:"快速分析",enabled:!Settings.review-editing,selected:Settings.review-mode==0},
+                        {label:"深度分析 · 推荐",enabled:!Settings.review-editing,selected:Settings.review-mode==1},
+                        {label:"全量分析",enabled:!Settings.review-editing,selected:Settings.review-mode==2}
+                    ];
+                    changed(i) => { Settings.review-index=i; Settings.history-action("mode"); }
+                }
+                Hint {
+                    horizontal-alignment: center;
+                    color: Theme.text-secondary;
+                    text: Settings.review-mode == 0 ? "精选典型对话 · 消耗较低"
+                        : Settings.review-mode == 1 ? "覆盖不同场景和时期 · 消耗适中"
+                        : "保留重复对话 · 耗时和费用较高";
+                }
+                HorizontalLayout {
+                    spacing: Theme.item-gap;
+                    HistoryCount { caption: "学习对话"; amount: Settings.review-counts[0]; tint: Theme.accent-primary; }
+                    HistoryCount { caption: "验证问题"; amount: Settings.review-counts[1]; tint: Theme.mint; }
+                    HistoryCount { caption: "已遮盖项"; amount: Settings.review-counts[2]; tint: Theme.amber; }
+                    HistoryCount { caption: "已排除项"; amount: Settings.review-excluded; tint: Theme.text-muted; }
+                }
+                if !Settings.review-valid: Hint { text: Settings.review-invalid-reason; color: Theme.danger-text; }
+                HorizontalLayout {
+                    spacing: Theme.item-gap;
+                    QuietButton { label:"检查遮盖内容"; activated => { Settings.review-index=6; Settings.review-open=true; Settings.history-action("filter"); } }
+                    QuietButton { label:"查看待发对话"; activated => { Settings.review-index=0; Settings.review-open=true; Settings.history-action("filter"); } }
+                    QuietButton { label:Settings.review-details ? "收起详情" : "用量与详情"; activated => { Settings.review-details = !Settings.review-details; } }
+                }
+                if Settings.review-details: HistoryMetrics { }
+                if Settings.history-relationship != "" || Settings.history-description != "": Hint { text:"关系与描述　"+Settings.history-relationship+"　"+Settings.history-description; }
+            }
+            if Settings.review-open && !Settings.review-editing: VerticalLayout {
+                spacing: Theme.item-gap;
+                Hint {text:"批量操作覆盖所有匹配页 · 验证答案仅留本地";color:Theme.accent-text;}
+                StringSelect { label:"核对内容"; model:["全部待发","学习对话","验证问题与本地答案","仅统计","已排除","补充对话","所有遮盖","疑似地址","联系方式、链接与长数字","昵称"]; current-index:Settings.review-filter;
+                    selected(i,_)=>{Settings.review-index=i; Settings.history-action("filter");}}
+                HorizontalLayout {spacing: Theme.item-gap;
+                    SettingInput {input-label:"搜索对话";placeholder-text:"搜索对话";text <=> Settings.review-query;}
+                    QuietButton {label:"搜索";activated=>{Settings.history-action("search");}}
+                    QuietButton {label:(Settings.review-filter==4 ? "恢复" : "排除") + "全部（" + Settings.review-matches + " 组）";
+                        enabled: Settings.review-matches>0 && Settings.review-query == Settings.review-applied;
+                        activated=>{Settings.history-action(Settings.review-filter==4 ? "restore-view" : "exclude-view");}}
+                }
+                if Settings.review-excluded>0 && Settings.review-filter!=4: QuietButton {
+                    label:"查看已排除项（"+Settings.review-excluded+" 组）";
+                    activated=>{Settings.review-index=4;Settings.history-action("filter");}
+                }
+                HorizontalLayout {spacing: Theme.item-gap;
+                    QuietButton {label:"上一页";enabled:Settings.review-page>0;activated=>{Settings.history-action("prev");}}
+                    Hint {text: Settings.review-pages==0 ? "暂无对话" : (Settings.review-page+1)+" / "+Settings.review-pages;horizontal-stretch:1;}
+                    QuietButton {label:"下一页";enabled:Settings.review-page+1<Settings.review-pages;activated=>{Settings.history-action("next");}}
+                }
+                for row[i] in Settings.review-rows: HorizontalLayout {
+                    spacing: Theme.item-gap;
+                    Rectangle {
+                        background: Theme.visual-card-bg;
+                        border-radius: Theme.preview-radius;
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            padding: Theme.item-gap;
+                            spacing: Theme.item-gap / 2;
+                            Hint { text: row.title; color: Theme.accent-text; font-size: Theme.caption-size; font-weight: 650; }
+                            Hint { text: row.body; }
+                        }
+                    }
+                    // 操作区与页脚共用四字按钮宽度和间距，不随对话行数拉伸。
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        HorizontalLayout {
+                            spacing: Theme.item-gap;
+                            if Settings.review-filter != 4: QuietButton {
+                                width: Theme.body-size * 4 + Theme.row-inset;
+                                label: "编辑";
+                                activated => { Settings.review-index = i; Settings.history-action("edit-row"); }
+                            }
+                            QuietButton {
+                                width: Theme.body-size * 4 + Theme.row-inset;
+                                label: Settings.review-filter == 4 ? "恢复" : "排除";
+                                activated => { Settings.review-index = i; Settings.history-action("exclude"); }
+                            }
+                        }
+                    }
+                }
+            }
+            if Settings.review-editing: VerticalLayout {
+                TextEdit {height:Theme.body-size * 10;font-size:Theme.body-size;text <=> Settings.history-sample;}
+                HorizontalLayout {
+                    QuietButton {label:"取消编辑";activated=>{Settings.history-action("cancel-row");}}
+                    QuietButton {label:"应用修改";activated=>{Settings.history-action("apply-row");}}
+                }
+            }
         }
     }
 
@@ -66,40 +247,6 @@ export component PersonaSelector inherits HorizontalLayout {
     @children
 }
 
-export component PersonaCard inherits FieldCard {
-    VerticalLayout {
-        padding: Theme.row-inset;
-        spacing: Theme.item-gap;
-        PersonaSelector {
-            QuietButton { label: "新建";  activated => { Settings.persona-action("new",0); } }
-            QuietButton { label: Settings.persona-index > 5 ? "编辑" : "编辑副本";  activated => { Settings.persona-action("edit",0); } }
-            QuietButton { label: "复制"; enabled: Settings.persona-index > 5;  activated => { Settings.persona-action("copy",0); } }
-        }
-        HorizontalLayout { spacing: Theme.item-gap;
-            QuietButton { label: "从聊天记录创建"; enabled: !Settings.persona-busy; activated => { Settings.history-action("open"); } }
-            QuietButton { label: "导入 JSON";  activated => { Settings.persona-action("import",0); } }
-            QuietButton { label: "导出"; enabled: Settings.persona-index > 0;  activated => { Settings.persona-action("export",0); } }
-            QuietButton { label: "恢复默认";  activated => { Settings.persona-action("reset",0); } }
-            if Settings.persona-index > 5: QuietButton { label: Settings.persona-confirm ? "确认删除" : "删除"; danger: true; activated => {Settings.persona-action("delete",0);} }
-        }
-        HorizontalLayout {
-            spacing: Theme.item-gap;
-            Text {
-                text: "允许声明人格绑定的独立窗口插件获取当前人格标识和切换通知";
-                wrap: word-wrap;
-                color: Theme.text-primary;
-                font-size: Theme.body-size;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-            }
-            JellyToggle {
-                label: "向插件共享人格标识";
-                checked: Settings.share-persona;
-                changed(on) => { Settings.share-persona-changed(on); }
-            }
-        }
-    }
-}
 
 component PercentRow inherits HorizontalLayout {
     in property <string> caption;
@@ -281,24 +428,50 @@ component EditorForm inherits VerticalLayout {
 
 component HistoryResult inherits VerticalLayout {
     spacing: Theme.item-gap;
-    Hint {
-        text: "本地统计    " + Settings.history-people[Settings.history-index] + "    ·    " + Settings.history-summary;
-        color: Theme.text-secondary;
+    private property <bool> expanded: false;
+    Rectangle {
+        background: Theme.accent-soft;
+        border-radius: Theme.preview-radius;
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: Theme.chip-radius;
+            Hint { text: Settings.history-people[Settings.history-index]; color: Theme.accent-text; font-size: Theme.section-title-size; font-weight: 650; }
+            Hint { text: Settings.history-style; }
+            Hint { text: Settings.history-voice; color: Theme.text-secondary; }
+        }
     }
-    Hint { text: "AI 分析    基于 " + Settings.history-used + " 条抽样发言"; font-weight: 650; }
-    Hint { text: Settings.history-style; }
-    Hint { text: "对话习惯"; font-weight: 650; }
-    Hint { text: Settings.history-habits; }
-    Hint { text: Settings.history-voice; }
-    Hint { text: "建议参数    " + Settings.history-scores; color: Theme.text-secondary; }
-    if Settings.history-examples.length == 0: Hint {
-        text: "下一步将根据以上风格生成 32 个场景的台词。只发送提炼后的风格与场景，不再发送聊天样本。";
-        color: Theme.text-secondary;
-    }
-    if Settings.history-examples.length > 0: VerticalLayout {
+    if Settings.history-examples.length > 0: Hint {text: Settings.history-examples[0];}
+    if Settings.history-examples.length > 1: Hint {text: Settings.history-examples[1];}
+    QuietButton {label:root.expanded ? "收起详情" : "分析依据与台词";activated=>{root.expanded = !root.expanded;}}
+    if root.expanded: VerticalLayout {
         spacing: Theme.item-gap;
-        Hint { text: "场景台词    " + Settings.history-examples.length + " / 32 个场景，已生成 " + Settings.history-lines + " 条"; font-weight: 650; }
-        for example in Settings.history-examples: Hint { text: example; }
+        HistoryMetrics { }
+        Hint { text: "AI 分析    基于 " + Settings.history-used + " 条已确认发言"; font-weight: 650; }
+
+        Hint { text: "对话习惯"; font-weight: 650; }
+        if Settings.review-extra: QuietButton {label:"补充差异场景并重新核对（替换当前草稿）";activated=>{Settings.history-action("supplement");}}
+        Hint { text: Settings.history-habits; }
+        if Settings.review-evidence.length > 0: VerticalLayout {
+            spacing: Theme.item-gap;
+            StringSelect {
+                label:"核对依据";
+                model:["语言风格","性格特征","情绪反应","社交习惯","关心方式","冲突处理","关系与称呼","价值观与边界","完整报告与盲测对照"];
+                current-index: Settings.review-dimension;
+                selected(i,_)=>{ Settings.review-dimension=i; }
+            }
+            Hint {text:Settings.review-dimension==8 ? Settings.review-report : Settings.review-evidence[Settings.review-dimension];}
+        }
+
+        Hint { text: "建议参数    " + Settings.history-scores; color: Theme.text-secondary; }
+        if Settings.history-examples.length == 0: Hint {
+            text: "下一步将根据以上风格生成 32 个场景的台词。只发送提炼后的风格与场景，不再发送聊天样本。";
+            color: Theme.text-secondary;
+        }
+        if Settings.history-examples.length > 0: VerticalLayout {
+            spacing: Theme.item-gap;
+            Hint { text: "场景台词    " + Settings.history-examples.length + " / 32 个场景，已生成 " + Settings.history-lines + " 条"; font-weight: 650; }
+            for example in Settings.history-examples: Hint { text: example; }
+        }
     }
 }
 
@@ -306,6 +479,8 @@ component HistoryResult inherits VerticalLayout {
 export component PersonaDialog inherits Rectangle {
     private property <bool> history: Settings.history-open;
     private property <bool> result: history && Settings.history-draft != "";
+    private property <bool> checking: review && !result && Settings.review-open;
+    private property <bool> confirming: review && !result && !Settings.review-open;
     private property <int> completed: Settings.history-examples.length;
     private property <bool> ready: result && completed == 32;
     private property <bool> review: history && Settings.history-summary != "";
@@ -314,47 +489,68 @@ export component PersonaDialog inherits Rectangle {
         height: root.height;
         opened: root.history || Settings.persona-open;
         dialog-width: 2 * Theme.dialog-width;
-        heading: root.ready ? "4 / 4   生成结果 · 草稿未保存"
-            : root.result ? "3 / 4   人格分析结果"
-            : root.review ? "2 / 4   确认分析样本" : root.history ? "1 / 4   从聊天记录创建人格" : Settings.editing-persona ? "编辑人格" : "新建人格";
-        message: root.ready ? "下方是生成的实际台词。可进入编辑器调整、试聊，点击「保存并启用」后生效。" : root.history && !root.review ? "开始分析会先在本地抽取样本，经你确认后才发送给 AI。" : "";
-        confirm-label: root.ready ? "编辑并试聊" : root.result ? (Settings.history-error == "" ? "生成场景台词" : "继续生成台词")
-            : root.review ? (Settings.history-error == "" ? "同意发送并分析" : "重新发送并分析") : root.history ? "开始分析" : "保存并启用";
-        cancel-label: root.result ? "放弃草稿" : "取消";
-        confirm-enabled: !Settings.persona-busy && (!root.history || Settings.history-info != "");
-        secondary-label: root.result ? (root.completed > 0 || Settings.history-error != "" ? (root.ready ? "" : "编辑已有结果") : "返回样本") : root.review ? "重新筛选" : "";
-        secondary-activated => { Settings.history-action(root.result ? (root.completed > 0 || Settings.history-error != "" ? "edit" : "review") : "back"); }
+        heading: root.ready ? "3 / 3   试聊与保存 · 未保存"
+            : root.result ? "3 / 3   人格草稿" : root.checking ? "2 / 3   核对对话"
+            : root.review ? "2 / 3   选择分析方式" : root.history ? "1 / 3   从聊天记录创建人格" : Settings.editing-persona ? "编辑人格" : "新建人格";
+        message: root.history && !root.review ? "本地整理，确认后发送。" : "";
+        confirm-label: root.ready ? "编辑并试聊" : root.result ? "继续生成台词" : root.checking ? "完成核对"
+            : root.review ? (Settings.history-error == "" ? "同意发送并分析" : "同意发送并继续") : root.history ? "查看分析范围" : "保存并启用";
+        cancel-label: root.result ? "放弃草稿" : root.checking ? "返回上页" : "取消";
+        confirm-enabled: !Settings.persona-busy && (!root.history || Settings.history-info != "") && (!root.review || root.result || (!Settings.review-editing && (root.checking || Settings.review-valid)));
+        secondary-label: root.result ? (root.ready ? "返回调整" : "编辑已有结果") : root.review && !root.checking ? "上一步" : "";
+        secondary-activated => { Settings.history-action(root.result ? (root.ready ? "review" : "edit") : "back"); }
         dismissed => {
-            if root.history { Settings.history-action("close"); }
+            if root.checking {
+                if Settings.review-editing { Settings.history-action("cancel-row"); }
+                else { Settings.review-open=false; }
+            } else if root.history { Settings.history-action("close"); }
             else { Settings.persona-action("request-close", 0); }
         }
         confirmed => {
             if root.result { Settings.history-action(root.ready ? "edit" : "scenes"); }
+            else if root.checking { Settings.review-open=false; }
             else if root.history { Settings.history-action(root.review ? "generate" : "preview"); }
             else { Settings.persona-action("save", 0); }
         }
         if !root.history && Settings.form-error != "": Hint { text: Settings.form-error; }
-        if root.history && Settings.history-error != "": Hint { text: Settings.history-error; color: Theme.danger; }
-        scroll := ScrollView {
-            height: min(body.preferred-height, root.height - 9 * Theme.overlay-padding);
-            content-width: self.visible-width;
-            content-height: body.preferred-height;
-            body := VerticalLayout {
-                width: scroll.visible-width;
-                height: self.preferred-height;
-                padding-right: Theme.item-gap;
-                padding-top: Theme.item-gap;
-                padding-bottom: Theme.item-gap;
-                if root.history && !root.result: HistoryForm { }
-                if root.result: HistoryResult { }
-                if Settings.persona-open: EditorForm { }
+        Rectangle {
+            // Modal 最大高度为窗口的 90%，为标题、边距和底部动作留出独立空间。
+            height: min(body.preferred-height, root.history
+                ? max(Theme.row-height, root.height * 0.9 - (root.confirming ? 11 : root.review ? 8 : 10) * Theme.overlay-padding)
+                : root.height - 9 * Theme.overlay-padding);
+            // 滚动条放在弹窗的右侧留白里，正文和页脚右边界对齐。
+            scroll := ScrollView {
+                x: 0px;
+                width: parent.width + (root.checking ? Theme.item-gap : 0px);
+                height: parent.height;
+                content-width: self.visible-width;
+                content-height: body.preferred-height;
+                body := VerticalLayout {
+                    width: scroll.visible-width;
+                    height: self.preferred-height;
+                    padding-right: Theme.item-gap;
+                    padding-top: Theme.item-gap;
+                    padding-bottom: Theme.item-gap;
+                    if root.history && Settings.history-error != "": Hint { text: Settings.history-error; color: Theme.danger-text; }
+                    if root.history && !root.result: HistoryForm { }
+                    if root.result: HistoryResult { }
+                    if Settings.persona-open: EditorForm { }
+                }
             }
         }
+        if root.confirming: Hint {
+            font-size: Theme.caption-size;
+            color: Theme.text-secondary;
+            text: "AI 将收到学习对话、验证问题、统计及所填资料。生成台词另需 4 次请求，可能计费。\n请确认有权使用记录，并检查隐私遮盖是否遗漏。";
+        }
     }
+    if Settings.pa-open: ArchiveDialog {width:root.width;height:root.height;}
     LoadingOverlay {
         busy: Settings.persona-busy;
-        progress: root.result ? root.completed / 32.0 : -1;
-        message: root.result ? "正在生成台词 · 第 " + (floor(root.completed / 8) + 1) + " / 4 批，已完成 " + root.completed + " 个场景"
-            : root.review ? "正在分析目标发言的语言风格和对话习惯…" : "正在处理人格…";
+        cancellable: Settings.history-stage != "";
+        cancelled => { Settings.history-action("pause"); }
+        progress: root.result ? root.completed / 32.0 : Settings.history-stage != "" ? Settings.history-progress : -1;
+        message: Settings.history-stage == "正在停止，已发送的请求可能计费…" ? Settings.history-stage : root.result ? "正在生成台词 · 第 " + (floor(root.completed / 8) + 1) + " / 4 批，已完成 " + root.completed + " 个场景"
+            : Settings.history-stage != "" ? Settings.history-stage : "正在处理人格…";
     }
 }

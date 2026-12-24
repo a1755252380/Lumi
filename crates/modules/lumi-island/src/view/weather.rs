@@ -24,10 +24,12 @@ fn accent_soft(light: bool) -> D2D1_COLOR_F {
 }
 
 struct WeatherLayout {
+    tier: LayoutTier,
     header: D2D_RECT_F,
     refresh_btn: D2D_RECT_F,
     viewport: D2D_RECT_F,
     forecast_card: D2D_RECT_F,
+    daily_card: D2D_RECT_F,
     tab_hourly: D2D_RECT_F,
     tab_daily: D2D_RECT_F,
     forecast_subtitle: D2D_RECT_F,
@@ -41,26 +43,24 @@ struct WeatherLayout {
 }
 
 impl WeatherLayout {
-    fn compute(area: D2D_RECT_F, hourly_count: usize) -> Self {
+    fn compute(area: D2D_RECT_F, hourly_count: usize, tier: LayoutTier) -> Self {
         let w = (area.right - area.left).max(120.0);
         let h = (area.bottom - area.top).max(120.0);
-        let compact = h < 196.0;
+        let compact = tier == LayoutTier::Standard || h < 210.0;
 
-        // 顶部主信息区常驻，中部全高度视口承载 2 页内容，底部留精简分页指示条。
-        let gap = if compact { 5.0 } else { 8.0 };
-        let pager_gap = if compact { 4.0 } else { 6.0 };
-        let header_h = if compact { 38.0 } else { 44.0 };
-        let pager_h = if compact { 12.0 } else { 14.0 };
+        let gap = if compact { 6.0 } else { 8.0 };
+        let pager_gap = 4.0;
+        let header_h = if compact { 33.0 } else { 31.0 };
+        let pager_h = if tier == LayoutTier::Standard { 12.0 } else { 0.0 };
 
         let header = rect(area.left + 4.0, area.top, area.right - 4.0, area.top + header_h);
         let pager_bar = rect(area.left, area.bottom - pager_h, area.right, area.bottom);
-        let viewport = rect(
-            area.left,
-            header.bottom + gap,
-            area.right,
-            (pager_bar.top - pager_gap).max(header.bottom + gap + 64.0),
-        );
-        let forecast_card = viewport;
+        let viewport_bottom = if tier == LayoutTier::Standard {
+            (pager_bar.top - pager_gap).max(header.bottom + gap + 64.0)
+        } else {
+            area.bottom
+        };
+        let viewport = rect(area.left, header.bottom + gap, area.right, viewport_bottom);
 
         let refresh_w = 56.0;
         let refresh_h = if compact { 16.0 } else { 18.0 };
@@ -71,47 +71,93 @@ impl WeatherLayout {
             header.bottom,
         );
 
-        // 第一页预报卡片：外圆角 12px，内部留足呼吸感。
-        let f_pad_x = if compact { 10.0 } else { 14.0 };
+        let f_pad_x = if compact { 10.0 } else { 12.0 };
         let f_pad_y = if compact { 7.0 } else { 10.0 };
-        let tab_h = if compact { 19.0 } else { 22.0 };
-        let tab_y = forecast_card.top + f_pad_y;
-        let tab_w1 = if compact { 50.0 } else { 54.0 };
-        let tab_w2 = if compact { 54.0 } else { 60.0 };
-        let tab_hourly = rect(
-            forecast_card.left + f_pad_x + 2.0,
-            tab_y + 2.0,
-            forecast_card.left + f_pad_x + 2.0 + tab_w1,
-            tab_y + 2.0 + tab_h,
+        let col_gap = 10.0;
+
+        let (forecast_card, daily_card, metrics) = match tier {
+            LayoutTier::Standard => {
+                let m_gap = 6.0;
+                let m_w = (w - m_gap) * 0.5;
+                let m_h = ((viewport.bottom - viewport.top) - m_gap).max(40.0) * 0.5;
+                let metrics = [
+                    rect(viewport.left, viewport.top, viewport.left + m_w, viewport.top + m_h),
+                    rect(viewport.left + m_w + m_gap, viewport.top, viewport.right, viewport.top + m_h),
+                    rect(viewport.left, viewport.top + m_h + m_gap, viewport.left + m_w, viewport.bottom),
+                    rect(viewport.left + m_w + m_gap, viewport.top + m_h + m_gap, viewport.right, viewport.bottom),
+                ];
+                (viewport, viewport, metrics)
+            }
+            LayoutTier::Large => {
+                // 大档：左 7/12 预报卡 + 右 5/12 2×2 四项指标
+                let left_w = (w + col_gap) * (7.0 / 12.0) - col_gap;
+                let fc = rect(viewport.left, viewport.top, viewport.left + left_w, viewport.bottom);
+                let mr = rect(fc.right + col_gap, viewport.top, viewport.right, viewport.bottom);
+                let m_gap = 8.0;
+                let mw = (mr.right - mr.left - m_gap) * 0.5;
+                let mh = (mr.bottom - mr.top - m_gap) * 0.5;
+                let metrics = [
+                    rect(mr.left, mr.top, mr.left + mw, mr.top + mh),
+                    rect(mr.left + mw + m_gap, mr.top, mr.right, mr.top + mh),
+                    rect(mr.left, mr.top + mh + m_gap, mr.left + mw, mr.bottom),
+                    rect(mr.left + mw + m_gap, mr.top + mh + m_gap, mr.right, mr.bottom),
+                ];
+                (fc, fc, metrics)
+            }
+            LayoutTier::ExtraLarge => {
+                // 特大档：彻底去 Tab，左上 24h 折线 + 左下 4 项指标横排 + 右侧完整 5 天温差条
+                let left_w = (w - col_gap) * (7.0 / 12.0);
+                let left_area = rect(viewport.left, viewport.top, viewport.left + left_w, viewport.bottom);
+                let dc = rect(left_area.right + col_gap, viewport.top, viewport.right, viewport.bottom);
+                let row_gap = 10.0;
+                let m_h = 74.0;
+                let fc = rect(left_area.left, left_area.top, left_area.right, left_area.bottom - m_h - row_gap);
+                let m_top = fc.bottom + row_gap;
+                let m_gap = 8.0;
+                let mw = (left_area.right - left_area.left - m_gap * 3.0) * 0.25;
+                let metrics = std::array::from_fn(|i| {
+                    let x = left_area.left + i as f32 * (mw + m_gap);
+                    rect(x, m_top, x + mw, left_area.bottom)
+                });
+                (fc, dc, metrics)
+            }
+        };
+
+        let seg = primitives::SegmentedControl::new(
+            forecast_card.left + f_pad_x,
+            forecast_card.top + f_pad_y,
+            &["24小时", "未来5天"],
         );
-        let tab_daily = rect(
-            tab_hourly.right + 2.0,
-            tab_y + 2.0,
-            tab_hourly.right + 2.0 + tab_w2,
-            tab_y + 2.0 + tab_h,
-        );
+        let tab_hourly = seg.items[0].1;
+        let tab_daily = seg.items[1].1;
         let forecast_subtitle = rect(
-            tab_daily.right + 12.0,
-            tab_y + 2.0,
+            seg.bounds.right + 8.0,
+            seg.bounds.top,
             forecast_card.right - f_pad_x,
-            tab_y + 2.0 + tab_h,
+            seg.bounds.bottom,
         );
 
-        let body_top = tab_hourly.bottom + if compact { 6.0 } else { 10.0 };
+        let body_top = if tier == LayoutTier::ExtraLarge {
+            forecast_card.top + f_pad_y + 20.0
+        } else {
+            seg.bounds.bottom + if compact { 4.0 } else { 8.0 }
+        };
         let body_bottom = forecast_card.bottom - f_pad_y;
         let body_h = (body_bottom - body_top).max(32.0);
-        let curve_h = if compact {
-            (body_h * 0.40).clamp(24.0, 44.0)
-        } else {
-            (body_h * 0.43).clamp(34.0, 64.0)
-        };
+        // 严格为底部时间/图标/温度留足高度，彻底修复 24 小时底部温度被裁切的问题。
+        let min_nodes_h = if compact { 48.0 } else { 54.0 };
+        let curve_h = (body_h - min_nodes_h - 4.0).clamp(22.0, (body_h * 0.42).max(22.0));
         let curve_area = rect(
             forecast_card.left + f_pad_x,
             body_top,
             forecast_card.right - f_pad_x,
             body_top + curve_h,
         );
-        let nodes_top = curve_area.bottom + if compact { 5.0 } else { 8.0 };
+        let nodes_top = if !compact {
+            (body_bottom - min_nodes_h).max(curve_area.bottom + 3.0)
+        } else {
+            curve_area.bottom + 3.0
+        };
         let n = hourly_count.clamp(1, 7);
         let col_w = (curve_area.right - curve_area.left) / n as f32;
         let hourly_nodes = (0..n)
@@ -121,35 +167,18 @@ impl WeatherLayout {
             })
             .collect();
 
+        let daily_top = if tier == LayoutTier::ExtraLarge {
+            daily_card.top + f_pad_y + 22.0
+        } else {
+            body_top
+        };
         let daily_area = rect(
-            forecast_card.left + f_pad_x,
-            body_top,
-            forecast_card.right - f_pad_x,
-            body_bottom,
+            daily_card.left + f_pad_x,
+            daily_top,
+            daily_card.right - f_pad_x,
+            daily_card.bottom - f_pad_y,
         );
 
-        // 第二页 2×2 环境详情卡片网格，与第一页视口外框严格对齐。
-        let m_gap = if compact { 6.0 } else { 8.0 };
-        let m_w = (w - m_gap) * 0.5;
-        let m_h = ((viewport.bottom - viewport.top) - m_gap).max(40.0) * 0.5;
-        let metrics = [
-            rect(viewport.left, viewport.top, viewport.left + m_w, viewport.top + m_h),
-            rect(viewport.left + m_w + m_gap, viewport.top, viewport.right, viewport.top + m_h),
-            rect(
-                viewport.left,
-                viewport.top + m_h + m_gap,
-                viewport.left + m_w,
-                viewport.bottom,
-            ),
-            rect(
-                viewport.left + m_w + m_gap,
-                viewport.top + m_h + m_gap,
-                viewport.right,
-                viewport.bottom,
-            ),
-        ];
-
-        // 底部居中分页指示器点击热区（左右各 28px，容错充裕）。
         let cx = (pager_bar.left + pager_bar.right) * 0.5;
         let dot_hit_w = 28.0;
         let pager_dots = [
@@ -158,10 +187,12 @@ impl WeatherLayout {
         ];
 
         Self {
+            tier,
             header,
             refresh_btn,
             viewport,
             forecast_card,
+            daily_card,
             tab_hourly,
             tab_daily,
             forecast_subtitle,
@@ -179,6 +210,7 @@ impl WeatherLayout {
 pub(super) fn hit_test(
     state: &IslandState,
     area: D2D_RECT_F,
+    tier: LayoutTier,
     x: f32,
     y: f32,
 ) -> Option<IslandHit> {
@@ -192,31 +224,33 @@ pub(super) fn hit_test(
         return Some(IslandHit::RefreshWeather);
     }
 
-    let layout = WeatherLayout::compute(area, weather.slots.len().max(1));
+    let layout = WeatherLayout::compute(area, weather.slots.len().max(1), tier);
 
-    // 底部分页圆点热区始终可点击。
-    for (page, dot_rect) in layout.pager_dots.iter().enumerate() {
-        if contains(*dot_rect, x, y) {
-            return Some(IslandHit::WeatherPage(page));
+    if tier == LayoutTier::Standard {
+        for (page, dot_rect) in layout.pager_dots.iter().enumerate() {
+            if contains(*dot_rect, x, y) {
+                return Some(IslandHit::WeatherPage(page));
+            }
         }
     }
 
-    // 顶部刷新热区始终可点击。
     if contains(layout.refresh_btn, x, y)
         || (contains(layout.header, x, y) && x >= layout.header.right - 90.0)
     {
         return Some(IslandHit::RefreshWeather);
     }
 
-    // 第一页专属交互：24小时 / 未来5天 Tab 与逐小时悬停节点。
-    if state.weather_page() == 0 {
-        if contains(layout.tab_hourly, x, y) {
-            return Some(IslandHit::WeatherTab(false));
+    let show_forecast = tier != LayoutTier::Standard || state.weather_page() == 0;
+    if show_forecast {
+        if tier != LayoutTier::ExtraLarge {
+            if contains(layout.tab_hourly, x, y) {
+                return Some(IslandHit::WeatherTab(false));
+            }
+            if contains(layout.tab_daily, x, y) {
+                return Some(IslandHit::WeatherTab(true));
+            }
         }
-        if contains(layout.tab_daily, x, y) {
-            return Some(IslandHit::WeatherTab(true));
-        }
-        if !state.weather_daily_tab {
+        if tier == LayoutTier::ExtraLarge || !state.weather_daily_tab {
             for (idx, node) in layout.hourly_nodes.iter().enumerate() {
                 if contains(*node, x, y) {
                     return Some(IslandHit::WeatherHourlyNode(idx));
@@ -232,11 +266,11 @@ pub(super) fn draw(
     canvas: &Canvas,
     state: &IslandState,
     area: D2D_RECT_F,
+    tier: LayoutTier,
     palette: &Palette,
 ) -> Result<()> {
     let Some(weather) = state.weather.as_ref().filter(|_| state.weather_enabled) else {
-        canvas.solid_round_rect(rounded(area, 12.0), card_fill(state.light_mode))?;
-        canvas.stroke_round_rect(rounded(area, 12.0), card_border(state.light_mode), 1.0)?;
+        primitives::draw_soft_card(canvas, area, palette)?;
         let label = if state.weather_enabled {
             "正在获取实时天气…"
         } else {
@@ -249,41 +283,90 @@ pub(super) fn draw(
         .as_deref()
         .filter(|_| weather.slots.is_empty())
     {
-        canvas.solid_round_rect(rounded(area, 12.0), card_fill(state.light_mode))?;
-        canvas.stroke_round_rect(rounded(area, 12.0), card_border(state.light_mode), 1.0)?;
+        primitives::draw_soft_card(canvas, area, palette)?;
         return canvas.label(error, area, 12.0, palette.status_text);
     }
 
-    let layout = WeatherLayout::compute(area, weather.slots.len().max(1));
-
-    // 1. 顶部主信息区常驻（翻页时不动，保持稳定的视觉锚点）
+    let layout = WeatherLayout::compute(area, weather.slots.len().max(1), tier);
     draw_header(canvas, state, weather, &layout, palette)?;
 
-    // 2. 中部 2 页弹簧滑动视口：第 1 页预报卡片 / 第 2 页 2×2 环境详情
-    let offset = state.weather_page_offset();
-    let slide_w = (layout.viewport.right - layout.viewport.left) + 16.0;
-    let clip = rect(
-        layout.viewport.left - 1.0,
-        layout.viewport.top - 1.0,
-        layout.viewport.right + 1.0,
-        layout.viewport.bottom + 1.0,
-    );
-    canvas.with_clip(clip, || {
-        if offset < 0.999 {
-            canvas.with_translation(-offset * slide_w, 0.0, || {
-                draw_forecast_card(canvas, state, weather, &layout, palette)
+    let drag_dx = state.local_drag_dx();
+    match tier {
+        LayoutTier::Standard => {
+            let offset = state.weather_page_offset();
+            let slide_w = (layout.viewport.right - layout.viewport.left) + 16.0;
+            let clip = rect(
+                layout.viewport.left - 1.0,
+                layout.viewport.top - 1.0,
+                layout.viewport.right + 1.0,
+                layout.viewport.bottom + 1.0,
+            );
+            canvas.with_clip(clip, || {
+                if offset < 0.999 {
+                    canvas.with_translation(-offset * slide_w + drag_dx, 0.0, || {
+                        draw_forecast_card(canvas, state, weather, &layout, palette)
+                    })?;
+                }
+                if offset > 0.001 {
+                    canvas.with_translation((1.0 - offset) * slide_w + drag_dx, 0.0, || {
+                        draw_metrics(canvas, state, weather, &layout, palette)
+                    })?;
+                }
+                Ok(())
             })?;
+            draw_pager(canvas, state, &layout, palette, offset)?;
         }
-        if offset > 0.001 {
-            canvas.with_translation((1.0 - offset) * slide_w, 0.0, || {
-                draw_metrics(canvas, state, weather, &layout, palette)
-            })?;
+        LayoutTier::Large => {
+            draw_forecast_card(canvas, state, weather, &layout, palette)?;
+            draw_metrics(canvas, state, weather, &layout, palette)?;
         }
-        Ok(())
-    })?;
+        LayoutTier::ExtraLarge => {
+            // 特大档：彻底去 Tab，左上 24h + 左下 4 项指标横排 + 右侧完整 5 天
+            primitives::draw_soft_card(canvas, layout.forecast_card, palette)?;
+            canvas.label_left(
+                "24小时温度趋势",
+                rect(
+                    layout.forecast_card.left + 12.0,
+                    layout.forecast_card.top + 8.0,
+                    layout.forecast_card.right - 12.0,
+                    layout.forecast_card.top + 24.0,
+                ),
+                11.0,
+                palette.ink80,
+            )?;
+            let hovered = match state.hovered_hit {
+                Some(IslandHit::WeatherHourlyNode(idx)) => Some(idx),
+                _ => None,
+            };
+            draw_hourly_view(canvas, state, &weather.slots, &layout, palette, hovered)?;
+            draw_metrics(canvas, state, weather, &layout, palette)?;
 
-    // 3. 底部居中变形胶囊分页指示器
-    draw_pager(canvas, state, &layout, palette, offset)?;
+            primitives::draw_soft_card(canvas, layout.daily_card, palette)?;
+            let title_row = rect(
+                layout.daily_card.left + 12.0,
+                layout.daily_card.top + 8.0,
+                layout.daily_card.right - 12.0,
+                layout.daily_card.top + 24.0,
+            );
+            canvas.label_left("未来5天预报", title_row, 11.0, palette.ink80)?;
+            if !weather.daily.is_empty() {
+                let count = weather.daily.len().min(5);
+                let min_c = weather.daily[..count].iter().map(|d| d.min_c).fold(f32::INFINITY, f32::min);
+                let max_c = weather.daily[..count].iter().map(|d| d.max_c).fold(f32::NEG_INFINITY, f32::max);
+                canvas.label_right(
+                    &format!(
+                        "{}° ~ {}°",
+                        format_temp(min_c, state.weather_fahrenheit),
+                        format_temp(max_c, state.weather_fahrenheit)
+                    ),
+                    title_row,
+                    10.0,
+                    palette.muted,
+                )?;
+            }
+            draw_daily_view(canvas, state, weather, &weather.daily, &layout, palette)?;
+        }
+    }
 
     Ok(())
 }
@@ -325,7 +408,7 @@ fn draw_header(
 
     // 左侧：主温度数字 + 度数符号
     let temp_str = format!("{}", format_temp(weather.temp_c, fahr));
-    let temp_font = if compact { 30.0 } else { 36.0 };
+    let temp_font = if layout.tier == LayoutTier::Large { 32.0 } else if compact { 30.0 } else { 36.0 };
     let temp_w = canvas.label_width_semibold(&temp_str, temp_font)?.max(28.0);
     canvas.label_left(
         &temp_str,
@@ -347,7 +430,7 @@ fn draw_header(
     )?;
 
     // 主天气矢量图标
-    let icon_size = if compact { 28.0 } else { 34.0 };
+    let icon_size = if layout.tier == LayoutTier::Large { 22.0 } else if compact { 28.0 } else { 34.0 };
     let icon_x = deg_x + 12.0;
     let icon_y = (h.top + h.bottom - icon_size) * 0.5;
     draw_weather_icon(
@@ -466,53 +549,10 @@ fn draw_forecast_card(
     palette: &Palette,
 ) -> Result<()> {
     let card = layout.forecast_card;
-    let radius = if layout.compact { 10.0 } else { 12.0 };
-    canvas.solid_round_rect(rounded(card, radius), card_fill(state.light_mode))?;
-    canvas.stroke_round_rect(rounded(card, radius), card_border(state.light_mode), 1.0)?;
+    primitives::draw_soft_card(canvas, card, palette)?;
 
-    // Tab 切换轨道：克制提亮面 + 细描边，无刺眼实心色块。
-    let track = rect(
-        layout.tab_hourly.left - 2.0,
-        layout.tab_hourly.top - 2.0,
-        layout.tab_daily.right + 2.0,
-        layout.tab_daily.bottom + 2.0,
-    );
-    let track_bg = if state.light_mode {
-        rgba(0.059, 0.090, 0.165, 0.06)
-    } else {
-        rgba(0.0, 0.0, 0.0, 0.24)
-    };
-    canvas.solid_round_rect(rounded(track, 8.0), track_bg)?;
-
-    let active_rect = if state.weather_daily_tab {
-        layout.tab_daily
-    } else {
-        layout.tab_hourly
-    };
-    let active_fill = if state.light_mode {
-        palette.tab_active
-    } else {
-        rgba(1.0, 1.0, 1.0, 0.12)
-    };
-    canvas.solid_round_rect(rounded(active_rect, 6.0), active_fill)?;
-    canvas.stroke_round_rect(rounded(active_rect, 6.0), card_border(state.light_mode), 1.0)?;
-
-    let tab_font = if layout.compact { 10.0 } else { 11.0 };
-    let hourly_fg = if !state.weather_daily_tab {
-        palette.ink
-    } else if state.hovered_hit == Some(IslandHit::WeatherTab(false)) {
-        palette.ink80
-    } else {
-        palette.muted
-    };
-    let daily_fg = if state.weather_daily_tab {
-        palette.ink
-    } else if state.hovered_hit == Some(IslandHit::WeatherTab(true)) {
-        palette.ink80
-    } else {
-        palette.muted
-    };
-    canvas.label("24小时", layout.tab_hourly, tab_font, hourly_fg)?;
+    let f_pad_x = if layout.compact { 10.0 } else { 12.0 };
+    let f_pad_y = if layout.compact { 7.0 } else { 10.0 };
     let daily_label = match weather.daily.len() {
         1 => "未来1天",
         2 => "未来2天",
@@ -520,9 +560,24 @@ fn draw_forecast_card(
         4 => "未来4天",
         _ => "未来5天",
     };
-    canvas.label(daily_label, layout.tab_daily, tab_font, daily_fg)?;
+    let seg = primitives::SegmentedControl::new(
+        card.left + f_pad_x,
+        card.top + f_pad_y,
+        &["24小时", daily_label],
+    );
+    let active_idx = usize::from(state.weather_daily_tab);
+    let hovered_seg = match state.hovered_hit {
+        Some(IslandHit::WeatherTab(false)) => Some(0),
+        Some(IslandHit::WeatherTab(true)) => Some(1),
+        _ => None,
+    };
+    let indicator = if (state.weather_seg_pos() - active_idx as f32).abs() > 1.0 {
+        active_idx as f32
+    } else {
+        state.weather_seg_pos()
+    };
+    seg.draw(canvas, active_idx, indicator, hovered_seg, palette)?;
 
-    // 右侧副标题：24小时模式悬停节点浮现明细；未来5天模式静谧展示区间温差。
     let hovered_node = match state.hovered_hit {
         Some(IslandHit::WeatherHourlyNode(idx)) if !state.weather_daily_tab => {
             weather.slots.get(idx).map(|slot| (idx, slot))
@@ -567,18 +622,28 @@ fn draw_forecast_card(
         )?;
     }
 
-    if state.weather_daily_tab {
-        draw_daily_view(canvas, state, weather, &weather.daily, layout, palette)
+    let inner_dx = if layout.tier == LayoutTier::Large {
+        state.local_drag_dx()
     } else {
-        draw_hourly_view(
-            canvas,
-            state,
-            &weather.slots,
-            layout,
-            palette,
-            hovered_node.map(|(i, _)| i),
-        )
-    }
+        0.0
+    };
+    let body_clip = rect(card.left + 2.0, seg.bounds.bottom, card.right - 2.0, card.bottom - 2.0);
+    canvas.with_clip(body_clip, || {
+        canvas.with_translation(inner_dx, 0.0, || {
+            if state.weather_daily_tab {
+                draw_daily_view(canvas, state, weather, &weather.daily, layout, palette)
+            } else {
+                draw_hourly_view(
+                    canvas,
+                    state,
+                    &weather.slots,
+                    layout,
+                    palette,
+                    hovered_node.map(|(i, _)| i),
+                )
+            }
+        })
+    })
 }
 
 fn draw_hourly_view(
@@ -684,39 +749,31 @@ fn draw_hourly_view(
             canvas.solid_round_rect(rounded(node, 8.0), hover_bg)?;
         }
 
-        let nh = node.bottom - node.top;
-        let time_h = (nh * 0.24).clamp(12.0, 16.0);
+        let nh = (node.bottom - node.top).max(36.0);
+        let time_h = (nh * 0.24).clamp(11.0, 14.0);
         let time_color = if i == active_idx { sky } else { palette.muted };
         canvas.label(
             &slot.hour,
             rect(node.left, node.top, node.right, node.top + time_h),
-            if compact { 9.5 } else { 10.5 },
+            if compact { 9.5 } else { 10.0 },
             time_color,
         )?;
 
-        let icon_s = if compact { 16.0 } else { 20.0 };
+        let temp_h = if compact { 14.0 } else { 16.0 };
+        let avail_for_icon = (nh - time_h - temp_h - 4.0).max(12.0);
+        let icon_s = avail_for_icon.min(if compact { 16.0 } else { 19.0 });
         let icon_x = (node.left + node.right - icon_s) * 0.5;
-        let icon_y = node.top + time_h + if compact { 2.0 } else { 4.0 };
+        let icon_y = node.top + time_h + 2.0;
         draw_weather_icon(canvas, slot.code, !slot.is_night, icon_x, icon_y, icon_s)?;
 
-        let temp_top = icon_y + icon_s + if compact { 2.0 } else { 4.0 };
-        let temp_h = if compact { 14.0 } else { 17.0 };
+        let temp_top = (icon_y + icon_s + 2.0).min(node.bottom - temp_h);
         let temp_str = format!("{}°", format_temp(slot.temp_c, fahr));
         canvas.label(
             &temp_str,
-            rect(node.left, temp_top, node.right, (temp_top + temp_h).min(node.bottom)),
-            if compact { 11.0 } else { 12.0 },
+            rect(node.left, temp_top, node.right, node.bottom),
+            if compact { 10.5 } else { 11.5 },
             if i == active_idx { palette.ink } else { palette.ink80 },
         )?;
-
-        if slot.precip_prob > 0 && node.bottom - (temp_top + temp_h) >= 10.0 {
-            canvas.label_regular(
-                &format!("{}%", slot.precip_prob),
-                rect(node.left, temp_top + temp_h, node.right, node.bottom),
-                9.5,
-                sky,
-            )?;
-        }
     }
     Ok(())
 }
@@ -863,14 +920,15 @@ fn draw_metrics(
     palette: &Palette,
 ) -> Result<()> {
     let compact = layout.compact;
-    let radius = if compact { 10.0 } else { 12.0 };
-    let pad_x = if compact { 10.0 } else { 14.0 };
+    let large = layout.tier == LayoutTier::Large;
+    let xl = layout.tier == LayoutTier::ExtraLarge;
+    let pad_x = 10.0;
     let pad_y = if compact { 6.0 } else { 9.0 };
     let title_font = if compact { 10.0 } else { 10.5 };
-    let val_font = if compact { 15.0 } else { 19.0 };
+    let val_font = 15.0;
     let desc_font = if compact { 9.5 } else { 10.5 };
     let head_h = if compact { 13.0 } else { 15.0 };
-    let val_h = if compact { 18.0 } else { 23.0 };
+    let val_h = if compact || xl { 18.0 } else { 23.0 };
     let sky = accent(state.light_mode);
     let track_bg = if state.light_mode {
         rgba(0.059, 0.090, 0.165, 0.09)
@@ -879,13 +937,19 @@ fn draw_metrics(
     };
 
     for card in layout.metrics {
-        canvas.solid_round_rect(rounded(card, radius), card_fill(state.light_mode))?;
-        canvas.stroke_round_rect(rounded(card, radius), card_border(state.light_mode), 1.0)?;
+        primitives::draw_soft_card(canvas, card, palette)?;
     }
 
     // 1. 湿度（左上）：数值 + 语义状态 + 底部湿度进度条
+    let value_top = |card: D2D_RECT_F| {
+        if large {
+            (card.top + card.bottom - val_h) * 0.5 + 4.0
+        } else {
+            card.top + pad_y + head_h + if compact { 2.0 } else { 4.0 }
+        }
+    };
     let c0 = layout.metrics[0];
-    let val_top = c0.top + pad_y + head_h + if compact { 2.0 } else { 4.0 };
+    let val_top = value_top(c0);
     canvas.label_left_regular(
         "湿度",
         rect(c0.left + pad_x, c0.top + pad_y, c0.right - 26.0, c0.top + pad_y + head_h),
@@ -907,12 +971,14 @@ fn draw_metrics(
         val_font,
         palette.ink,
     )?;
-    canvas.label_right(
-        humidity_desc(weather.humidity),
-        rect(c0.left + pad_x + hum_w + 6.0, val_top + 2.0, c0.right - pad_x, val_top + val_h),
-        desc_font,
-        palette.muted,
-    )?;
+    if !xl {
+        canvas.label_right(
+            humidity_desc(weather.humidity),
+            rect(c0.left + pad_x + hum_w + 6.0, val_top + 2.0, c0.right - pad_x, val_top + val_h),
+            desc_font,
+            palette.muted,
+        )?;
+    }
     let bar_h = 4.0;
     let bar_y0 = (c0.bottom - pad_y - bar_h).max(val_top + val_h + 2.0);
     if bar_y0 + bar_h <= c0.bottom - 2.0 {
@@ -930,7 +996,7 @@ fn draw_metrics(
 
     // 2. 风力（右上）：主数值 + 辅助换算 + 底部风向与风力描述
     let c1 = layout.metrics[1];
-    let val_top1 = c1.top + pad_y + head_h + if compact { 2.0 } else { 4.0 };
+    let val_top1 = value_top(c1);
     canvas.label_left_regular(
         "风力",
         rect(c1.left + pad_x, c1.top + pad_y, c1.right - 26.0, c1.top + pad_y + head_h),
@@ -985,7 +1051,7 @@ fn draw_metrics(
 
     // 3. 紫外线（左下）：数值 + 语义等级 + 建议 + 底部光谱标尺
     let c2 = layout.metrics[2];
-    let val_top2 = c2.top + pad_y + head_h + if compact { 2.0 } else { 4.0 };
+    let val_top2 = value_top(c2);
     canvas.label_left_regular(
         "紫外线",
         rect(c2.left + pad_x, c2.top + pad_y, c2.right - 26.0, c2.top + pad_y + head_h),
@@ -1000,6 +1066,7 @@ fn draw_metrics(
         palette.muted,
     )?;
     let (uv_label, uv_desc) = uv_meta(weather.uv_index);
+    let uv_desc = if large && uv_label == "弱" { "无需防护" } else { uv_desc };
     let uv_str = format!("{:.1}", weather.uv_index);
     let uv_w = canvas.label_width_semibold(&uv_str, val_font)?;
     canvas.label_left(
@@ -1019,7 +1086,7 @@ fn draw_metrics(
             uv_fg,
         )?;
     }
-    if label_x + label_w + 16.0 < c2.right - pad_x {
+    if !xl && label_x + label_w + 16.0 < c2.right - pad_x {
         canvas.label_right(
             uv_desc,
             rect(label_x + label_w + 6.0, val_top2 + 2.0, c2.right - pad_x, val_top2 + val_h),
@@ -1053,7 +1120,7 @@ fn draw_metrics(
 
     // 4. 日出 / 日落（右下）：日出日落时间 + 底部琥珀色日照进度条
     let c3 = layout.metrics[3];
-    let val_top3 = c3.top + pad_y + head_h + if compact { 2.0 } else { 4.0 };
+    let val_top3 = value_top(c3);
     canvas.label_left_regular(
         "日出 / 日落",
         rect(c3.left + pad_x, c3.top + pad_y, c3.right - 26.0, c3.top + pad_y + head_h),
@@ -1067,7 +1134,7 @@ fn draw_metrics(
         11.0,
         palette.muted,
     )?;
-    let time_font = if compact { 13.0 } else { 16.0 };
+    let time_font = if xl { 10.5 } else if large { 12.0 } else { 13.0 };
     canvas.label_left(
         &weather.sunrise,
         rect(c3.left + pad_x, val_top3 + 1.0, c3.right - pad_x, val_top3 + val_h),
@@ -1515,7 +1582,7 @@ mod tests {
     #[test]
     fn two_page_layout_gives_daily_rows_and_metrics_room() {
         let area = rect(0.0, 0.0, 480.0, 232.0);
-        let layout = WeatherLayout::compute(area, 7);
+        let layout = WeatherLayout::compute(area, 7, LayoutTier::Standard);
 
         let daily_row_h = (layout.daily_area.bottom - layout.daily_area.top) / 5.0;
         assert!(
@@ -1537,23 +1604,23 @@ mod tests {
         let mut state = IslandState::new(&Island::default());
         state.weather = Some(sample_weather());
         let area = rect(0.0, 0.0, 480.0, 232.0);
-        let layout = WeatherLayout::compute(area, 7);
+        let layout = WeatherLayout::compute(area, 7, LayoutTier::Standard);
 
         let dot0 = layout.pager_dots[0];
         let dot1 = layout.pager_dots[1];
         assert_eq!(
-            hit_test(&state, area, (dot0.left + dot0.right) * 0.5, (dot0.top + dot0.bottom) * 0.5),
+            hit_test(&state, area, LayoutTier::Standard, (dot0.left + dot0.right) * 0.5, (dot0.top + dot0.bottom) * 0.5),
             Some(IslandHit::WeatherPage(0))
         );
         assert_eq!(
-            hit_test(&state, area, (dot1.left + dot1.right) * 0.5, (dot1.top + dot1.bottom) * 0.5),
+            hit_test(&state, area, LayoutTier::Standard, (dot1.left + dot1.right) * 0.5, (dot1.top + dot1.bottom) * 0.5),
             Some(IslandHit::WeatherPage(1))
         );
 
         let tab_daily = layout.tab_daily;
         let tab_x = (tab_daily.left + tab_daily.right) * 0.5;
         let tab_y = (tab_daily.top + tab_daily.bottom) * 0.5;
-        assert_eq!(hit_test(&state, area, tab_x, tab_y), Some(IslandHit::WeatherTab(true)));
+        assert_eq!(hit_test(&state, area, LayoutTier::Standard, tab_x, tab_y), Some(IslandHit::WeatherTab(true)));
 
         // Switch to Page 2: spring animates and Page 1 tabs are no longer hit-tested.
         state.set_mode(IslandMode::Expanded);
@@ -1561,7 +1628,7 @@ mod tests {
         state.set_weather_page(1);
         assert_eq!(state.weather_page(), 1);
         assert!(state.is_animating());
-        assert_eq!(hit_test(&state, area, tab_x, tab_y), None);
+        assert_eq!(hit_test(&state, area, LayoutTier::Standard, tab_x, tab_y), None);
 
         state.advance(Duration::from_millis(50));
         assert!((0.0..1.0).contains(&state.weather_page_offset()));

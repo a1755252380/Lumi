@@ -7,7 +7,7 @@ import {
 export { DesktopEditor, WidgetPanelWindow, DesktopTile, EditorTask } from "pages/widget_editor.slint";
 export { CompanionChat, ChatLine, MemoryRow, ChatState } from "chat.slint";
 import { CompanionChatView } from "chat.slint";
-import { PersonaCard, PersonaDialog } from "pages/persona.slint";
+import { PersonaCard, PersonaDialog, PersonaDetailDialog } from "pages/persona.slint";
 import { SettingsFeedback } from "feedback.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Settings, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow } from "settings.slint";
@@ -220,7 +220,7 @@ export component SettingsCenter inherits Window {
     private property <bool> extension-modal: extension-config-open && Extensions.fields.length > 8;
     private property <bool> extension-drawer: extension-config-open && Extensions.fields.length <= 8;
     private property <bool> drawer-open: Settings.drawer != "" || extension-drawer;
-    private property <bool> covered: Settings.form-busy || Settings.persona-open || Settings.history-open || Settings.persona-busy || drawer-open || extension-modal || feedback.covered || Settings.diagnostics-open || Settings.device-audit-open || Settings.app-update-modal-open;
+    private property <bool> covered: Settings.form-busy || Settings.pa-open || Settings.persona-open || Settings.history-open || Settings.persona-busy || drawer-open || extension-modal || feedback.covered || Settings.diagnostics-open || Settings.device-audit-open || Settings.app-update-modal-open;
     private property <bool> diagnostics-open: Settings.diagnostics-open;
     private property <bool> device-audit-open: Settings.device-audit-open;
     public function request-provider(id: string) {
@@ -1455,7 +1455,8 @@ export component SettingsCenter inherits Window {
 
     FocusScope {
         focus-on-click: false;
-        enabled: (Settings.persona-open || Settings.history-open || Settings.persona-busy) && !Settings.form-busy && !Settings.unsaved-open;
+        enabled: (Settings.pa-open || Settings.persona-open || Settings.history-open || Settings.persona-detail-open || Settings.persona-busy) && !Settings.form-busy && !Settings.unsaved-open;
+        PersonaDetailDialog { width: root.width; height: root.height; }
         PersonaDialog { width: root.width; height: root.height; }
     }
 

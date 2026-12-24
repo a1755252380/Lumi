@@ -23,7 +23,8 @@ use lumi_mail::copy_code;
 use lumi_plugin_host::{DevHost, HostPluginEvent, registry::PackKind};
 use lumi_render::window::{
     OVERLAY_CAPTURE_LOST, OVERLAY_DPI_CHANGED, OVERLAY_MOUSE_CLICK, OVERLAY_MOUSE_LEAVE,
-    OVERLAY_MOUSE_MOVE, OVERLAY_MOUSE_PRESS, OVERLAY_MOUSE_RCLICK, OVERLAY_MOUSE_WHEEL,
+    OVERLAY_MOUSE_HWHEEL, OVERLAY_MOUSE_MOVE, OVERLAY_MOUSE_PRESS, OVERLAY_MOUSE_RCLICK,
+    OVERLAY_MOUSE_WHEEL,
     overlay_point,
 };
 use lumi_taskbar::TaskbarController;
@@ -67,7 +68,7 @@ fn sync_feature_tick_timer(
     } else if has_widgets {
         // 空闲时仅做微秒级桌面指针命中检测（无脏位不重绘），保证悬停/按压与静默环境态即时响应。
         Some(45)
-    } else if config.aesthetics.auto_day_night_theme {
+    } else if config.aesthetics.auto_day_night_theme || config.aesthetics.hide_desktop_icons {
         Some(1000)
     } else {
         None
@@ -1292,6 +1293,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     }
                     Some(IslandHit::WeatherTab(daily)) => {
                         scene.state.weather_daily_tab = daily;
+                        scene.state.sync_seg_targets();
                     }
                     Some(IslandHit::WeatherPage(page)) => {
                         scene.state.set_weather_page(page);
@@ -1313,8 +1315,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     }
                     Some(IslandHit::DeviceFilter(filter)) => scene.state.set_device_filter(filter),
                     Some(IslandHit::NextDevicePage) => scene.state.next_device_page(),
-                    Some(IslandHit::StepQuota(forward)) => scene.state.step_quota(forward),
-                    Some(IslandHit::SelectQuota(index)) => scene.state.select_quota(index),
+                    Some(IslandHit::StepQuota(forward)) => {
+                        scene.state.step_quota(forward);
+                        scene.state.sync_seg_targets();
+                    }
+                    Some(IslandHit::SelectQuota(index)) => {
+                        scene.state.select_quota(index);
+                        scene.state.sync_seg_targets();
+                    }
                     Some(IslandHit::NextPluginPage) => scene.state.next_plugin_page(),
                     Some(IslandHit::CopyOtp) => {
                         if let Some(alert) = scene.state.pending_otp(Instant::now()) {
@@ -1347,6 +1355,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         }
                     }
                     Some(IslandHit::ToggleOutputMute) => toggle_output_mute(&mut scene.state),
+                    Some(IslandHit::SetOutputVolume { fraction }) => {
+                        crate::providers::audio::set_output_volume(&mut scene.state, fraction);
+                    }
                     Some(IslandHit::TogglePanelLyrics) => {
                         scene.state.show_lyric_controls = !scene.state.show_lyric_controls;
                     }
@@ -1400,7 +1411,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 let hit = scene.hit(point);
                 let volume = matches!(
                     hit,
-                    Some(IslandHit::SelectEndpoint { .. } | IslandHit::ToggleOutputMute)
+                    Some(
+                        IslandHit::SelectEndpoint { .. }
+                            | IslandHit::ToggleOutputMute
+                            | IslandHit::SetOutputVolume { .. }
+                    )
                 );
                 let changed = if scene.content_drag.is_some() || scene.drag.is_some() || delta == 0
                 {
@@ -1410,13 +1425,37 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 } else if let Some(changed) = scene.slot_wheel(point, delta < 0) {
                     scene.sync_managed_slot_timer(host.0)?;
                     changed
+                } else if scene.state.mode() == IslandMode::Expanded {
+                    scene
+                        .island_frame()
+                        .is_some_and(|(frame, scale)| {
+                            let fx = point.x as f32 * scale;
+                            let fy = point.y as f32 * scale;
+                            frame.contains(fx, fy)
+                                && (frame.is_on_dock(fx, fy, &scene.state)
+                                    || !frame.is_scrollable_content(fx, fy, &scene.state))
+                        })
+                        && scene.state.try_wheel_switch_panel(delta < 0, Instant::now())
+                } else {
+                    false
+                };
+                if changed {
+                    scene.redraw(host.0, &config.island)?;
+                }
+                None
+            }
+            OVERLAY_MOUSE_HWHEEL if message.hwnd == host.0 => {
+                let point = overlay_point(message.lParam);
+                let delta = message.wParam.0 as i16;
+                let changed = if scene.content_drag.is_some() || scene.drag.is_some() || delta == 0
+                {
+                    false
                 } else if scene.state.mode() == IslandMode::Expanded
                     && scene.island_frame().is_some_and(|(frame, scale)| {
                         frame.contains(point.x as f32 * scale, point.y as f32 * scale)
                     })
                 {
-                    scene.state.set_panel_page(delta < 0);
-                    true
+                    scene.state.try_wheel_switch_panel(delta > 0, Instant::now())
                 } else {
                     false
                 };
@@ -1610,6 +1649,20 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 scene.sync_dock(&config);
                 scene.reset_spectrum_window();
                 scene.redraw_spectrum(host.0, &config);
+                let mut ctx = RuntimeContext {
+                    host: host.0,
+                    config: &config,
+                    config_path: &path,
+                    events: &events,
+                };
+                registry.dispatch_action(
+                    &ModuleAction::Command {
+                        target: "desktop_aesthetics",
+                        name: crate::modules::desktop_aesthetics::ACTION_RECHECK_DESKTOP_ICONS
+                            .into(),
+                    },
+                    &mut ctx,
+                );
                 None
             }
             _ => {

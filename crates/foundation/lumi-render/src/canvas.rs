@@ -453,14 +453,13 @@ impl<'a> Canvas<'a> {
         Ok(())
     }
 
-    pub fn fill_notch_with_ears(
+    pub fn notch_with_ears_geometry(
         &self,
         width: f32,
         height: f32,
         ear: f32,
         radius: f32,
-        fill: D2D1_COLOR_F,
-    ) -> Result<()> {
+    ) -> Result<ID2D1PathGeometry> {
         let left = ear;
         let right = width - ear;
         let bottom = height;
@@ -504,7 +503,20 @@ impl<'a> Canvas<'a> {
             );
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             sink.Close()?;
+            Ok(path)
+        }
+    }
 
+    pub fn fill_notch_with_ears(
+        &self,
+        width: f32,
+        height: f32,
+        ear: f32,
+        radius: f32,
+        fill: D2D1_COLOR_F,
+    ) -> Result<()> {
+        let path = self.notch_with_ears_geometry(width, height, ear, radius)?;
+        unsafe {
             let fill_brush = self.context.CreateSolidColorBrush(&fill, None)?;
             self.context
                 .FillGeometry(&path, &fill_brush, None::<&ID2D1Brush>);

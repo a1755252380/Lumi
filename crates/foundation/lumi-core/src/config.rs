@@ -1138,7 +1138,7 @@ impl Island {
     pub fn expanded_slot_order(&self) -> Vec<IslandPanelSlot> {
         use IslandPanelSlot::*;
         if self.island_icon_nav && self.expanded_slots == IslandPanelSlot::DEFAULT_ORDER {
-            return vec![Companion, Media, Workspace, Devices, Quota, Weather, Mail, Extensions];
+            return vec![Companion, Media, Weather, Quota, Devices, Mail, Workspace, Extensions];
         }
         let mut slots = Vec::with_capacity(IslandPanelSlot::DEFAULT_ORDER.len() + IslandPanelSlot::MAX_EMPTY);
         let mut empty = 0;
@@ -1159,6 +1159,7 @@ impl Island {
         match self.expanded_size {
             IslandExpandedSize::Standard if self.island_icon_nav => [520, 280],
             IslandExpandedSize::Large if self.island_icon_nav => [680, 344],
+            IslandExpandedSize::ExtraLarge if self.island_icon_nav => [820, 400],
             IslandExpandedSize::Standard => Self::STANDARD_EXPANDED_SIZE,
             IslandExpandedSize::Large => [640, 300],
             IslandExpandedSize::ExtraLarge => [768, 360],
@@ -2939,13 +2940,14 @@ mod tests {
     fn island_slot_arrangement_persists_and_old_configs_keep_the_default_order() {
         let previous: AppConfig = toml::from_str("[island]\nshow_quota_tab = false").unwrap();
         assert_eq!(previous.island.expanded_slots, IslandPanelSlot::DEFAULT_ORDER);
-        assert_eq!(previous.island.expanded_slot_order()[2], IslandPanelSlot::Workspace);
+        assert_eq!(previous.island.expanded_slot_order()[2], IslandPanelSlot::Weather);
 
         let mut config = Island::default();
         config.expanded_slots = vec![IslandPanelSlot::Mail, IslandPanelSlot::Empty];
         config.standby_icons = [vec![StandbyIcon::Empty, StandbyIcon::Quota], vec![]];
         let restored: Island = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
         assert_eq!(restored.expanded_slots, config.expanded_slots);
+        assert_eq!(restored.expanded_slot_order()[0], IslandPanelSlot::Mail);
         assert_eq!(restored.standby_icons, config.standby_icons);
     }
 

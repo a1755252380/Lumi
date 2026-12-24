@@ -179,6 +179,34 @@ impl LyricTimeline {
         )
     }
 
+    /// 返回当前歌词行及其前后各 `radius` 行（供标准 3 行 / 大 5 行 / 特大 7 行渐隐歌词流使用）。
+    pub fn lines_window_at(&self, position_secs: f32, radius: usize) -> Vec<(i32, &str)> {
+        let mut out = Vec::with_capacity(radius * 2 + 1);
+        if !self.is_synced() {
+            for (i, line) in self.plain.iter().take(radius + 1).enumerate() {
+                out.push((i as i32, line.as_str()));
+            }
+            return out;
+        }
+        if self.timed.is_empty() {
+            return out;
+        }
+        let next = self
+            .timed
+            .partition_point(|(time, _)| *time <= position_secs);
+        let cur = next.saturating_sub(1);
+        let r = radius as isize;
+        for delta in -r..=r {
+            let idx = cur as isize + delta;
+            if idx >= 0
+                && let Some((_, line)) = self.timed.get(idx as usize)
+            {
+                out.push((delta as i32, line.as_ref()));
+            }
+        }
+        out
+    }
+
     pub fn next_boundary(&self, position_secs: f32) -> Option<f32> {
         let next = self
             .timed

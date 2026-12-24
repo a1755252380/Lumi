@@ -9,6 +9,7 @@ path = "src/bin/lumi-settings.rs"
 
 [dependencies]
 lumi-sdk = { path = "../../foundation/lumi-sdk" }
+sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 lumi-audio = { path = "../../providers/lumi-audio" }

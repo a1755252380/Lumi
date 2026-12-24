@@ -42,6 +42,7 @@ fn key(item: &QuotaSnapshot) -> (&str, Option<Period>) {
     (name, period)
 }
 
+#[allow(dead_code)]
 pub(crate) fn group_label(item: &QuotaSnapshot) -> &str {
     let (pool, period) = key(item);
     if period.is_some() && pool.is_empty() {

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"
+  />
+  <title>小雨 · 人格与共同记忆</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="focus-v1/focus.css" />
+  <link rel="stylesheet" href="persona-archive.css" />
+  <body>
+    <aside></aside>
+    <main>
+      <header></header>
+      <article></article>
+    </main>
+    <dialog></dialog>
+    <output role="status" hidden></output>
+    <script src="catalog.js"></script>
+    <script src="controls.js"></script>
+    <script src="desktop.js"></script>
+    <script src="services.js"></script>
+    <script src="personal.js"></script>
+    <script src="widget-launcher.js"></script>
+    <script src="app.js"></script>
+    <script src="focus-v1/focus.js"></script>
+    <div id="panel">
+      <section id="summary"></section>
+      <div class="segment" id="tabs"></div>
+      <div id="page"></div>
+    </div>
+    <dialog id="ask">
+      <h3 id="question"></h3>
+      <p id="impact"></p>
+      <div class="tools">
+        <button id="cancel" autofocus>取消</button
+        ><button class="primary" id="accept"></button>
+      </div>
+    </dialog>
+
+    <script src="persona-archive.js"></script>
+  </body>
+</html>

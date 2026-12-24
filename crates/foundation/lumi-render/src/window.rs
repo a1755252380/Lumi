@@ -51,6 +51,7 @@ pub const OVERLAY_MOUSE_LEAVE: u32 = WM_APP + 26;
 pub const OVERLAY_MOUSE_WHEEL: u32 = WM_APP + 27;
 pub const OVERLAY_CAPTURE_LOST: u32 = WM_APP + 28;
 pub const OVERLAY_MOUSE_RCLICK: u32 = WM_APP + 29;
+pub const OVERLAY_MOUSE_HWHEEL: u32 = WM_APP + 190;
 
 /// Decodes signed client pixel coordinates forwarded by the overlay window.
 pub fn overlay_point(value: LPARAM) -> POINT {
@@ -677,7 +678,7 @@ unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             WM_NCHITTEST | WM_MOUSEACTIVATE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP
-            | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_MOUSEWHEEL => {
+            | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
                 let interactive = style & WS_EX_TRANSPARENT.0 == 0;
                 if msg == WM_NCHITTEST {
@@ -719,17 +720,18 @@ unsafe extern "system" fn window_proc(
                                 });
                                 (OVERLAY_MOUSE_MOVE, source, lparam)
                             }
-                            WM_MOUSEWHEEL => {
+                            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                                 let mut point = overlay_point(lparam);
                                 if !ScreenToClient(hwnd, &mut point).as_bool() {
                                     return LRESULT(0);
                                 }
                                 let delta = ((wparam.0 >> 16) as i16) as isize;
-                                (
-                                    OVERLAY_MOUSE_WHEEL,
-                                    WPARAM(delta as usize),
-                                    pack_point(point),
-                                )
+                                let out_msg = if msg == WM_MOUSEHWHEEL {
+                                    OVERLAY_MOUSE_HWHEEL
+                                } else {
+                                    OVERLAY_MOUSE_WHEEL
+                                };
+                                (out_msg, WPARAM(delta as usize), pack_point(point))
                             }
                             _ => unreachable!(),
                         };

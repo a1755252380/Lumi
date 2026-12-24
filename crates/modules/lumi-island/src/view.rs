@@ -1,7 +1,10 @@
 use std::{borrow::Cow, sync::OnceLock, time::Instant};
 
 mod navigation;
+mod primitives;
 mod slot_surfaces;
+
+pub use primitives::LayoutTier;
 
 use lumi_audio::AudioEndpoint;
 use lumi_core::{
@@ -23,7 +26,7 @@ use windows::{
 
 use crate::{
     DockEdge, IslandMode, IslandPage, IslandState, MailFilter,
-    state::{IDLE_SIZE, IslandToast, MONITOR_PAGE_SIZE, NOTCH_EAR, PEEK_SIZE, PanelDetail, SIDE_BADGE_GAP, SIDE_BADGE_SIZE, SIDE_BADGE_STEP},
+    state::{EXPANDED_NOTCH_EAR, IDLE_SIZE, IslandToast, MONITOR_PAGE_SIZE, NOTCH_EAR, PEEK_SIZE, PanelDetail, SIDE_BADGE_GAP, SIDE_BADGE_SIZE, SIDE_BADGE_STEP},
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +43,7 @@ pub enum IslandHit {
     PokeRobot,
     OpenPlayer,
     ToggleOutputMute,
+    SetOutputVolume { fraction: f32 },
     TogglePanelLyrics,
     LyricOffset(i32),
     TogglePeekLyrics,
@@ -91,6 +95,10 @@ const ROW_OFFSET: f32 = 22.0;
 
 struct Palette {
     fill: D2D1_COLOR_F,
+    island_border: D2D1_COLOR_F,
+    surface_1: D2D1_COLOR_F,
+    surface_2: D2D1_COLOR_F,
+    surface_hover: D2D1_COLOR_F,
     ink: D2D1_COLOR_F,
     ink80: D2D1_COLOR_F,
     muted: D2D1_COLOR_F,
@@ -101,10 +109,21 @@ struct Palette {
     chip: D2D1_COLOR_F,
     chip_hover: D2D1_COLOR_F,
     tab_active: D2D1_COLOR_F,
+    seg_pill_bg: D2D1_COLOR_F,
+    seg_pill_shadow: D2D1_COLOR_F,
+    seg_pill_highlight: D2D1_COLOR_F,
+    dock_bg: D2D1_COLOR_F,
+    dock_pill_bg: D2D1_COLOR_F,
+    dock_pill_shadow: D2D1_COLOR_F,
+    dock_pill_highlight: D2D1_COLOR_F,
+    light_t: f32,
+    shelf_tile_top: D2D1_COLOR_F,
+    shelf_tile_bottom: D2D1_COLOR_F,
     track: D2D1_COLOR_F,
     btn_bg: D2D1_COLOR_F,
     btn_fg: D2D1_COLOR_F,
     accent: D2D1_COLOR_F,
+    accent_soft: D2D1_COLOR_F,
     blue: D2D1_COLOR_F,
     emerald: D2D1_COLOR_F,
     amber: D2D1_COLOR_F,
@@ -130,6 +149,10 @@ impl Palette {
         let t = t.clamp(0.0, 1.0);
         Self {
             fill: lerp_color(from.fill, to.fill, t),
+            island_border: lerp_color(from.island_border, to.island_border, t),
+            surface_1: lerp_color(from.surface_1, to.surface_1, t),
+            surface_2: lerp_color(from.surface_2, to.surface_2, t),
+            surface_hover: lerp_color(from.surface_hover, to.surface_hover, t),
             ink: lerp_color(from.ink, to.ink, t),
             ink80: lerp_color(from.ink80, to.ink80, t),
             muted: lerp_color(from.muted, to.muted, t),
@@ -140,10 +163,21 @@ impl Palette {
             chip: lerp_color(from.chip, to.chip, t),
             chip_hover: lerp_color(from.chip_hover, to.chip_hover, t),
             tab_active: lerp_color(from.tab_active, to.tab_active, t),
+            seg_pill_bg: lerp_color(from.seg_pill_bg, to.seg_pill_bg, t),
+            seg_pill_shadow: lerp_color(from.seg_pill_shadow, to.seg_pill_shadow, t),
+            seg_pill_highlight: lerp_color(from.seg_pill_highlight, to.seg_pill_highlight, t),
+            dock_bg: lerp_color(from.dock_bg, to.dock_bg, t),
+            dock_pill_bg: lerp_color(from.dock_pill_bg, to.dock_pill_bg, t),
+            dock_pill_shadow: lerp_color(from.dock_pill_shadow, to.dock_pill_shadow, t),
+            dock_pill_highlight: lerp_color(from.dock_pill_highlight, to.dock_pill_highlight, t),
+            light_t: from.light_t + (to.light_t - from.light_t) * t,
+            shelf_tile_top: lerp_color(from.shelf_tile_top, to.shelf_tile_top, t),
+            shelf_tile_bottom: lerp_color(from.shelf_tile_bottom, to.shelf_tile_bottom, t),
             track: lerp_color(from.track, to.track, t),
             btn_bg: lerp_color(from.btn_bg, to.btn_bg, t),
             btn_fg: lerp_color(from.btn_fg, to.btn_fg, t),
             accent: lerp_color(from.accent, to.accent, t),
+            accent_soft: lerp_color(from.accent_soft, to.accent_soft, t),
             blue: lerp_color(from.blue, to.blue, t),
             emerald: lerp_color(from.emerald, to.emerald, t),
             amber: lerp_color(from.amber, to.amber, t),
@@ -151,25 +185,39 @@ impl Palette {
         }
     }
 
-
     fn new(light: bool) -> Self {
         if light {
             Self {
-                fill: rgba(1.0, 1.0, 1.0, 0.96),
-                ink: rgb(0x18, 0x18, 0x1b),
-                ink80: rgba(0.094, 0.094, 0.106, 0.82),
-                muted: rgba(0.094, 0.094, 0.106, 0.54),
-                status_text: rgba(0.094, 0.094, 0.106, 0.68),
+                fill: rgb(0xf8, 0xfa, 0xfc),
+                island_border: rgba(0.059, 0.090, 0.165, 0.08),
+                surface_1: rgba(0.059, 0.090, 0.165, 0.045),
+                surface_2: rgba(0.059, 0.090, 0.165, 0.08),
+                surface_hover: rgba(0.059, 0.090, 0.165, 0.10),
+                ink: rgb(0x0f, 0x17, 0x2a),
+                ink80: rgb(0x47, 0x55, 0x69),
+                muted: rgb(0x64, 0x74, 0x8b),
+                status_text: rgba(0.059, 0.090, 0.165, 0.68),
                 battery_alert_text: rgb(0x9f, 0x12, 0x39),
-                subtle: rgba(0.094, 0.094, 0.106, 0.30),
+                subtle: rgba(0.059, 0.090, 0.165, 0.30),
                 divider: rgba(0.059, 0.090, 0.165, 0.07),
-                chip: rgb(0xf3, 0xf4, 0xf6),
-                chip_hover: rgb(0xe5, 0xe7, 0xeb),
-                tab_active: rgb(0xff, 0xff, 0xff),
+                chip: rgba(0.059, 0.090, 0.165, 0.045),
+                chip_hover: rgba(0.059, 0.090, 0.165, 0.10),
+                tab_active: rgba(1.0, 1.0, 1.0, 0.94),
+                seg_pill_bg: rgba(1.0, 1.0, 1.0, 0.94),
+                seg_pill_shadow: rgba(0.059, 0.090, 0.165, 0.12),
+                seg_pill_highlight: rgba(1.0, 1.0, 1.0, 0.98),
+                dock_bg: rgba(0.059, 0.090, 0.165, 0.055),
+                dock_pill_bg: rgba(0.145, 0.388, 0.922, 0.15),
+                dock_pill_shadow: rgba(0.145, 0.388, 0.922, 0.12),
+                dock_pill_highlight: rgba(1.0, 1.0, 1.0, 0.85),
+                light_t: 1.0,
+                shelf_tile_top: rgba(1.0, 1.0, 1.0, 0.96),
+                shelf_tile_bottom: rgba(0.945, 0.961, 0.976, 0.86),
                 track: rgba(0.059, 0.090, 0.165, 0.09),
-                btn_bg: rgb(0x18, 0x18, 0x1b),
+                btn_bg: rgb(0x0f, 0x17, 0x2a),
                 btn_fg: rgb(0xff, 0xff, 0xff),
-                accent: rgb(0x02, 0x84, 0xc7),
+                accent: rgb(0x25, 0x63, 0xeb),
+                accent_soft: rgba(0.145, 0.388, 0.922, 0.14),
                 blue: rgb(0x25, 0x63, 0xeb),
                 emerald: rgb(0x05, 0x96, 0x69),
                 amber: rgb(0xd9, 0x77, 0x06),
@@ -177,21 +225,36 @@ impl Palette {
             }
         } else {
             Self {
-                fill: rgb(0x0d, 0x0e, 0x12),
-                ink: rgb(0xf8, 0xfa, 0xfc),
-                ink80: rgba(0.973, 0.980, 0.988, 0.84),
-                muted: rgba(0.973, 0.980, 0.988, 0.58),
-                status_text: rgba(0.973, 0.980, 0.988, 0.58),
+                fill: rgb(0x0e, 0x11, 0x17),
+                island_border: rgba(1.0, 1.0, 1.0, 0.08),
+                surface_1: rgba(1.0, 1.0, 1.0, 0.048),
+                surface_2: rgba(1.0, 1.0, 1.0, 0.085),
+                surface_hover: rgba(1.0, 1.0, 1.0, 0.11),
+                ink: rgb(0xf1, 0xf5, 0xf9),
+                ink80: rgb(0x94, 0xa3, 0xb8),
+                muted: rgb(0x64, 0x74, 0x8b),
+                status_text: rgba(0.945, 0.961, 0.976, 0.62),
                 battery_alert_text: rgb(0xfb, 0x71, 0x85),
-                subtle: rgba(0.973, 0.980, 0.988, 0.34),
+                subtle: rgba(0.945, 0.961, 0.976, 0.34),
                 divider: rgba(1.0, 1.0, 1.0, 0.08),
-                chip: rgba(1.0, 1.0, 1.0, 0.068),
-                chip_hover: rgba(1.0, 1.0, 1.0, 0.125),
-                tab_active: rgba(1.0, 1.0, 1.0, 0.16),
+                chip: rgba(1.0, 1.0, 1.0, 0.048),
+                chip_hover: rgba(1.0, 1.0, 1.0, 0.11),
+                tab_active: rgba(1.0, 1.0, 1.0, 0.12),
+                seg_pill_bg: rgba(1.0, 1.0, 1.0, 0.12),
+                seg_pill_shadow: rgba(0.0, 0.0, 0.0, 0.26),
+                seg_pill_highlight: rgba(1.0, 1.0, 1.0, 0.14),
+                dock_bg: rgba(1.0, 1.0, 1.0, 0.055),
+                dock_pill_bg: rgba(0.231, 0.510, 0.965, 0.28),
+                dock_pill_shadow: rgba(0.231, 0.510, 0.965, 0.24),
+                dock_pill_highlight: rgba(1.0, 1.0, 1.0, 0.16),
+                light_t: 0.0,
+                shelf_tile_top: rgba(1.0, 1.0, 1.0, 0.095),
+                shelf_tile_bottom: rgba(1.0, 1.0, 1.0, 0.045),
                 track: rgba(1.0, 1.0, 1.0, 0.14),
-                btn_bg: rgb(0xff, 0xff, 0xff),
+                btn_bg: rgb(0xf1, 0xf5, 0xf9),
                 btn_fg: rgb(0x0f, 0x17, 0x2a),
-                accent: rgb(0x38, 0xbd, 0xf8),
+                accent: rgb(0x3b, 0x82, 0xf6),
+                accent_soft: rgba(0.231, 0.510, 0.965, 0.22),
                 blue: rgb(0x3b, 0x82, 0xf6),
                 emerald: rgb(0x34, 0xd3, 0x99),
                 amber: rgb(0xf5, 0x9e, 0x0b),
@@ -252,7 +315,10 @@ const MEDIA_HITS: [IslandHit; 3] = [
 
 fn notch_ear(width: f32, height: f32, state: &IslandState) -> f32 {
     if state.has_top_notch() {
-        NOTCH_EAR.min(width / 4.0).min(height * 0.45)
+        let (_, expanded_height) = state.expanded_size_dips();
+        let expand_t = ((height - PEEK_SIZE.1) / (expanded_height - PEEK_SIZE.1).max(1.0)).clamp(0.0, 1.0);
+        let target_ear = NOTCH_EAR + (EXPANDED_NOTCH_EAR - NOTCH_EAR) * expand_t;
+        target_ear.min(width / 4.0).min(height * 0.45)
     } else {
         0.0
     }
@@ -261,6 +327,8 @@ fn notch_ear(width: f32, height: f32, state: &IslandState) -> f32 {
 const LYRIC_OFFSETS: [i32; 2] = [-500, 500];
 
 struct Layout {
+    #[allow(dead_code)]
+    tier: LayoutTier,
     navigation: Option<navigation::Navigation>,
     size: (f32, f32),
     content: D2D_RECT_F,
@@ -276,6 +344,7 @@ struct Layout {
     lyrics: D2D_RECT_F,
     peek_lyrics: D2D_RECT_F,
     volume: D2D_RECT_F,
+    volume_bar: Option<D2D_RECT_F>,
     columns: [Column; 2],
 }
 
@@ -287,41 +356,108 @@ impl Layout {
     // 每一帧用同一套几何计算绘制和命中，横滑时两侧页面各自保留侧栏宽度。
     fn for_page(width: f32, height: f32, state: &IslandState, index: usize) -> Self {
         let ear = notch_ear(width, height, state);
-        let left = ear + 20.0;
-        let right = width - ear - 20.0;
+        let modern = state.island_icon_nav && height >= 236.0;
+        let tier = LayoutTier::from_dimensions(width - 2.0 * ear, height, modern);
+        let large = modern && tier == LayoutTier::Large;
+        // 原型使用 border-box，内边距从 1 DIP 边框内侧计算。
+        let border = if modern { 1.0 } else { 0.0 };
+        let pad_x = if modern { primitives::ISLAND_PAD + border } else { 20.0 };
+        let left = ear + pad_x;
+        let right = width - ear - pad_x;
         let middle = (left + right) / 2.0;
-        let modern = state.island_icon_nav && height >= 280.0;
-        let top = if modern { 16.0 } else { 42.0 };
-        let viewport_top = if modern { 8.0 } else { 38.0 };
+        let top = if modern { pad_x } else { 42.0 };
+        let viewport_top = if modern { primitives::ISLAND_PAD - 2.0 } else { 38.0 };
         let capacity = if state.plugin_cards.is_empty() { 4 } else { 3 };
-        let mut content = rect(left, top, right, height - if modern { navigation::FOOTER } else { 22.0 });
-        let dock = content.bottom - if modern { 34.0 } else { 30.0 };
-        let split = Self::media_split(content);
+        let content = rect(left, top, right, height - if modern { navigation::FOOTER + border } else { 22.0 });
+        let dock = content.bottom - if modern { 36.0 } else { 30.0 };
         let pages = state.visible_pages();
         let page_count = pages.len();
         let navigation = modern.then(|| navigation::Navigation::new(content, &pages, index));
-        if let Some(nav) = &navigation {
-            content.left += nav.inset();
-        }
-        let (end, cy) = navigation.as_ref().map_or((right, 22.0), |nav| {
-            (nav.actions_right(), (nav.bar.top + nav.bar.bottom) * 0.5)
-        });
-        let settings = rect(end - 54.0, cy - 12.0, end - 30.0, cy + 12.0);
+        let (settings, collapse) = if let Some(nav) = &navigation {
+            let cy = (nav.bar.top + nav.bar.bottom) * 0.5;
+            let btn = navigation::ACTION_BTN;
+            let half = btn * 0.5;
+            let s_left = nav.bar.right + navigation::GAP;
+            let c_left = s_left + btn + navigation::GAP;
+            (
+                rect(s_left, cy - half, s_left + btn, cy + half),
+                rect(c_left, cy - half, c_left + btn, cy + half),
+            )
+        } else {
+            let cy = 22.0;
+            (
+                rect(right - 54.0, cy - 12.0, right - 30.0, cy + 12.0),
+                rect(right - 24.0, cy - 12.0, right, cy + 12.0),
+            )
+        };
         let extra_width = |page| match page {
             IslandPage::Devices => 12.0,
             _ => 0.0,
         };
         let extra: f32 = pages.iter().copied().map(extra_width).sum();
         let tab_width = ((settings.left - 11.0 - left - extra) / page_count as f32).min(50.0);
+        let is_std = tier == LayoutTier::Standard;
+        let is_xl = tier == LayoutTier::ExtraLarge;
+        let cover_size = if !modern {
+            48.0
+        } else if is_std {
+            54.0
+        } else if is_xl {
+            116.0
+        } else {
+            92.0
+        };
+        let split = if modern && !is_std {
+            content.left + (content.right - content.left) * 0.42
+        } else {
+            Self::media_split(content)
+        };
+        // 标准档将元数据放在封面右侧，另外两档放在下方。
+        // 封面、进度条和播放器入口共享同一个垂直居中基准。
+        let cover_to_track = cover_size + if is_std { 23.0 } else { 72.0 };
+        let progress_top = if modern {
+            let block_h = cover_to_track + 28.0;
+            top + ((dock - 9.0 - top - block_h) * 0.5).max(0.0) + cover_to_track
+        } else {
+            top + 72.0
+        };
+        let player_rect = if !modern {
+            rect(left + cover_size + 78.0, top + 32.0, split - 14.0, top + 52.0)
+        } else {
+            let py = progress_top - if is_std { 48.0 } else { 40.0 };
+            let px = left + if is_std { 114.0 } else { 72.0 };
+            rect(px, py, (px + 86.0).min(split - 12.0), py + 18.0)
+        };
+        let volume_bar = (modern && !is_std)
+            .then(|| rect(right - 80.0, dock + 16.0, right, dock + 20.0));
+        let volume_btn = if let Some(bar) = volume_bar {
+            rect(bar.left - 30.0, dock + 2.0, bar.left - 4.0, dock + 30.0)
+        } else {
+            rect(right - 28.0, dock + 2.0, right, dock + 30.0)
+        };
+        let (col_top, col0_l, col0_r, col1_l, col1_r) = if modern && is_xl {
+            let gap = 14.0;
+            let col_w = (right - left - gap * 2.0) / 3.0;
+            (top, left, left + col_w, left + col_w + gap, left + col_w * 2.0 + gap)
+        } else if modern && !is_std {
+            (top, left, middle - 8.0, middle + 8.0, right)
+        } else {
+            (top + AUDIO_OFFSET, left + 2.0, middle - 8.0, middle + 8.0, right - 2.0)
+        };
         Self {
+            tier,
             content,
             navigation,
             size: (width, height),
             viewport: rect(left - 6.0, viewport_top, right + 6.0, content.bottom + 2.0),
-            progress: rect(left, top + 72.0, split - 14.0, top + 77.5),
+            progress: if modern {
+                rect(left + 4.0, progress_top, split - 11.0, progress_top + 4.0)
+            } else {
+                rect(left, progress_top, split - 14.0, progress_top + 4.5)
+            },
             header: if modern { rect(left, 0.0, right, viewport_top) } else { rect(left, 9.0, right, 34.0) },
             settings,
-            collapse: rect(end - 24.0, cy - 12.0, end, cy + 12.0),
+            collapse,
             tabs: if modern { Vec::new() } else { pages.into_iter().scan(left + 3.0, |x, page| {
                 let width = tab_width + extra_width(page);
                 let bounds = rect(*x, 12.0, *x + width - 3.0, 32.0);
@@ -332,17 +468,33 @@ impl Layout {
                 let x = middle + (i as f32 - (page_count - 1) as f32 / 2.0) * (16.0_f32.min((right - left) / page_count as f32));
                 rect(x - 8.0, height - 18.0, x + 8.0, height - 4.0)
             }).collect(),
-            player: rect(left + 126.0, top + 32.0, split - 14.0, top + 52.0),
+            player: player_rect,
             transport: std::array::from_fn(|index| {
+                if modern {
+                    // 左侧歌词按钮和右侧音量组之间居中。
+                    let offset = match tier {
+                        LayoutTier::Standard => 7.0,
+                        LayoutTier::Large => -37.0,
+                        LayoutTier::ExtraLarge => 5.0,
+                    };
+                    let x = middle + offset + (index as f32 - 1.0) * 42.0;
+                    let half = if index == 1 { 18.0 } else { 14.0 };
+                    return rect(x - half, dock + 18.0 - half, x + half, dock + 18.0 + half);
+                }
                 let x = middle + (index as f32 - 1.0) * 48.0;
                 rect(x - 16.0, dock, x + 16.0, dock + 32.0)
             }),
-            lyrics: rect(left, dock + 2.0, left + 28.0, dock + 30.0),
+            lyrics: if modern {
+                rect(left, dock + 7.0, left + 27.0, dock + 30.0)
+            } else {
+                rect(left, dock + 2.0, left + 28.0, dock + 30.0)
+            },
             peek_lyrics: rect(right - 102.0, dock - 34.0, right - 6.0, dock - 12.0),
-            volume: rect(right - 28.0, dock + 2.0, right, dock + 30.0),
+            volume: volume_btn,
+            volume_bar,
             columns: [
-                Column::new(left + 6.0, middle - 10.0, top + AUDIO_OFFSET, capacity, state, AudioFlow::Render),
-                Column::new(middle + 10.0, right - 6.0, top + AUDIO_OFFSET, capacity, state, AudioFlow::Capture),
+                Column::new(col0_l, col0_r, col_top, capacity, state, AudioFlow::Render, large),
+                Column::new(col1_l, col1_r, col_top, capacity, state, AudioFlow::Capture, large),
             ],
         }
     }
@@ -381,6 +533,7 @@ impl Layout {
 }
 
 struct Column {
+    large: bool,
     flow: AudioFlow,
     left: f32,
     right: f32,
@@ -392,12 +545,13 @@ struct Column {
 }
 
 impl Column {
-    fn new(left: f32, right: f32, top: f32, capacity: usize, state: &IslandState, flow: AudioFlow) -> Self {
+    fn new(left: f32, right: f32, top: f32, capacity: usize, state: &IslandState, flow: AudioFlow, large: bool) -> Self {
         let len = state.devices(flow).len();
         let pages = len.div_ceil(capacity).max(1);
         let page = state.page(flow) % pages;
         let start = page * capacity;
         Self {
+            large,
             flow,
             left,
             right,
@@ -410,6 +564,10 @@ impl Column {
     }
 
     fn row(&self, index: usize) -> D2D_RECT_F {
+        if self.large {
+            let top = self.top + 21.0 + index as f32 * 36.0;
+            return rect(self.left, top, self.right, top + 32.0);
+        }
         let top = self.top + ROW_OFFSET + index as f32 * ROW_STRIDE;
         rect(self.left, top, self.right, top + ROW_HEIGHT)
     }
@@ -491,7 +649,7 @@ pub fn hit_test(width: f32, height: f32, x: f32, y: f32, state: &IslandState) ->
         return None;
     }
     let x = x + shift * (layout.viewport.right - layout.viewport.left);
-    if state.panel_detail.is_some() {
+    if state.panel_detail.is_some() && !mailbox::inline_preview(state, layout.tier) {
         return contains(panel_back(&layout), x, y).then_some(IslandHit::BackToPanel);
     }
     if state.plugin_tab(state.panel_page()).is_some() {
@@ -515,6 +673,15 @@ pub fn hit_test(width: f32, height: f32, x: f32, y: f32, state: &IslandState) ->
             if contains(layout.lyrics, x, y) {
                 return Some(IslandHit::TogglePanelLyrics);
             }
+            if let Some(bar) = layout.volume_bar
+                && output_device(state).is_some()
+            {
+                let strip = rect(bar.left - 4.0, bar.top - 8.0, bar.right + 4.0, bar.bottom + 8.0);
+                if contains(strip, x, y) {
+                    let fraction = ((x - bar.left) / (bar.right - bar.left).max(1.0)).clamp(0.0, 1.0);
+                    return Some(IslandHit::SetOutputVolume { fraction });
+                }
+            }
             if contains(layout.volume, x, y) && output_device(state).is_some() {
                 return Some(IslandHit::ToggleOutputMute);
             }
@@ -527,7 +694,7 @@ pub fn hit_test(width: f32, height: f32, x: f32, y: f32, state: &IslandState) ->
             layout.transport.into_iter().zip(MEDIA_HITS)
                 .find_map(|(bounds, action)| contains(bounds, x, y).then_some(action))
         }
-        IslandPage::Weather => weather::hit_test(state, layout.content, x, y),
+        IslandPage::Weather => weather::hit_test(state, layout.content, layout.tier, x, y),
         IslandPage::Quota => quota_actions(&layout, state)
             .into_iter()
             .find_map(|action| contains(action.bounds, x, y).then_some(action.hit)),
@@ -537,7 +704,7 @@ pub fn hit_test(width: f32, height: f32, x: f32, y: f32, state: &IslandState) ->
             {
                 return Some(hit);
             }
-            if state.show_device_tab && state.wireless_panel {
+            if state.show_device_tab && state.wireless_panel && layout.tier == LayoutTier::Standard {
                 return wireless_actions(&layout, state)
                     .into_iter()
                     .find_map(|action| contains(action.bounds, x, y).then_some(action.hit));
@@ -557,7 +724,7 @@ pub fn hit_test(width: f32, height: f32, x: f32, y: f32, state: &IslandState) ->
             }
             None
         }
-        IslandPage::Mail => mailbox::hit(layout.content, state, x, y),
+        IslandPage::Mail => mailbox::hit(layout.content, layout.tier, state, x, y),
         IslandPage::Companion => dashboard::hit(&layout, state, x, y),
         IslandPage::Extensions => slots::hit(state, &layout, x, y),
         IslandPage::Workspace => workspace_hit(&layout, state, x, y),
@@ -653,6 +820,68 @@ impl IslandFrame {
             x,
             y,
         )
+    }
+
+    /// 指针是否位于底部导航栏区域（该区域滚轮直接切换板块）。
+    pub fn is_on_dock(&self, x: f32, y: f32, state: &IslandState) -> bool {
+        if state.mode() != IslandMode::Expanded || content_alphas(self.height, state).1 <= 0.0 {
+            return false;
+        }
+        let (layout, offset_x, offset_y) = Layout::expanded_frame(self.width, self.height, state);
+        let (lx, ly) = (x - self.x - offset_x, y - self.y - offset_y);
+        if let Some(nav) = &layout.navigation {
+            let dock_band = rect(
+                nav.bar.left - 8.0,
+                nav.bar.top - 6.0,
+                layout.collapse.right + 8.0,
+                nav.bar.bottom + 14.0,
+            );
+            return contains(dock_band, lx, ly);
+        }
+        false
+    }
+
+    /// 指针是否位于包含垂直滚动列表的内容区（如邮件、剪贴板、插件列表），滚轮不得劫持切页。
+    pub fn is_scrollable_content(&self, x: f32, y: f32, state: &IslandState) -> bool {
+        if state.mode() != IslandMode::Expanded || content_alphas(self.height, state).1 <= 0.0 {
+            return false;
+        }
+        let (layout, offset_x, offset_y) = Layout::expanded_frame(self.width, self.height, state);
+        let (lx, ly) = (x - self.x - offset_x, y - self.y - offset_y);
+        if !contains(layout.content, lx, ly) {
+            return false;
+        }
+        matches!(
+            state.current_page(),
+            IslandPage::Mail | IslandPage::Workspace | IslandPage::Extensions
+        )
+    }
+
+    /// 若指针位于支持局部左右跟手拖动换页的区域（标准/大档天气、标准/大档 AI 额度），返回当前布局档位。
+    pub fn local_drag_tier(&self, x: f32, y: f32, state: &IslandState) -> Option<LayoutTier> {
+        if state.mode() != IslandMode::Expanded
+            || !self.contains(x, y)
+            || content_alphas(self.height, state).1 <= 0.0
+        {
+            return None;
+        }
+        let (layout, offset_x, offset_y) = Layout::expanded_frame(self.width, self.height, state);
+        let (lx, ly) = (x - self.x - offset_x, y - self.y - offset_y);
+        if !contains(layout.content, lx, ly) {
+            return None;
+        }
+        match (state.current_page(), layout.tier) {
+            (IslandPage::Weather, LayoutTier::Standard) => (ly > layout.content.top + 42.0).then_some(layout.tier),
+            (IslandPage::Weather, LayoutTier::Large) => {
+                let left_limit = layout.content.left + (layout.content.right - layout.content.left) * (7.0 / 12.0);
+                (ly > layout.content.top + 46.0 && lx <= left_limit).then_some(layout.tier)
+            }
+            (IslandPage::Quota, LayoutTier::Standard | LayoutTier::Large) => {
+                (ly > layout.content.top + 28.0 && state.unique_quota_account_indices().len() > 1)
+                    .then_some(layout.tier)
+            }
+            _ => None,
+        }
     }
 
     pub fn page_swipe_width(&self, x: f32, y: f32, state: &IslandState) -> Option<f32> {
@@ -797,7 +1026,8 @@ fn draw_content(
     }
     let (_, expanded_height) = state.expanded_size_dips();
     let corner =
-        17.5 + 8.5 * ((height - PEEK_SIZE.1) / (expanded_height - PEEK_SIZE.1)).clamp(0.0, 1.0);
+        17.5 + (primitives::ISLAND_RADIUS - 17.5)
+            * ((height - PEEK_SIZE.1) / (expanded_height - PEEK_SIZE.1)).clamp(0.0, 1.0);
     let radius = if config.style == "notch" {
         match state.edge() {
             DockEdge::Top | DockEdge::Bottom => corner.min(height).min(width / 2.0),
@@ -955,28 +1185,79 @@ fn draw_content(
 
     let bounds = rect(ear, 0.0, width - ear, height);
     let body_w = (width - 2.0 * ear).max(1.0);
-    let glow_bounds = if ear > 0.0 { D2D_RECT_F { top: -radius, ..bounds } } else { bounds };
-    let glow_center_x = if state.mode() == IslandMode::Expanded && state.current_page() == IslandPage::Media {
-        width * 0.5 - body_w * 0.28
-    } else {
-        width * 0.5
-    };
-    let glow_scale = if state.light_mode { 0.12 } else { 0.42 };
-    let glow = |alpha| with_alpha(tint, alpha * glow_scale);
-    canvas.radial_round_rect(
-        rounded(glow_bounds, radius),
-        D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-            center: D2D_POINT_2F { x: glow_center_x, y: height * 0.86 },
-            gradientOriginOffset: D2D_POINT_2F::default(),
-            radiusX: body_w * 0.68,
-            radiusY: height * 0.92,
-        },
-        &[
-            D2D1_GRADIENT_STOP { position: 0.0, color: glow(opacity) },
-            D2D1_GRADIENT_STOP { position: 0.55, color: glow(opacity * 0.28) },
-            D2D1_GRADIENT_STOP { position: 1.0, color: glow(0.0) },
-        ],
-    )?;
+    let glow_bounds = shell;
+    if state.mode() == IslandMode::Expanded && config.material_skin == "default" && ear <= 0.0 {
+        let rim = rect(
+            shell.left + 0.5,
+            shell.top + 0.5,
+            shell.right - 0.5,
+            shell.bottom - 0.5,
+        );
+        canvas.with_clip(bounds, || {
+            canvas.stroke_round_rect(rounded(rim, (radius - 0.5).max(0.0)), palette.island_border, 1.0)
+        })?;
+    }
+    let music_ambient = state.music_ambient_alpha();
+    if music_ambient > 0.001 {
+        // 全岛无缝氛围光（inset: 0）：与原型双径向光晕一致，切歌/切板块/切亮暗色平滑过渡。
+        let album = peek_wave_color(state, &palette);
+        let theme_scale = if state.light_mode { 0.62 } else { 1.0 };
+        let k = music_ambient * theme_scale;
+        canvas.with_clip(bounds, || {
+            canvas.radial_round_rect(
+                rounded(glow_bounds, radius),
+                D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                    center: D2D_POINT_2F {
+                        x: ear + body_w * 0.16,
+                        y: height * 0.24,
+                    },
+                    gradientOriginOffset: D2D_POINT_2F::default(),
+                    radiusX: body_w * 0.74,
+                    radiusY: height * 0.88,
+                },
+                &[
+                    D2D1_GRADIENT_STOP { position: 0.0, color: with_alpha(album, 0.275 * k) },
+                    D2D1_GRADIENT_STOP { position: 0.44, color: with_alpha(album, 0.095 * k) },
+                    D2D1_GRADIENT_STOP { position: 0.78, color: with_alpha(album, 0.0) },
+                ],
+            )?;
+            canvas.radial_round_rect(
+                rounded(glow_bounds, radius),
+                D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                    center: D2D_POINT_2F {
+                        x: ear + body_w * 0.88,
+                        y: height * 0.82,
+                    },
+                    gradientOriginOffset: D2D_POINT_2F::default(),
+                    radiusX: body_w * 0.68,
+                    radiusY: height * 0.76,
+                },
+                &[
+                    D2D1_GRADIENT_STOP { position: 0.0, color: with_alpha(album, 0.155 * k) },
+                    D2D1_GRADIENT_STOP { position: 0.72, color: with_alpha(album, 0.0) },
+                ],
+            )
+        })?;
+    } else if state.mode() != IslandMode::Expanded {
+        let glow_scale = if state.light_mode { 0.12 } else { 0.42 };
+        let glow = |alpha| with_alpha(tint, alpha * glow_scale);
+        canvas.with_clip(bounds, || {
+            canvas.radial_round_rect(
+                rounded(glow_bounds, radius),
+                D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                    center: D2D_POINT_2F { x: width * 0.5, y: height * 0.86 },
+                    gradientOriginOffset: D2D_POINT_2F::default(),
+                    radiusX: body_w * 0.68,
+                    radiusY: height * 0.92,
+                },
+                &[
+                    D2D1_GRADIENT_STOP { position: 0.0, color: glow(opacity) },
+                    D2D1_GRADIENT_STOP { position: 0.55, color: glow(opacity * 0.28) },
+                    D2D1_GRADIENT_STOP { position: 1.0, color: glow(0.0) },
+                ],
+            )
+        })?;
+    }
     let (compact_alpha, expanded_alpha) = content_alphas(height, state);
     if compact_alpha > 0.0 && !state.standby_bar() {
         canvas.with_clip(bounds, || {
@@ -1092,14 +1373,14 @@ fn draw_odometer(
         OdoSlot::Dot => dot_w,
         OdoSlot::Digit { .. } => digit_w,
     }).sum::<f32>();
-    let avail_w = (bounds.right - bounds.left).max(1.0);
+    let avail_w = (bounds.right - bounds.left - 4.0).max(1.0);
     let fit = (avail_w / raw_w.max(1.0)).min(1.0);
     let font_size = base_font_size * fit;
     let pw = prefix_w * fit;
     let dw = digit_w * fit;
     let dotw = dot_w * fit;
     let total_w = raw_w * fit;
-    let line_h = font_size * 1.18;
+    let line_h = (font_size * 1.18).min((bounds.bottom - bounds.top).max(font_size));
     let cy = (bounds.top + bounds.bottom) / 2.0;
     let start_x = if center_align {
         (bounds.left + bounds.right - total_w) / 2.0
@@ -1109,42 +1390,47 @@ fn draw_odometer(
     let pop = state.salary_fx.odometer.pop_scale();
     let pivot_x = start_x + total_w / 2.0;
 
-    canvas.with_jelly_transform(pivot_x, cy, pop, pop, 0.0, 0.0, || {
-        let mut x = start_x;
-        let prefix_box = rect(x, cy - line_h * 0.5, x + pw + 2.0, cy + line_h * 0.55);
-        canvas.label_left("¥", prefix_box, font_size * 0.78, with_alpha(ink, 0.92))?;
-        x += pw + 1.5 * fit;
+    canvas.with_clip(
+        rect(bounds.left - 2.0, bounds.top - 2.0, bounds.right + 2.0, bounds.bottom + 2.0),
+        || {
+            canvas.with_jelly_transform(pivot_x, cy, pop, pop, 0.0, 0.0, || {
+                let mut x = start_x;
+                let prefix_box = rect(x, cy - line_h * 0.5, x + pw + 2.0, cy + line_h * 0.55);
+                canvas.label_left("¥", prefix_box, font_size * 0.78, with_alpha(ink, 0.92))?;
+                x += pw + 1.5 * fit;
 
-        for slot in slots {
-            match *slot {
-                OdoSlot::Dot => {
-                    let b = rect(x - 0.5, cy - line_h * 0.52, x + dotw + 0.5, cy + line_h * 0.52);
-                    canvas.label(".", b, font_size, ink)?;
-                    x += dotw;
-                }
-                OdoSlot::Digit { current, .. } => {
-                    let win = rect(x - 0.5, cy - line_h * 0.52, x + dw + 0.5, cy + line_h * 0.52);
-                    canvas.with_clip(win, || {
-                        let base = current.floor();
-                        let frac = current - base;
-                        for step in [0_i32, 1_i32] {
-                            let digit_i = (base as i32 + step).rem_euclid(10);
-                            let dy = (step as f32 - frac) * line_h;
-                            if dy.abs() < line_h * 1.05 {
-                                let glyph = [b'0' + digit_i as u8];
-                                let s = std::str::from_utf8(&glyph).unwrap_or("0");
-                                let b = rect(x - 1.0, cy - line_h * 0.52 + dy, x + dw + 1.0, cy + line_h * 0.52 + dy);
-                                canvas.label(s, b, font_size, ink)?;
-                            }
+                for slot in slots {
+                    match *slot {
+                        OdoSlot::Dot => {
+                            let b = rect(x - 0.5, cy - line_h * 0.52, x + dotw + 0.5, cy + line_h * 0.52);
+                            canvas.label(".", b, font_size, ink)?;
+                            x += dotw;
                         }
-                        Ok(())
-                    })?;
-                    x += dw;
+                        OdoSlot::Digit { current, .. } => {
+                            let win = rect(x - 1.5, cy - line_h * 0.54, x + dw + 1.5, cy + line_h * 0.54);
+                            canvas.with_clip(win, || {
+                                let base = current.floor();
+                                let frac = current - base;
+                                for step in [0_i32, 1_i32] {
+                                    let digit_i = (base as i32 + step).rem_euclid(10);
+                                    let dy = (step as f32 - frac) * line_h;
+                                    if dy.abs() < line_h * 1.05 {
+                                        let glyph = [b'0' + digit_i as u8];
+                                        let s = std::str::from_utf8(&glyph).unwrap_or("0");
+                                        let b = rect(x - 1.5, cy - line_h * 0.52 + dy, x + dw + 1.5, cy + line_h * 0.52 + dy);
+                                        canvas.label(s, b, font_size, ink)?;
+                                    }
+                                }
+                                Ok(())
+                            })?;
+                            x += dw;
+                        }
+                    }
                 }
-            }
-        }
-        Ok(())
-    })
+                Ok(())
+            })
+        },
+    )
 }
 
 pub(crate) fn salary_fx_origin(state: &IslandState, from_button: bool) -> Option<(f32, f32)> {
@@ -1287,7 +1573,18 @@ fn draw_compact_salary(
     )?;
 
     if let Some(shimmer) = state.salary_fx.shimmer {
-        draw_shimmer(canvas, body, 16.0, shimmer)?;
+        // 缩略态扫光严格跟随灵动岛当前形态（刘海态贴边平直、胶囊态四角圆润），不出现刘海内嵌胶囊圆角。
+        let r = 16.0_f32.min((body.bottom - body.top) * 0.5);
+        let mut shape = body;
+        if config.style == "notch" {
+            match state.edge() {
+                DockEdge::Top => shape.top -= r,
+                DockEdge::Bottom => shape.bottom += r,
+                DockEdge::Left => shape.left -= r,
+                DockEdge::Right => shape.right += r,
+            }
+        }
+        canvas.with_clip(body, || draw_shimmer(canvas, shape, r, shimmer))?;
     }
     Ok(())
 }
@@ -1468,10 +1765,22 @@ fn draw_battery_ring(
 }
 
 fn draw_robot(canvas: &Canvas, x: f32, y: f32, state: &IslandState, palette: &Palette) -> Result<()> {
+    draw_robot_face(canvas, x, y, state, palette, false)
+}
+
+fn draw_robot_face(
+    canvas: &Canvas, x: f32, y: f32, state: &IslandState, palette: &Palette, companion: bool,
+) -> Result<()> {
     let pose = state.robot.pose;
     let face_x = x + pose.eye_offset_x + pose.shake_x;
     let frame = state.robot.frame_index();
     let (prev_face, curr_face, t) = state.robot.expression_transition();
+    // 搭子区自绘信号图标，通知表情沿用动态姿态，避免重复绘制位图中的信号。
+    let face = |expression| match expression {
+        Some(lumi_core::expressions::Expression::Notify) if companion => None,
+        other => other,
+    };
+    let (prev_face, curr_face) = (face(prev_face), face(curr_face));
     let sy = pose.body_stretch_y.clamp(0.84, 1.18);
     let sx = (2.0 - sy).clamp(0.86, 1.16);
 
@@ -1499,7 +1808,7 @@ fn draw_robot(canvas: &Canvas, x: f32, y: f32, state: &IslandState, palette: &Pa
         }
         let ink = with_alpha(palette.ink, alpha);
         let eyes_y = y - 1.5 + pose.eye_offset_y + dy;
-        let eye_gap = 12.8;
+        let eye_gap = if companion { 12.0 } else { 12.8 };
         for side in [-1.0_f32, 1.0] {
             let eye_x = face_x + side * eye_gap;
             if pose.happy_eyes {
@@ -1519,8 +1828,8 @@ fn draw_robot(canvas: &Canvas, x: f32, y: f32, state: &IslandState, palette: &Pa
                 canvas.stroke_round_rect(rounded(rect(eye_x - 4.1, eyes_y - 4.1, eye_x + 4.1, eyes_y + 4.1), 4.1), ink, 2.0)?;
                 canvas.solid_round_rect(rounded(rect(eye_x - 1.4, eyes_y - 1.4, eye_x + 1.4, eyes_y + 1.4), 1.4), ink)?;
             } else {
-                let half_height = (4.25 * pose.eye_height).max(0.7);
-                let half_width: f32 = 3.2;
+                let half_width: f32 = if companion { 5.2 } else { 3.2 };
+                let half_height = ((if companion { 5.2 } else { 4.25 }) * pose.eye_height).max(0.7);
                 let (ew, eh, er) = match state.face_skin.as_str() {
                     "pixel" => (half_width * 0.95, half_height.max(1.2), 0.6),
                     "minimal_line" => (half_width * 1.25, (half_height * 0.36).max(0.95), 0.95),
@@ -1532,13 +1841,13 @@ fn draw_robot(canvas: &Canvas, x: f32, y: f32, state: &IslandState, palette: &Pa
                 )?;
             }
         }
-        let mouth_y = y + 5.2 + 0.55 * pose.eye_offset_y + dy;
-        let mouth_width = 4.75 + 1.9 * pose.mouth_open;
+        let mouth_y = y + (if companion { 7.5 } else { 5.2 }) + 0.55 * pose.eye_offset_y + dy;
+        let mouth_width = (if companion { 6.0 } else { 4.75 }) + 1.9 * pose.mouth_open;
         let mouth: [(f32, f32); 11] = std::array::from_fn(|i| {
             let t = i as f32 / 10.0;
             (
                 face_x + (2.0 * t - 1.0) * mouth_width,
-                mouth_y + 8.6 * pose.mouth_curve * t * (1.0 - t)
+                mouth_y + (if companion { 16.0 } else { 8.6 }) * pose.mouth_curve * t * (1.0 - t)
                     + pose.mouth_wave * (t * std::f32::consts::TAU * 1.5).sin(),
             )
         });
@@ -1549,7 +1858,7 @@ fn draw_robot(canvas: &Canvas, x: f32, y: f32, state: &IslandState, palette: &Pa
                 ink,
             )?;
         } else {
-            canvas.stroke_polyline(&mouth, 1.85, ink)?;
+            canvas.stroke_polyline(&mouth, if companion { 3.4 } else { 1.85 }, ink)?;
         }
         Ok(())
     };
@@ -1695,6 +2004,7 @@ fn is_playing(state: &IslandState) -> bool {
 }
 
 fn album_cover(
+    modern: bool,
     canvas: &Canvas,
     bounds: D2D_RECT_F,
     radius: f32,
@@ -1716,8 +2026,21 @@ fn album_cover(
     let color = state
         .media_accent_rgb()
         .map_or(rgb(0xe0, 0x52, 0xb8), |[r, g, b]| rgb(r, g, b));
-    let glyph_size = (bounds.bottom - bounds.top) * 0.53;
-    canvas.solid_round_rect(rounded(bounds, radius), color)?;
+    let size = bounds.bottom - bounds.top;
+    let glyph_size = if modern { size * 0.35 } else { size * 0.53 };
+    if modern {
+        let direction = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F { x: bounds.left, y: bounds.top },
+            endPoint: D2D_POINT_2F { x: bounds.right, y: bounds.bottom },
+        };
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color },
+            D2D1_GRADIENT_STOP { position: 1.0, color: rgb(0x1e, 0x29, 0x3b) },
+        ];
+        canvas.linear_round_rect(rounded(bounds, radius), direction, &stops)?;
+    } else {
+        canvas.solid_round_rect(rounded(bounds, radius), color)?;
+    }
     canvas.label("♫", bounds, glyph_size, rgb(255, 255, 255))
 }
 
@@ -1836,7 +2159,7 @@ fn draw_peek(
     let badge_gap = 10.0;
     let text_left = if text_right - content_left >= badge_size + badge_gap + 20.0 {
         let badge = rect(content_left, y - 10.0, content_left + badge_size, y + 10.0);
-        album_cover(canvas, badge, 5.5, state)?;
+        album_cover(false, canvas, badge, 5.5, state)?;
         badge.right + badge_gap
     } else {
         content_left
@@ -1938,15 +2261,30 @@ fn draw_expanded(
         }
     }
     let s_hover = state.hovered_hit == Some(IslandHit::OpenSettings);
-    canvas.solid_round_rect(rounded(layout.settings, 12.0), palette.chip_fill(s_hover))?;
-    canvas.label("⚙", layout.settings, 12.0, palette.ink80)?;
     let c_hover = state.hovered_hit == Some(IslandHit::ToggleExpand);
-    canvas.solid_round_rect(rounded(layout.collapse, 12.0), palette.chip_fill(c_hover))?;
     if layout.navigation.is_some() {
-        let x = layout.collapse.left + 12.0;
-        let y = layout.collapse.top + 12.0;
-        canvas.stroke_polyline(&[(x - 5.0, y - 2.0), (x, y + 3.0), (x + 5.0, y - 2.0)], 1.7, palette.ink80)?;
+        let s_r = (layout.settings.bottom - layout.settings.top) * 0.5;
+        let s_bg = if s_hover { palette.surface_2 } else { palette.dock_bg };
+        canvas.solid_round_rect(rounded(layout.settings, s_r), s_bg)?;
+        navigation::draw_settings_icon(
+            canvas,
+            (layout.settings.left + layout.settings.right) * 0.5,
+            (layout.settings.top + layout.settings.bottom) * 0.5,
+            if s_hover { palette.ink } else { palette.ink80 },
+        )?;
+        let c_r = (layout.collapse.bottom - layout.collapse.top) * 0.5;
+        let c_bg = if c_hover { palette.surface_2 } else { palette.dock_bg };
+        canvas.solid_round_rect(rounded(layout.collapse, c_r), c_bg)?;
+        navigation::draw_collapse_icon(
+            canvas,
+            (layout.collapse.left + layout.collapse.right) * 0.5,
+            (layout.collapse.top + layout.collapse.bottom) * 0.5,
+            if c_hover { palette.ink } else { palette.ink80 },
+        )?;
     } else {
+        canvas.solid_round_rect(rounded(layout.settings, 12.0), palette.chip_fill(s_hover))?;
+        canvas.label("⚙", layout.settings, 12.0, palette.ink80)?;
+        canvas.solid_round_rect(rounded(layout.collapse, 12.0), palette.chip_fill(c_hover))?;
         canvas.label("✕", layout.collapse, 10.5, palette.muted)?;
     }
     let offset = state.page_offset();
@@ -1959,47 +2297,62 @@ fn draw_expanded(
     }
     let width = layout.viewport.right - layout.viewport.left;
     let first = offset.floor() as usize;
+    let (enter_progress, enter_dir) = state.panel_enter_transition();
+    let use_slide_fade = layout.navigation.is_some() && !state.is_page_swiping();
     canvas.with_clip(layout.viewport, || {
-        let visible = first..=offset.ceil() as usize;
-        for position in visible {
-            let index = state.slide_page(position);
-            let Some(&page) = pages.get(index) else { continue };
-            canvas.with_translation((position as f32 - offset) * width, 0.0, || {
-                let other;
-                let layout = if index != state.panel_page() && layout.navigation.as_ref().is_some_and(|nav|
-                    nav.inset() > 0.0 || matches!(page, IslandPage::Extensions | IslandPage::Empty)
-                ) {
-                    other = Layout::for_page(layout.size.0, layout.size.1, state, index);
-                    &other
-                } else {
-                    layout
+        let draw_page = |index: usize, page: IslandPage| -> Result<()> {
+            let other;
+            let layout = if index != state.panel_page() && layout.navigation.as_ref().is_some_and(|nav|
+                nav.inset() > 0.0 || matches!(page, IslandPage::Extensions | IslandPage::Empty)
+            ) {
+                other = Layout::for_page(layout.size.0, layout.size.1, state, index);
+                &other
+            } else {
+                layout
+            };
+            if state.plugin_tab(index).is_some() {
+                return slots::draw_plugin_tab(canvas, state, layout, palette, index);
+            }
+            if index == state.panel_page()
+                && let Some(detail) = &state.panel_detail
+                && !mailbox::inline_preview(state, layout.tier)
+            {
+                return match detail {
+                    PanelDetail::Notice(notice) => draw_notice_detail(canvas, state, layout, palette, notice),
+                    PanelDetail::Mail(detail) => mailbox::draw_detail(canvas, state, layout, palette, detail),
                 };
-                if let Some(nav) = &layout.navigation {
-                    nav.draw_rail(canvas, state, palette, &pages)?;
-                }
-                if state.plugin_tab(index).is_some() {
-                    return slots::draw_plugin_tab(canvas, state, layout, palette, index);
-                }
-                if index == state.panel_page()
-                    && let Some(detail) = &state.panel_detail
-                {
-                    return match detail {
-                        PanelDetail::Notice(notice) => draw_notice_detail(canvas, state, layout, palette, notice),
-                        PanelDetail::Mail(detail) => mailbox::draw_detail(canvas, state, layout, palette, detail),
-                    };
-                }
-                match page {
+            }
+            match page {
                 IslandPage::Media => draw_media(canvas, state, config, layout, palette),
-                IslandPage::Weather => weather::draw(canvas, state, layout.content, palette),
+                IslandPage::Weather => weather::draw(canvas, state, layout.content, layout.tier, palette),
                 IslandPage::Quota => draw_quota(canvas, state, layout, palette),
                 IslandPage::Devices => draw_device_panel(canvas, state, layout, palette),
                 IslandPage::Workspace => draw_workspace(canvas, state, layout, palette),
-                IslandPage::Mail => mailbox::draw(canvas, state, layout.content, palette),
+                IslandPage::Mail => mailbox::draw(canvas, state, layout.content, layout.tier, palette),
                 IslandPage::Companion => dashboard::draw(canvas, state, layout, palette),
                 IslandPage::Extensions => slots::draw(canvas, state, layout, palette),
                 IslandPage::Empty => Ok(()),
-                }
-            })?;
+            }
+        };
+        if use_slide_fade {
+            // 280ms ±18px 方向水平位移淡入过渡
+            let eased = primitives::ease_out_cubic(enter_progress);
+            let dx = enter_dir * 18.0 * (1.0 - eased);
+            let index = state.panel_page();
+            if let Some(&page) = pages.get(index) {
+                canvas.with_opacity(layout.viewport, eased, || {
+                    canvas.with_translation(dx, 0.0, || draw_page(index, page))
+                })?;
+            }
+        } else {
+            let visible = first..=offset.ceil() as usize;
+            for position in visible {
+                let index = state.slide_page(position);
+                let Some(&page) = pages.get(index) else { continue };
+                canvas.with_translation((position as f32 - offset) * width, 0.0, || {
+                    draw_page(index, page)
+                })?;
+            }
         }
         if let Some((item, area)) = slots::notice(state, layout) {
             slots::draw_card(canvas, state, area, item, palette)?;
@@ -2080,11 +2433,6 @@ fn quota_provider_label(provider: &str) -> &str {
     }
 }
 
-// 窄屏保留横向账户选择，避免挤掉模型名及重置时间。
-fn quota_rail(layout: &Layout) -> bool {
-    layout.navigation.is_some() && layout.content.right - layout.content.left >= 530.0
-}
-
 fn quota_actions(layout: &Layout, state: &IslandState) -> Vec<MonitorAction> {
     let area = layout.content;
     let top = area.top;
@@ -2092,24 +2440,13 @@ fn quota_actions(layout: &Layout, state: &IslandState) -> Vec<MonitorAction> {
     if !state.quota_enabled {
         return actions;
     }
+    // 特大档双栏并行同屏展示，不渲染顶部分段切换。
+    if layout.navigation.is_some() && layout.tier == LayoutTier::ExtraLarge {
+        return actions;
+    }
     let Some(selected) = state.quota.get(state.quota_page) else {
         return actions;
     };
-    if state.quota_groups().len() > 1 {
-        let (center_y, start, end) = if quota_rail(layout) {
-            (top + 14.0, area.right - 60.0, area.right - 26.0)
-        } else {
-            (top + 94.0, area.left, area.right - 26.0)
-        };
-        for (left, forward) in [(start, false), (end, true)] {
-            actions.push(MonitorAction {
-                bounds: rect(left, center_y - 13.0, left + 26.0, center_y + 13.0),
-                label: if forward { "›" } else { "‹" }.into(),
-                hit: IslandHit::StepQuota(forward),
-                active: false,
-            });
-        }
-    }
     let mut accounts = Vec::new();
     for (index, item) in state.quota.iter().enumerate() {
         if !accounts.iter().any(|&(_, account): &(usize, &QuotaSnapshot)| same_quota_account(account, item)) {
@@ -2118,29 +2455,47 @@ fn quota_actions(layout: &Layout, state: &IslandState) -> Vec<MonitorAction> {
     }
     let current = accounts.iter().position(|&(_, item)| same_quota_account(item, selected)).unwrap_or(0);
     const ACCOUNTS_PER_PAGE: usize = 4;
+    if accounts.len() > ACCOUNTS_PER_PAGE {
+        for (left, forward) in [(area.left, false), (area.right - 22.0, true)] {
+            actions.push(MonitorAction {
+                bounds: rect(left, top, left + 22.0, top + primitives::SegmentedControl::HEIGHT),
+                label: if forward { "›" } else { "‹" }.into(),
+                hit: IslandHit::StepQuota(forward),
+                active: false,
+            });
+        }
+    }
     let tabs = &accounts[(current / ACCOUNTS_PER_PAGE) * ACCOUNTS_PER_PAGE..];
     let tab_count = tabs.len().min(ACCOUNTS_PER_PAGE);
-    let tab_width = ((area.right - area.left - 16.0) / tab_count as f32).min(148.0);
-    let tab_left = (area.left + area.right - tab_count as f32 * tab_width) / 2.0;
-    for (offset, &(index, item)) in tabs.iter().take(tab_count).enumerate() {
-        let left = tab_left + offset as f32 * tab_width;
-        let provider = quota_provider_label(&item.provider);
-        let account = &item.source_account;
-        let label = if account.is_empty() {
-            provider.to_owned()
-        } else if account.to_lowercase().contains(&provider.to_lowercase()) {
-            account.clone()
-        } else {
-            format!("{provider} · {account}")
-        };
-        actions.push(MonitorAction {
-            bounds: if quota_rail(layout) {
-                let y = top + 36.0 + offset as f32 * 32.0;
-                rect(area.left, y, area.left + 115.0, y + 29.0)
+    let labels: Vec<String> = tabs
+        .iter()
+        .take(tab_count)
+        .map(|&(_, item)| {
+            let provider = quota_provider_label(&item.provider);
+            let account = item.source_account.trim();
+            if account.is_empty()
+                || account.eq_ignore_ascii_case(provider)
+                || account == "本机登录"
+            {
+                provider.to_owned()
+            } else if account.to_lowercase().contains(&provider.to_lowercase()) {
+                account.replace("本机登录", "").trim().to_owned()
+            } else if provider == "Antigravity" && account.contains("本机") {
+                provider.to_owned()
             } else {
-                rect(left + 3.0, top + 4.0, left + tab_width - 3.0, top + 26.0)
-            },
-            label: label.into(),
+                format!("{provider} · {account}")
+            }
+        })
+        .collect();
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let probe = primitives::SegmentedControl::new(area.left, top, &label_refs);
+    let seg_w = probe.bounds.right - probe.bounds.left;
+    let seg_left = (area.left + area.right - seg_w) * 0.5;
+    let seg = primitives::SegmentedControl::new(seg_left.max(area.left), top, &label_refs);
+    for (offset, (&(index, item), (_, b))) in tabs.iter().take(tab_count).zip(seg.items).enumerate() {
+        actions.push(MonitorAction {
+            bounds: b,
+            label: labels[offset].clone().into(),
             hit: IslandHit::SelectQuota(index),
             active: same_quota_account(item, selected),
         });
@@ -2253,143 +2608,409 @@ fn quota_reset_clock(value: &str) -> Option<String> {
     })
 }
 
-fn draw_quota(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: &Palette) -> Result<()> {
-    let mut area = layout.content;
-    let rail = quota_rail(layout);
-    for action in quota_actions(layout, state) {
-        if rail && let IslandHit::SelectQuota(index) = action.hit {
-            let b = action.bounds;
-            let hovered = state.hovered_hit == Some(IslandHit::SelectQuota(index));
-            if action.active || hovered {
-                let fill = if action.active { with_alpha(palette.blue, 0.25) } else { palette.chip_hover };
-                canvas.solid_round_rect(rounded(b, 10.0), fill)?;
-            }
-            let account = &state.quota[index];
-            let brand = quota_provider_label(&account.provider);
-            let name = if state.quota.iter().any(|row| row.provider == account.provider
-                && row.source_account != account.source_account) { &action.label } else { brand };
-            let text = rect(b.left + 11.0, b.top, b.right - 6.0, b.bottom);
-            canvas.label_left(name, text, 11.5, if action.active { palette.ink } else { palette.ink80 })?;
-        } else {
-            chip(canvas, state, palette, action.bounds, &action.label, action.hit, action.active)?;
-        }
-    }
-    let Some(item) = state.quota.get(state.quota_page).filter(|_| state.quota_enabled) else {
-        let message = if state.quota_enabled { "暂无额度数据" } else { "AI 额度监控未开启" };
-        return canvas.label(message, area, 12.0, palette.muted);
-    };
-    use crate::quota_windows::{group_label, percent, windows};
-
-    if rail {
-        let x = area.left + 127.0;
-        canvas.label_left("额度", rect(area.left + 10.0, area.top, x, area.top + 28.0), 14.0, palette.ink)?;
-        canvas.stroke_polyline(&[(x, area.top), (x, area.bottom)], 1.0, palette.divider)?;
-        area.left = x + 10.0;
-        let provider = quota_provider_label(&item.provider);
-        let name = if item.source_account.is_empty() || item.source_account == provider {
-            provider.to_owned()
-        } else {
-            format!("{provider}   {}", item.source_account)
-        };
-        canvas.label_left(&name, rect(area.left + 12.0, area.top, area.right - 66.0, area.top + 28.0), 13.0, palette.ink)?;
-        area.top += ((area.bottom - area.top - 166.0) * 0.45).max(0.0);
+fn quota_ring_rows<'a>(state: &'a IslandState, item: &'a QuotaSnapshot) -> Vec<&'a QuotaSnapshot> {
+    use crate::quota_windows::{balance_source, percent, windows};
+    if balance_source(item) {
+        return Vec::new();
     }
     let comparison = state.quota_comparison(item);
     if !comparison.is_empty() {
-        let inks = [palette.blue, palette.emerald, palette.rose, palette.amber];
-        let left = area.left + if rail { 130.0 } else { 160.0 };
-        let right = area.right - if rail { 4.0 } else { 32.0 };
-        let cell = |x, end, top| rect(x, top, end, top + 23.0);
-        let header = area.top + 34.0;
-        let metric = if state.quota_show_remaining { "剩余" } else { "已用" };
-        canvas.label_left("模型与周期", cell(left, right, header), 10.5, palette.muted)?;
-        canvas.label_right(metric, cell(left, right - 100.0, header), 10.5, palette.muted)?;
-        canvas.label_right("重置时间", cell(right - 96.0, right, header), 10.5, palette.muted)?;
-        for (i, window) in comparison.iter().enumerate() {
-            let value = percent(window, state.quota_show_remaining).unwrap_or_default();
-            let cx = area.left + if rail { 62.0 } else { 90.0 };
-            dashboard::ring(canvas, cx, area.top + 99.0,
-                48.0 - 11.0 * i as f32, value, inks[i], palette.track)?;
-            let y = header + 26.0 * (i + 1) as f32;
-            let caption = crate::quota_windows::label(window);
-            canvas.label_left(caption, cell(left, right - 146.0, y), 11.0, inks[i])?;
-            let amount = format!("{:.0}%", value * 100.0);
-            canvas.label_right(&amount, cell(right - 145.0, right - 100.0, y), 11.0, palette.ink)?;
-            let reset = window.reset_at.as_deref().and_then(quota_reset_clock)
-                .unwrap_or_else(|| "—".into());
-            canvas.label_right(&reset, cell(right - 96.0, right, y), 10.5, palette.muted)?;
-        }
-        return Ok(());
+        return comparison;
     }
-    let periods = windows(&state.quota, item);
-    if periods.iter().all(Option::is_none) {
-        return draw_quota_metric(canvas, state, area, item, palette);
+    let paired: Vec<&QuotaSnapshot> = windows(&state.quota, item)
+        .into_iter()
+        .flatten()
+        .filter(|w| percent(w, state.quota_show_remaining).is_some())
+        .collect();
+    if !paired.is_empty() {
+        return paired;
     }
-    let x = area.left + 92.0;
-    let y = area.top + 101.0;
-    let inks = [palette.blue, palette.emerald];
-    let left = area.left + 166.0;
-    let right = area.right - 32.0;
-    let title = group_label(item);
-    let label = if title.is_empty() { quota_provider_label(&item.provider) } else { title };
-    let metric = if state.quota_show_remaining { "剩余" } else { "已用" };
-    canvas.label_left(label, rect(left, area.top + 33.0, right - 38.0, area.top + 57.0), 14.0, palette.ink)?;
-    canvas.label_right(metric, rect(right - 38.0, area.top + 33.0, right, area.top + 57.0), 10.5, palette.muted)?;
-    let single_window = periods.iter().flatten().count() == 1;
-    let rows = [("5 小时额度", periods[0], inks[0]), ("周额度", periods[1], inks[1])];
-    let rows = rows.into_iter().filter_map(|(caption, window, ink)| Some((caption, window?, ink)));
-    for (index, (caption, window, ink)) in rows.enumerate() {
-        let value = percent(window, state.quota_show_remaining);
-        let radius = if index == 0 { 45.0 } else { 32.0 };
-        dashboard::ring(canvas, x, y, radius, value.unwrap_or(0.0), ink, palette.track)?;
-        let top = area.top + if single_window { 82.0 } else { 62.0 + index as f32 * 40.0 };
-        canvas.label_left(caption, rect(left, top, right, top + 18.0), 11.0, ink)?;
-        let amount = value.map_or_else(|| "—".into(), |value| format!("{:.0}%", value * 100.0));
-        canvas.label_right(&amount, rect(left, top, right, top + 18.0), 12.0, palette.ink)?;
-        let info = window.reset_at.as_deref().and_then(quota_reset_time)
-            .unwrap_or_else(|| "重置时间未提供".into());
-        canvas.label_left_regular(&info, rect(left, top + 17.0, right, top + 36.0), 10.5, palette.muted)?;
+    if percent(item, state.quota_show_remaining).is_some() {
+        return vec![item];
     }
+    Vec::new()
+}
 
-    let footer = rect(left, area.top + 144.0, right, area.bottom - 4.0);
-    if let Some(status_item) = periods.into_iter().flatten().max_by_key(|window| match window.status {
-        QuotaStatus::Ok => 0, QuotaStatus::Warning => 1, QuotaStatus::Exhausted => 2, QuotaStatus::Error(_) => 3,
-    }) {
-        let (status, color) = quota_status(&status_item.status, palette);
-        let message = match &status_item.status {
-            QuotaStatus::Error(reason) => reason,
-            _ => status,
-        };
-        canvas.label_left_regular(message, footer, 10.5, color)?;
+fn quota_ring_row_label(window: &QuotaSnapshot) -> &str {
+    let raw = crate::quota_windows::label(window).trim();
+    if !raw.is_empty() && raw != window.source_account {
+        return raw;
+    }
+    match window.window_seconds {
+        Some(18_000) => "5 小时窗口",
+        Some(604_800) => "本周窗口",
+        _ => quota_provider_label(&window.provider),
+    }
+}
+
+fn draw_quota_rings_table(
+    canvas: &Canvas,
+    rows: &[&QuotaSnapshot],
+    show_remaining: bool,
+    cx: f32,
+    cy: f32,
+    outer_r: f32,
+    ring_step: f32,
+    tbl_left: f32,
+    tbl_right: f32,
+    min_top: f32,
+    row_step: f32,
+    title: Option<&str>,
+    palette: &Palette,
+) -> Result<()> {
+    use crate::quota_windows::percent;
+    let inks = [palette.blue, palette.emerald, palette.rose, palette.amber];
+    let cell = |x, end, top| rect(x, top, end, top + 23.0);
+    let title_h = if title.is_some() { 24.0 } else { 0.0 };
+    let total_h = title_h + 23.0 + row_step * rows.len() as f32;
+    let block_top = (cy - total_h * 0.5).max(min_top);
+    let header = if let Some(text) = title {
+        canvas.label_left(text, cell(tbl_left, tbl_right, block_top), 12.0, palette.accent)?;
+        block_top + 24.0
+    } else {
+        block_top
+    };
+    let metric = if show_remaining { "剩余" } else { "已用" };
+    canvas.label_left("模型与周期", cell(tbl_left, tbl_right, header), 10.5, palette.muted)?;
+    canvas.label_right(metric, cell(tbl_left, tbl_right - 96.0, header), 10.5, palette.muted)?;
+    canvas.label_right("重置时间", cell(tbl_right - 92.0, tbl_right, header), 10.5, palette.muted)?;
+    for (i, window) in rows.iter().take(4).enumerate() {
+        let value = percent(window, show_remaining).unwrap_or_default();
+        dashboard::ring(
+            canvas,
+            cx,
+            cy,
+            (outer_r - ring_step * i as f32).max(10.0),
+            value,
+            inks[i % inks.len()],
+            palette.surface_2,
+        )?;
+        let y = header + row_step * (i + 1) as f32;
+        let caption = quota_ring_row_label(window);
+        canvas.label_left(caption, cell(tbl_left, tbl_right - 140.0, y), 11.0, inks[i % inks.len()])?;
+        let amount = format!("{:.0}%", value * 100.0);
+        canvas.label_right(&amount, cell(tbl_right - 138.0, tbl_right - 96.0, y), 11.0, palette.ink)?;
+        let reset = window
+            .reset_at
+            .as_deref()
+            .and_then(quota_reset_clock)
+            .unwrap_or_else(|| "—".into());
+        canvas.label_right(&reset, cell(tbl_right - 92.0, tbl_right, y), 10.5, palette.muted)?;
     }
     Ok(())
 }
 
+fn draw_quota(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: &Palette) -> Result<()> {
+    let area = layout.content;
+    let Some(item) = state.quota.get(state.quota_page).filter(|_| state.quota_enabled) else {
+        let message = if state.quota_enabled { "暂无额度数据" } else { "AI 额度监控未开启" };
+        return canvas.label(message, area, 12.0, palette.muted);
+    };
+    use crate::quota_windows::{balance_source, percent};
+
+    // 特大档：双栏并行（左 8/12 主平台同心圆环与明细表，右 4/12 次要平台状态卡）。
+    if layout.navigation.is_some() && layout.tier == LayoutTier::ExtraLarge {
+        let gap = 12.0;
+        let left_w = (area.right - area.left - gap) * (8.0 / 12.0);
+        let primary_card = rect(area.left, area.top, area.left + left_w, area.bottom);
+        let side_col = rect(primary_card.right + gap, area.top, area.right, area.bottom);
+        primitives::draw_soft_card(canvas, primary_card, palette)?;
+
+        let accounts = state.unique_quota_account_indices();
+        let primary = accounts
+            .iter()
+            .find_map(|&idx| {
+                let cand = &state.quota[idx];
+                (!state.quota_comparison(cand).is_empty()).then_some(cand)
+            })
+            .or_else(|| {
+                accounts.iter().find_map(|&idx| {
+                    let cand = &state.quota[idx];
+                    (!quota_ring_rows(state, cand).is_empty()).then_some(cand)
+                })
+            })
+            .unwrap_or(item);
+        let title = {
+            let p = quota_provider_label(&primary.provider);
+            if primary.source_account.is_empty() || primary.source_account == p {
+                p.to_owned()
+            } else {
+                format!("{p} · {}", primary.source_account)
+            }
+        };
+        let primary_rows = quota_ring_rows(state, primary);
+        if !primary_rows.is_empty() {
+            let cx = primary_card.left + 84.0;
+            let cy = (primary_card.top + primary_card.bottom) * 0.5;
+            draw_quota_rings_table(
+                canvas,
+                &primary_rows,
+                state.quota_show_remaining,
+                cx,
+                cy,
+                56.0,
+                12.0,
+                primary_card.left + 164.0,
+                primary_card.right - 16.0,
+                primary_card.top + 14.0,
+                26.0,
+                Some(&title),
+                palette,
+            )?;
+        } else {
+            draw_quota_metric(canvas, state, primary_card, primary, palette)?;
+        }
+
+        // 右栏：最多 2 张次要平台卡片（如 DeepSeek / Codex）
+        let secondaries: Vec<&QuotaSnapshot> = accounts
+            .iter()
+            .filter_map(|&idx| {
+                let cand = &state.quota[idx];
+                (!same_quota_account(cand, primary)).then_some(cand)
+            })
+            .take(2)
+            .collect();
+        if secondaries.is_empty() {
+            primitives::draw_soft_card(canvas, side_col, palette)?;
+            canvas.label("未配置其他平台", side_col, 11.5, palette.muted)?;
+        } else {
+            let s_gap = 10.0;
+            let count = secondaries.len();
+            let card_h = ((side_col.bottom - side_col.top) - s_gap * (count - 1) as f32) / count as f32;
+            let inks = [palette.blue, palette.emerald, palette.rose, palette.amber];
+            for (i, sec) in secondaries.iter().enumerate() {
+                let top = side_col.top + i as f32 * (card_h + s_gap);
+                let card = rect(side_col.left, top, side_col.right, top + card_h);
+                primitives::draw_soft_card(canvas, card, palette)?;
+                let accent = sec.accent_rgb.map_or(palette.accent, |[r, g, b]| rgb(r, g, b));
+                let brand = quota_provider_label(&sec.provider);
+                let pad = 12.0;
+                let head = rect(card.left + pad, card.top + 10.0, card.right - pad, card.top + 28.0);
+                canvas.label_left(brand, head, 12.0, accent)?;
+                let (st_label, st_color) = quota_status(&sec.status, palette);
+                canvas.label_right(st_label, head, 10.0, st_color)?;
+
+                let sec_rows = quota_ring_rows(state, sec);
+                if !sec_rows.is_empty() {
+                    let body_top = card.top + 32.0;
+                    let cy = (body_top + card.bottom - 8.0) * 0.5;
+                    let outer_r = ((card.bottom - body_top) * 0.36).clamp(24.0, 36.0);
+                    let cx = card.left + pad + outer_r + 2.0;
+                    let ring_step = if sec_rows.len() <= 2 { 10.0 } else { 8.0 };
+                    let list_l = cx + outer_r + 12.0;
+                    let list_r = card.right - pad;
+                    let row_h = 20.0;
+                    let list_top = cy - (sec_rows.len().min(4) as f32 * row_h) * 0.5;
+                    for (j, window) in sec_rows.iter().take(4).enumerate() {
+                        let value = percent(window, state.quota_show_remaining).unwrap_or_default();
+                        let color = inks[j % inks.len()];
+                        dashboard::ring(
+                            canvas,
+                            cx,
+                            cy,
+                            (outer_r - ring_step * j as f32).max(8.0),
+                            value,
+                            color,
+                            palette.surface_2,
+                        )?;
+                        let y = list_top + j as f32 * row_h;
+                        let row = rect(list_l, y, list_r, y + row_h);
+                        canvas.label_left(quota_ring_row_label(window), rect(list_l, y, list_r - 40.0, y + row_h), 10.5, color)?;
+                        let pct = format!("{:.0}%", value * 100.0);
+                        canvas.label_right(&pct, row, 10.5, palette.ink)?;
+                    }
+                } else {
+                    let is_bal = balance_source(sec);
+                    let val_str = if is_bal && sec.used.is_finite() {
+                        format!("{:.2} {}", sec.used, sec.unit)
+                    } else {
+                        "—".into()
+                    };
+                    let mid_y = (card.top + card.bottom) * 0.5;
+                    canvas.label_left(&val_str, rect(card.left + pad, mid_y - 14.0, card.right - pad, mid_y + 14.0), 20.0, palette.ink)?;
+                    let bar_y = card.bottom - 16.0;
+                    let bar = rect(card.left + pad, bar_y, card.right - pad, bar_y + 5.0);
+                    let frac = if is_bal { 0.72 } else { 0.0 };
+                    draw_level(canvas, bar, frac, palette.surface_2, accent)?;
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    // 标准 / 大档：顶部统一分段滑动胶囊 + 内容区支持局部左右跟手拖动换页。
+    let actions = quota_actions(layout, state);
+    let mut seg_labels = Vec::new();
+    let mut active_seg = 0usize;
+    let mut hovered_seg = None;
+    let mut seg_left = area.left;
+    let mut first_seg = true;
+    for action in &actions {
+        if let IslandHit::SelectQuota(idx) = action.hit {
+            if first_seg {
+                seg_left = action.bounds.left - 3.0;
+                first_seg = false;
+            }
+            if action.active {
+                active_seg = seg_labels.len();
+            }
+            if state.hovered_hit == Some(IslandHit::SelectQuota(idx)) {
+                hovered_seg = Some(seg_labels.len());
+            }
+            seg_labels.push(action.label.as_ref());
+        } else {
+            chip(canvas, state, palette, action.bounds, &action.label, action.hit.clone(), action.active)?;
+        }
+    }
+    if !seg_labels.is_empty() {
+        let seg = primitives::SegmentedControl::new(seg_left, area.top, &seg_labels);
+        let ind = if (state.quota_seg_pos() - active_seg as f32).abs() > seg_labels.len() as f32 {
+            active_seg as f32
+        } else {
+            state.quota_seg_pos()
+        };
+        seg.draw(canvas, active_seg, ind, hovered_seg, palette)?;
+    }
+
+    let drag_dx = state.local_drag_dx();
+    let body_clip = rect(area.left, area.top + 26.0, area.right, area.bottom);
+    canvas.with_clip(body_clip, || {
+        canvas.with_translation(drag_dx, 0.0, || {
+            let rows = quota_ring_rows(state, item);
+            if !rows.is_empty() {
+                let large = layout.tier == LayoutTier::Large;
+                let left = area.left + if large { 148.0 } else { 154.0 };
+                let right = area.right - if large { 8.0 } else { 28.0 };
+                let cy = (area.top + 32.0 + area.bottom) * 0.5;
+                let step = if large { 22.0 } else { 25.0 };
+                let cx = area.left + if large { 70.0 } else { 80.0 };
+                let outer_r = if large { 54.0 } else { 46.0 };
+                return draw_quota_rings_table(
+                    canvas,
+                    &rows,
+                    state.quota_show_remaining,
+                    cx,
+                    cy,
+                    outer_r,
+                    11.0,
+                    left,
+                    right,
+                    area.top + 34.0,
+                    step,
+                    None,
+                    palette,
+                );
+            }
+            draw_quota_metric(canvas, state, area, item, palette)
+        })
+    })
+}
+
 fn device_tabs(layout: &Layout, state: &IslandState) -> Vec<MonitorAction> {
     let area = layout.content;
-    if !state.show_device_tab {
+    if !state.show_device_tab || (layout.navigation.is_some() && layout.tier != LayoutTier::Standard) {
         return Vec::new();
     }
-    [(false, "音频"), (true, "无线外设")].into_iter().enumerate().map(|(index, (wireless, title))| {
-        let left = area.left + index as f32 * 77.0;
-        MonitorAction {
-            bounds: rect(left, area.top, left + 72.0, area.top + 21.0),
+    let seg = primitives::SegmentedControl::new(area.left, area.top, &["音频", "无线外设"]);
+    [(false, "音频"), (true, "无线外设")]
+        .into_iter()
+        .zip(seg.items)
+        .map(|((wireless, title), (_, b))| MonitorAction {
+            bounds: b,
             label: title.into(),
             hit: IslandHit::DeviceSubpage(wireless),
             active: state.wireless_panel == wireless,
-        }
-    }).collect()
+        })
+        .collect()
 }
 
 fn draw_device_panel(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: &Palette) -> Result<()> {
-    for action in device_tabs(layout, state) {
-        chip(canvas, state, palette, action.bounds, &action.label, action.hit, action.active)?;
+    let tabs = device_tabs(layout, state);
+    if !tabs.is_empty() {
+        let seg = primitives::SegmentedControl::new(layout.content.left, layout.content.top, &["音频", "无线外设"]);
+        let active = usize::from(state.wireless_panel);
+        let hovered = match state.hovered_hit {
+            Some(IslandHit::DeviceSubpage(false)) => Some(0),
+            Some(IslandHit::DeviceSubpage(true)) => Some(1),
+            _ => None,
+        };
+        seg.draw(canvas, active, active as f32, hovered, palette)?;
     }
-    if state.show_device_tab && state.wireless_panel {
+    if layout.navigation.is_some() && layout.tier == LayoutTier::ExtraLarge {
+        // 特大档：输出 + 输入 + 无线外设三栏同屏
+        draw_audio(canvas, state, layout, palette)?;
+        let area = layout.content;
+        let gap = 14.0;
+        let col_w = (area.right - area.left - gap * 2.0) / 3.0;
+        let periph = rect(area.left + (col_w + gap) * 2.0, area.top, area.right, area.bottom);
+        draw_wireless_column(canvas, state, periph, palette)
+    } else if state.show_device_tab && state.wireless_panel && layout.tier == LayoutTier::Standard {
         draw_devices(canvas, state, layout, palette)
     } else {
         draw_audio(canvas, state, layout, palette)
     }
+}
+
+/// 特大档第三栏：无线外设电量卡片列。
+fn draw_wireless_column(
+    canvas: &Canvas,
+    state: &IslandState,
+    area: D2D_RECT_F,
+    palette: &Palette,
+) -> Result<()> {
+    canvas.label_left_regular(
+        "无线外设电量",
+        rect(area.left + 4.0, area.top, area.right, area.top + 20.0),
+        10.5,
+        palette.muted,
+    )?;
+    let devices = state.filtered_wireless_devices();
+    if !state.devices_enabled || devices.is_empty() {
+        let box_rect = rect(area.left, area.top + 24.0, area.right, area.top + 78.0);
+        primitives::draw_soft_card(canvas, box_rect, palette)?;
+        return canvas.label("暂无已连接外设", box_rect, 11.0, palette.muted);
+    }
+    let mut y = area.top + 24.0;
+    for device in devices.into_iter().take(4) {
+        let card = rect(area.left, y, area.right, y + 52.0);
+        if card.bottom > area.bottom {
+            break;
+        }
+        primitives::draw_soft_card(canvas, card, palette)?;
+        let battery = device.lowest_battery();
+        let charging = device.online && device.is_charging();
+        let value: Cow<'_, str> = if !device.online {
+            "离线".into()
+        } else if let Some(b) = battery {
+            Cow::Owned(battery_text(b))
+        } else {
+            "已连接".into()
+        };
+        let color = if !device.online {
+            palette.muted
+        } else if let Some(b) = battery {
+            palette.battery_color(b.percent)
+        } else {
+            palette.emerald
+        };
+        let transport = match device.transport {
+            DeviceTransport::Bluetooth => "蓝牙",
+            DeviceTransport::BluetoothLe => "BLE",
+            DeviceTransport::UsbReceiver => "2.4G",
+        };
+        let sub = if charging {
+            format!("{transport} · 充电中")
+        } else if device.online {
+            format!("{transport} · 已连接")
+        } else {
+            format!("{transport} · 已离线")
+        };
+        canvas.label_left(&device.name, rect(card.left + 12.0, card.top + 8.0, card.right - 56.0, card.top + 26.0), 11.5, palette.ink)?;
+        canvas.label_left_regular(&sub, rect(card.left + 12.0, card.top + 27.0, card.right - 56.0, card.bottom - 8.0), 9.5, palette.muted)?;
+        canvas.label_right(&value, rect(card.right - 54.0, card.top + 8.0, card.right - 12.0, card.bottom - 8.0), 13.0, color)?;
+        y = card.bottom + 8.0;
+    }
+    Ok(())
 }
 
 fn battery_text(reading: BatteryReading) -> String {
@@ -2489,16 +3110,14 @@ fn plugin_card(layout: &Layout) -> D2D_RECT_F {
 }
 
 fn draw_audio(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: &Palette) -> Result<()> {
-    let bottom = if state.plugin_cards.is_empty() { layout.content.bottom } else { plugin_card(layout).top - 2.0 };
     for column in &layout.columns {
-        canvas.solid_round_rect(rounded(rect(column.left - 4.0, column.top - 2.0, column.right + 4.0, bottom), 12.0), palette.chip)?;
         draw_column(canvas, state, column, palette)?;
     }
     if state.plugin_cards.is_empty() {
         return Ok(());
     }
     let row = plugin_card(layout);
-    canvas.solid_round_rect(rounded(row, 12.0), palette.chip)?;
+    primitives::draw_soft_card(canvas, row, palette)?;
     let start = state.plugin_page * 2;
     let count = state.plugin_cards.len().saturating_sub(start).clamp(1, 2);
     let next = (state.plugin_cards.len() > 2).then(|| card_next(row));
@@ -2521,15 +3140,33 @@ fn draw_audio(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: &P
     Ok(())
 }
 
-fn recent_notice_row(card: D2D_RECT_F, index: usize) -> D2D_RECT_F {
-    let y = card.top + 23.0 + index as f32 * 20.0;
-    rect(card.left + 6.0, y, card.right - 6.0, (y + 19.0).min(card.bottom))
+// 通知从卡片底部向上排布。绘制和命中必须使用同一批可见通知。
+fn notice_rows<'a>(
+    card: D2D_RECT_F,
+    state: &'a IslandState,
+    tier: Option<LayoutTier>,
+) -> impl Iterator<Item = (D2D_RECT_F, slot_surfaces::RecentNotice<'a>)> {
+    let limit = if tier == Some(LayoutTier::Standard) { 2 } else { 3 };
+    let mut notices = slot_surfaces::recent_notices(state).take(limit);
+    let visible = [notices.next(), notices.next(), notices.next()];
+    let count = visible.iter().flatten().count();
+    visible.into_iter().flatten().enumerate().map(move |(index, notice)| {
+        let row = if tier.is_some() {
+            let y = card.bottom - 8.0 - (count - index) as f32 * 27.0;
+            rect(card.left + 12.0, y, card.right - 12.0, y + 23.0)
+        } else {
+            let y = card.top + 23.0 + index as f32 * 20.0;
+            rect(card.left + 6.0, y, card.right - 6.0, (y + 19.0).min(card.bottom))
+        };
+        (row, notice)
+    })
 }
 
-fn recent_notice_hit(card: D2D_RECT_F, state: &IslandState, x: f32, y: f32) -> Option<IslandHit> {
-    slot_surfaces::recent_notices(state).enumerate().find_map(|(index, notice)| {
-        contains(recent_notice_row(card, index), x, y).then(|| notice.hit())
-    })
+fn recent_notice_hit(
+    card: D2D_RECT_F, state: &IslandState, tier: Option<LayoutTier>, x: f32, y: f32,
+) -> Option<IslandHit> {
+    notice_rows(card, state, tier)
+        .find_map(|(row, notice)| contains(row, x, y).then(|| notice.hit()))
 }
 
 fn panel_back(layout: &Layout) -> D2D_RECT_F {
@@ -2616,15 +3253,18 @@ fn draw_otp_banner(
 }
 
 fn draw_recent_notices(
+    tier: Option<LayoutTier>,
     canvas: &Canvas, state: &IslandState, card: D2D_RECT_F, palette: &Palette,
 ) -> Result<()> {
-    canvas.label_left("最近通知", rect(card.left + 12.0, card.top + 3.0, card.right, card.top + 23.0), 11.0, palette.ink)?;
-    let mut notices = slot_surfaces::recent_notices(state).peekable();
+    let top = card.top + if tier.is_some() { 11.0 } else { 4.0 };
+    let header = rect(card.left + 12.0, top, card.right - 12.0, top + 18.0);
+    canvas.label_left("最近通知", header, 11.0, palette.ink)?;
+    canvas.label_right("已滤噪音", header, 9.5, palette.muted)?;
+    let mut notices = notice_rows(card, state, tier).peekable();
     if notices.peek().is_none() {
-        canvas.label_left("暂无通知", rect(card.left + 12.0, card.top + 22.0, card.right, card.bottom), 11.0, palette.muted)?;
+        canvas.label_left("暂无通知", rect(card.left + 12.0, card.top + 24.0, card.right - 12.0, card.bottom), 11.0, palette.muted)?;
     }
-    for (i, notice) in notices.enumerate() {
-        let row = recent_notice_row(card, i);
+    for (i, (row, notice)) in notices.enumerate() {
         if row.bottom <= row.top {
             break;
         }
@@ -2638,6 +3278,8 @@ fn workspace_actions(layout: &Layout, state: &IslandState) -> Vec<MonitorAction>
 
     let area = layout.content;
     let top = area.top;
+    let modern = layout.navigation.is_some();
+    let split_view = modern && layout.tier != LayoutTier::Standard;
     let clipboard = state.workspace_clipboard;
     let preview = &state.workspace;
     let operate = |operation| IslandHit::WorkspaceAction(WorkspaceAction {
@@ -2647,41 +3289,88 @@ fn workspace_actions(layout: &Layout, state: &IslandState) -> Vec<MonitorAction>
     let mut push = |bounds, label: Cow<'static, str>, hit, active| {
         actions.push(MonitorAction { bounds, label, hit, active });
     };
-    for (index, (tab, label)) in [(false, "置物架"), (true, "剪贴板")].into_iter().enumerate() {
-        let left = area.left + index as f32 * 75.0;
-        push(rect(left, top, left + 70.0, top + 23.0), label.into(), IslandHit::WorkspaceTab(tab), tab == clipboard);
-    }
-    if clipboard {
-        push(rect(area.right - 48.0, top, area.right, top + 23.0), "管理".into(), IslandHit::OpenClipboardHistory, false);
-    }
-    let clear = if clipboard {
-        preview.clipboard_has_unpinned.then_some(ClearClipboard)
-    } else {
-        (!preview.files.is_empty()).then_some(ClearShelf)
-    };
-    if let Some(operation) = clear {
-        let right = area.right - if clipboard { 53.0 } else { 0.0 };
-        push(rect(right - 58.0, top, right, top + 23.0), if clipboard { "清未固定" } else { "清空" }.into(), operate(operation), false);
-    }
-    if clipboard {
-        for (index, entry) in preview.clipboard.iter().enumerate() {
-            let y = top + 34.0 + index as f32 * 26.0;
-            let right = area.right - 5.0;
-            let time = entry.copied_at.and_then(|time| chrono::DateTime::from_timestamp(time, 0))
-                .map(|time| time.with_timezone(&chrono::Local).format("%H:%M").to_string());
-            push(rect(area.left, y, right - 67.0, y + 23.0), time.unwrap_or_default().into(), operate(CopyText(index)), false);
-            push(rect(right - 63.0, y, right - 25.0, y + 23.0),
-                if entry.pinned { "已固定".into() } else { "固定".into() }, operate(PinText(index)), entry.pinned);
-            push(rect(right - 22.0, y, right, y + 23.0), "×".into(), operate(RemoveText(index)), false);
+
+    if !split_view {
+        let seg = primitives::SegmentedControl::new(area.left, top, &["置物架", "剪贴板"]);
+        for ((tab, label), (_, b)) in [(false, "置物架"), (true, "剪贴板")].into_iter().zip(seg.items) {
+            push(b, label.into(), IslandHit::WorkspaceTab(tab), tab == clipboard);
         }
-    } else {
-        let slot = (area.right - area.left) / 5.0;
-        for index in 0..preview.files.len() {
-            let left = area.left + index as f32 * slot + 3.0;
-            push(rect(left, top + 43.0, left + slot - 6.0, area.bottom - 15.0), "".into(), operate(OpenFile(index)), false);
-            push(rect(left + slot - 28.0, top + 43.0, left + slot - 6.0, top + 65.0),
-                "×".into(), operate(RemoveFile(index)), false);
+        if clipboard {
+            push(rect(area.right - 48.0, top, area.right, top + 24.0), "管理".into(), IslandHit::OpenClipboardHistory, false);
         }
+        let clear = if clipboard {
+            preview.clipboard_has_unpinned.then_some(ClearClipboard)
+        } else {
+            (!preview.files.is_empty()).then_some(ClearShelf)
+        };
+        if let Some(operation) = clear {
+            let right = area.right - if clipboard { 53.0 } else { 0.0 };
+            push(rect(right - 58.0, top, right, top + 24.0), if clipboard { "清未固定" } else { "清空" }.into(), operate(operation), false);
+        }
+        if clipboard {
+            for (index, entry) in preview.clipboard.iter().enumerate() {
+                let y = top + 32.0 + index as f32 * 27.0;
+                if y + 24.0 > area.bottom {
+                    break;
+                }
+                let right = area.right - 4.0;
+                let time = entry.copied_at.and_then(|time| chrono::DateTime::from_timestamp(time, 0))
+                    .map(|time| time.with_timezone(&chrono::Local).format("%H:%M").to_string());
+                push(rect(area.left, y, right - 50.0, y + 24.0), time.unwrap_or_default().into(), operate(CopyText(index)), false);
+                push(rect(right - 46.0, y, right - 24.0, y + 24.0), "".into(), operate(PinText(index)), entry.pinned);
+                push(rect(right - 22.0, y, right, y + 24.0), "×".into(), operate(RemoveText(index)), false);
+            }
+        } else {
+            // 标准档：74×74px 悬浮正方形置物架方块
+            let tile = 74.0;
+            let gap = 10.0;
+            let tile_y = top + ((area.bottom - top - 28.0 - tile) * 0.5 + 28.0).max(32.0);
+            for index in 0..preview.files.len() {
+                let left = area.left + 4.0 + index as f32 * (tile + gap);
+                if left + tile > area.right {
+                    break;
+                }
+                push(rect(left, tile_y, left + tile, tile_y + tile), "".into(), operate(OpenFile(index)), false);
+                push(rect(left + tile - 14.0, tile_y - 4.0, left + tile + 4.0, tile_y + 14.0), "×".into(), operate(RemoveFile(index)), false);
+            }
+        }
+        return actions;
+    }
+
+    // 大 / 特大档：上横排 66×66px 悬浮置物架 + 下全宽无边框剪贴板列表
+    if !preview.files.is_empty() {
+        push(rect(area.right - 44.0, top, area.right, top + 18.0), "清空".into(), operate(ClearShelf), false);
+    }
+    let tile = 66.0;
+    let gap = 10.0;
+    let tile_y = top + 24.0;
+    for index in 0..preview.files.len() {
+        let left = area.left + 4.0 + index as f32 * (tile + gap);
+        if left + tile > area.right {
+            break;
+        }
+        push(rect(left, tile_y, left + tile, tile_y + tile), "".into(), operate(OpenFile(index)), false);
+        push(rect(left + tile - 14.0, tile_y - 4.0, left + tile + 4.0, tile_y + 14.0), "×".into(), operate(RemoveFile(index)), false);
+    }
+
+    let clip_head_y = tile_y + tile + 12.0;
+    if layout.tier == LayoutTier::ExtraLarge {
+        push(rect(area.right - 130.0, clip_head_y, area.right, clip_head_y + 20.0), "搜索剪贴板…".into(), IslandHit::OpenClipboardHistory, false);
+    } else if preview.clipboard_has_unpinned {
+        push(rect(area.right - 56.0, clip_head_y, area.right, clip_head_y + 20.0), "清未固定".into(), operate(ClearClipboard), false);
+    }
+    let list_top = clip_head_y + 24.0;
+    for (index, entry) in preview.clipboard.iter().enumerate() {
+        let y = list_top + index as f32 * if layout.tier == LayoutTier::Large { 38.0 } else { 27.0 };
+        if y + 24.0 > area.bottom {
+            break;
+        }
+        let right = area.right - 4.0;
+        let time = entry.copied_at.and_then(|time| chrono::DateTime::from_timestamp(time, 0))
+            .map(|time| time.with_timezone(&chrono::Local).format("%H:%M").to_string());
+        push(rect(area.left, y, right - 50.0, y + 24.0), time.unwrap_or_default().into(), operate(CopyText(index)), false);
+        push(rect(right - 46.0, y, right - 24.0, y + 24.0), "".into(), operate(PinText(index)), entry.pinned);
+        push(rect(right - 22.0, y, right, y + 24.0), "×".into(), operate(RemoveText(index)), false);
     }
     actions
 }
@@ -2691,10 +3380,53 @@ fn workspace_hit(layout: &Layout, state: &IslandState, x: f32, y: f32) -> Option
         .find_map(|action| contains(action.bounds, x, y).then_some(action.hit))
 }
 
+fn draw_pin_icon(canvas: &Canvas, bounds: D2D_RECT_F, pinned: bool, ink: D2D1_COLOR_F) -> Result<()> {
+    let cx = (bounds.left + bounds.right) * 0.5;
+    let cy = (bounds.top + bounds.bottom) * 0.5;
+    if pinned {
+        canvas.fill_circle(D2D_POINT_2F { x: cx, y: cy - 2.0 }, 3.4, ink)?;
+    } else {
+        canvas.stroke_circle(D2D_POINT_2F { x: cx, y: cy - 2.0 }, 3.2, 1.35, ink)?;
+    }
+    canvas.stroke_polyline(&[(cx, cy + 1.2), (cx, cy + 5.5)], 1.4, ink)
+}
+
 fn draw_workspace(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: &Palette) -> Result<()> {
     use lumi_core::event::WorkspaceOperation::*;
 
+    let area = layout.content;
+    let modern = layout.navigation.is_some();
+    let split_view = modern && layout.tier != LayoutTier::Standard;
+
+    if !split_view {
+        let seg = primitives::SegmentedControl::new(area.left, area.top, &["置物架", "剪贴板"]);
+        let active = usize::from(state.workspace_clipboard);
+        let hovered = match state.hovered_hit {
+            Some(IslandHit::WorkspaceTab(false)) => Some(0),
+            Some(IslandHit::WorkspaceTab(true)) => Some(1),
+            _ => None,
+        };
+        seg.draw(canvas, active, active as f32, hovered, palette)?;
+    } else {
+        canvas.label_left(
+            "置物架 · 悬浮暂存",
+            rect(area.left + 4.0, area.top, area.right - 56.0, area.top + 18.0),
+            10.5,
+            palette.ink80,
+        )?;
+        let clip_head_y = area.top + 24.0 + 66.0 + 12.0;
+        canvas.label_left(
+            "剪贴板历史",
+            rect(area.left + 4.0, clip_head_y, area.right - 140.0, clip_head_y + 20.0),
+            10.5,
+            palette.ink80,
+        )?;
+    }
+
     for action in workspace_actions(layout, state) {
+        if matches!(action.hit, IslandHit::WorkspaceTab(_)) {
+            continue;
+        }
         let b = action.bounds;
         let hover = state.hovered_hit.as_ref() == Some(&action.hit);
         let operation = match &action.hit {
@@ -2704,42 +3436,119 @@ fn draw_workspace(canvas: &Canvas, state: &IslandState, layout: &Layout, palette
         match operation {
             Some(OpenFile(index)) => {
                 let name = &state.workspace.files[*index];
-                let x = (b.left + b.right) / 2.0;
-                let y = b.top + 19.0;
-                let icon = rect(x - 15.0, y, x + 15.0, y + 37.0);
-                let extension: String = std::path::Path::new(name).extension().and_then(|ext| ext.to_str())
-                    .unwrap_or("").chars().take(5).collect::<String>().to_uppercase();
-                canvas.solid_round_rect(rounded(b, 10.0), palette.chip_fill(hover))?;
-                canvas.solid_round_rect(rounded(icon, 5.0), with_alpha(palette.ink, 0.90))?;
-                if !extension.is_empty() {
-                    let badge = rect(icon.left + 2.0, y + 20.0, icon.right - 2.0, y + 33.0);
-                    canvas.solid_round_rect(rounded(badge, 4.0), recent_extension_color(&extension))?;
-                    canvas.label(&extension, badge, 8.0, rgb(255, 255, 255))?;
+                let lift = if hover { -3.0 } else { 0.0 };
+                let tile = rect(b.left, b.top + lift, b.right, b.bottom + lift);
+                let extension: String = std::path::Path::new(name)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .unwrap_or("FILE")
+                    .chars()
+                    .take(4)
+                    .collect::<String>()
+                    .to_uppercase();
+                // 悬浮正方形置物架方块：柔和投影 + 线性渐变 + 顶部 1px 高光
+                let shadow = rect(tile.left + 1.0, tile.top + 4.0, tile.right - 1.0, tile.bottom + 5.0);
+                canvas.solid_round_rect(
+                    rounded(shadow, primitives::CARD_RADIUS),
+                    rgba(0.0, 0.0, 0.0, if state.light_mode { 0.08 } else { 0.34 }),
+                )?;
+                canvas.linear_round_rect(
+                    rounded(tile, primitives::CARD_RADIUS),
+                    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: D2D_POINT_2F { x: tile.left, y: tile.top },
+                        endPoint: D2D_POINT_2F { x: tile.left, y: tile.bottom },
+                    },
+                    &[
+                        D2D1_GRADIENT_STOP { position: 0.0, color: palette.shelf_tile_top },
+                        D2D1_GRADIENT_STOP { position: 1.0, color: palette.shelf_tile_bottom },
+                    ],
+                )?;
+                canvas.stroke_round_rect(
+                    rounded(tile, primitives::CARD_RADIUS),
+                    palette.dock_pill_highlight,
+                    0.8,
+                )?;
+                let cx = (tile.left + tile.right) * 0.5;
+                let badge = rect(cx - 18.0, tile.top + 14.0, cx + 18.0, tile.top + 32.0);
+                canvas.solid_round_rect(rounded(badge, 6.0), recent_extension_color(&extension))?;
+                canvas.label(&extension, badge, 9.5, rgb(255, 255, 255))?;
+                canvas.label(
+                    name,
+                    rect(tile.left + 5.0, tile.bottom - 24.0, tile.right - 5.0, tile.bottom - 6.0),
+                    9.5,
+                    palette.ink80,
+                )?;
+            }
+            Some(RemoveFile(_)) => {
+                if hover {
+                    let r = (b.bottom - b.top) * 0.5;
+                    canvas.solid_round_rect(rounded(b, r), palette.rose)?;
+                    canvas.label("×", b, 10.0, rgb(255, 255, 255))?;
                 }
-                canvas.label(name, rect(b.left + 3.0, y + 42.0, b.right - 3.0, y + 68.0), 10.5, palette.ink)?;
             }
             Some(CopyText(index)) => {
                 let text_right = if action.label.is_empty() { b.right - 8.0 } else { b.right - 42.0 };
-                canvas.solid_round_rect(rounded(b, 6.0), palette.chip_fill(hover))?;
-                canvas.label_left_regular(&state.workspace.clipboard[*index].text,
-                    rect(b.left + 9.0, b.top, text_right, b.bottom), 11.0, palette.ink)?;
-                canvas.label_right(&action.label, rect(text_right, b.top, b.right - 7.0, b.bottom), 9.5, palette.muted)?;
+                primitives::draw_list_row(canvas, b, false, hover, palette)?;
+                canvas.label_left_regular(
+                    &state.workspace.clipboard[*index].text,
+                    rect(b.left + 8.0, b.top, text_right, b.bottom),
+                    11.0,
+                    palette.ink,
+                )?;
+                canvas.label_right(&action.label, rect(text_right, b.top, b.right - 6.0, b.bottom), 9.5, palette.muted)?;
             }
-            _ => chip(canvas, state, palette, b, &action.label, action.hit, action.active)?,
+            Some(PinText(_)) => {
+                if hover {
+                    canvas.solid_round_rect(rounded(b, 8.0), palette.surface_2)?;
+                }
+                let ink = if action.active { palette.amber } else { palette.muted };
+                draw_pin_icon(canvas, b, action.active, ink)?;
+            }
+            Some(RemoveText(_)) => {
+                if hover {
+                    canvas.solid_round_rect(rounded(b, 8.0), palette.surface_2)?;
+                }
+                canvas.label("×", b, 11.0, if hover { palette.ink } else { palette.muted })?;
+            }
+            _ => {
+                if action.hit == IslandHit::OpenClipboardHistory && split_view {
+                    canvas.solid_round_rect(
+                        rounded(b, 10.0),
+                        if hover { palette.surface_2 } else { palette.surface_1 },
+                    )?;
+                    canvas.label_left_regular(&action.label, rect(b.left + 10.0, b.top, b.right - 8.0, b.bottom), 10.0, palette.muted)?;
+                } else {
+                    chip(canvas, state, palette, b, &action.label, action.hit, action.active)?;
+                }
+            }
         }
     }
-    let empty = match state.workspace_clipboard {
-        true if !state.workspace.clipboard_enabled => Some("剪贴板历史已关闭"),
-        true if state.workspace.clipboard.is_empty() => Some("暂无剪贴板记录"),
-        false if state.workspace.files.is_empty() => Some("将文件拖到灵动岛"),
-        _ => None,
-    };
-    if let Some(message) = empty {
-        let area = layout.content;
-        canvas.label(message, rect(area.left, area.top + 30.0, area.right, area.bottom), 12.0, palette.muted)?;
+    if split_view {
+        if state.workspace.files.is_empty() {
+            canvas.label_left_regular(
+                "将文件拖到灵动岛即可暂存",
+                rect(area.left + 6.0, area.top + 38.0, area.right, area.top + 72.0),
+                11.0,
+                palette.muted,
+            )?;
+        }
+        if !state.workspace.clipboard_enabled || state.workspace.clipboard.is_empty() {
+            let msg = if !state.workspace.clipboard_enabled { "剪贴板历史已关闭" } else { "暂无剪贴板记录" };
+            let y = area.top + 24.0 + 66.0 + 42.0;
+            canvas.label(msg, rect(area.left, y, area.right, area.bottom), 11.5, palette.muted)?;
+        }
+    } else {
+        let empty = match state.workspace_clipboard {
+            true if !state.workspace.clipboard_enabled => Some("剪贴板历史已关闭"),
+            true if state.workspace.clipboard.is_empty() => Some("暂无剪贴板记录"),
+            false if state.workspace.files.is_empty() => Some("将文件拖到灵动岛"),
+            _ => None,
+        };
+        if let Some(message) = empty {
+            canvas.label(message, rect(area.left, area.top + 30.0, area.right, area.bottom), 12.0, palette.muted)?;
+        }
     }
-    if state.shelf_drop_reaction && !state.workspace_clipboard {
-        let area = layout.content;
+    if state.shelf_drop_reaction && (!state.workspace_clipboard || split_view) {
         let x = (area.left + area.right) * 0.5;
         let y = area.top + 23.0;
         let bounce = (state.robot.pose.body_stretch_y - 1.0) * 16.0;
@@ -2766,6 +3575,7 @@ fn recent_extension_color(ext: &str) -> D2D1_COLOR_F {
 
 fn draw_progress(
     canvas: &Canvas,
+    modern: bool,
     track: D2D_RECT_F,
     state: &IslandState,
     palette: &Palette,
@@ -2788,11 +3598,12 @@ fn draw_progress(
         0.0
     };
     draw_level(canvas, track, fill, palette.track, palette.ink)?;
-    if state.is_scrubbing() || matches!(state.hovered_hit, Some(IslandHit::SeekBar { .. })) {
+    if modern || state.is_scrubbing() || matches!(state.hovered_hit, Some(IslandHit::SeekBar { .. })) {
         let x = track.left + fill * (track.right - track.left);
         let y = (track.top + track.bottom) / 2.0;
+        let radius = if modern { 6.0 } else { 4.5 };
         canvas.solid_round_rect(
-            rounded(rect(x - 4.5, y - 4.5, x + 4.5, y + 4.5), 4.5),
+            rounded(rect(x - radius, y - radius, x + radius, y + radius), radius),
             palette.ink,
         )?;
     }
@@ -2841,86 +3652,47 @@ fn draw_lyrics(
     canvas: &Canvas,
     area: D2D_RECT_F,
     state: &IslandState,
+    tier: LayoutTier,
     palette: &Palette,
 ) -> Result<()> {
-    let (prev, current, next) = state.panel_lyrics();
-    let y = (area.top + area.bottom) / 2.0;
-    let (progress, _, outgoing_prev) = state.lyric_transition();
-    if progress >= 1.0 {
-        let center = rect(area.left, y - 10.0, area.right, y + 10.0);
-        if let Some(line) = prev {
-            canvas.label_left_regular(
-                line,
-                rect(area.left, y - 30.0, area.right, y - 12.0),
-                11.0,
-                palette.subtle,
-            )?;
-        }
-        if let Some(line) = current {
-            canvas.label_left(line, center, 13.5, palette.ink)?;
-        } else if next.is_none() {
-            canvas.label_left_regular("暂无歌词", center, 11.5, palette.status_text)?;
-        }
-        if let Some(line) = next {
-            canvas.label_left_regular(
-                line,
-                rect(area.left, y + 12.0, area.right, y + 30.0),
-                11.0,
-                palette.subtle,
-            )?;
-        }
-        return Ok(());
+    let radius = match tier {
+        LayoutTier::Standard => 1,
+        LayoutTier::Large => 2,
+        LayoutTier::ExtraLarge => 3,
+    };
+    let lines = state.panel_lyrics_window(radius);
+    let cy = (area.top + area.bottom) * 0.5;
+    if lines.is_empty() {
+        return canvas.label_left_regular(
+            "暂无歌词",
+            rect(area.left, cy - 10.0, area.right, cy + 10.0),
+            11.5,
+            palette.status_text,
+        );
     }
-
-    let shift = (1.0 - progress) * 20.0;
+    let (progress, _, _) = state.lyric_transition();
+    let shift = if progress < 1.0 { (1.0 - progress) * 18.0 } else { 0.0 };
+    let line_step = if state.island_icon_nav { 19.0 } else { 22.0 };
     canvas.with_clip(area, || {
-        if let Some(line) = outgoing_prev {
-            let alpha = (1.0 - progress * 1.35).clamp(0.0, 1.0);
-            if alpha > 0.0 {
-                let top = y - 50.0 + shift;
-                canvas.label_left_regular(
-                    line,
-                    rect(area.left, top, area.right, top + 18.0),
-                    11.0,
-                    with_alpha(palette.subtle, palette.subtle.a * alpha),
-                )?;
-            }
-        }
-        if let Some(line) = prev {
-            let top = y - 30.0 + shift;
-            canvas.label_left_regular(
-                line,
-                rect(area.left, top, area.right, top + 18.0),
-                11.0,
-                lerp_color(palette.ink, palette.subtle, progress),
-            )?;
-        }
-        if let Some(line) = current {
-            let top = y - 10.0 + shift;
-            canvas.label_left(
-                line,
-                rect(area.left, top, area.right, top + 20.0),
-                13.5,
-                lerp_color(palette.subtle, palette.ink, progress),
-            )?;
-        } else if next.is_none() {
-            canvas.label_left_regular(
-                "暂无歌词",
-                rect(area.left, y - 10.0, area.right, y + 10.0),
-                11.5,
-                palette.status_text,
-            )?;
-        }
-        if let Some(line) = next {
-            let alpha = progress.clamp(0.0, 1.0);
-            if alpha > 0.0 {
-                let top = y + 12.0 + shift;
-                canvas.label_left_regular(
-                    line,
-                    rect(area.left, top, area.right, top + 18.0),
-                    11.0,
-                    with_alpha(palette.subtle, palette.subtle.a * alpha),
-                )?;
+        for (delta, text) in lines {
+            let abs = delta.unsigned_abs();
+            // 上下渐隐遮罩等效透明度：中心高亮，向边缘逐级淡出。
+            let alpha = match (radius, abs) {
+                (_, 0) => 1.0,
+                _ if state.island_icon_nav => 0.45,
+                (1, 1) => 0.42,
+                (2, 1) => 0.50,
+                (2, _) => 0.20,
+                (_, 1) => 0.54,
+                (_, 2) => 0.30,
+                _ => 0.14,
+            };
+            let y = cy + delta as f32 * line_step + shift;
+            let row = rect(area.left, y - 11.0, area.right, y + 11.0);
+            if delta == 0 {
+                canvas.label_left(text, row, 13.5, with_alpha(palette.ink, alpha))?;
+            } else {
+                canvas.label_left_regular(text, row, 11.0, with_alpha(palette.ink, alpha))?;
             }
         }
         Ok(())
@@ -3041,7 +3813,7 @@ fn draw_transport(
         if index == 1 {
             let bg = if media.is_some() { palette.btn_bg } else { palette.chip_fill(hovered) };
             let fg = if media.is_some() { palette.btn_fg } else { palette.muted };
-            canvas.solid_round_rect(rounded(bounds, 16.0), bg)?;
+            canvas.solid_round_rect(rounded(bounds, (bounds.bottom - bounds.top) * 0.5), bg)?;
             if playing {
                 let x = (bounds.left + bounds.right - 10.0) / 2.0;
                 pause_bars(canvas, x, (bounds.top + bounds.bottom) / 2.0, 3.5, 12.0, fg)?;
@@ -3078,41 +3850,110 @@ fn draw_media(
 ) -> Result<()> {
     let media = state.media.as_ref();
     let area = layout.content;
-    let split = Layout::media_split(area);
-    let cover = rect(area.left, area.top + 6.0, area.left + 48.0, area.top + 54.0);
-    album_cover(canvas, cover, 12.0, state)?;
-    let text_left = cover.right + 12.0;
+    let modern = layout.navigation.is_some();
+    let is_std = layout.tier == LayoutTier::Standard;
+    let is_xl = layout.tier == LayoutTier::ExtraLarge;
+    let split = if modern && !is_std {
+        area.left + (area.right - area.left) * 0.42
+    } else {
+        Layout::media_split(area)
+    };
+    let cover_size = if !modern {
+        48.0
+    } else if is_std {
+        54.0
+    } else if is_xl {
+        116.0
+    } else {
+        92.0
+    };
+    let cover_top = if modern {
+        layout.progress.top - cover_size - if is_std { 23.0 } else { 72.0 }
+    } else {
+        area.top + 6.0
+    };
+    let cover = rect(layout.progress.left, cover_top, layout.progress.left + cover_size, cover_top + cover_size);
+    album_cover(modern, canvas, cover, if is_std { 13.0 } else { 16.0 }, state)?;
+
     let title = media.map_or("暂无媒体", |media| media.title.as_str());
     let artist = media.map_or("", |media| media.artist.as_str());
     let has_player = media.is_some_and(|media| !media.source_app.is_empty());
-    canvas.label_left(
-        title,
-        rect(text_left, area.top + 8.0, split - 14.0, area.top + 29.0),
-        14.0,
-        palette.ink,
-    )?;
-    canvas.label_left_regular(
-        artist,
-        rect(text_left, area.top + 32.0, if has_player { layout.player.left - 5.0 } else { split - 14.0 }, area.top + 52.0),
-        11.0,
-        palette.muted,
-    )?;
+    if !modern || is_std {
+        let text_left = cover.right + 12.0;
+        canvas.label_left(
+            title,
+            rect(text_left, cover_top + 4.0, split - 14.0, cover_top + 24.0),
+            14.0,
+            palette.ink,
+        )?;
+        canvas.label_left_regular(
+            artist,
+            rect(
+                text_left,
+                cover_top + 28.0,
+                if has_player { layout.player.left - 5.0 } else { split - 14.0 },
+                cover_top + 48.0,
+            ),
+            11.0,
+            palette.ink80,
+        )?;
+    } else {
+        let meta_top = cover.bottom + 8.0;
+        canvas.label_left(
+            title,
+            rect(cover.left, meta_top, split - 14.0, meta_top + 20.0),
+            if is_xl { 15.5 } else { 14.0 },
+            palette.ink,
+        )?;
+        canvas.label_left_regular(
+            artist,
+            rect(
+                cover.left,
+                meta_top + 21.0,
+                if has_player { layout.player.left - 6.0 } else { split - 14.0 },
+                meta_top + 38.0,
+            ),
+            11.5,
+            palette.ink80,
+        )?;
+    }
     if let Some(media) = media.filter(|_| has_player) {
         let (name, dot_color) = player_badge_info(&media.source_app);
         let hovered = state.hovered_hit == Some(IslandHit::OpenPlayer);
-        canvas.solid_round_rect(rounded(layout.player, 10.0), palette.chip_fill(hovered))?;
+        canvas.solid_round_rect(
+            rounded(layout.player, 10.0),
+            if hovered { palette.surface_hover } else { palette.surface_1 },
+        )?;
         let dot_y = (layout.player.top + layout.player.bottom) / 2.0;
-        canvas.solid_round_rect(rounded(rect(layout.player.left + 6.0, dot_y - 3.0, layout.player.left + 12.0, dot_y + 3.0), 3.0), dot_color)?;
-        canvas.label_left(&format!("{name} ↗"), rect(layout.player.left + 16.0, layout.player.top, layout.player.right - 4.0, layout.player.bottom), 9.5, palette.ink80)?;
+        canvas.solid_round_rect(
+            rounded(rect(layout.player.left + 6.0, dot_y - 3.0, layout.player.left + 12.0, dot_y + 3.0), 3.0),
+            dot_color,
+        )?;
+        canvas.label_left(
+            &format!("{name} ↗"),
+            rect(layout.player.left + 16.0, layout.player.top, layout.player.right - 4.0, layout.player.bottom),
+            9.5,
+            palette.ink80,
+        )?;
     }
-    draw_progress(canvas, layout.progress, state, palette)?;
+    draw_progress(canvas, modern, layout.progress, state, palette)?;
     if config.show_lyrics && state.show_panel_lyrics {
-        let lyrics_bottom = if state.show_lyric_controls { layout.peek_lyrics.top - 6.0 } else { layout.transport[0].top - 12.0 };
-        draw_lyrics(canvas, rect(split + 10.0, area.top + 4.0, area.right, lyrics_bottom), state, palette)?;
+        let lyrics_bottom = if state.show_lyric_controls {
+            layout.peek_lyrics.top - 6.0
+        } else {
+            layout.transport[0].top - 10.0
+        };
+        draw_lyrics(
+            canvas,
+            rect(split + 10.0, area.top + 4.0, area.right, lyrics_bottom),
+            state,
+            layout.tier,
+            palette,
+        )?;
     }
     if state.show_lyric_controls {
         let row = rect(area.left, layout.peek_lyrics.top - 2.0, area.right, layout.peek_lyrics.bottom + 2.0);
-        canvas.solid_round_rect(rounded(row, 8.0), palette.chip)?;
+        canvas.solid_round_rect(rounded(row, 8.0), palette.surface_1)?;
         let buttons = layout.lyric_offset_buttons();
         canvas.label_left("歌词时间轴微调", rect(row.left + 10.0, row.top, buttons[0].left - 2.0, row.bottom), 10.5, palette.muted)?;
         canvas.label(&format!("{:+.1}s", state.lyric_offset_secs()), rect(buttons[0].right, row.top, buttons[1].left, row.bottom), 10.5, palette.accent)?;
@@ -3121,17 +3962,33 @@ fn draw_media(
         }
         chip(canvas, state, palette, layout.peek_lyrics, if config.show_lyrics && state.show_peek_lyrics { "岛上歌词：开" } else { "岛上歌词：关" }, IslandHit::TogglePeekLyrics, state.show_peek_lyrics)?;
     }
-    let div_y = layout.transport[0].top - 6.0;
-    canvas.solid_round_rect(rounded(rect(area.left, div_y, area.right, div_y + 1.0), 0.5), palette.divider)?;
+    let div_y = layout.transport[0].top - if modern { 13.0 } else { 6.0 };
+    canvas.solid_round_rect(rounded(rect(area.left, div_y, area.right, div_y + 1.0), 0.5), palette.surface_1)?;
     draw_transport(canvas, layout.transport, state, palette)?;
-    let lyric_active = state.show_lyric_controls;
+    let lyric_active = state.show_lyric_controls || (modern && config.show_lyrics && state.show_panel_lyrics);
     let lyric_hover = state.hovered_hit == Some(IslandHit::TogglePanelLyrics);
     canvas.solid_round_rect(
         rounded(layout.lyrics, 8.0),
-        if lyric_active { with_alpha(palette.accent, 0.18) } else { palette.chip_fill(lyric_hover) },
+        if lyric_active { palette.accent_soft } else { palette.chip_fill(lyric_hover) },
     )?;
     canvas.label("词", layout.lyrics, 11.0, if lyric_active { palette.accent } else { palette.ink80 })?;
-    speaker_chip(canvas, layout.volume, state, palette)
+    if is_xl && config.show_lyrics && state.show_peek_lyrics {
+        canvas.label_left_regular(
+            "桌面歌词已开启",
+            rect(layout.lyrics.right + 8.0, layout.lyrics.top, layout.transport[0].left - 8.0, layout.lyrics.bottom),
+            10.5,
+            palette.muted,
+        )?;
+    }
+    speaker_chip(canvas, layout.volume, state, palette)?;
+    if let Some(bar) = layout.volume_bar {
+        let vol = output_device(state).map_or(0.0, |d| if d.muted { 0.0 } else { d.volume.clamp(0.0, 1.0) });
+        draw_level(canvas, bar, vol, palette.surface_2, palette.ink)?;
+        let tx = bar.left + (bar.right - bar.left) * vol;
+        let ty = (bar.top + bar.bottom) * 0.5;
+        canvas.fill_circle(D2D_POINT_2F { x: tx, y: ty }, 4.5, palette.ink)?;
+    }
+    Ok(())
 }
 
 fn draw_column(
@@ -3183,9 +4040,9 @@ fn draw_column(
         } else {
             palette.chip_fill(hover)
         };
-        canvas.solid_round_rect(rounded(row, 7.0), background)?;
-        let bar_right = row.right - 8.0;
-        let bar_left = bar_right - 28.0;
+        canvas.solid_round_rect(rounded(row, primitives::ROW_RADIUS), background)?;
+        let bar_right = row.right - 10.0;
+        let bar_left = bar_right - if column.large { 48.0 } else { 40.0 };
         let mut text_left = row.left + 8.0;
         if device.is_default {
             canvas.label_left(
@@ -3202,8 +4059,9 @@ fn draw_column(
             11.5,
             palette.ink,
         )?;
-        let bar_top = (row.top + row.bottom - 3.0) / 2.0;
-        let track = rect(bar_left, bar_top, bar_right, bar_top + 3.0);
+        let thickness = if column.large { 4.0 } else { 3.0 };
+        let bar_top = (row.top + row.bottom - thickness) / 2.0;
+        let track = rect(bar_left, bar_top, bar_right, bar_top + thickness);
         let level = if device.muted {
             0.0
         } else {
@@ -3374,7 +4232,7 @@ mod tests {
             hit_test(width, height, x + layout.settings.left + 2.0, y + layout.settings.top + 5.0, &state),
             Some(IslandHit::OpenSettings),
         );
-        let copy = mailbox::MailLayout::new(layout.content).copy();
+        let copy = mailbox::MailLayout::new(layout.content, layout.tier).copy();
         assert_eq!(
             hit_test(width, height, x + copy.left + 8.0, y + copy.top + 8.0, &state),
             Some(IslandHit::CopyOtp),
@@ -3388,8 +4246,8 @@ mod tests {
         state.select_page(IslandPage::Companion);
         state.advance(std::time::Duration::from_secs(2));
         state.show_toast(IslandToast {
-            title: "输入法".into(),
-            detail: "中文输入".into(),
+            title: "系统通知".into(),
+            detail: "收到新消息".into(),
             expires_at: Instant::now(),
         });
         let (width, height) = state.current_size_dips();
@@ -3398,7 +4256,7 @@ mod tests {
             hit_test(width, height, x + (bounds.left + bounds.right) / 2.0, y + (bounds.top + bounds.bottom) / 2.0, state)
         };
         let board = dashboard::Board::new(&layout, false);
-        let row = recent_notice_row(board.notices, 0);
+        let row = notice_rows(board.notices, &state, None).next().unwrap().0;
         assert_eq!(hit(row, &state), Some(IslandHit::OpenNoticeDetail(0)));
         assert_ne!(hit(panel_back(&layout), &state), Some(IslandHit::BackToPanel));
         state.open_notice_detail(0);
@@ -3525,7 +4383,7 @@ mod tests {
         state.fit_expanded_to_monitor(monitor, 144);
         state.advance(std::time::Duration::from_secs(2));
         let frame = IslandFrame::new(monitor, 144, &state);
-        assert_eq!((frame.width, frame.height), (700.0, 360.0));
+        assert_eq!((frame.width, frame.height), (700.0, 400.0));
         let (layout, x, y) = Layout::expanded_frame(frame.width, frame.height, &state);
         assert_eq!(
             frame.hit_test(frame.x + x + layout.settings.left + 2.0, frame.y + y + layout.settings.top + 5.0, &state),
@@ -3534,7 +4392,7 @@ mod tests {
 
         state.fit_expanded_to_monitor(monitor, 96);
         state.advance(std::time::Duration::from_secs(2));
-        assert_eq!(state.current_size_dips(), (796.0, 360.0));
+        assert_eq!(state.current_size_dips(), (868.0, 400.0));
     }
 
     #[test]
@@ -3856,7 +4714,8 @@ mod tests {
         }], now));
         assert!(state.slots.grid().next().is_none());
         let configured = dashboard::Board::new(&layout, true);
-        assert!(board.robot.bottom > configured.robot.bottom);
+        // 严格 2×2 四象限：无论是否挂载收入插件，搭子区域始终占左上 1/4。
+        assert_eq!(board.robot, configured.robot);
         let salary = configured.salary.unwrap();
         assert_eq!(hit(salary, &state), Some(IslandHit::OpenSalarySettings));
         assert_eq!(hit(dashboard::coin_button_rect(salary), &state), Some(IslandHit::SalaryCoinRain));
@@ -3867,12 +4726,14 @@ mod tests {
             matches!(particle.kind, crate::salary_fx::ParticleKind::Coin3d { .. })
         }));
         assert!(state.replace_slots(Vec::new(), now));
-        assert_eq!(hit(salary, &state), None);
+        // 卸载收入插件后右下角自动回退为内置快捷速览卡
+        assert_eq!(hit(salary, &state), Some(IslandHit::OpenPage(IslandPage::Media)));
         state.select_page(IslandPage::Extensions);
         state.advance(std::time::Duration::from_secs(1));
         let extensions = Layout::new(width, height, &state);
         assert_eq!(hit(extensions.content, &state), None);
-        assert_eq!(hit(layout.content, &state), Some(IslandHit::PanelPage(state.panel_page())));
+        // 插件入口已移除旧版左侧边栏，内容区全宽渲染。
+        assert_eq!(extensions.content.left, layout.content.left);
     }
 
     #[test]
@@ -3954,11 +4815,43 @@ mod tests {
         let (width, height) = state.expanded_size_dips();
         let layout = Layout::new(width, height, &state);
         assert!(layout.navigation.is_some());
-        assert_eq!(layout.content.top, 16.0);
+        assert_eq!(layout.content.top, primitives::ISLAND_PAD + 1.0);
         assert!(layout.header.bottom <= layout.viewport.top);
-        assert_eq!(layout.player.top, layout.content.top + 32.0);
-        assert_eq!(layout.progress.top, layout.content.top + 72.0);
+        assert_eq!(layout.player.top, 73.0);
+        assert_eq!(layout.progress.top, 121.0);
         assert_eq!(layout.columns[0].top, layout.content.top + AUDIO_OFFSET);
+    }
+
+    #[test]
+    fn wheel_switch_respects_250ms_cooldown_and_scrollable_regions() {
+        let mut state = IslandState::new(&Island::default());
+        state.set_mode(IslandMode::Expanded);
+        state.advance(std::time::Duration::from_secs(1));
+        let t0 = Instant::now();
+        let initial = state.panel_page();
+        assert!(state.try_wheel_switch_panel(true, t0));
+        let after_first = state.panel_page();
+        assert_ne!(after_first, initial);
+        // 250ms 内重复触发应被防抖忽略
+        assert!(!state.try_wheel_switch_panel(true, t0 + std::time::Duration::from_millis(120)));
+        assert_eq!(state.panel_page(), after_first);
+        // 250ms 后允许再次切换
+        assert!(state.try_wheel_switch_panel(true, t0 + std::time::Duration::from_millis(260)));
+        assert_ne!(state.panel_page(), after_first);
+
+        // 邮件列表区域应识别为可滚动内容区，避免滚轮误切板块
+        state.select_page(IslandPage::Mail);
+        state.advance(std::time::Duration::from_secs(1));
+        let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let frame = IslandFrame::new(monitor, 96, &state);
+        let (layout, ox, oy) = Layout::expanded_frame(frame.width, frame.height, &state);
+        let cx = frame.x + ox + (layout.content.left + layout.content.right) * 0.5;
+        let cy = frame.y + oy + (layout.content.top + layout.content.bottom) * 0.5;
+        assert!(frame.is_scrollable_content(cx, cy, &state));
+        let nav = layout.navigation.as_ref().unwrap();
+        let dx = frame.x + ox + (nav.bar.left + nav.bar.right) * 0.5;
+        let dy = frame.y + oy + (nav.bar.top + nav.bar.bottom) * 0.5;
+        assert!(frame.is_on_dock(dx, dy, &state));
     }
 
     #[test]
@@ -3982,5 +4875,129 @@ mod tests {
         });
         assert_eq!(hit_test(360.0, 40.0, 54.0, 20.0, &padded_state), Some(IslandHit::PokeRobot));
         assert_eq!(hit_test(360.0, 40.0, 62.0, 20.0, &padded_state), Some(IslandHit::ToggleExpand));
+    }
+
+    #[test]
+    fn percentage_quotas_use_concentric_rings_while_balance_stays_metric() {
+        use lumi_core::config::IslandExpandedSize::*;
+        use lumi_core::event::{QuotaSnapshot, QuotaStatus};
+        use lumi_render::offscreen::OffscreenSurface;
+        use std::time::Duration;
+
+        let codex_5h = QuotaSnapshot {
+            provider: "codex".into(),
+            source_account: "Codex 订阅".into(),
+            account_label: "Codex 订阅 · 5 小时".into(),
+            used: 100.0,
+            limit: 100.0,
+            unit: "%".into(),
+            reset_at: Some("2026-12-25T02:45:00+08:00".into()),
+            window_seconds: Some(18_000),
+            balance_details: None,
+            status: QuotaStatus::Exhausted,
+            accent_rgb: None,
+        };
+        let codex_wk = QuotaSnapshot {
+            provider: "codex".into(),
+            source_account: "Codex 订阅".into(),
+            account_label: "Codex 订阅 · 本周".into(),
+            used: 63.0,
+            limit: 100.0,
+            unit: "%".into(),
+            reset_at: Some("2026-12-30T16:28:00+08:00".into()),
+            window_seconds: Some(604_800),
+            balance_details: None,
+            status: QuotaStatus::Ok,
+            accent_rgb: None,
+        };
+        let deepseek = QuotaSnapshot {
+            provider: "deepseek".into(),
+            source_account: "DeepSeek".into(),
+            account_label: "DeepSeek".into(),
+            used: 42.5,
+            limit: 0.0,
+            unit: "CNY".into(),
+            reset_at: None,
+            window_seconds: None,
+            balance_details: None,
+            status: QuotaStatus::Ok,
+            accent_rgb: None,
+        };
+
+        for size in [Standard, Large, ExtraLarge] {
+            let config = Island { expanded_size: size, ..Island::default() };
+            let mut state = IslandState::new(&config);
+            state.set_mode(IslandMode::Expanded);
+            state.update_quota(vec![codex_5h.clone(), codex_wk.clone(), deepseek.clone()]);
+            state.select_page(IslandPage::Quota);
+            state.advance(Duration::from_secs(1));
+
+            assert_eq!(quota_ring_rows(&state, &state.quota[0]).len(), 2);
+            assert!(quota_ring_rows(&state, &state.quota[2]).is_empty());
+
+            let (w, h) = state.expanded_size_dips();
+            let layout = Layout::new(w, h, &state);
+            let surface = OffscreenSurface::new(w as u32, h as u32).unwrap();
+            let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
+            surface
+                .draw_rgba(96, &mut pixels, |canvas| {
+                    draw_expanded(canvas, h, &state, &config, &layout, &Palette::new(false))
+                })
+                .unwrap();
+            assert!(pixels.iter().skip(3).step_by(4).any(|&a| a > 0));
+        }
+    }
+
+    #[test]
+    fn compact_salary_card_places_progress_bar_in_card_middle() {
+        use lumi_core::config::IslandExpandedSize;
+        use lumi_render::offscreen::OffscreenSurface;
+        use lumi_sdk::slots::SalarySnapshot;
+        use std::time::Duration;
+
+        let config = Island {
+            expanded_size: IslandExpandedSize::Standard,
+            ..Island::default()
+        };
+        let mut state = IslandState::new(&config);
+        state.set_mode(IslandMode::Expanded);
+        state.select_page(IslandPage::Companion);
+        state.salary = Some(SalarySnapshot {
+            amount: 424.20,
+            rate: 0.020,
+            per_minute: false,
+            progress: 0.90,
+            status: "距下班 1h 12m".into(),
+            show_compact: true,
+            config_revision: 1,
+        });
+        state.advance(Duration::from_secs(1));
+        let (w, h) = state.expanded_size_dips();
+        let layout = Layout::new(w, h, &state);
+        let board = dashboard::Board::new(&layout, true);
+        let card = board.salary.unwrap();
+        let surface = OffscreenSurface::new(w as u32, h as u32).unwrap();
+        let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
+        surface
+            .draw_rgba(96, &mut pixels, |canvas| {
+                draw_expanded(canvas, h, &state, &config, &layout, &Palette::new(false))
+            })
+            .unwrap();
+        let px = |x: f32, y: f32| -> [u8; 4] {
+            let i = ((y.round() as usize) * (w as usize) + x.round() as usize) * 4;
+            [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+        };
+        let mid_bar = px(card.left + 40.0, card.top + 64.0);
+        // 卡片中部进度条应呈现金色高亮（R > 180 且 G > 130）
+        assert!(
+            mid_bar[0] > 180 && mid_bar[1] > 130,
+            "expected gold progress bar in middle of salary card, got {mid_bar:?}"
+        );
+        // 卡片最底缘不应再溢出金色进度条
+        let bottom_edge = px(card.left + 40.0, card.bottom - 1.0);
+        assert!(
+            bottom_edge[0] < 100,
+            "salary progress bar should not overflow onto bottom edge, got {bottom_edge:?}"
+        );
     }
 }

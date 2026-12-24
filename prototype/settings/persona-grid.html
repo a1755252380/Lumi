@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"
+    />
+    <title>Lumi 设置中心 · 人格管理 六维图原型</title>
+    <link rel="stylesheet" href="persona-grid.css" />
+  </head>
+  <body>
+    <aside class="sidebar" aria-label="设置导航">
+      <div class="brand">
+        <div class="logo" aria-hidden="true"><span></span></div>
+        <div>
+          <div class="brand-name">Lumi</div>
+          <div class="brand-ver">微光 · v2.0.0</div>
+        </div>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-label">默认</div>
+        <button class="nav-item" type="button">灵动岛</button>
+        <button class="nav-item" type="button">陪伴聊天</button>
+        <button class="nav-item" type="button">个性化</button>
+        <button class="nav-item" type="button">设备与音频</button>
+        <button class="nav-item" type="button">数据与服务</button>
+        <button class="nav-item active" type="button" aria-current="page">配置中心</button>
+        <button class="nav-item" type="button">通用与外观</button>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-label">拓展</div>
+        <button class="nav-item" type="button">扩展中心</button>
+        <button class="nav-item" type="button">静界</button>
+        <button class="nav-item" type="button">序曲</button>
+        <button class="nav-item" type="button">星语</button>
+      </div>
+
+      <div class="sidebar-footer">
+        <button id="themeToggle" class="theme-btn" type="button" aria-pressed="false">
+          浅色
+        </button>
+        <span class="proto-pill">隔离原型</span>
+      </div>
+    </aside>
+
+    <main class="content">
+      <header class="page-header">
+        <h1>配置中心</h1>
+        <div class="segment" role="tablist" aria-label="配置中心子页面">
+          <button type="button" role="tab" aria-selected="false">AI 调度</button>
+          <button type="button" role="tab" aria-selected="true" class="active">人格管理</button>
+          <button type="button" role="tab" aria-selected="false">快捷键</button>
+        </div>
+      </header>
+
+      <section class="toolbar-card" aria-label="人格全局操作">
+        <div class="toolbar-row">
+          <div class="active-summary">
+            <span class="summary-label">当前启用</span>
+            <strong id="activeName">微光</strong>
+            <span id="activeMeta" class="summary-meta">内置预设 · 6/32 场景</span>
+          </div>
+          <div class="toolbar-actions">
+            <button id="btnNew" class="btn primary" type="button">新建</button>
+            <button id="btnHistory" class="btn" type="button">从聊天记录创建</button>
+            <button id="btnImport" class="btn" type="button">导入 JSON</button>
+            <button id="btnReset" class="btn" type="button">恢复默认</button>
+          </div>
+        </div>
+        <div class="divider"></div>
+        <div class="toggle-row">
+          <span class="toggle-text">允许声明人格绑定的独立窗口插件获取当前人格标识和切换通知</span>
+          <button
+            id="shareToggle"
+            class="switch on"
+            type="button"
+            role="switch"
+            aria-checked="true"
+            aria-label="向插件共享人格标识"
+          >
+            <span class="thumb"></span>
+          </button>
+        </div>
+      </section>
+
+      <section class="grid-controls" aria-label="筛选与视图">
+        <div class="filter-pills" id="filterPills" role="group" aria-label="按来源筛选"></div>
+        <div class="view-controls">
+          <div class="mini-segment" id="colSwitch" role="group" aria-label="网格列数">
+            <button type="button" data-cols="auto" class="active">自适应</button>
+            <button type="button" data-cols="2">2 列</button>
+            <button type="button" data-cols="3">3 列</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="personaGrid" class="persona-grid cols-auto" aria-label="人格列表"></section>
+
+      <footer class="proto-note">
+        注：六维图中前 4 维（<code>话量</code>、<code>主动性</code>、<code>表现力</code>、<code>Emoji</code>）直接取自 <code>persona.rs</code>；<code>共情</code>、<code>幽默</code> 为原型拟扩展维度（用于展示六边形轮廓区分度），<code>小雨</code>/<code>工作搭子</code> 及 <code>来源</code> 角标为模拟数据。
+      </footer>
+    </main>
+
+    <dialog id="detailDialog" class="modal" aria-labelledby="modalTitle">
+      <div class="modal-head">
+        <div class="modal-head-left">
+          <div id="modalAvatar" class="avatar lg"></div>
+          <div>
+            <div class="modal-title-row">
+              <h2 id="modalTitle">人格详情</h2>
+              <span id="modalBadge" class="badge"></span>
+              <span id="modalActiveBadge" class="badge current" hidden>当前启用</span>
+            </div>
+            <p id="modalSub" class="modal-sub"></p>
+          </div>
+        </div>
+        <button id="modalClose" class="icon-btn" type="button" aria-label="关闭">×</button>
+      </div>
+
+      <div class="modal-hero">
+        <div id="modalRadar" class="modal-radar-wrap" aria-label="六维能力图"></div>
+        <div id="modalMetrics" class="modal-metrics"></div>
+      </div>
+
+      <div class="modal-tabs" id="modalTabs" role="tablist" aria-label="人格详情分类">
+        <button type="button" role="tab" data-tab="overview" class="active">概览与设定</button>
+        <button type="button" role="tab" data-tab="style">表达与边界</button>
+        <button type="button" role="tab" data-tab="events">场景台词</button>
+        <button type="button" role="tab" data-tab="archive">来源与版本</button>
+      </div>
+
+      <div id="modalBody" class="modal-body"></div>
+
+      <div class="modal-foot">
+        <div class="modal-foot-left">
+          <button id="modalExport" class="btn subtle" type="button">导出 JSON</button>
+          <button id="modalDelete" class="btn danger" type="button" hidden>删除</button>
+        </div>
+        <div class="modal-foot-right">
+          <button id="modalCopy" class="btn" type="button">复制副本</button>
+          <button id="modalEdit" class="btn" type="button">编辑</button>
+          <button id="modalActivate" class="btn primary" type="button">设为当前人格</button>
+        </div>
+      </div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <script src="persona-grid.js"></script>
+  </body>
+</html>

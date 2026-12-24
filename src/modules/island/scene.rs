@@ -83,6 +83,12 @@ fn released_action(pressed: Option<IslandHit>, released: Option<IslandHit>) -> O
 #[derive(Clone, Copy)]
 pub(crate) enum ContentDrag {
     Seek,
+    LocalPager {
+        origin: POINT,
+        tier: lumi_island::LayoutTier,
+        dx: f32,
+        locked: bool,
+    },
     Page {
         origin: POINT,
         width_pixels: f32,
@@ -2457,19 +2463,24 @@ impl Scene {
             }
             Some(IslandHit::PanelPage(_) | IslandHit::LyricOffset(_)) => {}
             _ => {
-                if let Some((frame, scale)) = self.island_frame()
-                    && let Some(width) = frame.page_swipe_width(
-                        point.x as f32 * scale,
-                        point.y as f32 * scale,
-                        &self.state,
-                    )
-                {
-                    self.content_drag = Some(ContentDrag::Page {
-                        origin: point,
-                        width_pixels: width / scale,
-                        offset: self.state.page_offset(),
-                        delta: None,
-                    });
+                if let Some((frame, scale)) = self.island_frame() {
+                    let fx = point.x as f32 * scale;
+                    let fy = point.y as f32 * scale;
+                    if let Some(tier) = frame.local_drag_tier(fx, fy, &self.state) {
+                        self.content_drag = Some(ContentDrag::LocalPager {
+                            origin: point,
+                            tier,
+                            dx: 0.0,
+                            locked: false,
+                        });
+                    } else if let Some(width) = frame.page_swipe_width(fx, fy, &self.state) {
+                        self.content_drag = Some(ContentDrag::Page {
+                            origin: point,
+                            width_pixels: width / scale,
+                            offset: self.state.page_offset(),
+                            delta: None,
+                        });
+                    }
                 }
             }
         }
@@ -2482,6 +2493,37 @@ impl Scene {
                 self.state
                     .preview_seek(frame.seek_fraction(point.x as f32 * scale, &self.state))
             }),
+            Some(ContentDrag::LocalPager {
+                origin,
+                tier,
+                mut locked,
+                ..
+            }) => {
+                let scale = self.island_frame().map_or(1.0, |(_, s)| s);
+                let cur_dx = (point.x - origin.x) as f32 * scale;
+                let cur_dy = (point.y - origin.y) as f32 * scale;
+                if !locked {
+                    if cur_dy.abs() > 10.0 && cur_dy.abs() > cur_dx.abs() {
+                        self.content_drag = None;
+                        self.state.cancel_local_drag();
+                        return false;
+                    }
+                    if cur_dx.abs() > 6.0 {
+                        locked = true;
+                    }
+                }
+                if !locked {
+                    return false;
+                }
+                self.content_drag = Some(ContentDrag::LocalPager {
+                    origin,
+                    tier,
+                    dx: cur_dx,
+                    locked: true,
+                });
+                self.state.scrub_local_drag(cur_dx, tier);
+                true
+            }
             Some(ContentDrag::Page {
                 origin,
                 width_pixels,
@@ -2551,6 +2593,16 @@ impl Scene {
                 }
                 true
             }
+            Some(ContentDrag::LocalPager {
+                tier,
+                dx,
+                locked: true,
+                ..
+            }) => {
+                self.state.settle_local_drag(dx, tier);
+                self.suppress_click = true;
+                true
+            }
             Some(ContentDrag::Page {
                 delta: Some(delta), ..
             }) => {
@@ -2564,6 +2616,8 @@ impl Scene {
     pub(crate) fn cancel_content_drag(&mut self) {
         match self.content_drag.take() {
             Some(ContentDrag::Seek) => self.state.cancel_seek(),
+            Some(ContentDrag::LocalPager { locked: true, .. }) => self.state.cancel_local_drag(),
+            Some(ContentDrag::LocalPager { locked: false, .. }) => {}
             Some(ContentDrag::Page { delta: Some(_), .. }) => {
                 self.state.cancel_page_swipe();
             }

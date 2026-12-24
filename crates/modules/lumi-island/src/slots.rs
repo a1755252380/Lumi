@@ -16,6 +16,8 @@ pub struct SlotScheduler {
     deadline: Option<Instant>,
     remaining: Option<Duration>,
     grid_row: usize,
+    // 由状态层按插件和分组去重后同步，子页在入口网格中各占一格。
+    pub(crate) launcher_tabs: usize,
     preview_empty_cells: usize,
 }
 
@@ -214,7 +216,7 @@ impl SlotScheduler {
     }
 
     pub(crate) fn grid_cell_count(&self) -> usize {
-        self.grid().count() + self.preview_empty_cells
+        self.grid().count() + self.launcher_tabs + self.preview_empty_cells
     }
 
     pub fn scroll_grid(&mut self, forward: bool, columns: usize, visible_rows: usize) -> bool {

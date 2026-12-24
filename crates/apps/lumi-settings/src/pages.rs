@@ -1925,13 +1925,13 @@ mod tests {
         (size.write)(&mut config, 0, 1);
         assert_eq!([width.read(&config, 0), height.read(&config, 0)], [680, 344]);
         (size.write)(&mut config, 0, 2);
-        assert_eq!([width.read(&config, 0), height.read(&config, 0)], [768, 360]);
+        assert_eq!([width.read(&config, 0), height.read(&config, 0)], [820, 400]);
         width.write(&mut config, 0, 800);
         assert_eq!((size.selected)(&config, 0), Some(3));
-        assert_eq!(config.island.expanded_dimensions(), [800, 360]);
+        assert_eq!(config.island.expanded_dimensions(), [800, 400]);
         (size.write)(&mut config, 0, 0);
         (size.write)(&mut config, 0, 3);
-        assert_eq!(config.island.expanded_dimensions(), [800, 360]);
+        assert_eq!(config.island.expanded_dimensions(), [800, 400]);
 
         page.reset(&mut config, 0);
         assert_eq!(config.island, Island::default());

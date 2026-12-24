@@ -33,7 +33,18 @@ fn model(listener: TcpListener, dir: PathBuf) {
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["model"], "tarot-test");
         assert_eq!(body["max_tokens"], 960);
-        assert!(body["messages"].to_string().contains("测试牌阵"));
+        // 在模型入口验证两种请求都保留了星语指令和本次牌面。
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "system");
+        let system = messages[0]["content"].as_str().unwrap();
+        assert!(system.contains("韦特") && system.contains("今天就能试"));
+        assert!(system.contains("这张牌") && !system.contains("牌阵能量总览"));
+        assert_eq!(messages[1]["role"], "user");
+        let input = messages[1]["content"].as_str().unwrap();
+        for detail in ["测试牌阵", "新月", "[指引] 愚者", "正位"] {
+            assert!(input.contains(detail), "缺少 {detail}");
+        }
         if index == 2 {
             assert_ne!(body["stream"], true);
             write!(socket,"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",json!({"choices":[{"message":{"content":"兼容结果"}}],"usage":{"prompt_tokens":5,"completion_tokens":3}})).unwrap();

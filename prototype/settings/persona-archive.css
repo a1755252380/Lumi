@@ -1,0 +1,151 @@
+#panel,
+#page {
+  display: grid;
+  gap: var(--inset);
+  grid-template-columns: minmax(0, 1fr);
+  line-height: 1.55;
+}
+#panel small {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 400;
+}
+#panel .traits {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  padding-block: 10px;
+}
+.traits > div {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+#panel input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  flex: none;
+  margin: 0;
+  cursor: pointer;
+}
+#panel label,
+#panel .actions,
+#panel .foot,
+#panel .entry.item,
+#panel .entry.edit {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+#panel label {
+  cursor: pointer;
+}
+#panel .actions {
+  gap: var(--inset);
+  flex-wrap: wrap;
+}
+#panel .foot,
+#panel .entry.item,
+#panel .entry.edit {
+  justify-content: space-between;
+  gap: var(--inset);
+}
+#panel .foot {
+  padding-bottom: 4px;
+}
+#panel .foot button {
+  min-height: 34px;
+}
+#panel .sample {
+  display: grid;
+  grid-template-columns: 92px 90px minmax(0, 1fr) auto;
+  gap: 12px;
+}
+#rows:not(:empty) {
+  border-top: 1px solid var(--line);
+}
+#page h2 {
+  margin: 0;
+  font-size: 13px;
+  padding: 12px var(--inset);
+}
+#page p {
+  color: var(--sub);
+  font-size: 12px;
+  margin: 0;
+}
+#page section > p {
+  padding: 0 var(--inset) 12px;
+}
+#page .entry,
+#page .event {
+  border-top: 1px solid var(--line);
+  padding: 12px var(--inset);
+  overflow-wrap: anywhere;
+}
+#page .event {
+  justify-content: start;
+}
+#page .entry.item > div {
+  flex: 1;
+  min-width: 0;
+  color: var(--sub);
+}
+#page .item b {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--ink);
+}
+#page .edit label:first-child {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 72px 1fr;
+}
+#page .edit input[type="text"] {
+  width: 100%;
+  min-width: 0;
+}
+#page .edit label:last-child {
+  width: 110px;
+}
+#page .suggestion label {
+  margin-bottom: 6px;
+}
+#page .suggestion select {
+  margin-left: auto;
+  max-width: 58%;
+}
+#panel #error {
+  color: inherit;
+}
+#panel .foot:has(#back) {
+  justify-content: flex-end;
+}
+#panel #memory {
+  appearance: none;
+  width: 42px;
+  height: 24px;
+  border-radius: 14px;
+  background: var(--control);
+  padding: 3px;
+}
+#panel #memory:checked {
+  background: var(--accent);
+}
+#memory::before {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  background: white;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px var(--shadow);
+  transition: transform var(--motion);
+}
+#memory:checked::before {
+  transform: translateX(18px);
+}
+#page .suggestion small {
+  padding-block: 3px;
+}

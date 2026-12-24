@@ -1,6 +1,7 @@
 import { SettingSelectOption, OptionItem } from "@aether-ui";
 export { SettingSelectOption }
 
+export struct ReviewEntry { title: string, body: string }
 export struct FacePreview { name: string, artwork: image }
 export struct TaskbarRule { target: string, mode: int }
 export struct Field {
@@ -103,6 +104,40 @@ export struct MailRow {
     removable: bool,
 }
 export struct IslandSlotPosition { label: string, empty: bool }
+export struct PersonaEventPreview {
+    label: string,
+    line: string,
+}
+export struct PersonaCardItem {
+    index: int,
+    name: string,
+    avatar: string,
+    // 0 = 系统默认, 1 = 内置预设, 2 = 自定义
+    kind: int,
+    source-label: string,
+    identity: string,
+    relationship: string,
+    address: string,
+    self-title: string,
+    catchphrase: string,
+    forbidden: string,
+    chat: string,
+    style-notes: string,
+    boundaries: string,
+    backstory: string,
+    events-count: int,
+    accent: color,
+    accent-bg: color,
+    speech: int,
+    initiative: int,
+    expression: int,
+    empathy: int,
+    humor: int,
+    emoji: int,
+    radar-path: string,
+    radar-detail-path: string,
+    events: [PersonaEventPreview],
+}
 export struct BubblePoolRow {
     domain: string,
     style: string,
@@ -392,6 +427,8 @@ export global Settings {
     in-out property <[string]> history-examples;
     in-out property <int> history-lines;
     in-out property <int> history-used;
+    in-out property <string> history-stage;
+    in-out property <float> history-progress;
     in-out property <bool> history-open;
     in-out property <string> history-template;
     in-out property <string> history-description;
@@ -403,6 +440,28 @@ export global Settings {
     in-out property <string> history-info;
     in-out property <string> history-error;
     in-out property <string> history-sample;
+    in-out property <[string]> review-evidence;
+    in-out property <string> review-report;
+    in-out property <int> review-dimension;
+    in-out property <bool> review-open;
+    in-out property <bool> review-details;
+    in-out property <string> review-query;
+    in-out property <string> review-applied;
+    in-out property <[int]> review-counts;
+    in-out property <string> review-invalid-reason;
+    in-out property <int> review-matches;
+    in-out property <int> review-mode: 1;
+    in-out property <int> review-filter;
+    in-out property <int> review-index;
+    in-out property <int> review-page;
+    in-out property <int> review-pages;
+    in-out property <int> review-excluded;
+    in-out property <bool> review-valid;
+    in-out property <bool> review-editing;
+    in-out property <bool> review-extra;
+    in-out property <[ReviewEntry]> review-rows;
+    in-out property <[ReviewEntry]> review-usage;
+    in-out property <[ReviewEntry]> review-speech;
     in-out property <string> history-summary;
     in-out property <string> history-reference;
     in-out property <string> trial-reference;
@@ -470,6 +529,44 @@ export global Settings {
     in-out property <int> persona-event;
     in-out property <[string]> persona-names;
     in-out property <[string]> persona-events;
+    in-out property <[PersonaCardItem]> persona-cards;
+    in-out property <[int]> persona-visible-indices;
+    in-out property <int> persona-filter;
+    in-out property <bool> persona-detail-open;
+    in-out property <int> persona-detail-index;
+    in-out property <int> persona-detail-tab;
+    in-out property <bool> persona-detail-confirm;
+    callback pa-action(string,int);
+    in-out property <bool> pa-open;
+    in-out property <bool> pa-memory;
+    in-out property <bool> pa-lock-address;
+    in-out property <bool> pa-lock-chat;
+    in-out property <bool> pa-old-la;
+    in-out property <bool> pa-old-lc;
+    in-out property <int> pa-tab;
+    in-out property <int> pa-phase;
+    in-out property <int> pa-source;
+    in-out property <int> pa-a;
+    in-out property <int> pa-c;
+    in-out property <string> pa-title;
+    in-out property <string> pa-summary;
+    in-out property <string> pa-error;
+    in-out property <string> pa-input;
+    in-out property <string> pa-target;
+    in-out property <string> pa-start;
+    in-out property <string> pa-end;
+    in-out property <string> pa-preview;
+    in-out property <string> pa-detail;
+    in-out property <string> pa-info;
+    in-out property <string> pa-address;
+    in-out property <string> pa-chat;
+    in-out property <string> pa-old-address;
+    in-out property <string> pa-old-chat;
+    in-out property <[string]> pa-events;
+    in-out property <[string]> pa-addresses;
+    in-out property <[string]> pa-chats;
+    in-out property <[bool]> pa-picked;
+    out property <bool> pa-dirty: pa-address != pa-old-address || pa-chat != pa-old-chat || pa-lock-address != pa-old-la || pa-lock-chat != pa-old-lc;
     in-out property <bool> persona-open;
     in-out property <bool> persona-busy;
     in-out property <bool> persona-confirm;

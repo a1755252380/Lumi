@@ -67,4 +67,4 @@ pub use copy_engine::{
     BubbleCopyEngine, BubbleIntent, BubblePoolSource, BubbleSlots, MAX_BUBBLE_CHARS,
     sanitize_bubble_copy,
 };
-pub use view::{IslandFrame, IslandHit, draw_island, hit_test};
+pub use view::{IslandFrame, IslandHit, LayoutTier, draw_island, hit_test};

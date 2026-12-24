@@ -1,0 +1,584 @@
+import {
+    Modal, Theme, JellyToggle, JellySegment,
+    QuietButton, Card as FieldCard
+} from "@aether-ui";
+import { ScrollView } from "std-widgets.slint";
+import { Settings, PersonaCardItem } from "../settings.slint";
+
+component PersonaRadarChart inherits Rectangle {
+    in property <string> data-path;
+    in property <color> accent;
+    in property <bool> large: false;
+    in property <[int]> scores: [];
+
+    private property <float> vb: root.large ? 220 : 180;
+    private property <string> outer-ring: root.large
+        ? "M 110 44 L 167.2 77 L 167.2 143 L 110 176 L 52.8 143 L 52.8 77 Z"
+        : "M 90 36 L 136.8 63 L 136.8 117 L 90 144 L 43.2 117 L 43.2 63 Z";
+    private property <string> mid-ring: root.large
+        ? "M 110 66 L 148.1 88 L 148.1 132 L 110 154 L 71.9 132 L 71.9 88 Z"
+        : "M 90 54 L 121.2 72 L 121.2 108 L 90 126 L 58.8 108 L 58.8 72 Z";
+    private property <string> inner-ring: root.large
+        ? "M 110 88 L 129.1 99 L 129.1 121 L 110 132 L 90.9 121 L 90.9 99 Z"
+        : "M 90 72 L 105.6 81 L 105.6 99 L 90 108 L 74.4 99 L 74.4 81 Z";
+    private property <string> spokes: root.large
+        ? "M 110 110 L 110 44 M 110 110 L 167.2 77 M 110 110 L 167.2 143 M 110 110 L 110 176 M 110 110 L 52.8 143 M 110 110 L 52.8 77"
+        : "M 90 90 L 90 36 M 90 90 L 136.8 63 M 90 90 L 136.8 117 M 90 90 L 90 144 M 90 90 L 43.2 117 M 90 90 L 43.2 63";
+
+    width: root.large ? 220px : 180px;
+    height: root.large ? 220px : 180px;
+
+    Path {
+        width: 100%; height: 100%;
+        viewbox-width: root.vb; viewbox-height: root.vb;
+        commands: root.outer-ring;
+        stroke: Theme.border-strong;
+        stroke-width: 1px;
+        fill: transparent;
+    }
+    Path {
+        width: 100%; height: 100%;
+        viewbox-width: root.vb; viewbox-height: root.vb;
+        commands: root.mid-ring;
+        stroke: Theme.border-subtle;
+        stroke-width: 1px;
+        fill: transparent;
+    }
+    Path {
+        width: 100%; height: 100%;
+        viewbox-width: root.vb; viewbox-height: root.vb;
+        commands: root.inner-ring;
+        stroke: Theme.border-subtle;
+        stroke-width: 1px;
+        fill: transparent;
+    }
+    Path {
+        width: 100%; height: 100%;
+        viewbox-width: root.vb; viewbox-height: root.vb;
+        commands: root.spokes;
+        stroke: Theme.border-subtle;
+        stroke-width: 1px;
+        fill: transparent;
+    }
+    if root.data-path != "": Path {
+        width: 100%; height: 100%;
+        viewbox-width: root.vb; viewbox-height: root.vb;
+        commands: root.data-path;
+        fill: root.accent.transparentize(0.8);
+        stroke: root.accent;
+        stroke-width: root.large ? 2px : 1.6px;
+    }
+
+    // 6 个维度标签（顶点：话量 / 主动 / 表现力 / 共情 / 幽默 / Emoji）
+    Text {
+        text: root.large && root.scores.length == 6 ? "话量 " + root.scores[0] : "话量";
+        color: Theme.text-muted; font-size: Theme.hint-size;
+        x: 0px; y: root.large ? 16px : 12px; width: root.width;
+        horizontal-alignment: center;
+    }
+    Text {
+        text: root.large && root.scores.length == 6 ? "主动\n" + root.scores[1] : "主动";
+        color: Theme.text-muted; font-size: Theme.hint-size;
+        x: root.large ? 170px : 140px; y: root.large ? 58px : 52px;
+        horizontal-alignment: left;
+    }
+    Text {
+        text: root.large && root.scores.length == 6 ? "表现力\n" + root.scores[2] : "表现力";
+        color: Theme.text-muted; font-size: Theme.hint-size;
+        x: root.large ? 170px : 140px; y: root.large ? 132px : 112px;
+        horizontal-alignment: left;
+    }
+    Text {
+        text: root.large && root.scores.length == 6 ? "共情 " + root.scores[3] : "共情";
+        color: Theme.text-muted; font-size: Theme.hint-size;
+        x: 0px; y: root.large ? 186px : 150px; width: root.width;
+        horizontal-alignment: center;
+    }
+    Text {
+        text: root.large && root.scores.length == 6 ? "幽默\n" + root.scores[4] : "幽默";
+        color: Theme.text-muted; font-size: Theme.hint-size;
+        x: 0px; y: root.large ? 132px : 112px; width: root.large ? 48px : 39px;
+        horizontal-alignment: right;
+    }
+    Text {
+        text: root.large && root.scores.length == 6 ? "Emoji\n" + root.scores[5] : "Emoji";
+        color: Theme.text-muted; font-size: Theme.hint-size;
+        x: 0px; y: root.large ? 58px : 52px; width: root.large ? 48px : 39px;
+        horizontal-alignment: right;
+    }
+}
+
+component PersonaBadge inherits Rectangle {
+    in property <string> label;
+    in property <color> bg;
+    in property <color> fg;
+    height: 20px;
+    width: txt.preferred-width + 14px;
+    border-radius: 10px;
+    background: root.bg;
+    txt := Text {
+        text: root.label;
+        color: root.fg;
+        font-size: Theme.badge-size;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component PersonaGridCard inherits Rectangle {
+    in property <PersonaCardItem> item;
+    in property <bool> active;
+    callback picked();
+    callback detail-clicked();
+
+    height: 312px;
+    background: Theme.visual-card-bg;
+    border-radius: Theme.card-radius;
+    border-width: root.active ? 2px : 1px;
+    border-color: root.active ? Theme.accent-primary : (area.has-hover ? Theme.border-strong : Theme.border-subtle);
+    clip: true;
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Rectangle {
+                    width: 28px; height: 28px; border-radius: 9px;
+                    background: root.item.accent-bg;
+                    Text {
+                        text: root.item.avatar;
+                        color: root.item.accent;
+                        font-size: Theme.body-size;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                Text {
+                    text: root.item.name;
+                    color: Theme.text-primary;
+                    font-size: Theme.subtitle-size;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            PersonaBadge {
+                label: root.active ? "启用中" : root.item.source-label;
+                bg: root.active ? Theme.accent-primary : root.item.accent-bg;
+                fg: root.active ? Theme.accent-ink : root.item.accent;
+            }
+        }
+
+        if root.item.kind > 0: HorizontalLayout {
+            alignment: center;
+            PersonaRadarChart {
+                data-path: root.item.radar-path;
+                accent: root.item.accent;
+            }
+        }
+        if root.item.kind == 0: Rectangle {
+            height: 180px;
+            border-radius: Theme.preview-radius;
+            background: Theme.bg-card;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                Text {
+                    text: "保持系统默认";
+                    color: Theme.text-secondary;
+                    font-size: Theme.field-size;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "不叠加人格数值与台词覆写";
+                    color: Theme.text-muted;
+                    font-size: Theme.caption-size;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        Text {
+            text: root.item.identity;
+            color: Theme.text-secondary;
+            font-size: Theme.caption-size;
+            overflow: elide;
+        }
+
+        Rectangle { height: 1px; background: Theme.border-subtle; }
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: root.item.kind == 0 ? "原生风格" : root.item.source-label + " · " + root.item.events-count + "/32";
+                color: Theme.text-muted;
+                font-size: Theme.hint-size;
+                vertical-alignment: center;
+            }
+            detail-touch := TouchArea {
+                width: detail-label.preferred-width + 12px;
+                height: 22px;
+                mouse-cursor: pointer;
+                clicked => { root.detail-clicked(); }
+                Rectangle {
+                    border-radius: Theme.chip-radius;
+                    background: detail-touch.has-hover ? Theme.accent-soft : transparent;
+                    detail-label := Text {
+                        text: "详情";
+                        color: Theme.accent-text;
+                        font-size: Theme.detail-size;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component PersonaCard inherits VerticalLayout {
+    spacing: Theme.section-gap;
+    private property <int> cols: root.width >= 740px ? 3 : 2;
+    private property <int> row-count: ceil(Settings.persona-visible-indices.length * 1.0 / root.cols);
+    private property <PersonaCardItem> current-item:
+        Settings.persona-cards.length > Settings.persona-index && Settings.persona-index >= 0
+            ? Settings.persona-cards[Settings.persona-index]
+            : { index: 0, name: "跟随原有风格", source-label: "系统默认", kind: 0 };
+
+    FieldCard {
+        VerticalLayout {
+            padding: Theme.row-inset;
+            spacing: Theme.item-gap;
+            HorizontalLayout {
+                spacing: Theme.item-gap;
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Text { text: "当前启用"; color: Theme.text-muted; font-size: Theme.caption-size; vertical-alignment: center; }
+                    Text { text: root.current-item.name; color: Theme.text-primary; font-size: Theme.heading-size; font-weight: 600; vertical-alignment: center; }
+                    Text {
+                        text: root.current-item.kind == 0 ? "系统默认 · 不覆写原有风格" : root.current-item.source-label + " · 已定制 " + root.current-item.events-count + "/32 场景";
+                        color: Theme.text-secondary;
+                        font-size: Theme.caption-size;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    QuietButton { label: "新建"; emphasized: true; activated => { Settings.persona-action("new", 0); } }
+                    QuietButton { label: "从聊天记录创建"; enabled: !Settings.persona-busy; activated => { Settings.history-action("open"); } }
+                    QuietButton { label: "导入 JSON"; activated => { Settings.persona-action("import", 0); } }
+                    QuietButton { label: "恢复默认"; activated => { Settings.persona-action("reset", 0); } }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+            HorizontalLayout {
+                spacing: Theme.item-gap;
+                Text {
+                    text: "允许声明人格绑定的独立窗口插件获取当前人格标识和切换通知";
+                    wrap: word-wrap;
+                    color: Theme.text-secondary;
+                    font-size: Theme.field-size;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                JellyToggle {
+                    label: "向插件共享人格标识";
+                    checked: Settings.share-persona;
+                    changed(on) => { Settings.share-persona-changed(on); }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        for f[i] in ["全部", "内置", "自定义", "默认"]: TouchArea {
+            width: pill-txt.preferred-width + 24px;
+            height: 28px;
+            mouse-cursor: pointer;
+            clicked => { Settings.persona-action("filter", i); }
+            Rectangle {
+                border-radius: 14px;
+                background: Settings.persona-filter == i ? Theme.accent-soft : (parent.has-hover ? Theme.bg-card-hover : Theme.bg-control);
+                pill-txt := Text {
+                    text: f;
+                    color: Settings.persona-filter == i ? Theme.accent-text : Theme.text-secondary;
+                    font-size: Theme.caption-size;
+                    font-weight: Settings.persona-filter == i ? 600 : 500;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 14px;
+        for r in root.row-count: HorizontalLayout {
+            spacing: 14px;
+            height: 312px;
+            for c in root.cols: Rectangle {
+                horizontal-stretch: 1;
+                height: 312px;
+                private property <int> pos: r * root.cols + c;
+                private property <bool> has-item: self.pos < Settings.persona-visible-indices.length;
+                private property <int> target-idx: self.has-item ? Settings.persona-visible-indices[self.pos] : -1;
+                if self.has-item && self.target-idx >= 0 && self.target-idx < Settings.persona-cards.length: PersonaGridCard {
+                    width: parent.width;
+                    height: 312px;
+                    item: Settings.persona-cards[parent.target-idx];
+                    active: Settings.persona-index == parent.target-idx;
+                    picked => { Settings.persona-action("select", parent.target-idx); }
+                    detail-clicked => { Settings.persona-action("detail-open", parent.target-idx); }
+                }
+            }
+        }
+    }
+
+    if Settings.persona-visible-indices.length == 0: FieldCard {
+        VerticalLayout {
+            padding: 28px;
+            alignment: center;
+            Text {
+                text: "当前筛选下暂无对应人格";
+                color: Theme.text-muted;
+                font-size: Theme.body-size;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
+
+component DetailMetricBar inherits VerticalLayout {
+    in property <string> label;
+    in property <int> value;
+    in property <color> accent;
+    in property <bool> derived: false;
+    spacing: 4px;
+    HorizontalLayout {
+        alignment: space-between;
+        HorizontalLayout {
+            spacing: 5px;
+            alignment: start;
+            Text { text: root.label; color: Theme.text-secondary; font-size: Theme.caption-size; vertical-alignment: center; }
+            if root.derived: Rectangle {
+                width: dtxt.preferred-width + 8px; height: 15px; border-radius: 4px;
+                background: Theme.bg-control;
+                dtxt := Text { text: "推导"; color: Theme.text-muted; font-size: Theme.micro-size; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+        Text { text: root.value + "%"; color: Theme.text-primary; font-size: Theme.caption-size; font-weight: 600; vertical-alignment: center; }
+    }
+    Rectangle {
+        height: 5px;
+        border-radius: 3px;
+        background: Theme.bg-control;
+        Rectangle {
+            x: 0px; y: 0px;
+            height: 100%;
+            width: parent.width * clamp(root.value, 0, 100) / 100.0;
+            border-radius: 3px;
+            background: root.accent;
+        }
+    }
+}
+
+component InfoBox inherits Rectangle {
+    in property <string> caption;
+    in property <string> body;
+    background: Theme.bg-card;
+    border-radius: Theme.preview-radius;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 4px;
+        Text { text: root.caption; color: Theme.text-muted; font-size: Theme.hint-size; }
+        Text { text: root.body; color: Theme.text-primary; font-size: Theme.field-size; wrap: word-wrap; }
+    }
+}
+
+export component PersonaDetailDialog inherits Rectangle {
+    private property <bool> has-item: Settings.persona-detail-index >= 0 && Settings.persona-detail-index < Settings.persona-cards.length;
+    private property <PersonaCardItem> item: root.has-item
+        ? Settings.persona-cards[Settings.persona-detail-index]
+        : { index: 0, name: "", source-label: "", kind: 0 };
+    private property <bool> is-current: Settings.persona-index == Settings.persona-detail-index;
+
+    Modal {
+        width: root.width;
+        height: root.height;
+        opened: Settings.persona-detail-open && root.has-item;
+        dialog-width: 720px;
+        heading: root.item.name + "  ·  " + root.item.source-label + (root.is-current ? "（当前启用）" : "");
+        message: root.item.relationship;
+        confirm-label: root.is-current ? "关闭" : "设为当前人格";
+        cancel-label: root.is-current ? "" : "关闭";
+        secondary-label: root.item.kind == 2 ? "编辑" : (root.item.kind == 1 ? "编辑副本" : "");
+        dismissed => { Settings.persona-action("detail-close", 0); }
+        secondary-activated => { Settings.persona-action("edit-at", root.item.index); }
+        confirmed => {
+            if !root.is-current {
+                Settings.persona-action("select", root.item.index);
+            }
+            Settings.persona-action("detail-close", 0);
+        }
+
+        detail-scroll := ScrollView {
+            height: min(detail-body.preferred-height, root.height - 10 * Theme.overlay-padding);
+            content-width: self.visible-width;
+            content-height: detail-body.preferred-height;
+            detail-body := VerticalLayout {
+                width: detail-scroll.visible-width;
+                spacing: Theme.item-gap;
+                padding-right: 6px;
+
+                if root.item.kind > 0: Rectangle {
+                    background: Theme.visual-card-bg;
+                    border-radius: Theme.preview-radius;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 16px;
+                        PersonaRadarChart {
+                            large: true;
+                            data-path: root.item.radar-detail-path;
+                            accent: root.item.accent;
+                            scores: [root.item.speech, root.item.initiative, root.item.expression, root.item.empathy, root.item.humor, root.item.emoji];
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 10px;
+                            HorizontalLayout {
+                                spacing: 14px;
+                                DetailMetricBar { horizontal-stretch: 1; label: "话量"; value: root.item.speech; accent: root.item.accent; }
+                                DetailMetricBar { horizontal-stretch: 1; label: "主动"; value: root.item.initiative; accent: root.item.accent; }
+                            }
+                            HorizontalLayout {
+                                spacing: 14px;
+                                DetailMetricBar { horizontal-stretch: 1; label: "表现力"; value: root.item.expression; accent: root.item.accent; }
+                                DetailMetricBar { horizontal-stretch: 1; label: "共情"; value: root.item.empathy; accent: root.item.accent; derived: true; }
+                            }
+                            HorizontalLayout {
+                                spacing: 14px;
+                                DetailMetricBar { horizontal-stretch: 1; label: "幽默"; value: root.item.humor; accent: root.item.accent; derived: true; }
+                                DetailMetricBar { horizontal-stretch: 1; label: "Emoji"; value: root.item.emoji; accent: root.item.accent; }
+                            }
+                            Text {
+                                text: "「共情」「幽默」为依据当前人设推导的展示维度，不改动已有配置文件格式。";
+                                color: Theme.text-muted;
+                                font-size: Theme.hint-size;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                JellySegment {
+                    selected: Settings.persona-detail-tab;
+                    options: [
+                        { label: "概览与设定", enabled: true, selected: Settings.persona-detail-tab == 0 },
+                        { label: "表达与边界", enabled: true, selected: Settings.persona-detail-tab == 1 },
+                        { label: "场景台词", enabled: true, selected: Settings.persona-detail-tab == 2 },
+                        { label: "来源与操作", enabled: true, selected: Settings.persona-detail-tab == 3 }
+                    ];
+                    changed(i) => { Settings.persona-detail-tab = i; }
+                }
+
+                if Settings.persona-detail-tab == 0: VerticalLayout {
+                    spacing: 10px;
+                    InfoBox { caption: "身份、性格与说话风格"; body: root.item.identity; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        InfoBox { horizontal-stretch: 1; caption: "关系定位"; body: root.item.relationship; }
+                        InfoBox { horizontal-stretch: 1; caption: "如何称呼你 / TA 的自称"; body: root.item.address + " / " + root.item.self-title; }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        InfoBox { horizontal-stretch: 1; caption: "口头禅"; body: root.item.catchphrase; }
+                        InfoBox { horizontal-stretch: 1; caption: "禁用词"; body: root.item.forbidden; }
+                    }
+                }
+
+                if Settings.persona-detail-tab == 1: VerticalLayout {
+                    spacing: 10px;
+                    InfoBox { caption: "对话习惯"; body: root.item.chat; }
+                    InfoBox { caption: "说话微习惯（标点 / 断句 / 连发）"; body: root.item.style-notes; }
+                    InfoBox { caption: "情感与话题边界"; body: root.item.boundaries; }
+                    InfoBox { caption: "共同背景与人物底稿"; body: root.item.backstory; }
+                }
+
+                if Settings.persona-detail-tab == 2: VerticalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.item.kind == 0 ? "跟随系统默认，没有覆写场景台词。" : "已定制 " + root.item.events-count + " / 32 个互动场景（以下展示代表条目）：";
+                        color: Theme.text-secondary;
+                        font-size: Theme.caption-size;
+                    }
+                    for ev in root.item.events: Rectangle {
+                        background: Theme.bg-card;
+                        border-radius: Theme.field-radius;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            padding: 10px;
+                            spacing: 12px;
+                            Text { width: 108px; text: ev.label; color: Theme.text-secondary; font-size: Theme.caption-size; font-weight: 600; vertical-alignment: center; }
+                            Text { horizontal-stretch: 1; text: ev.line; color: Theme.text-primary; font-size: Theme.field-size; wrap: word-wrap; vertical-alignment: center; }
+                        }
+                    }
+                }
+
+                if Settings.persona-detail-tab == 3: VerticalLayout {
+                    spacing: 10px;
+                    InfoBox {
+                        caption: "创建来源";
+                        body: root.item.kind == 0 ? "系统默认基线（不覆写任何模块文案）。"
+                            : root.item.kind == 1 ? "Lumi 内置预设人格。"
+                            : "用户自定义人格（支持管理材料、共同记忆与版本）。";
+                    }
+                    if root.item.kind > 0: HorizontalLayout {
+                        spacing: 8px;
+                        QuietButton { label: "复制副本"; activated => { Settings.persona-action("copy-at", root.item.index); } }
+                        QuietButton { label: "导出 JSON"; activated => { Settings.persona-action("export-at", root.item.index); } }
+                        if root.item.kind == 2: QuietButton {
+                            label: "材料与版本";
+                            activated => {
+                                Settings.persona-action("select", root.item.index);
+                                Settings.persona-action("detail-close", 0);
+                                Settings.pa-action("open", 0);
+                            }
+                        }
+                        if root.item.kind == 2: QuietButton {
+                            label: Settings.persona-detail-confirm ? "确认删除" : "删除";
+                            danger: true;
+                            activated => { Settings.persona-action("delete-at", root.item.index); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

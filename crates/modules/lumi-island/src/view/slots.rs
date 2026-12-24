@@ -47,17 +47,11 @@ pub(super) fn draw_compact(
             detail_font,
             palette.ink80,
         )?;
-        canvas.solid_round_rect(
-            rounded(rect(left, track, right, track + 3.0), 1.5),
-            palette.chip,
-        )?;
+        canvas.solid_round_rect(rounded(rect(left, track, right, track + 3.0), 1.5), palette.chip)?;
         // 柔光端点只随实际进度移动，等待期间不增加刷新开销。
         if fraction > 0.0 {
             let end = left + (right - left) * fraction;
-            canvas.solid_round_rect(
-                rounded(rect(left, track, end, track + 3.0), 1.5),
-                palette.accent,
-            )?;
+            canvas.solid_round_rect(rounded(rect(left, track, end, track + 3.0), 1.5), palette.accent)?;
             canvas.solid_round_rect(
                 rounded(rect(end - 4.0, track - 2.0, end + 4.0, track + 5.0), 3.5),
                 with_alpha(palette.accent, 0.25),
@@ -102,14 +96,9 @@ pub(super) fn draw_compact(
     Ok(())
 }
 
-pub(super) fn notice<'a>(
-    state: &'a IslandState,
-    layout: &Layout,
-) -> Option<(&'a PublishedSlot, D2D_RECT_F)> {
-    if matches!(
-        state.current_page(),
-        IslandPage::Media | IslandPage::Devices
-    ) || state.toast.is_some()
+pub(super) fn notice<'a>(state: &'a IslandState, layout: &Layout) -> Option<(&'a PublishedSlot, D2D_RECT_F)> {
+    if matches!(state.current_page(), IslandPage::Media | IslandPage::Devices)
+        || state.toast.is_some()
         || state.otp.is_some()
         || state.panel_detail.is_some()
     {
@@ -128,39 +117,51 @@ pub(super) fn notice<'a>(
     ))
 }
 
-pub(super) fn notice_hit(
-    state: &IslandState,
-    layout: &Layout,
-    x: f32,
-    y: f32,
-) -> Option<IslandHit> {
+pub(super) fn notice_hit(state: &IslandState, layout: &Layout, x: f32, y: f32) -> Option<IslandHit> {
     let (item, area) = notice(state, layout)?;
     contains(area, x, y).then(|| hit_item(item))
 }
 
 const GAP: f32 = 8.0;
-const ROW_HEIGHT: f32 = 116.0;
+const HEADER_HEIGHT: f32 = 16.0;
 
 struct Grid {
     summary: Option<D2D_RECT_F>,
+    header: D2D_RECT_F,
     area: D2D_RECT_F,
     columns: usize,
     rows: usize,
+    row_height: f32,
     first: usize,
 }
 
 impl Grid {
-    fn new(state: &IslandState, content: D2D_RECT_F) -> Self {
+    fn new(state: &IslandState, content: D2D_RECT_F, tier: LayoutTier) -> Self {
+        let header = rect(
+            content.left + 4.0,
+            content.top,
+            content.right - 4.0,
+            content.top + HEADER_HEIGHT,
+        );
+        let body_top = header.bottom + GAP;
         let show_summary = state.slots.queue_item().is_some() || state.slots.grid_cell_count() == 0;
         let summary = state
             .slots
             .summary()
             .filter(|_| show_summary)
-            .map(|_| rect(content.left, content.top, content.right, content.top + 55.0));
-        let top = summary.map_or(content.top, |summary| summary.bottom + GAP);
-        let area = rect(content.left, top, content.right, content.bottom.max(top));
-        let columns = (((area.right - area.left + GAP) / 205.0).floor() as usize).clamp(1, 3);
-        let rows = (((area.bottom - area.top + GAP) / (ROW_HEIGHT + GAP)).floor() as usize).max(1);
+            .map(|_| rect(content.left, body_top, content.right, body_top + 48.0));
+        let top = summary.map_or(body_top, |summary| summary.bottom + GAP);
+        let area = rect(content.left, top, content.right - 2.0, content.bottom.max(top));
+        // 插件启动网格：标准/大 2 列，特大 3 列；紧凑卡片高度避免底栏遮挡。
+        let columns = match tier {
+            LayoutTier::ExtraLarge => 3,
+            LayoutTier::Standard | LayoutTier::Large => 2,
+        };
+        let row_height = match tier {
+            LayoutTier::Standard => 49.0,
+            LayoutTier::Large | LayoutTier::ExtraLarge => 70.0,
+        };
+        let rows = (((area.bottom - area.top + GAP) / (row_height + GAP)).floor() as usize).max(1);
         let max_row = state
             .slots
             .grid_cell_count()
@@ -169,16 +170,29 @@ impl Grid {
         let first = state.slots.grid_row().min(max_row) * columns;
         Self {
             summary,
+            header,
             area,
             columns,
             rows,
+            row_height,
             first,
         }
     }
 
-    fn plugin_tab(state: &IslandState, area: D2D_RECT_F, page: usize) -> Self {
-        let columns = (((area.right - area.left + GAP) / 205.0).floor() as usize).clamp(1, 3);
-        let rows = (((area.bottom - area.top + GAP) / (ROW_HEIGHT + GAP)).floor() as usize).max(1);
+    fn plugin_tab(state: &IslandState, content: D2D_RECT_F, page: usize, tier: LayoutTier) -> Self {
+        let header = rect(content.left, content.top, content.right, content.top + 22.0);
+        let area = rect(
+            content.left,
+            content.top + 28.0,
+            content.right,
+            content.bottom.max(content.top + 28.0),
+        );
+        let columns = match tier {
+            LayoutTier::ExtraLarge => 3,
+            LayoutTier::Standard | LayoutTier::Large => 2,
+        };
+        let row_height = 104.0;
+        let rows = (((area.bottom - area.top + GAP) / (row_height + GAP)).floor() as usize).max(1);
         let last = state
             .plugin_tab_items(page)
             .count()
@@ -186,47 +200,82 @@ impl Grid {
             .saturating_sub(rows);
         Self {
             summary: None,
+            header,
             area,
             columns,
             rows,
+            row_height,
             first: state.plugin_tab_row.min(last) * columns,
         }
     }
 
     fn tile(&self, index: usize) -> D2D_RECT_F {
-        let width = ((self.area.right - self.area.left) - (self.columns - 1) as f32 * GAP)
-            / self.columns as f32;
+        let width =
+            ((self.area.right - self.area.left) - (self.columns - 1) as f32 * GAP) / self.columns as f32;
         let x = self.area.left + (index % self.columns) as f32 * (width + GAP);
-        let y = self.area.top + (index / self.columns) as f32 * (ROW_HEIGHT + GAP);
-        rect(x, y, x + width, y + ROW_HEIGHT)
+        let y = self.area.top + (index / self.columns) as f32 * (self.row_height + GAP);
+        rect(x, y, x + width, y + self.row_height)
     }
 }
 
+fn plugin_back_rect(content: D2D_RECT_F) -> D2D_RECT_F {
+    rect(
+        content.left,
+        content.top,
+        content.left + 104.0,
+        content.top + 22.0,
+    )
+}
+
 pub(super) fn hit(state: &IslandState, layout: &Layout, x: f32, y: f32) -> Option<IslandHit> {
-    let grid = Grid::new(state, layout.content);
+    let grid = Grid::new(state, layout.content, layout.tier);
     if grid.summary.is_some_and(|area| contains(area, x, y)) {
         return state.slots.summary().map(hit_item);
     }
     if !contains(grid.area, x, y) {
         return None;
     }
+    launchers(state, &grid).find_map(|(index, entry)| contains(grid.tile(index), x, y).then(|| entry.hit()))
+}
+
+enum Launcher<'a> {
+    Slot(&'a PublishedSlot),
+    Tab(usize, &'a crate::state::PluginTab),
+}
+
+impl Launcher<'_> {
+    fn hit(&self) -> IslandHit {
+        match self {
+            Self::Slot(item) => hit_item(item),
+            Self::Tab(page, _) => IslandHit::PanelPage(*page),
+        }
+    }
+}
+
+// 普通卡片和分组子页先合并再分页。绘制和点击必须共享同一个可见窗口。
+fn launchers<'a>(
+    state: &'a IslandState,
+    grid: &Grid,
+) -> impl Iterator<Item = (usize, Launcher<'a>)> + use<'a> {
+    let pages = state.page_count();
+    let tabs = (pages - state.slots.launcher_tabs..pages)
+        .filter_map(move |page| state.plugin_tab(page).map(|tab| Launcher::Tab(page, tab)));
     state
         .slots
         .grid()
+        .map(Launcher::Slot)
+        .chain(tabs)
         .skip(grid.first)
-        .take(grid.rows * grid.columns)
+        .take(grid.columns * grid.rows)
         .enumerate()
-        .find_map(|(index, item)| contains(grid.tile(index), x, y).then(|| hit_item(item)))
 }
 
-pub(super) fn plugin_tab_hit(
-    state: &IslandState,
-    layout: &Layout,
-    x: f32,
-    y: f32,
-) -> Option<IslandHit> {
+pub(super) fn plugin_tab_hit(state: &IslandState, layout: &Layout, x: f32, y: f32) -> Option<IslandHit> {
+    if contains(plugin_back_rect(layout.content), x, y) {
+        return Some(IslandHit::OpenPage(IslandPage::Extensions));
+    }
     let page = state.panel_page();
-    let grid = Grid::plugin_tab(state, layout.content, page);
+    let grid = Grid::plugin_tab(state, layout.content, page, layout.tier);
     if !contains(grid.area, x, y) {
         return None;
     }
@@ -245,7 +294,23 @@ pub(super) fn draw_plugin_tab(
     palette: &Palette,
     page: usize,
 ) -> Result<()> {
-    let grid = Grid::plugin_tab(state, layout.content, page);
+    let back = plugin_back_rect(layout.content);
+    let hover = state.hovered_hit == Some(IslandHit::OpenPage(IslandPage::Extensions));
+    canvas.label_left(
+        "‹ 返回插件入口",
+        back,
+        11.5,
+        if hover { palette.ink } else { palette.accent },
+    )?;
+    if let Some(tab) = state.plugin_tab(page) {
+        canvas.label_right(
+            &tab.title,
+            rect(back.right + 8.0, back.top, layout.content.right, back.bottom),
+            11.5,
+            palette.ink,
+        )?;
+    }
+    let grid = Grid::plugin_tab(state, layout.content, page, layout.tier);
     canvas.with_clip(grid.area, || {
         for (index, item) in state
             .plugin_tab_items(page)
@@ -277,7 +342,7 @@ pub(super) fn wheel(
     let (x, y) = (x - ox, y - oy);
     if state.plugin_tab(state.panel_page()).is_some() {
         let page = state.panel_page();
-        let grid = Grid::plugin_tab(state, layout.content, page);
+        let grid = Grid::plugin_tab(state, layout.content, page, layout.tier);
         if !contains(grid.area, x, y) {
             return None;
         }
@@ -294,7 +359,7 @@ pub(super) fn wheel(
         };
         return Some(row != state.plugin_tab_row);
     }
-    let grid = Grid::new(state, layout.content);
+    let grid = Grid::new(state, layout.content, layout.tier);
     if grid.summary.is_some_and(|area| contains(area, x, y)) && state.slots.queue_item().is_some() {
         return Some(state.slots.step_queue(forward, Instant::now()));
     }
@@ -304,44 +369,128 @@ pub(super) fn wheel(
     None
 }
 
-pub(super) fn draw(
-    canvas: &Canvas,
-    state: &IslandState,
-    layout: &Layout,
-    palette: &Palette,
-) -> Result<()> {
-    let grid = Grid::new(state, layout.content);
+pub(super) fn draw(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: &Palette) -> Result<()> {
+    let grid = Grid::new(state, layout.content, layout.tier);
+    // 顶部标题栏：与原型一致的「插件入口」+「点击卡片进入快捷面板」
+    canvas.label_left("插件入口", grid.header, 12.0, palette.ink)?;
+    canvas.label_right("点击卡片进入快捷面板", grid.header, 10.0, palette.muted)?;
     if let (Some(area), Some(item)) = (grid.summary, state.slots.summary()) {
         draw_card(canvas, state, area, item, palette)?;
     }
     canvas.with_clip(grid.area, || {
-        let visible_cells = state
-            .slots
-            .grid_cell_count()
-            .saturating_sub(grid.first)
-            .min(grid.rows * grid.columns);
-        let mut items = state.slots.grid().skip(grid.first);
-        for index in 0..visible_cells {
-            let area = grid.tile(index);
-            if let Some(item) = items.next() {
-                draw_card(canvas, state, area, item, palette)?;
-            } else {
-                canvas.solid_round_rect(rounded(area, 11.0), rgb(255, 255, 255))?;
-                canvas.stroke_round_rect(
-                    rounded(area, 11.0),
-                    with_alpha(rgb(22, 29, 42), 0.32),
-                    1.0,
-                )?;
-            }
+        let mut drawn = 0;
+        for (index, entry) in launchers(state, &grid) {
+            draw_launcher(canvas, state, grid.tile(index), entry, palette)?;
+            drawn += 1;
         }
-        if !state.blank_slot_preview
-            && grid.summary.is_none()
-            && state.slots.grid().next().is_none()
-        {
+        let count = state.slots.grid_cell_count();
+        let visible = count.saturating_sub(grid.first).min(grid.rows * grid.columns);
+        for index in drawn..visible {
+            primitives::draw_soft_card(canvas, grid.tile(index), palette)?;
+        }
+        if !state.blank_slot_preview && grid.summary.is_none() && count == 0 {
             canvas.label("暂无扩展内容", grid.area, 13.0, palette.muted)?;
         }
         Ok(())
     })
+}
+
+fn draw_launcher(
+    canvas: &Canvas,
+    state: &IslandState,
+    area: D2D_RECT_F,
+    entry: Launcher<'_>,
+    palette: &Palette,
+) -> Result<()> {
+    let action = entry.hit();
+    let interactive = action != IslandHit::PluginSurface;
+    let hover = interactive && state.hovered_hit.as_ref() == Some(&action);
+    let (id, title, status) = match entry {
+        Launcher::Slot(item) => (
+            item.key.plugin_id.as_str(),
+            item.content.title(),
+            item.content.detail(),
+        ),
+        Launcher::Tab(page, tab) => {
+            let status = state
+                .plugin_tab_items(page)
+                .find_map(|item| match &item.content {
+                    SlotContent::Status { detail, .. } if !detail.is_empty() => Some(detail.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("点击进入快捷面板");
+            (tab.plugin_id.as_str(), tab.title.as_str(), status)
+        }
+    };
+    // 入口只展示插件实际发布的状态和动作，不把 open_panel 误当作启停开关。
+    let (tint, description) = match id {
+        "netguard" => (palette.blue, "单应用快速断网管家"),
+        "startup" => (palette.rose, "开机自启与工作区管理"),
+        "salary" => (palette.amber, "实时薪资与下班倒计时"),
+        "wallpaper" => (rgb(0xa7, 0x8b, 0xfa), "桌面壁纸与光影联动"),
+        _ => (palette.accent, ""),
+    };
+    let expanded = area.bottom - area.top >= 70.0;
+    let cy = if expanded {
+        area.top + 24.5
+    } else {
+        (area.top + area.bottom) * 0.5
+    };
+    let cx = area.left + 24.0;
+    let left = cx + 22.0;
+    let right = area.right - if interactive { 30.0 } else { 10.0 };
+    canvas.solid_round_rect(
+        rounded(area, primitives::CARD_RADIUS),
+        if hover {
+            palette.surface_2
+        } else {
+            palette.surface_1
+        },
+    )?;
+    let badge = rect(cx - 14.0, cy - 14.0, cx + 14.0, cy + 14.0);
+    canvas.solid_round_rect(rounded(badge, 8.0), with_alpha(tint, 0.15))?;
+    match id {
+        "netguard" => canvas.fill_polygon(
+            &[(0., -7.), (6., -4.), (5., 3.), (0., 7.), (-5., 3.), (-6., -4.)]
+                .map(|(x, y)| D2D_POINT_2F { x: cx + x, y: cy + y }),
+            tint,
+        )?,
+        "startup" => canvas.fill_polygon(
+            &[(1., -8.), (-5., 1.), (-1., 1.), (-2., 8.), (5., -2.), (1., -2.)]
+                .map(|(x, y)| D2D_POINT_2F { x: cx + x, y: cy + y }),
+            tint,
+        )?,
+        "salary" => {
+            canvas.stroke_round_rect(rounded(rect(cx - 6., cy - 6., cx + 6., cy + 6.), 6.), tint, 1.5)?;
+            canvas.label("¥", badge, 10.0, tint)?;
+        }
+        "wallpaper" => canvas.label("✦", badge, 16.0, palette.amber)?,
+        _ => canvas.label(&title.chars().take(1).collect::<String>(), badge, 12.5, tint)?,
+    }
+    canvas.label_left(title, rect(left, cy - 15., right, cy + 1.), 12.0, palette.ink)?;
+    canvas.label_left_regular(status, rect(left, cy + 1., right, cy + 15.), 10.0, palette.muted)?;
+    if expanded && !description.is_empty() {
+        canvas.label_left_regular(
+            description,
+            rect(
+                area.left + 10.,
+                area.bottom - 24.,
+                area.right - 10.,
+                area.bottom - 8.,
+            ),
+            10.0,
+            palette.ink80,
+        )?;
+    }
+    if interactive {
+        canvas.label(
+            "›",
+            rect(right, cy - 11., area.right - 6., cy + 11.),
+            16.0,
+            if hover { palette.accent } else { palette.ink80 },
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn draw_card(
@@ -353,18 +502,15 @@ pub(super) fn draw_card(
 ) -> Result<()> {
     let hover = state.hovered_hit == Some(IslandHit::PluginSlot(item.key.clone()));
     let fill = if matches!(item.content, SlotContent::Notice { .. }) {
-        palette.chip_fill(true)
+        palette.surface_2
+    } else if hover {
+        palette.surface_hover
     } else {
-        palette.chip_fill(hover)
+        palette.surface_1
     };
-    canvas.solid_round_rect(rounded(area, 11.0), fill)?;
+    canvas.solid_round_rect(rounded(area, primitives::CARD_RADIUS), fill)?;
     let left = area.left + 10.0;
-    let right = area.right
-        - if item.spec.action.is_some() {
-            28.0
-        } else {
-            10.0
-        };
+    let right = area.right - if item.spec.action.is_some() { 28.0 } else { 10.0 };
     canvas.with_clip(area, || {
         canvas.label_left(
             item.content.title(),
@@ -400,10 +546,7 @@ pub(super) fn draw_card(
                 )?;
                 if let Some(rate) = &item.rate {
                     canvas.label_left_regular(
-                        &format!(
-                            "{:.2} {} / {}s",
-                            rate.value, item.unit, rate.interval_seconds
-                        ),
+                        &format!("{:.2} {} / {}s", rate.value, item.unit, rate.interval_seconds),
                         rect(left, area.top + 73.0, right, area.top + 89.0),
                         10.0,
                         palette.muted,
@@ -473,10 +616,7 @@ pub(super) fn draw_card(
         if let SlotContent::Progress { fraction, .. } = item.content {
             let width = area.right - 10.0 - left;
             let y = area.top + 46.0;
-            canvas.solid_round_rect(
-                rounded(rect(left, y, left + width, y + 4.0), 2.0),
-                palette.chip,
-            )?;
+            canvas.solid_round_rect(rounded(rect(left, y, left + width, y + 4.0), 2.0), palette.chip)?;
             if fraction > 0.0 {
                 canvas.solid_round_rect(
                     rounded(rect(left, y, left + width * fraction, y + 4.0), 2.0),
@@ -496,22 +636,153 @@ mod tests {
         slots::{SlotAddress, SlotKey},
     };
 
+    fn launcher_fixture() -> Vec<PublishedSlot> {
+        let specs = [
+            (
+                include_str!("../../../../plugins/plugin-netguard/manifest.json"),
+                "manager_entry",
+                "静界",
+                "点击打开面板添加需要断网的开源软件",
+            ),
+            (
+                include_str!("../../../../plugins/plugin-startup/manifest.json"),
+                "manager_entry",
+                "序曲",
+                "管理启动顺序、备份与测试",
+            ),
+            (
+                include_str!("../../../../plugins/plugin-salary/manifest.json"),
+                "privacy",
+                "收入",
+                "点击隐藏收入",
+            ),
+            (
+                include_str!("../../../../plugins/plugin-wallpaper/manifest.json"),
+                "panel",
+                "光影随行",
+                "点击进入快捷面板",
+            ),
+        ];
+        specs
+            .into_iter()
+            .map(|(json, slot, title, detail)| {
+                let manifest: lumi_sdk::Manifest = serde_json::from_str(json).unwrap();
+                let spec = manifest.slots.into_iter().find(|s| s.id == slot).unwrap();
+                let content = if spec.template == "list" {
+                    SlotContent::List {
+                        title: title.into(),
+                        items: vec![detail.into()],
+                    }
+                } else {
+                    SlotContent::Status {
+                        title: title.into(),
+                        detail: detail.into(),
+                    }
+                };
+                PublishedSlot {
+                    key: SlotKey {
+                        plugin_id: manifest.id,
+                        generation: 1,
+                        address: SlotAddress {
+                            slot_id: slot.into(),
+                            item_id: "entry".into(),
+                        },
+                    },
+                    spec,
+                    content,
+                    expires: None,
+                    reaction: None,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mixed_launchers_fit_and_keep_their_original_actions() {
+        use lumi_core::config::IslandExpandedSize::*;
+        for size in [Standard, Large, ExtraLarge] {
+            for style in ["capsule", "notch"] {
+                let config = Island {
+                    style: style.into(),
+                    expanded_size: size,
+                    ..Island::default()
+                };
+                let mut state = IslandState::new(&config);
+                let cards = launcher_fixture();
+                state.replace_slots(cards.clone(), Instant::now());
+                state.set_mode(IslandMode::Expanded);
+                state.select_page(IslandPage::Extensions);
+                state.advance(std::time::Duration::from_secs(1));
+                let (w, h) = state.expanded_size_dips();
+                let layout = Layout::new(w, h, &state);
+                let grid = Grid::new(&state, layout.content, layout.tier);
+                assert_eq!(state.slots.grid_cell_count(), 4);
+                assert_eq!(launchers(&state, &grid).count(), 4);
+                for (index, card) in cards.iter().enumerate() {
+                    let tile = grid.tile(index);
+                    assert!(tile.bottom <= layout.content.bottom);
+                    let action = hit_test(w, h, tile.left + 12., tile.top + 12., &state);
+                    if index < 2 {
+                        assert_eq!(action, Some(IslandHit::PluginSlot(card.key.clone())));
+                    } else {
+                        let Some(IslandHit::PanelPage(page)) = action else {
+                            panic!("missing page")
+                        };
+                        assert_eq!(state.plugin_tab(page).unwrap().plugin_id, card.key.plugin_id);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grouped_launchers_scroll_after_regular_cards() {
+        let mut cards = launcher_fixture();
+        for index in 0..5 {
+            let mut item = cards[0].clone();
+            item.key.address.item_id = index.to_string();
+            cards.push(item);
+        }
+        let mut state = IslandState::new(&Island::default());
+        state.replace_slots(cards, Instant::now());
+        state.set_mode(IslandMode::Expanded);
+        state.select_page(IslandPage::Extensions);
+        state.advance(std::time::Duration::from_secs(1));
+        let (w, h) = state.expanded_size_dips();
+        let layout = Layout::new(w, h, &state);
+        let grid = Grid::new(&state, layout.content, layout.tier);
+        let x = grid.area.left + 10.;
+        let y = grid.area.top + 10.;
+        assert_eq!(wheel(w, h, x, y, &mut state, true), Some(true));
+        assert_eq!(wheel(w, h, x, y, &mut state, true), Some(true));
+        assert_eq!(wheel(w, h, x, y, &mut state, true), Some(false));
+        let last = grid.tile(4);
+        assert_eq!(
+            hit_test(w, h, last.left + 12., last.top + 12., &state),
+            Some(IslandHit::PanelPage(state.page_count() - 1))
+        );
+        assert_eq!(wheel(w, h, x, y, &mut state, false), Some(true));
+    }
+
+    #[test]
+    fn large_launcher_fits_three_rows_above_navigation() {
+        let state = IslandState::new(&lumi_core::config::Island::default());
+        let content = rect(15.0, 15.0, 665.0, 287.0);
+        let grid = Grid::new(&state, content, LayoutTier::Large);
+        assert_eq!((grid.columns, grid.rows), (2, 3));
+        assert_eq!(grid.tile(0).top, 39.0);
+        assert_eq!(grid.tile(5).bottom, 265.0);
+    }
+
     #[test]
     fn salary_tab_renders_and_keeps_actions_reachable_after_hiding() {
         use lumi_render::offscreen::OffscreenSurface;
         use std::time::Duration;
 
-        let manifest: lumi_sdk::Manifest = serde_json::from_str(include_str!(
-            "../../../../plugins/plugin-salary/manifest.json"
-        ))
-        .unwrap();
+        let manifest: lumi_sdk::Manifest =
+            serde_json::from_str(include_str!("../../../../plugins/plugin-salary/manifest.json")).unwrap();
         let item = |slot: &str, id: &str, title: &str| {
-            let spec = manifest
-                .slots
-                .iter()
-                .find(|s| s.id == slot)
-                .unwrap()
-                .clone();
+            let spec = manifest.slots.iter().find(|s| s.id == slot).unwrap().clone();
             let content = if spec.template == "metric" {
                 SlotContent::Metric(lumi_sdk::slots::MetricContent {
                     title: title.into(),
@@ -572,7 +843,7 @@ mod tests {
                 assert_eq!(state.panel_page(), page);
             }
             let layout = Layout::new(w, h, &state);
-            let grid = Grid::plugin_tab(&state, layout.content, page);
+            let grid = Grid::plugin_tab(&state, layout.content, page, layout.tier);
             let mut actions = Vec::new();
             loop {
                 for index in 0..grid.rows * grid.columns {
@@ -587,21 +858,11 @@ mod tests {
                         actions.push(key.address.slot_id);
                     }
                 }
-                if wheel(
-                    w,
-                    h,
-                    grid.area.left + 5.,
-                    grid.area.top + 5.,
-                    &mut state,
-                    true,
-                ) != Some(true)
-                {
+                if wheel(w, h, grid.area.left + 5., grid.area.top + 5., &mut state, true) != Some(true) {
                     break;
                 }
             }
-            assert!(
-                actions.iter().any(|id| id == "privacy") && actions.iter().any(|id| id == "rest")
-            );
+            assert!(actions.iter().any(|id| id == "privacy") && actions.iter().any(|id| id == "rest"));
             state.plugin_tab_row = 0;
             for dpi in [96, 120, 144, 192] {
                 let width = (w * dpi as f32 / 96.).ceil() as u32;
@@ -610,14 +871,7 @@ mod tests {
                 let mut pixels = vec![0; (width * height * 4) as usize];
                 surface
                     .draw_rgba(dpi, &mut pixels, |canvas| {
-                        draw_expanded(
-                            canvas,
-                            h,
-                            &state,
-                            &config,
-                            &layout,
-                            &Palette::new(dpi > 120),
-                        )
+                        draw_expanded(canvas, h, &state, &config, &layout, &Palette::new(dpi > 120))
                     })
                     .unwrap();
                 assert!(pixels.chunks_exact(4).any(|p| p[3] != 0));
@@ -667,10 +921,7 @@ mod tests {
         assert_eq!(state.mode(), IslandMode::Idle);
         let mut notice = new_item("notice", SlotMode::Preemptive);
         notice.expires = Some(now + std::time::Duration::from_millis(2400));
-        state.replace_slots(
-            vec![weather.clone(), quota.clone(), tile.clone(), notice],
-            now,
-        );
+        state.replace_slots(vec![weather.clone(), quota.clone(), tile.clone(), notice], now);
         assert_eq!(state.mode(), IslandMode::Peek);
         assert_eq!(
             hit_test(290.0, 36.0, 270.0, 18.0, &state),
@@ -683,7 +934,7 @@ mod tests {
         let (w, h) = state.expanded_size_dips();
         let layout = Layout::new(w, h, &state);
         state.select_page(IslandPage::Extensions);
-        let bounds = Grid::new(&state, layout.content).tile(0);
+        let bounds = Grid::new(&state, layout.content, layout.tier).tile(0);
         assert_eq!(
             hit(&state, &layout, bounds.left + 12.0, bounds.top + 12.0),
             Some(IslandHit::PluginSlot(tile.key))

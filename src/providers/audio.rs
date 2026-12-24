@@ -166,13 +166,38 @@ pub fn toggle_output_mute(state: &mut IslandState) {
     }
 }
 
+pub fn set_output_volume(state: &mut IslandState, fraction: f32) -> bool {
+    let Some(device) = state
+        .devices_mut(AudioFlow::Render)
+        .iter_mut()
+        .find(|device| device.is_default)
+    else {
+        return false;
+    };
+    let volume = fraction.clamp(0.0, 1.0);
+    match set_volume(&device.id, volume) {
+        Ok(()) => {
+            device.volume = volume;
+            if volume > 0.0 && device.muted {
+                let _ = set_mute(&device.id, false);
+                device.muted = false;
+            }
+            true
+        }
+        Err(error) => {
+            eprintln!("Unable to set endpoint volume: {error}");
+            false
+        }
+    }
+}
+
 pub fn wheel_volume(state: &mut IslandState, hit: Option<IslandHit>, delta: i16) -> bool {
     let device = match hit {
         Some(IslandHit::SelectEndpoint { flow, device_id }) => state
             .devices_mut(flow)
             .iter_mut()
             .find(|device| device.id == device_id),
-        Some(IslandHit::ToggleOutputMute) => state
+        Some(IslandHit::ToggleOutputMute | IslandHit::SetOutputVolume { .. }) => state
             .devices_mut(AudioFlow::Render)
             .iter_mut()
             .find(|device| device.is_default),

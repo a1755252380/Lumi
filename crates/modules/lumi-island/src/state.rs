@@ -5,6 +5,8 @@ use std::{
 };
 
 pub(crate) const NOTCH_EAR: f32 = 14.0;
+/// 展开态刘海左右反弧边角尺寸（平滑从缩略态 `14px` 放大至 `24px`，增强顶部贴边刘海层次感）。
+pub(crate) const EXPANDED_NOTCH_EAR: f32 = 24.0;
 
 pub(crate) const IDLE_SIZE: (f32, f32) = (104.0, 36.0);
 pub(crate) const PEEK_SIZE: (f32, f32) = (348.0, 36.0);
@@ -133,13 +135,16 @@ pub struct IslandState {
     pub weather_daily_tab: bool,
     weather_page: usize,
     weather_page_offset: SpringSolver,
+    weather_seg_pos: SpringSolver,
+    quota_seg_pos: SpringSolver,
+    local_drag_dx: f32,
     pub weather_fahrenheit: bool,
     pub weather_wind_kmh: bool,
     pub weather_show_aqi: bool,
     pub(crate) salary: Option<SalarySnapshot>,
     salary_generation: Option<u64>,
     pub(crate) salary_fx: SalaryFx,
-    show_weather_tab: bool,
+    pub(crate) show_weather_tab: bool,
     pub weather: Option<WeatherSnapshot>,
     last_weather_face: Option<Expression>,
     show_extensions_tab: bool,
@@ -212,6 +217,13 @@ pub struct IslandState {
     pub(crate) panel_detail: Option<PanelDetail>,
     pub(crate) mailbox: MailboxState,
     page_offset: SpringSolver,
+    dock_indicator: SpringSolver,
+    dock_bounce: f32,
+    panel_enter_progress: f32,
+    panel_enter_dir: f32,
+    page_swiping: bool,
+    music_ambient_alpha: f32,
+    last_wheel_switch: Option<Instant>,
     slide_source: Option<usize>,
     show_idle: bool,
     pointer_inside: bool,
@@ -287,6 +299,9 @@ impl IslandState {
             weather_daily_tab: false,
             weather_page: 0,
             weather_page_offset: SpringSolver::new(0.0, 22.0, 0.004),
+            weather_seg_pos: SpringSolver::new(0.0, 24.0, 0.003),
+            quota_seg_pos: SpringSolver::new(0.0, 24.0, 0.003),
+            local_drag_dx: 0.0,
             weather_fahrenheit: false,
             weather_wind_kmh: false,
             weather_show_aqi: true,
@@ -367,6 +382,13 @@ impl IslandState {
             mailbox: MailboxState::default(),
             slide_source: None,
             page_offset: SpringSolver::new(0.0, 20.0, 0.004),
+            dock_indicator: SpringSolver::new(0.0, 22.0, 0.003),
+            dock_bounce: 1.0,
+            panel_enter_progress: 1.0,
+            panel_enter_dir: 1.0,
+            page_swiping: false,
+            music_ambient_alpha: 0.0,
+            last_wheel_switch: None,
             show_idle: config.show_idle,
             pointer_inside: false,
             hover_deadline: None,
@@ -913,6 +935,7 @@ impl IslandState {
         if self.plugin_tabs != next {
             let selected = self.current_page();
             let plugin_tab = self.plugin_tab(self.panel_page).cloned();
+            self.slots.launcher_tabs = next.len();
             self.plugin_tabs = next;
             self.restore_tab(selected, plugin_tab.as_ref());
         }
@@ -964,6 +987,44 @@ impl IslandState {
         self.page_offset.position().clamp(0.0, (self.page_count() - 1) as f32)
     }
 
+    /// 底部 Dock 滑动高亮胶囊的连续目标位置。
+    pub(crate) fn dock_indicator_pos(&self) -> f32 {
+        self.dock_indicator.position()
+    }
+
+    /// 底部 Dock 激活图标回弹进度（`0.0..=1.0`，`1.0` 为静止）。
+    pub(crate) fn dock_bounce_progress(&self) -> f32 {
+        self.dock_bounce
+    }
+
+    /// 展开面板内容切换时的水平位移淡入进度与方向（`+1.0` 向右进入，`-1.0` 向左进入）。
+    pub(crate) fn panel_enter_transition(&self) -> (f32, f32) {
+        (self.panel_enter_progress, self.panel_enter_dir)
+    }
+
+    pub(crate) fn is_page_swiping(&self) -> bool {
+        self.page_swiping
+    }
+
+    /// 音乐板块全岛氛围光当前不透明度（`0.0..=1.0`）。
+    pub(crate) fn music_ambient_alpha(&self) -> f32 {
+        self.music_ambient_alpha
+    }
+
+    /// 带 `250ms` 防抖冷却的滚轮/横滑切板块入口，避免连续滚动跳过多页或干扰列表滚动。
+    pub fn try_wheel_switch_panel(&mut self, forward: bool, now: Instant) -> bool {
+        const COOLDOWN: Duration = Duration::from_millis(250);
+        if self
+            .last_wheel_switch
+            .is_some_and(|prev| now.saturating_duration_since(prev) < COOLDOWN)
+        {
+            return false;
+        }
+        self.last_wheel_switch = Some(now);
+        self.set_panel_page(forward);
+        true
+    }
+
     pub fn weather_page(&self) -> usize {
         self.weather_page.min(1)
     }
@@ -979,6 +1040,130 @@ impl IslandState {
         self.hovered_hit = None;
     }
 
+    pub(crate) fn weather_seg_pos(&self) -> f32 {
+        self.weather_seg_pos.position()
+    }
+
+    pub(crate) fn quota_seg_pos(&self) -> f32 {
+        self.quota_seg_pos.position()
+    }
+
+    pub(crate) fn local_drag_dx(&self) -> f32 {
+        self.local_drag_dx
+    }
+
+    /// 更新局部拖动换页的跟手位移（边缘按 0.24 阻尼系数橡皮筋回弹）。
+    pub fn scrub_local_drag(&mut self, raw_dx: f32, tier: crate::view::LayoutTier) {
+        let (can_prev, can_next) = self.local_drag_bounds(tier);
+        self.local_drag_dx = if (raw_dx > 0.0 && !can_prev) || (raw_dx < 0.0 && !can_next) {
+            raw_dx * 0.24
+        } else {
+            raw_dx
+        };
+    }
+
+    /// 松手结算局部拖动换页：超过 `48px` 阈值则翻页，否则弹回原位。
+    pub fn settle_local_drag(&mut self, raw_dx: f32, tier: crate::view::LayoutTier) {
+        let (can_prev, can_next) = self.local_drag_bounds(tier);
+        self.local_drag_dx = 0.0;
+        if raw_dx < -48.0 && can_next {
+            self.step_local_pager(true, tier);
+        } else if raw_dx > 48.0 && can_prev {
+            self.step_local_pager(false, tier);
+        }
+    }
+
+    pub fn cancel_local_drag(&mut self) {
+        self.local_drag_dx = 0.0;
+    }
+
+    fn local_drag_bounds(&self, tier: crate::view::LayoutTier) -> (bool, bool) {
+        match self.current_page() {
+            IslandPage::Weather => match tier {
+                crate::view::LayoutTier::Standard => (self.weather_page() > 0, self.weather_page() < 1),
+                crate::view::LayoutTier::Large => (self.weather_daily_tab, !self.weather_daily_tab),
+                crate::view::LayoutTier::ExtraLarge => (false, false),
+            },
+            IslandPage::Quota => {
+                if tier == crate::view::LayoutTier::ExtraLarge {
+                    return (false, false);
+                }
+                let accounts = self.unique_quota_account_indices();
+                let cur = self.current_quota_account_slot(&accounts);
+                (cur > 0, cur + 1 < accounts.len())
+            }
+            _ => (false, false),
+        }
+    }
+
+    fn step_local_pager(&mut self, forward: bool, tier: crate::view::LayoutTier) {
+        match self.current_page() {
+            IslandPage::Weather => match tier {
+                crate::view::LayoutTier::Standard => {
+                    self.set_weather_page(usize::from(forward));
+                }
+                crate::view::LayoutTier::Large => {
+                    self.weather_daily_tab = forward;
+                    self.weather_seg_pos.target(if forward { 1.0 } else { 0.0 });
+                }
+                crate::view::LayoutTier::ExtraLarge => {}
+            },
+            IslandPage::Quota => {
+                let accounts = self.unique_quota_account_indices();
+                if accounts.len() <= 1 {
+                    return;
+                }
+                let cur = self.current_quota_account_slot(&accounts);
+                let next = if forward {
+                    (cur + 1).min(accounts.len() - 1)
+                } else {
+                    cur.saturating_sub(1)
+                };
+                if let Some(&idx) = accounts.get(next) {
+                    self.quota_page = idx;
+                    self.quota_seg_pos.target((next % 4) as f32);
+                }
+            }
+            _ => {}
+        }
+        self.hovered_hit = None;
+    }
+
+    pub(crate) fn unique_quota_account_indices(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        for (i, item) in self.quota.iter().enumerate() {
+            let exists = out.iter().any(|&idx: &usize| {
+                let other = &self.quota[idx];
+                other.provider == item.provider && other.source_account == item.source_account
+            });
+            if !exists {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    pub(crate) fn current_quota_account_slot(&self, accounts: &[usize]) -> usize {
+        let Some(selected) = self.quota.get(self.quota_page) else {
+            return 0;
+        };
+        accounts
+            .iter()
+            .position(|&idx| {
+                let item = &self.quota[idx];
+                item.provider == selected.provider && item.source_account == selected.source_account
+            })
+            .unwrap_or(0)
+    }
+
+    pub fn sync_seg_targets(&mut self) {
+        self.weather_seg_pos
+            .target(if self.weather_daily_tab { 1.0 } else { 0.0 });
+        let accounts = self.unique_quota_account_indices();
+        let slot = self.current_quota_account_slot(&accounts);
+        self.quota_seg_pos.target((slot % 4) as f32);
+    }
+
     pub fn switch_panel_page(&mut self) {
         self.set_panel_page(true);
     }
@@ -986,14 +1171,27 @@ impl IslandState {
     pub fn set_panel_page(&mut self, forward: bool) {
         let count = self.page_count();
         let delta = if forward { 1 } else { count - 1 };
-        self.select_panel_page((self.panel_page + delta) % count);
+        let target = (self.panel_page + delta) % count;
+        let dir = if forward { 1.0 } else { -1.0 };
+        self.select_panel_page_with_dir(target, Some(dir));
     }
 
     pub fn select_panel_page(&mut self, page: usize) {
+        self.select_panel_page_with_dir(page, None);
+    }
+
+    fn select_panel_page_with_dir(&mut self, page: usize, forced_dir: Option<f32>) {
         self.close_panel_detail();
         self.plugin_tab_row = 0;
         let target = page.min(self.page_count() - 1);
         if target != self.panel_page {
+            self.panel_enter_dir = forced_dir.unwrap_or(if target > self.panel_page {
+                1.0
+            } else {
+                -1.0
+            });
+            self.panel_enter_progress = 0.0;
+            self.dock_bounce = 0.0;
             // 跨页点击只滑动一个视口。连续点击时从当前占比最大的页面继续。
             let offset = self.page_offset();
             let source = self.slide_page(offset.round() as usize);
@@ -1008,7 +1206,9 @@ impl IslandState {
                 }
             }
             self.panel_page = target;
+            self.dock_indicator.target(target as f32);
         }
+        self.page_swiping = false;
         self.cancel_page_swipe();
         self.retarget_size();
     }
@@ -1047,15 +1247,26 @@ impl IslandState {
     }
 
     pub fn update_mailbox(&mut self, snapshot: MailboxPreview, now: Instant) -> bool {
+        if matches!(&self.panel_detail, Some(PanelDetail::Mail(detail))
+            if snapshot.account_index != self.mailbox.snapshot.account_index
+                || snapshot.accounts != self.mailbox.snapshot.accounts
+                || !snapshot.entries.iter().any(|entry| entry.key == detail.summary.key))
+        {
+            self.close_panel_detail();
+        }
         self.mailbox.update(snapshot, now);
         self.current_page() == IslandPage::Mail && self.mode == IslandMode::Expanded
     }
 
     pub fn select_mail_filter(&mut self, filter: MailFilter) {
+        if self.mailbox.filter != filter {
+            self.close_panel_detail();
+        }
         self.mailbox.select_filter(filter);
     }
 
     pub fn select_mail_list_page(&mut self, page: usize) {
+        self.close_panel_detail();
         self.mailbox.page = page;
     }
 
@@ -1087,6 +1298,7 @@ impl IslandState {
     }
 
     pub fn cancel_page_swipe(&mut self) {
+        self.page_swiping = false;
         self.page_offset.target(self.panel_page as f32);
         self.hovered_hit = None;
     }
@@ -1101,6 +1313,7 @@ impl IslandState {
     }
 
     pub fn scrub_page(&mut self, offset: f32) {
+        self.page_swiping = true;
         self.slide_source = None;
         self.page_offset.snap(offset.clamp(0.0, (self.page_count() - 1) as f32));
         self.hovered_hit = None;
@@ -1120,7 +1333,7 @@ impl IslandState {
     }
 
     pub(crate) fn expanded_size_dips(&self) -> (f32, f32) {
-        let ear = if self.has_top_notch() { 2.0 * NOTCH_EAR } else { 0.0 };
+        let ear = if self.has_top_notch() { 2.0 * EXPANDED_NOTCH_EAR } else { 0.0 };
         let [width, height] = self.expanded_dimensions.map(|value| value as f32);
         let [standard_width, standard_height] = Island::STANDARD_EXPANDED_SIZE.map(|value| value as f32);
         (
@@ -1886,6 +2099,37 @@ impl IslandState {
         )
     }
 
+    /// 返回以当前歌词为中心、上下各 `radius` 行的多行歌词窗口（`(相对行偏移, 文本)`）。
+    pub(crate) fn panel_lyrics_window(&self, radius: usize) -> Vec<(i32, &str)> {
+        if let Some(timeline) = &self.timeline {
+            if timeline.is_synced() {
+                if let Some(position) = self.lyric_position(Instant::now(), self.playing()) {
+                    let window = timeline.lines_window_at(position, radius);
+                    if !window.is_empty() {
+                        return window;
+                    }
+                }
+            } else {
+                let window = timeline.lines_window_at(0.0, radius);
+                if !window.is_empty() {
+                    return window;
+                }
+            }
+        }
+        let (prev, current, next) = self.panel_lyrics();
+        let mut out = Vec::with_capacity(3);
+        if let Some(p) = prev {
+            out.push((-1, p));
+        }
+        if let Some(c) = current {
+            out.push((0, c));
+        }
+        if let Some(n) = next {
+            out.push((1, n));
+        }
+        out
+    }
+
     pub fn shows_synced_lyrics(&self, config: &Island) -> bool {
         config.show_lyrics
             && self
@@ -2130,10 +2374,44 @@ impl IslandState {
         self.width.advance(dt);
         self.height.advance(dt);
         self.page_offset.advance(dt);
+        self.dock_indicator.advance(dt);
         self.weather_page_offset.advance(dt);
+        self.weather_seg_pos.advance(dt);
+        self.quota_seg_pos.advance(dt);
         if !self.page_offset.is_active() {
             self.slide_source = None;
         }
+        let dt_secs = dt.as_secs_f32();
+        let dock_bounce_changed = if self.dock_bounce < 1.0 {
+            self.dock_bounce = (self.dock_bounce + dt_secs / 0.38).min(1.0);
+            true
+        } else {
+            false
+        };
+        let panel_enter_changed = if self.panel_enter_progress < 1.0 {
+            self.panel_enter_progress = (self.panel_enter_progress + dt_secs / 0.28).min(1.0);
+            true
+        } else {
+            false
+        };
+        let ambient_target =
+            if self.mode == IslandMode::Expanded && self.current_page() == IslandPage::Media {
+                1.0
+            } else {
+                0.0
+            };
+        let music_ambient_changed = if (self.music_ambient_alpha - ambient_target).abs() > 0.001 {
+            let step = dt_secs / 0.45;
+            if ambient_target > self.music_ambient_alpha {
+                self.music_ambient_alpha = (self.music_ambient_alpha + step).min(1.0);
+            } else {
+                self.music_ambient_alpha = (self.music_ambient_alpha - step).max(0.0);
+            }
+            true
+        } else {
+            self.music_ambient_alpha = ambient_target;
+            false
+        };
         self.anchor.advance(dt);
         self.jelly_skew.advance(dt);
         self.jelly_stretch.advance(dt);
@@ -2172,6 +2450,12 @@ impl IslandState {
             || theme_changed
             || accent_changed
             || fx_changed
+            || dock_bounce_changed
+            || panel_enter_changed
+            || music_ambient_changed
+            || self.dock_indicator.is_active()
+            || self.weather_seg_pos.is_active()
+            || self.quota_seg_pos.is_active()
             || before
             != (
                 self.current_size_dips(),
@@ -2511,7 +2795,16 @@ impl IslandState {
         self.is_size_animating()
             || self.badge_pulsing()
             || self.page_offset.is_active()
+            || self.dock_indicator.is_active()
+            || self.dock_bounce < 1.0
+            || self.panel_enter_progress < 1.0
+            || ((self.mode == IslandMode::Expanded && self.current_page() == IslandPage::Media)
+                && self.music_ambient_alpha < 0.999)
+            || (!(self.mode == IslandMode::Expanded && self.current_page() == IslandPage::Media)
+                && self.music_ambient_alpha > 0.001)
             || self.weather_page_offset.is_active()
+            || self.weather_seg_pos.is_active()
+            || self.quota_seg_pos.is_active()
             || self.is_jelly_active()
             || self.lyric_anim.is_active()
             || self.theme_sweep.is_some()
@@ -2913,7 +3206,7 @@ mod tests {
         assert!(state.advance(Duration::from_millis(16)));
         assert!((0.0..540.0).contains(&state.current_size_dips().0));
         state.advance(Duration::from_millis(425));
-        assert_eq!(state.current_size_dips(), (548.0, 280.0));
+        assert_eq!(state.current_size_dips(), (568.0, 280.0));
         assert!(!state.is_size_animating());
 
         assert!(!state.update_hover(false, entered, dwell));
@@ -3573,7 +3866,7 @@ mod tests {
         state.set_dock(DockEdge::Right, "notch");
         let bounds = state.compute_bounds(monitor, 144);
         assert_eq!(bounds.right, 0);
-        assert_eq!(bounds.right - bounds.left, 822);
+        assert_eq!(bounds.right - bounds.left, 852);
         state.advance(Duration::from_secs(1));
         let bounds = state.compute_bounds(monitor, 144);
         assert_eq!(bounds.right - bounds.left, 780);

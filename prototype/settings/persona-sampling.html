@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self';style-src 'self' 'unsafe-inline';connect-src 'none';form-action 'none';base-uri 'none'"
+  />
+  <title>从聊天记录创建人格 · Lumi</title>
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    body {
+      min-width: 0;
+      min-height: 0;
+      height: auto;
+      display: block;
+      padding: clamp(8px, 4vh, 48px) 10px;
+      line-height: 1.6;
+    }
+    #flow {
+      max-width: 690px;
+      margin: auto;
+      background: var(--visual);
+      padding: var(--body);
+      border-radius: var(--radius);
+      box-shadow: 0 12px 48px var(--shadow);
+    }
+    .bar,
+    .pair {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h2 {
+      font-size: 18px;
+    }
+    h3 {
+      font-size: 14px;
+    }
+    p,
+    small {
+      color: var(--sub);
+      font-size: 12px;
+    }
+    #plan,
+    #work,
+    #result {
+      margin-top: var(--inset);
+    }
+    #summaryBox {
+      background: var(--card);
+      padding: var(--inset);
+      border-radius: var(--radius);
+      margin: 12px 0;
+    }
+    #numbers {
+      font-size: 17px;
+      margin: 4px 0;
+    }
+    #meter,
+    progress {
+      height: 7px;
+      width: 100%;
+      display: flex;
+      background: var(--control);
+      overflow: hidden;
+      border-radius: 9px;
+      margin: 10px 0;
+    }
+    #meter i {
+      background: var(--accent);
+    }
+    #meter b {
+      background: var(--active);
+    }
+    #list {
+      height: 178px;
+      overflow: auto;
+      margin: 8px 0;
+      border-block: 1px solid var(--line);
+    }
+    #flow label {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--line);
+      cursor: pointer;
+    }
+    #flow input {
+      width: 16px;
+      min-height: 16px;
+      flex: none;
+    }
+    #flow small {
+      display: block;
+    }
+    #flow .segment {
+      display: flex;
+      width: 100%;
+    }
+    #flow button {
+      min-height: 30px;
+    }
+    #flow .segment button {
+      min-height: 0;
+    }
+    #flow .primary {
+      min-height: 34px;
+      padding-inline: 18px;
+    }
+    #flow .actions {
+      margin-top: 14px;
+    }
+    summary {
+      cursor: pointer;
+      color: var(--active);
+    }
+    #work,
+    #result,
+    details {
+      padding-block: 8px;
+    }
+    #result p {
+      margin: 6px 0 12px;
+    }
+    [hidden] {
+      display: none !important;
+    }
+  </style>
+  <body>
+    <div id="flow">
+      <div class="bar">
+        <h2>从聊天记录创建人格</h2>
+        <button id="theme">切换深色</button>
+      </div>
+      <p>交互原型 · 仅使用虚构对话，不读取文件、不联网、不保存人格</p>
+      <div id="plan">
+        <div class="bar">
+          <h3>2 / 4　确认分析范围</h3>
+          <small id="source"></small>
+        </div>
+        <div class="segment" id="modes">
+          <button>快速分析</button><button>深度分析 · 推荐</button
+          ><button>全量分析</button>
+        </div>
+        <div id="summaryBox" aria-live="polite">
+          <p id="desc"></p>
+          <div id="numbers"></div>
+          <div id="meter"><i></i><b></b></div>
+          <p id="coverage"></p>
+          <details>
+            <summary>查看请求明细和统计范围</summary>
+            <p id="cost"></p>
+            <p id="stats"></p>
+          </details>
+        </div>
+        <div class="bar">
+          <h3>核对待用对话</h3>
+          <div class="pair">
+            <select aria-label="筛选材料" id="filter">
+              <option>提取与盲测</option>
+              <option>特征提取</option>
+              <option>盲测</option>
+              <option>已排除</option>
+              <option>仅统计</option></select
+            ><button id="undo">恢复排除项</button>
+          </div>
+        </div>
+        <div id="list"></div>
+        <p>
+          取消勾选后，该对话也会从统计中移除。正式分析会发送统计和提取材料，盲测只发送问题，原回复留在本地比对。自动遮盖可能遗漏隐私。
+        </p>
+        <div class="bar actions">
+          <button id="clear">排除全部</button
+          ><button id="start" class="primary">模拟分析</button>
+        </div>
+      </div>
+      <div id="work" hidden>
+        <h3 id="stage" role="status"></h3>
+        <progress></progress>
+        <p>暂停后保留本页进度。修改材料或模式会重新计算，刷新页面清空。</p>
+        <div class="bar actions">
+          <button id="back">返回筛选</button
+          ><button id="pause" class="primary">暂停</button>
+        </div>
+      </div>
+      <div id="result" hidden>
+        <h3>3 / 4　核对人格草稿 · 模拟结果</h3>
+        <p id="score"></p>
+        <div id="evidence"></div>
+        <h3>盲测对照</h3>
+        <div id="examples"></div>
+        <p>
+          字数与断句只能辅助判断。此处使用预设回复，无法衡量真实模型还原度。
+        </p>
+        <div class="bar">
+          <button id="revise">返回调整样本</button
+          ><button id="retry" class="primary">补充差异场景并复测</button>
+        </div>
+      </div>
+    </div>
+    <script src="persona-sampling.js"></script>
+  </body>
+</html>

@@ -116,7 +116,22 @@ impl RecentNotice<'_> {
     }
 }
 
-/// 保留一个系统通知位置，其余位置由生效的插件通知与系统记录依次填充。
+/// 过滤系统输入法中英文切换等高频噪音通知。
+fn is_noise_toast(toast: &IslandToast) -> bool {
+    const PATTERNS: &[&str] = &[
+        "输入法",
+        "中/英",
+        "切换为中文",
+        "切换为英文",
+        "微软拼音",
+        "IME",
+    ];
+    PATTERNS
+        .iter()
+        .any(|pat| toast.title.contains(pat) || toast.detail.contains(pat))
+}
+
+/// 保留一个系统通知位置，其余位置由生效的插件通知与系统记录依次填充（自动过滤输入法噪音）。
 pub(super) fn recent_notices(state: &IslandState) -> impl Iterator<Item = RecentNotice<'_>> {
     let mut plugins = state
         .slots
@@ -127,6 +142,7 @@ pub(super) fn recent_notices(state: &IslandState) -> impl Iterator<Item = Recent
         .recent_toasts
         .iter()
         .enumerate()
+        .filter(|(_, toast)| !is_noise_toast(toast))
         .map(|(index, toast)| RecentNotice::System(index, toast));
     let first = [plugins.next(), plugins.next()];
     first
@@ -149,7 +165,7 @@ pub(super) fn draw_notice(
     let hit = notice.hit();
     let interactive = hit != IslandHit::PluginSurface;
     if interactive && state.hovered_hit.as_ref() == Some(&hit) {
-        canvas.solid_round_rect(rounded(row, 5.0), palette.chip_fill(true))?;
+        primitives::draw_list_row(canvas, row, false, true, palette)?;
     }
     let (title, detail, time, unread) = match notice {
         RecentNotice::Plugin(slot) => {
@@ -173,20 +189,29 @@ pub(super) fn draw_notice(
             )
         }
         RecentNotice::System(_, toast) => {
-            let dot = rect(
-                row.left + 6.0,
-                row.top + 7.5,
-                row.left + 10.0,
-                row.top + 11.5,
-            );
-            canvas.solid_round_rect(
-                rounded(dot, 2.0),
-                if index == 0 {
-                    palette.blue
-                } else {
-                    palette.muted
-                },
-            )?;
+            if state.island_icon_nav {
+                // 系统通知只提供标题和详情，没有来源图标时取标题首字。
+                let badge = rect(row.left + 6.0, row.top + 4.5, row.left + 20.0, row.top + 18.5);
+                let color = [palette.emerald, palette.blue, palette.accent][index.min(2)];
+                canvas.solid_round_rect(rounded(badge, 3.0), color)?;
+                let initial = toast.title.trim().chars().next().unwrap_or('信');
+                canvas.label(&initial.to_string(), badge, 9.0, rgb(255, 255, 255))?;
+            } else {
+                let dot = rect(
+                    row.left + 6.0,
+                    row.top + 7.5,
+                    row.left + 10.0,
+                    row.top + 11.5,
+                );
+                canvas.solid_round_rect(
+                    rounded(dot, 2.0),
+                    if index == 0 {
+                        palette.blue
+                    } else {
+                        palette.muted
+                    },
+                )?;
+            }
             (toast.title.as_str(), toast.detail.as_str(), "", 0)
         }
     };
@@ -221,9 +246,11 @@ pub(super) fn draw_notice(
     };
     canvas.label_left_regular(
         &text,
-        rect(row.left + 18.0, row.top, right, row.bottom),
+        rect(row.left + if state.island_icon_nav { 26.0 } else { 18.0 }, row.top, right, row.bottom),
         11.0,
-        if index == 0 {
+        if state.island_icon_nav && index == 0 {
+            palette.ink
+        } else if index == 0 || state.island_icon_nav {
             palette.ink80
         } else {
             palette.muted
@@ -365,13 +392,19 @@ mod tests {
             detail: "中文输入".into(),
             expires_at: now,
         });
+        state.show_toast(IslandToast {
+            title: "系统通知".into(),
+            detail: "收到新消息".into(),
+            expires_at: now,
+        });
         let card = rect(0.0, 0.0, 220.0, 88.0);
         assert_eq!(
-            recent_notice_hit(card, &state, 20.0, 30.0),
+            recent_notice_hit(card, &state, None, 20.0, 30.0),
             Some(IslandHit::PluginSlot(feed.key))
         );
+        // 输入法噪音通知已被自动过滤，命中应直接指向有效的系统通知（索引 0 为最新一条）
         assert_eq!(
-            recent_notice_hit(card, &state, 20.0, 50.0),
+            recent_notice_hit(card, &state, None, 20.0, 50.0),
             Some(IslandHit::OpenNoticeDetail(0))
         );
     }

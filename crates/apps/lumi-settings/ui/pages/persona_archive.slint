@@ -1,0 +1,117 @@
+import { Modal, Theme, JellyToggle, JellySegment, QuietButton, SettingInput, StringSelect } from "@aether-ui";
+import { ScrollView, TextEdit } from "std-widgets.slint";
+import { Settings } from "../settings.slint";
+
+component Note inherits Text {
+    wrap: word-wrap;
+    color: Theme.text-secondary;
+    font-size: Theme.body-size;
+    vertical-alignment: center;
+}
+export component ArchiveDialog inherits Rectangle {
+    private property <int> tab: Settings.pa-tab;
+    private property <int> phase: Settings.pa-phase;
+    Modal {
+        width: root.width;
+        height: root.height;
+        opened: Settings.pa-open;
+        dialog-width: 2 * Theme.dialog-width;
+        heading: Settings.pa-title;
+        confirm-label: root.phase == 3 ? "确认删除" : root.phase == 4 ? "确认恢复" :
+            root.tab == 2 ? "保存纠正" : root.tab != 0 ? "完成" :
+            root.phase == 0 ? "预览增量" : root.phase == 1 ? "确认发送" : "保存所选";
+        confirm-enabled: !Settings.persona-busy && (root.tab != 2 || Settings.pa-dirty);
+        cancel-label: root.phase > 0 ? "返回" : root.tab == 2 && Settings.pa-dirty ? "放弃纠正" : "关闭";
+        dismissed => { Settings.pa-action("back",0); }
+        confirmed => { Settings.pa-action("confirm",0); }
+        if Settings.pa-error != "": Note { text: Settings.pa-error; color: Theme.danger; }
+        if root.phase == 0: JellySegment {
+            selected: root.tab;
+            options: [
+                {label:"材料与阶段",enabled:true,selected:root.tab==0},
+                {label:"共同记忆",enabled:true,selected:root.tab==1},
+                {label:"纠正人格",enabled:true,selected:root.tab==2},
+                {label:"版本记录",enabled:true,selected:root.tab==3}
+            ];
+            changed(i) => { Settings.pa-action("tab",i); }
+        }
+        scroll := ScrollView {
+            height: min(body.preferred-height, root.height - 11 * Theme.overlay-padding);
+            content-width: self.visible-width;
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                width: scroll.visible-width;
+                height: self.preferred-height;
+                spacing: Theme.item-gap;
+                padding: Theme.item-gap;
+                if root.phase == 0 && root.tab != 3: Note { text: Settings.pa-summary; color: Theme.text-primary; }
+                if root.tab == 0 && root.phase == 0: VerticalLayout {
+                    spacing: Theme.item-gap;
+                    HorizontalLayout {
+                        spacing: Theme.item-gap;
+                        StringSelect { label:"材料来源"; horizontal-stretch:1; model:["微信 TXT","QQ 消息","朋友圈文字","手动补充"]; current-index:Settings.pa-source; selected(i,_)=>{Settings.pa-source=i;} }
+                        QuietButton {label:"追加 TXT"; activated=>{Settings.pa-action("file",0);} }
+                        QuietButton {label:"加入材料"; activated=>{Settings.pa-action("add",0);} }
+                    }
+                    Note { text:"微信、QQ 使用聊天模板，每行 YYYY-MM-DD HH:MM:SS 昵称：正文。朋友圈和手动材料每行 YYYY-MM-DD 正文，视为目标本人发言。可分次添加。"; }
+                    TextEdit {height: Theme.body-size * 5; font-size: Theme.body-size; text <=> Settings.pa-input;}
+                    if Settings.pa-info != "": HorizontalLayout {
+                        Note {horizontal-stretch:1; text:Settings.pa-info;}
+                        QuietButton {label:"清空待分析材料"; activated=>{Settings.pa-action("clear",0);} }
+                    }
+                    SettingInput {input-label:"目标昵称"; placeholder-text:"目标昵称（聊天记录需完全匹配）"; text <=> Settings.pa-target;}
+                    HorizontalLayout {
+                        spacing: Theme.item-gap;
+                        SettingInput {input-label:"开始日期"; placeholder-text:"开始 YYYY-MM-DD，留空不限"; text <=> Settings.pa-start;}
+                        SettingInput {input-label:"结束日期"; placeholder-text:"结束 YYYY-MM-DD，留空不限"; text <=> Settings.pa-end;}
+                    }
+                    HorizontalLayout {
+                        Note {horizontal-stretch:1; text:"同时提取共同经历，逐条确认后加入私人时间线";}
+                        JellyToggle {label:"共同经历";checked:Settings.pa-memory; changed(on)=>{Settings.pa-memory=on;}}
+                    }
+                }
+                if root.phase == 1: VerticalLayout {
+                    spacing:Theme.item-gap;
+                    Note {text:Settings.pa-info + "。以下全部内容将分批发送至人格 AI，可能计费。请确认授权并检查隐私，返回可调整材料。";}
+                    TextEdit {height:Theme.body-size * 12; font-size:Theme.body-size; read-only:true; text:Settings.pa-preview;}
+                }
+                if root.phase == 2: VerticalLayout {
+                    spacing: Theme.item-gap;
+                    Note {text:"仅选择适合写入人格的风格，勿包含私人经历。默认保留原值，保存后本批标为已处理。";}
+                    Note {text:Settings.pa-lock-address ? "称呼 · 已锁定" : "称呼";}
+                    StringSelect {label:"称呼";model:Settings.pa-addresses;current-index:Settings.pa-a;selected(i,_)=>{Settings.pa-a=i;}}
+                    Note {text:Settings.pa-lock-chat ? "回应习惯 · 已锁定" : "回应习惯";}
+                    StringSelect {label:"回应习惯";model:Settings.pa-chats;current-index:Settings.pa-c;selected(i,_)=>{Settings.pa-c=i;}}
+                    Note {text:Settings.pa-detail;}
+                    if Settings.pa-c > 0: Note {text:Settings.pa-chats[Settings.pa-c];color:Theme.text-primary;}
+                    for value[i] in Settings.pa-events: HorizontalLayout {
+                        Note {horizontal-stretch:1;text:value;}
+                        JellyToggle {label:"加入时间线";checked:Settings.pa-picked[i];changed(on)=>{Settings.pa-action("pick",i);}}
+                    }
+                }
+                if root.phase >= 3: Note {text:Settings.pa-detail; color:Theme.text-primary;}
+                if root.tab == 2: VerticalLayout {
+                    spacing:Theme.item-gap;
+                    HorizontalLayout {
+                        SettingInput { input-label:"称呼"; placeholder-text:"称呼";text <=> Settings.pa-address;}
+                        Note {text:"锁定称呼";}
+                        JellyToggle {label:"锁定称呼";checked:Settings.pa-lock-address;changed(on)=>{Settings.pa-lock-address=on;}}
+                    }
+                    HorizontalLayout {
+                        Note {horizontal-stretch:1;text:"回应习惯";}
+                        Note {text:"锁定习惯";}
+                        JellyToggle {label:"锁定习惯";checked:Settings.pa-lock-chat;changed(on)=>{Settings.pa-lock-chat=on;}}
+                    }
+                    TextEdit {height:Theme.body-size * 7;font-size:Theme.body-size;text <=> Settings.pa-chat;}
+                    Note {text:"锁定后新增材料不会改写该项。保存会创建新版本。";}
+                }
+                if root.tab == 1 && root.phase == 0: Note {text: Settings.pa-events.length == 0 ? "暂无共同经历。请在材料页开启提取，逐条审核。" : "仅保存在本机，不进入人格导出、气泡或插件。";}
+                if root.phase == 0 && (root.tab == 1 || root.tab == 3): VerticalLayout { spacing:Theme.item-gap; for item[i] in Settings.pa-events: HorizontalLayout {
+                    spacing:Theme.item-gap;
+                    Note {horizontal-stretch:1;text:root.tab == 3 && i == 0 ? "当前版本 · " + item : item;color:Theme.text-primary;}
+                    if root.tab == 1 || i != 0: QuietButton {label:root.tab == 1 ? "删除记忆" : "恢复此版本";danger:root.tab==1;activated=>{Settings.pa-action("select",i);}}
+                } }
+            }
+        }
+    }
+}
