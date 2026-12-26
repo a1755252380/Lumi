@@ -12,11 +12,12 @@ on:
   pull_request:
     branches:
       - main
-    paths-ignore:
+  paths-ignore:
       - "**/*.md"
       - "docs/**"
       - "prototype/**"
       - "Releases/**"
+      - ".github/workflows/release-*.yml"
   workflow_dispatch:
 
 concurrency:

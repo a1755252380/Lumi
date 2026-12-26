@@ -236,7 +236,7 @@ jobs:
           git push --force $authUrl --tags
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         #新增
-        - name: 🚀 Create Gitee Plugin Release and upload assets
+      - name: 🚀 Create Gitee Plugin Release and upload assets
         shell: pwsh
         env:
           GITEE_REPO: ${{ vars.GITEE_PLUGINS_REPO || secrets.GITEE_PLUGINS_REPO || vars.GITEE_REPO || secrets.GITEE_REPO }}

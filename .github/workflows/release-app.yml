@@ -190,8 +190,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           
         #新增信息
-        - name: Create Gitee Release and upload assets
-        shell: pwsh
+      # 新增信息
+     - name: Create Gitee Release and upload assets
+       shell: pwsh
         env:
           GITEE_REPO: ${{ vars.GITEE_REPO || secrets.GITEE_REPO }}
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
