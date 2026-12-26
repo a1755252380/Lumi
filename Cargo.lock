@@ -4404,7 +4404,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plugin-moyu-buddy"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "aether-ui",
  "lumi-core",
@@ -4420,7 +4420,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-netguard"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "aether-ui",
  "lumi-sdk",
@@ -4435,7 +4435,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-notify"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "lumi-sdk",
  "serde",
@@ -4445,7 +4445,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-salary"
-version = "2.2.4"
+version = "2.2.5"
 dependencies = [
  "chrono",
  "lumi-sdk",
@@ -4455,7 +4455,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-startup"
-version = "2.1.7"
+version = "2.1.8"
 dependencies = [
  "aether-ui",
  "chrono",
@@ -4470,7 +4470,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-tarot"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "aether-ui",
  "image",
@@ -4485,7 +4485,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-wallpaper"
-version = "3.0.6"
+version = "3.0.7"
 dependencies = [
  "aether-ui",
  "image",
