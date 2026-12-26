@@ -1,9 +1,9 @@
 name: Project standards
 
 on:
-  push:
+  pull_request:
     branches: [main]
-    paths: &inputs
+    paths:
       - 'AGENTS.md'
       - 'docs/**/*.md'
       - 'build/EMOJI_SCRIPT_IMPORT_GUIDE.md'
@@ -13,11 +13,7 @@ on:
       - 'crates/modules/lumi-island/tests/fixtures/bubble_copy_lengths.json'
       - '.github/workflows/standards.yml'
       - '.github/workflows/ci.yml'
-  pull_request:
-    branches: [main]
-    paths: *inputs
   workflow_dispatch:
-
 permissions:
   contents: read
 

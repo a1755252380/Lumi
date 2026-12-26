@@ -1,15 +1,6 @@
 name: CI
 
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "prototype/**"
-      - "Releases/**"
-      - ".github/workflows/release-*.yml"
   pull_request:
     branches:
       - main
