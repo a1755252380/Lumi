@@ -874,7 +874,7 @@ mod tests {
                         draw_expanded(canvas, h, &state, &config, &layout, &Palette::new(dpi > 120))
                     })
                     .unwrap();
-                assert!(pixels.chunks_exact(4).any(|p| p[3] != 0));
+                assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
             }
         }
     }

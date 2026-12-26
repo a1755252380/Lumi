@@ -12,6 +12,7 @@ lumi-sdk = { path = "../../foundation/lumi-sdk" }
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp"] }
 lumi-audio = { path = "../../providers/lumi-audio" }
 lumi-core = { path = "../../foundation/lumi-core" }
 lumi-plugin-host = { path = "../../providers/lumi-plugin-host" }
@@ -22,6 +23,7 @@ regex = "1"
 chrono = "0.4"
 lumi-mail = { path = "../../providers/lumi-mail" }
 lumi-island = { path = "../../modules/lumi-island" }
+lumi-lyrics = { path = "../../modules/lumi-lyrics" }
 lumi-render = { path = "../../foundation/lumi-render" }
 raw-window-handle = "0.6"
 slint = { version = "1.8", features = ["raw-window-handle-06"] }
@@ -38,6 +40,7 @@ windows = { workspace = true, features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Input_KeyboardAndMouse",

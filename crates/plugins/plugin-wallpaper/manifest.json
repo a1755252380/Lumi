@@ -2,8 +2,9 @@
   "manifest_version": 1,
   "id": "wallpaper",
   "name": "光影随行",
-  "version": "3.0.5",
+  "version": "3.0.6",
   "kind": "sidecar",
+  "autostart": false,
   "runtime": "Sidecar",
   "entry": "plugin-wallpaper.exe",
   "icon": {
@@ -23,7 +24,7 @@
     "min": 1,
     "max": 1
   },
-  "capabilities": ["sidecar-anchor", "surface-panel-tab", "standalone-window"],
+  "capabilities": ["theme-surface-v1", "sidecar-anchor", "surface-panel-tab", "standalone-window"],
   "slots": [
     {
       "id": "panel",

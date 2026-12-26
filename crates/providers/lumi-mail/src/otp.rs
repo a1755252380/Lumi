@@ -460,8 +460,8 @@ fn extract_explicit_ttl(text: &str, code: &str) -> Option<u32> {
             j += 1;
         }
         let num_str = &lower[i..j];
-        if num_str != code {
-            if let Ok(val) = num_str.parse::<u32>()
+        if num_str != code
+            && let Ok(val) = num_str.parse::<u32>()
                 && val > 0
             {
                 let after = lower[j..].trim_start();
@@ -488,7 +488,6 @@ fn extract_explicit_ttl(text: &str, code: &str) -> Option<u32> {
                     found = Some(secs);
                 }
             }
-        }
         i = j;
     }
     found

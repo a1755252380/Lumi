@@ -807,7 +807,7 @@ fn tokenize_vec(s: &str) -> Vec<String> {
     words
 }
 
-fn tokenize_terms(s: &str) -> HashSet<String> {
+pub(crate) fn tokenize_terms(s: &str) -> HashSet<String> {
     tokenize_vec(s).into_iter().collect()
 }
 

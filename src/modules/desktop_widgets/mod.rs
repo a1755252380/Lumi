@@ -6,9 +6,11 @@ use lumi_core::{
     config::{AppConfig, DesktopWidgets},
     desktop_layout::{self, Area},
     display::Monitor,
-    event::{LumiEvent, MediaSessionInfo, WeatherSnapshot},
+    event::{LumiEvent, MediaControlCommand, MediaProgress, MediaSessionInfo, WeatherSnapshot},
+    lyrics::SharedLyrics,
     theme,
 };
+use std::sync::Arc;
 use lumi_render::{
     canvas::Canvas,
     device::Device,
@@ -45,21 +47,38 @@ use windows::{
 use self::chrome::{ChromeHit, ChromeLayout, draw_chrome};
 use crate::runtime::{FeatureModule, RuntimeContext};
 
+const HISTORY_CAP: usize = 60;
+
+#[derive(Clone, Debug, PartialEq)]
+struct CardActionHit {
+    slot: usize,
+    action_id: String,
+    area_dip: Area,
+    rect_px: RECT,
+}
+
 struct MonitorCanvas {
     name: String,
     work: RECT,
     full: RECT,
     dpi: u32,
     window: OverlayWindow,
+    particle_target: bool,
     blocks: Vec<Area>,
     layout_size: Option<[f32; 2]>,
     positions: [Area; desktop_layout::CAPACITY],
+    action_hits: Vec<CardActionHit>,
     hit_regions: Vec<RECT>,
     passthrough: bool,
     visible: bool,
 }
 
 impl MonitorCanvas {
+    fn hide(&mut self) {
+        self.window.set_visible(false);
+        self.visible = false;
+    }
+
     fn screen_dip(&self) -> [f32; 2] {
         let factor = 96.0 / self.dpi.max(1) as f32;
         [
@@ -95,6 +114,13 @@ impl MonitorCanvas {
                 let chrome = ChromeLayout::for_card(area, screen);
                 chrome.push_hit_rects(area, cfg.card(i).locked, self.work, self.dpi, &mut rects);
             }
+            // 已锁定卡片本体继续 100% 穿透桌面图标，但保留卡片内部 ActionHit 按钮热区可点击。
+            for hit in &self.action_hits {
+                let area = self.positions[hit.slot];
+                if area.w > 0.0 && area.h > 0.0 {
+                    rects.push(hit.rect_px);
+                }
+            }
         }
         // 跨屏后原画布可能暂时没有卡片。保持捕获窗口的消息转发直到收到松手。
         let want_passthrough = rects.is_empty() && !dragging;
@@ -114,6 +140,10 @@ enum Interaction {
     None,
     PressedButton {
         hit: ChromeHit,
+    },
+    PressedAction {
+        slot: usize,
+        action_id: String,
     },
     Dragging {
         index: usize,
@@ -141,7 +171,9 @@ enum Interaction {
 pub struct DesktopWidgetsModule {
     config: DesktopWidgets,
     particles_mode: String,
+    glass_intensity: u32,
     light_override: Option<bool>,
+    monitors: Vec<Monitor>,
     last_bounds: Option<Instant>,
     weather: Option<WeatherSnapshot>,
     devices: Vec<lumi_core::event::WirelessDevice>,
@@ -151,20 +183,40 @@ pub struct DesktopWidgetsModule {
     motion: [Motion; desktop_layout::CAPACITY],
     chrome_alpha: [f32; desktop_layout::CAPACITY],
     hovered_hit: Option<ChromeHit>,
+    hovered_action: Option<(usize, String)>,
+    hover_pointer: Option<(usize, [f32; 2])>,
     interaction: Interaction,
     last_resize_click: Option<(usize, Instant)>,
     canvases: Vec<MonitorCanvas>,
     device: Option<Device>,
     media: Option<MediaSessionInfo>,
+    media_progress: Option<MediaProgress>,
+    media_spin_rad: f32,
+    last_spin_tick: Option<Instant>,
+    lyrics: Option<Arc<SharedLyrics>>,
+    lyrics_clock: super::lyrics::LyricClock,
+    lyrics_frame: Option<Instant>,
+    lyrics_animating: bool,
+    lyrics_waiting: bool,
+    lyrics_spinning_visible: bool,
+    lyrics_browse: Option<(usize, Instant)>,
+    lyrics_engines: std::collections::HashMap<usize, lumi_lyrics::LyricsEngine>,
+    lyrics_prefs: lumi_core::config::DesktopLyrics,
+    lyrics_started_at: Instant,
+    lyrics_last_tick: Option<Instant>,
     spectrum: [f32; 8],
     weather_code: Option<u16>,
     cpu_pct: f32,
     mem_pct: f32,
+    cpu_history: Vec<f32>,
+    mem_history: Vec<f32>,
+    calendar_month_offset: [i32; desktop_layout::CAPACITY],
     prev_cpu_idle: u64,
     prev_cpu_total: u64,
     last_sys_poll: Option<Instant>,
     wallpaper_generation: u64,
-    last_draw: Option<Instant>,
+    last_live_wallpaper: bool,
+    last_particle_frame: Option<Instant>,
     time_sample: Option<(Instant, [u16; 6])>,
     particles: Vec<Particle>,
     dirty: bool,
@@ -239,7 +291,9 @@ impl Default for DesktopWidgetsModule {
         Self {
             config: DesktopWidgets::default(),
             particles_mode: "off".into(),
+            glass_intensity: 65,
             light_override: None,
+            monitors: Vec::new(),
             last_bounds: None,
             weather: None,
             devices: vec![],
@@ -254,20 +308,40 @@ impl Default for DesktopWidgetsModule {
             motion: Default::default(),
             chrome_alpha: [0.0; desktop_layout::CAPACITY],
             hovered_hit: None,
+            hovered_action: None,
+            hover_pointer: None,
             interaction: Interaction::None,
             last_resize_click: None,
             canvases: Vec::new(),
             device: None,
             media: None,
+            media_progress: None,
+            media_spin_rad: 0.0,
+            last_spin_tick: None,
+            lyrics: None,
+            lyrics_clock: Default::default(),
+            lyrics_frame: None,
+            lyrics_animating: false,
+            lyrics_waiting: false,
+            lyrics_spinning_visible: false,
+            lyrics_browse: None,
+            lyrics_engines: Default::default(),
+            lyrics_prefs: lumi_core::config::DesktopLyrics::default(),
+            lyrics_started_at: Instant::now(),
+            lyrics_last_tick: None,
             spectrum: [0.0; 8],
             weather_code: None,
             cpu_pct: f32::NAN,
             mem_pct: f32::NAN,
+            cpu_history: Vec::with_capacity(HISTORY_CAP),
+            mem_history: Vec::with_capacity(HISTORY_CAP),
+            calendar_month_offset: [0; desktop_layout::CAPACITY],
             prev_cpu_idle: 0,
             prev_cpu_total: 0,
             last_sys_poll: None,
             wallpaper_generation: 0,
-            last_draw: None,
+            last_live_wallpaper: false,
+            last_particle_frame: None,
             time_sample: None,
             particles: Vec::new(),
             dirty: false,
@@ -324,8 +398,10 @@ impl DesktopWidgetsModule {
         self.hovered_hit = None;
         self.interaction = Interaction::None;
         self.canvases.clear();
+        self.monitors.clear();
         self.device = None;
         self.particles.clear();
+        self.last_particle_frame = None;
         self.dirty = false;
     }
 
@@ -343,10 +419,9 @@ impl DesktopWidgetsModule {
 
     fn ensure_windows(&mut self, host: HWND, force_all_monitors: bool) {
         let now = Instant::now();
-        if !force_all_monitors
-            && self
-                .last_bounds
-                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(500))
+        if self
+            .last_bounds
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(500))
         {
             return;
         }
@@ -357,8 +432,7 @@ impl DesktopWidgetsModule {
             if editing {
                 self.cancel_gesture();
                 for canvas in &mut self.canvases {
-                    canvas.window.set_visible(false);
-                    canvas.visible = false;
+                    canvas.hide();
                 }
             }
             self.dirty = true;
@@ -439,6 +513,11 @@ impl DesktopWidgetsModule {
                     && existing.full == monitor.area
                     && existing.dpi == monitor.dpi
                 {
+                    let target = particle_mon_idx == Some(m_idx);
+                    if existing.particle_target != target {
+                        existing.particle_target = target;
+                        self.dirty = true;
+                    }
                     if existing.blocks != blocks {
                         existing.blocks = blocks;
                         existing.layout_size = None;
@@ -460,9 +539,11 @@ impl DesktopWidgetsModule {
                         full: monitor.area,
                         dpi: monitor.dpi,
                         window: win,
+                        particle_target: particle_mon_idx == Some(m_idx),
                         blocks,
                         layout_size: None,
                         positions: Default::default(),
+                        action_hits: Vec::new(),
                         hit_regions: Vec::new(),
                         passthrough: false,
                         visible: false,
@@ -477,10 +558,11 @@ impl DesktopWidgetsModule {
                 }
             }
         }
+        self.monitors = monitors;
     }
 
     fn recompute_layouts(&mut self) {
-        let monitors = lumi_core::display::monitors();
+        let monitors = &self.monitors;
         if monitors.is_empty() {
             return;
         }
@@ -514,7 +596,7 @@ impl DesktopWidgetsModule {
                     if !on || dragging_idx == Some(i) {
                         continue;
                     }
-                    if let Some(m_idx) = effective_cfg.card_monitor_index(i, &monitors)
+                    if let Some(m_idx) = effective_cfg.card_monitor_index(i, monitors)
                         && monitors[m_idx].name.eq_ignore_ascii_case(&canvas.name)
                     {
                         mask[i] = true;
@@ -537,6 +619,25 @@ impl DesktopWidgetsModule {
             canvas.layout_size = Some(screen);
             canvas.sync_hit_regions(&effective_cfg, dragging_idx.is_some());
         }
+    }
+
+    fn advance_particles(&mut self, now: Instant) -> bool {
+        let elapsed = self
+            .last_particle_frame
+            .map_or(Duration::from_millis(33), |last| {
+                now.saturating_duration_since(last)
+            });
+        if elapsed < Duration::from_millis(28) {
+            return false;
+        }
+        let Some(target) = self.canvases.iter().find(|c| c.particle_target) else {
+            return false;
+        };
+        let [w, h] = target.screen_dip();
+        self.ensure_particles(w, h);
+        self.step_particles(elapsed.as_secs_f32().clamp(0.01, 0.08), w, h);
+        self.last_particle_frame = Some(now);
+        true
     }
 
     fn ensure_particles(&mut self, width: f32, height: f32) {
@@ -634,6 +735,18 @@ impl DesktopWidgetsModule {
             self.prev_cpu_total = total;
         }
         self.mem_pct = read_memory_load_pct();
+        if self.cpu_pct.is_finite() {
+            if self.cpu_history.len() >= HISTORY_CAP {
+                self.cpu_history.remove(0);
+            }
+            self.cpu_history.push(self.cpu_pct);
+        }
+        if self.mem_pct.is_finite() {
+            if self.mem_history.len() >= HISTORY_CAP {
+                self.mem_history.remove(0);
+            }
+            self.mem_history.push(self.mem_pct);
+        }
         self.dirty = true;
     }
 
@@ -699,6 +812,91 @@ impl DesktopWidgetsModule {
             }
         }
         None
+    }
+
+    fn action_hit_in_canvas(&self, canvas_idx: usize, pt: POINT) -> Option<(usize, String)> {
+        let canvas = self.canvases.get(canvas_idx)?;
+        let [x, y] = canvas.screen_to_dip(pt);
+        for hit in canvas.action_hits.iter().rev() {
+            let area = canvas.positions[hit.slot];
+            if area.w > 0.0 && area.h > 0.0 && chrome::point_in_area(hit.area_dip, x, y) {
+                return Some((hit.slot, hit.action_id.clone()));
+            }
+        }
+        None
+    }
+
+    fn handle_widget_action(&mut self, slot: usize, action_id: &str, ctx: &mut RuntimeContext<'_>) {
+        if action_id == "todo.toggle_hide_done" {
+            if slot < self.config.slot_count() {
+                let card = self.config.card_mut(slot);
+                card.hide_done = !card.hide_done;
+                self.dirty = true;
+                self.render();
+                self.persist_config(ctx);
+            }
+            return;
+        }
+        if let Some(idx_str) = action_id.strip_prefix("todo.toggle:") {
+            if let Ok(idx) = idx_str.parse::<usize>() {
+                let toggled = if slot < desktop_layout::COUNT {
+                    self.config.todos.get_mut(idx).map(|t| {
+                        t.done = !t.done;
+                    })
+                } else {
+                    self.config
+                        .instances
+                        .get_mut(slot - desktop_layout::COUNT)
+                        .and_then(|inst| inst.todos.get_mut(idx))
+                        .map(|t| {
+                            t.done = !t.done;
+                        })
+                };
+                if toggled.is_some() {
+                    self.dirty = true;
+                    self.render();
+                    self.persist_config(ctx);
+                }
+            }
+            return;
+        }
+        match action_id {
+            "music.toggle" => ctx.emit(LumiEvent::MediaControl(MediaControlCommand::TogglePlayPause)),
+            "music.prev" => ctx.emit(LumiEvent::MediaControl(MediaControlCommand::Previous)),
+            "music.next" => ctx.emit(LumiEvent::MediaControl(MediaControlCommand::Next)),
+            "calendar.prev_month" => {
+                if slot < desktop_layout::CAPACITY {
+                    self.calendar_month_offset[slot] =
+                        self.calendar_month_offset[slot].saturating_sub(1);
+                    self.dirty = true;
+                    self.render();
+                }
+            }
+            "calendar.next_month" => {
+                if slot < desktop_layout::CAPACITY {
+                    self.calendar_month_offset[slot] =
+                        self.calendar_month_offset[slot].saturating_add(1);
+                    self.dirty = true;
+                    self.render();
+                }
+            }
+            "calendar.today" => {
+                if slot < desktop_layout::CAPACITY && self.calendar_month_offset[slot] != 0 {
+                    self.calendar_month_offset[slot] = 0;
+                    self.dirty = true;
+                    self.render();
+                }
+            }
+            "companion.open_chat" => ctx.emit(LumiEvent::OpenCompanionChat),
+            id if id.starts_with("lyrics.seek:") => {
+                if self.lyrics_clock.can_seek && let Ok(ms) = id["lyrics.seek:".len()..].parse::<u64>() {
+                    ctx.emit(LumiEvent::MediaControl(MediaControlCommand::Seek(
+                        self.lyrics_clock.target(ms as f64 / 1000.0, self.lyrics_prefs.offset_ms),
+                    )));
+                }
+            }
+            _ => {}
+        }
     }
 
     fn find_canvas_for_screen_point(&self, pt: POINT) -> Option<usize> {
@@ -879,11 +1077,39 @@ impl DesktopWidgetsModule {
             Interaction::PressedButton { hit } => {
                 Self::set_hover_cursor(Some(hit));
             }
+            Interaction::PressedAction { .. } => {
+                Self::set_hover_cursor(Some(ChromeHit::Settings(0)));
+            }
             Interaction::None => {
                 let hit = self.hit_in_canvas(c_idx, screen_pt);
-                Self::set_hover_cursor(hit);
-                if hit != self.hovered_hit {
+                let action_hit = if matches!(
+                    hit,
+                    Some(ChromeHit::Settings(_) | ChromeHit::Lock(_) | ChromeHit::Resize(_))
+                ) {
+                    None
+                } else {
+                    self.action_hit_in_canvas(c_idx, screen_pt)
+                };
+                if action_hit.is_some() {
+                    Self::set_hover_cursor(Some(ChromeHit::Settings(0)));
+                } else {
+                    Self::set_hover_cursor(hit);
+                }
+                let next_pointer = if hit.is_some() || action_hit.is_some() {
+                    Some((c_idx, self.canvases[c_idx].screen_to_dip(screen_pt)))
+                } else {
+                    None
+                };
+                let pointer_moved = match (self.hover_pointer, next_pointer) {
+                    (Some((pc, [px, py])), Some((nc, [nx, ny]))) => {
+                        pc != nc || (px - nx).abs() >= 3.0 || (py - ny).abs() >= 3.0
+                    }
+                    (a, b) => a != b,
+                };
+                if hit != self.hovered_hit || action_hit != self.hovered_action || pointer_moved {
                     self.hovered_hit = hit;
+                    self.hovered_action = action_hit;
+                    self.hover_pointer = next_pointer;
                     self.dirty = true;
                     self.render();
                 }
@@ -924,6 +1150,10 @@ impl DesktopWidgetsModule {
     }
 
     fn render(&mut self) {
+        self.render_layers(false);
+    }
+
+    fn render_layers(&mut self, particles_only: bool) {
         if self.editing || self.canvases.is_empty() {
             return;
         }
@@ -945,25 +1175,54 @@ impl DesktopWidgetsModule {
         let weather = self.weather.as_ref();
         let devices = &self.devices;
         let companion = &self.companion;
-        let mut cfg = self.config.clone();
+        let mut cfg = std::borrow::Cow::Borrowed(&self.config);
         if let Interaction::Resizing {
             index,
             current_scale,
             ..
         } = &self.interaction
         {
+            let cfg = cfg.to_mut();
             if *index == 0 {
                 cfg.clock_scale = *current_scale;
             } else {
                 cfg.card_mut(*index).scale = *current_scale;
             }
         }
-        let media = self.media.clone();
+        let media = self.media.as_ref();
+        let media_progress = self.media_progress;
+        let media_spin_rad = self.media_spin_rad;
+        let lyrics_ref = self.lyrics.as_deref().filter(|l| !l.lines.is_empty());
+        let now = Instant::now();
+        let lyrics_dt = if !particles_only && cfg.shows(desktop_layout::LYRICS_WIDGET_INDEX) {
+            self.lyrics_frame.replace(now).map_or(0.016, |last| {
+                now.saturating_duration_since(last).as_secs_f32().min(0.05)
+            })
+        } else {
+            0.0
+        };
+        let browsing = self
+            .lyrics_browse
+            .and_then(|(i, _)| lyrics_ref?.lines.get(i));
+        let lyrics_pos = browsing.map_or_else(
+            || self.lyrics_clock.display(now, self.lyrics_prefs.offset_ms),
+            |line| line.t,
+        );
+        let lyrics_prefs = &self.lyrics_prefs;
+        let lyrics_elapsed_secs = self.lyrics_started_at.elapsed().as_secs_f32();
         let spectrum = self.spectrum;
         let cpu_pct = self.cpu_pct;
         let mem_pct = self.mem_pct;
+        let cpu_history = &self.cpu_history;
+        let mem_history = &self.mem_history;
+        let calendar_offsets = self.calendar_month_offset;
         let particle_mode = self.active_particles();
-        let particles = self.particles.clone();
+        let particles = &self.particles;
+        if !particles_only {
+            self.lyrics_animating = false;
+        }
+        let lyrics_animating = &mut self.lyrics_animating;
+        let lyrics_engines = &mut self.lyrics_engines;
         let live_wallpaper = lumi_render::wallpaper::has_live_wallpaper();
         let motion = self.motion;
         let chrome_alpha = self.chrome_alpha;
@@ -976,22 +1235,18 @@ impl DesktopWidgetsModule {
             Interaction::Resizing { index, .. } => Some(*index),
             _ => None,
         };
-        let ambient = cfg.ambient;
+        let glass_intensity = self.glass_intensity;
+        let hover_pointer = self.hover_pointer;
         let visible = !self.editing && !(self.fullscreen && self.config.fullscreen_pause);
-
-        let particle_target_name = if particle_mode != "off" {
-            let monitors = lumi_core::display::monitors();
-            select_monitor_index(&monitors, &self.config.monitor)
-                .map(|idx| monitors[idx].name.clone())
-        } else {
-            None
-        };
 
         let Some(device) = self.device.as_ref() else {
             return;
         };
 
-        for canvas_item in &mut self.canvases {
+        for (canvas_idx, canvas_item) in self.canvases.iter_mut().enumerate() {
+            if particles_only && !canvas_item.particle_target {
+                continue;
+            }
             let monitor_area = canvas_item.work;
             let monitor_full = if canvas_item.full.right > canvas_item.full.left {
                 canvas_item.full
@@ -1008,31 +1263,36 @@ impl DesktopWidgetsModule {
                 (monitor_area.left - monitor_full.left) as f32 * dip_factor,
                 (monitor_area.top - monitor_full.top) as f32 * dip_factor,
             ];
-            let draw_particles_here = particle_mode != "off"
-                && particle_target_name
-                    .as_deref()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(&canvas_item.name));
+            let draw_particles_here = canvas_item.particle_target;
             let positions = canvas_item.positions;
             let screen = canvas_item.screen_dip();
 
+            let mut pending_hits: Vec<CardActionHit> = Vec::new();
             let _drawn = canvas_item.window.draw(device, |canvas, _width, _height| {
                 if draw_particles_here {
-                    draw_particles(canvas, particle_mode, &particles, light)?;
+                    draw_particles(canvas, particle_mode, particles, light)?;
                 }
                 if cfg.enabled {
-                    let data = widgets::Data {
-                        media: media.as_ref(),
-                        spectrum,
-                        cpu: cpu_pct,
-                        mem: mem_pct,
-                        weather,
-                        devices,
-                        companion: Some(companion),
-                    };
                     for (i, area) in positions.iter().enumerate() {
                         if area.w <= 0.0 || area.h <= 0.0 {
                             continue;
                         }
+                        let data = widgets::Data {
+                            media,
+                            media_progress,
+                            media_spin_rad,
+                            spectrum,
+                            cpu: cpu_pct,
+                            mem: mem_pct,
+                            gpu: None,
+                            cpu_history,
+                            mem_history,
+                            calendar_month_offset: calendar_offsets[i],
+                            weather,
+                            devices,
+                            companion: Some(companion),
+                            now: None,
+                        };
                         let [w, h] = cfg.base_size(i);
                         let is_active_op = dragging_idx == Some(i) || resizing_idx == Some(i);
                         let hover_val = if is_active_op {
@@ -1040,10 +1300,16 @@ impl DesktopWidgetsModule {
                         } else {
                             motion[i].value[0]
                         };
+                        let lyrics_standby = cfg.kind(i) == desktop_layout::LYRICS_WIDGET_INDEX
+                            && (!media.is_some_and(|m| m.is_playing) || lyrics_ref.is_none());
                         let (zoom, lift, opacity) = if is_active_op {
                             (1.0, 0.0, 1.0)
+                        } else if lyrics_standby {
+                            let (z, l, _) = motion[i].visual(cfg.effective_ambient(i));
+                            let base = if cfg.effective_ambient(i) { 0.38 } else { 0.48 };
+                            (z, l, base + (1.0 - base) * hover_val.clamp(0.0, 1.0))
                         } else {
-                            motion[i].visual(ambient)
+                            motion[i].visual(cfg.effective_ambient(i))
                         };
                         let origin = [
                             area.x + area.w * (1. - zoom) * 0.5,
@@ -1060,10 +1326,20 @@ impl DesktopWidgetsModule {
                                 card_scale: scale,
                             },
                         );
+                        let pointer_local = hover_pointer.and_then(|(pc, [px, py])| {
+                            (pc == canvas_idx && hover_val > 0.01 && scale > 0.01).then_some([
+                                (px - origin[0]) / scale,
+                                (py - origin[1]) / scale,
+                            ])
+                        });
                         let frame_state = widgets::WidgetFrameState {
                             hover: hover_val,
                             wallpaper,
+                            pointer_local,
+                            glass_intensity,
+                            live_wallpaper,
                         };
+                        let mut card_actions = Vec::new();
                         canvas.with_translation(origin[0], origin[1], || {
                             canvas.with_jelly_transform(0., 0., scale, scale, 0., 0., || {
                                 let clip = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
@@ -1073,17 +1349,131 @@ impl DesktopWidgetsModule {
                                     bottom: h + 44.,
                                 };
                                 canvas.with_opacity(clip, opacity, || {
-                                    widgets::draw_with_state(
+                                    card_actions = widgets::draw_with_state_and_actions(
                                         canvas,
                                         &cfg,
                                         i,
                                         light,
                                         &data,
                                         frame_state,
-                                    )
+                                    )?;
+                                    if cfg.kind(i) == desktop_layout::LYRICS_WIDGET_INDEX
+                                        && media.is_some_and(|m| !m.title.trim().is_empty())
+                                    {
+                                        let size_class = cfg.effective_size_class(i);
+                                        let variant = cfg.effective_style_variant(i);
+                                        let lr = widgets::cards::lyrics::content_rect(
+                                            size_class,
+                                            variant,
+                                            cfg.lyrics_widget_show_controls,
+                                        );
+                                        let lw = (lr.right - lr.left).max(1.0);
+                                        let lh = (lr.bottom - lr.top).max(1.0);
+                                        let playing = media.is_some_and(|m| m.is_playing);
+                                        let pos_secs = lyrics_pos;
+                                        let duration_secs = media_progress
+                                            .map(|p| p.duration_seconds as f32)
+                                            .filter(|d| d.is_finite() && *d > 0.0);
+                                        let resolved_light = match cfg.resolved_theme_mode(i) {
+                                            Some(v) => v,
+                                            None => light,
+                                        };
+                                        if lyrics_ref.is_none() {
+                                            let status = if !playing { "播放已暂停" }
+                                                else if lyrics_elapsed_secs < 4.0 { "正在匹配歌词…" }
+                                                else { "暂无歌词" };
+                                            let palette = lumi_lyrics::styles::LyricPalette::resolve(resolved_light, 1.0, None);
+                                            return canvas.label(status, lr, 13.0, palette.sub);
+                                        }
+                                        let font_size = match size_class {
+                                            desktop_layout::WidgetSizeClass::Banner => 15.0,
+                                            desktop_layout::WidgetSizeClass::Small => 14.0,
+                                            _ => lyrics_prefs.font_size.clamp(16, 26) as f32,
+                                        };
+                                        let input = lumi_lyrics::LyricsFrameInput {
+                                            width: lw,
+                                            height: lh,
+                                            style: &cfg.lyrics_widget_style,
+                                            render_mode: if browsing.is_some() { "lrc" } else { &lyrics_prefs.render_mode },
+                                            align: &lyrics_prefs.align,
+                                            font_size,
+                                            opacity: if playing { 1.0 } else { 0.78 },
+                                            show_translation: lyrics_prefs.show_translation,
+                                            light_mode: resolved_light,
+                                            accent_rgb: media.and_then(|m| m.accent_rgb),
+                                            lit_color_rgb: lyrics_prefs.lit_color_rgb,
+                                            dim_color_rgb: lyrics_prefs.dim_color_rgb,
+                                            artwork: media.and_then(|m| m.artwork.as_ref()),
+                                            lyrics: lyrics_ref,
+                                            pos_secs,
+                                            duration_secs,
+                                            is_playing: playing && browsing.is_none(),
+                                            dt_secs: lyrics_dt,
+                                            elapsed_secs: lyrics_elapsed_secs,
+                                            hover_point: pointer_local.map(|[px, py]| [px - lr.left, py - lr.top]),
+                                        };
+                                        let mut out = None;
+                                        canvas.with_clip(lr, || {
+                                            canvas.with_translation(lr.left, lr.top, || {
+                                                if variant != "borderless" && let Some(rgb) = input.accent_rgb {
+                                                    let phase = pos_secs * 0.25;
+                                                    canvas.radial_ellipse(
+                                                        D2D_POINT_2F { x: lw * (0.45 + 0.12 * phase.sin()), y: lh * 0.44 },
+                                                        lw * 0.55, lh * 0.56, rgba(rgb, 0.12), rgba(rgb, 0.0),
+                                                    )?;
+                                                }
+                                                out = Some(lyrics_engines.entry(i).or_default().draw(canvas, &input)?);
+                                                Ok(())
+                                            })
+                                        })?;
+                                        if let Some(frame_out) = out {
+                                            *lyrics_animating |= frame_out.animating && (!playing || browsing.is_some());
+                                            if !media.is_some_and(|m| m.can_seek) {
+                                                return Ok(());
+                                            }
+                                            for hit in frame_out.hits {
+                                                let ms = (hit.target_secs.max(0.0) * 1000.0).round() as u64;
+                                                card_actions.push(widgets::ActionHit {
+                                                    action_id: format!("lyrics.seek:{ms}"),
+                                                    rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+                                                        left: lr.left + hit.rect.left,
+                                                        top: lr.top + hit.rect.top,
+                                                        right: lr.left + hit.rect.right,
+                                                        bottom: lr.top + hit.rect.bottom,
+                                                    },
+                                                });
+                                            }
+                                        }
+                                    }
+                                    Ok(())
                                 })
                             })
                         })?;
+                        let dpi_scale = dpi.max(96) as f32 / 96.0;
+                        for hit in card_actions {
+                            let area_dip = Area {
+                                x: origin[0] + hit.rect.left * scale,
+                                y: origin[1] + hit.rect.top * scale,
+                                w: (hit.rect.right - hit.rect.left).max(0.0) * scale,
+                                h: (hit.rect.bottom - hit.rect.top).max(0.0) * scale,
+                            };
+                            if area_dip.w > 0.5 && area_dip.h > 0.5 {
+                                let rect_px = RECT {
+                                    left: monitor_area.left + (area_dip.x * dpi_scale).floor() as i32,
+                                    top: monitor_area.top + (area_dip.y * dpi_scale).floor() as i32,
+                                    right: monitor_area.left
+                                        + ((area_dip.x + area_dip.w) * dpi_scale).ceil() as i32,
+                                    bottom: monitor_area.top
+                                        + ((area_dip.y + area_dip.h) * dpi_scale).ceil() as i32,
+                                };
+                                pending_hits.push(CardActionHit {
+                                    slot: i,
+                                    action_id: hit.action_id,
+                                    area_dip,
+                                    rect_px,
+                                });
+                            }
+                        }
 
                         let visual_area = Area {
                             x: origin[0],
@@ -1110,6 +1500,10 @@ impl DesktopWidgetsModule {
                 }
                 Ok(())
             });
+            if canvas_item.action_hits != pending_hits {
+                canvas_item.action_hits = pending_hits;
+                canvas_item.sync_hit_regions(&cfg, dragging_idx.is_some());
+            }
             let became_visible = visible && !canvas_item.visible;
             if became_visible {
                 // 先放至桌面层（所有普通应用窗口之下、壁纸之上），再显示，防止首帧闪到前景。
@@ -1136,20 +1530,38 @@ impl FeatureModule for DesktopWidgetsModule {
         if self.config != config.widgets {
             self.cancel_gesture();
             self.hovered_hit = None;
+            self.hover_pointer = None;
             self.chrome_alpha.fill(0.);
             self.motion = Default::default();
         }
         self.config = config.widgets.clone();
+        if config.widgets.lyrics_widget_style != "fluid" || !config.widgets.enabled {
+            self.lyrics_browse = None;
+        }
+        let slots = config.widgets.slots();
+        let is_lyrics = |i: usize| {
+            config.widgets.enabled && slots[i] && config.widgets.kind(i) == desktop_layout::LYRICS_WIDGET_INDEX
+        };
+        self.lyrics_engines.retain(|&i, _| is_lyrics(i));
+        self.lyrics_spinning_visible = (0..slots.len()).any(|i| {
+            is_lyrics(i) && matches!(config.widgets.effective_style_variant(i), "vinyl" | "cassette")
+        });
+        if self.lyrics_engines.is_empty() {
+            self.lyrics_frame = None;
+            self.lyrics_animating = false;
+            self.lyrics_browse = None;
+        }
+        self.lyrics_prefs = config.lyrics.clone();
+        self.glass_intensity = config.aesthetics.glass_blur_strength;
         for c in &mut self.canvases {
             c.layout_size = None;
         }
-        if let Some(persona) = config.personas().current() {
-            if self.companion.persona != persona.name {
+        if let Some(persona) = config.personas().current()
+            && self.companion.persona != persona.name {
                 self.companion.persona = persona.name.clone();
                 self.companion.message = "随时都在，想聊什么都可以找我。".into();
                 self.companion.status = "随时在呢".into();
             }
-        }
         self.time_sample = None;
         self.particles_mode = config.aesthetics.ambient_particles.clone();
         self.last_bounds = None;
@@ -1159,7 +1571,7 @@ impl FeatureModule for DesktopWidgetsModule {
             let now = Instant::now();
             self.poll_system_metrics(now);
             if self.active_particles() != "off"
-                && let Some(first) = self.canvases.first()
+                && let Some(first) = self.canvases.iter().find(|c| c.particle_target)
                 && let Ok((w, h)) = first.window.client_size_dips()
             {
                 self.ensure_particles(w, h);
@@ -1168,12 +1580,11 @@ impl FeatureModule for DesktopWidgetsModule {
             // 全屏状态不变时切换暂停开关，不会再收到全屏事件，必须同步隐藏旧帧。
             if self.editing || (self.fullscreen && self.config.fullscreen_pause) {
                 for canvas in &mut self.canvases {
-                    canvas.window.set_visible(false);
-                    canvas.visible = false;
+                    canvas.hide();
                 }
             } else {
                 self.render();
-                self.last_draw = Some(now);
+                self.last_particle_frame = Some(now);
             }
         } else {
             self.teardown();
@@ -1188,8 +1599,7 @@ impl FeatureModule for DesktopWidgetsModule {
                     if *full {
                         self.cancel_gesture();
                         for canvas in &mut self.canvases {
-                            canvas.window.set_visible(false);
-                            canvas.visible = false;
+                            canvas.hide();
                         }
                     } else {
                         // 先重绘当前时间和最新布局，避免恢复时闪出暂停前的内容。
@@ -1199,8 +1609,54 @@ impl FeatureModule for DesktopWidgetsModule {
                 }
             }
             LumiEvent::MediaUpdated(media) => {
+                let now = Instant::now();
+                let changed = if let Some(info) = media {
+                    self.lyrics_clock.media(info, now)
+                } else {
+                    self.lyrics_clock = Default::default();
+                    true
+                };
+                if changed {
+                    self.lyrics = None;
+                    self.lyrics_browse = None;
+                    self.media_progress = None;
+                    self.lyrics_started_at = now;
+                    self.lyrics_waiting = media.is_some();
+                    for canvas in &mut self.canvases {
+                        canvas.action_hits.retain(|h| !h.action_id.starts_with("lyrics.seek:"));
+                    }
+                }
                 self.media = media.clone();
-                if self.config.enabled && self.config.shows(1) {
+                self.lyrics_clock.calibrate(self.lyrics.as_deref(), now, false);
+                if self.config.enabled
+                    && (self.config.shows(1)
+                        || self.config.shows(desktop_layout::LYRICS_WIDGET_INDEX))
+                {
+                    self.dirty = true;
+                }
+            }
+            LumiEvent::MediaProgressUpdated(progress) => {
+                self.media_progress = *progress;
+                self.lyrics_clock.sample(*progress);
+                if self.config.enabled
+                    && (self.config.shows(1)
+                        || self.config.shows(desktop_layout::LYRICS_WIDGET_INDEX))
+                {
+                    self.dirty = true;
+                }
+            }
+            LumiEvent::MediaControl(MediaControlCommand::Seek(seconds)) => {
+                self.lyrics_browse = None;
+                self.lyrics_clock.seek(*seconds, Instant::now());
+                self.dirty |= self.config.enabled && self.config.shows(desktop_layout::LYRICS_WIDGET_INDEX);
+            }
+            LumiEvent::LyricsUpdated(shared) => {
+                self.lyrics_clock.calibrate(shared.as_deref(), Instant::now(), false);
+                if shared.is_none() {
+                    self.lyrics_browse = None;
+                }
+                self.lyrics = shared.clone();
+                if self.config.enabled && self.config.shows(desktop_layout::LYRICS_WIDGET_INDEX) {
                     self.dirty = true;
                 }
             }
@@ -1265,6 +1721,58 @@ impl FeatureModule for DesktopWidgetsModule {
         lparam: LPARAM,
         ctx: &mut RuntimeContext<'_>,
     ) -> bool {
+        // 滚轮消息的 wParam 是增量。用事件坐标和当前命中窗口双重校验，避免误吃灵动岛滚轮。
+        if message == lumi_render::window::OVERLAY_MOUSE_WHEEL {
+            let delta = wparam.0 as i16;
+            if delta == 0
+                || self.editing
+                || !self.config.enabled
+                || self.config.lyrics_widget_style != "fluid"
+                || (self.fullscreen && self.config.fullscreen_pause)
+                || !matches!(self.interaction, Interaction::None)
+            {
+                return false;
+            }
+            let Some((idx, ChromeHit::Card(slot), false)) = self.pointer() else {
+                return false;
+            };
+            if self.config.kind(slot) != desktop_layout::LYRICS_WIDGET_INDEX {
+                return false;
+            }
+            let canvas = &self.canvases[idx];
+            let local = lumi_render::window::overlay_point(lparam);
+            let pt = POINT {
+                x: canvas.work.left + local.x,
+                y: canvas.work.top + local.y,
+            };
+            // SAFETY: 只比较当前命中窗口的句柄，不持有窗口引用。
+            if unsafe { WindowFromPoint(pt) } != canvas.window.hwnd()
+                || self
+                    .action_hit_in_canvas(idx, pt)
+                    .is_some_and(|(i, id)| i != slot || !id.starts_with("lyrics.seek:"))
+            {
+                return false;
+            }
+            let Some(lines) = self.lyrics.as_deref().filter(|l| l.is_synced()) else {
+                return false;
+            };
+            let now = Instant::now();
+            let current = self
+                .lyrics_browse
+                .map(|(i, _)| i)
+                .or_else(|| {
+                    lines.active_index_at(
+                        self.lyrics_clock.display(now, self.lyrics_prefs.offset_ms),
+                    )
+                })
+                .unwrap_or(0);
+            let next = current
+                .saturating_add_signed(-(delta.signum() as isize))
+                .min(lines.lines.len() - 1);
+            self.lyrics_browse = Some((next, now + Duration::from_secs(3)));
+            self.dirty = true;
+            return true;
+        }
         if !self.matches_hwnd(wparam) {
             return false;
         }
@@ -1295,8 +1803,14 @@ impl FeatureModule for DesktopWidgetsModule {
                 self.render();
             }
             OVERLAY_MOUSE_LEAVE => {
-                if matches!(self.interaction, Interaction::None) && self.hovered_hit.is_some() {
+                if matches!(self.interaction, Interaction::None)
+                    && (self.hovered_hit.is_some()
+                        || self.hovered_action.is_some()
+                        || self.hover_pointer.is_some())
+                {
                     self.hovered_hit = None;
+                    self.hovered_action = None;
+                    self.hover_pointer = None;
                     self.dirty = true;
                     self.render();
                 }
@@ -1313,7 +1827,19 @@ impl FeatureModule for DesktopWidgetsModule {
                 }
             }
             OVERLAY_MOUSE_PRESS => {
-                if let Some(hit) = self.hit_in_canvas(c_idx, screen_pt) {
+                let chrome_hit = self.hit_in_canvas(c_idx, screen_pt);
+                // 优先响应右上角胶囊与右下角缩放手柄；其次响应卡片内部 ActionHit（绝不误触拖动）；最后才是卡片拖动带。
+                if !matches!(
+                    chrome_hit,
+                    Some(ChromeHit::Settings(_) | ChromeHit::Lock(_) | ChromeHit::Resize(_))
+                ) && let Some((slot, action_id)) = self.action_hit_in_canvas(c_idx, screen_pt)
+                {
+                    self.hovered_action = Some((slot, action_id.clone()));
+                    Self::set_hover_cursor(Some(ChromeHit::Settings(slot)));
+                    self.interaction = Interaction::PressedAction { slot, action_id };
+                    return true;
+                }
+                if let Some(hit) = chrome_hit {
                     self.hovered_hit = Some(hit);
                     Self::set_hover_cursor(Some(hit));
                     match hit {
@@ -1338,6 +1864,7 @@ impl FeatureModule for DesktopWidgetsModule {
                                 moved: false,
                             };
                             // 拖拽期间为所有显示器临时准备好画布，实现无缝跨屏拖放
+                            self.last_bounds = None;
                             self.ensure_windows(ctx.host, true);
                             self.render();
                         }
@@ -1412,6 +1939,14 @@ impl FeatureModule for DesktopWidgetsModule {
                                 }
                                 _ => {}
                             }
+                        }
+                    }
+                    Interaction::PressedAction { slot, action_id } => {
+                        if self
+                            .action_hit_in_canvas(c_idx, screen_pt)
+                            .is_some_and(|(s, id)| s == slot && id == action_id)
+                        {
+                            self.handle_widget_action(slot, &action_id, ctx);
                         }
                     }
                     Interaction::Dragging {
@@ -1498,7 +2033,12 @@ impl FeatureModule for DesktopWidgetsModule {
             .iter()
             .any(|c| c.positions.iter().any(|a| a.w > 0.0));
         if self.config.enabled && has_any_card {
-            if self.config.adaptive_ink && !lumi_render::wallpaper::has_live_wallpaper() {
+            let live_wallpaper = lumi_render::wallpaper::has_live_wallpaper();
+            if live_wallpaper != self.last_live_wallpaper {
+                self.last_live_wallpaper = live_wallpaper;
+                self.dirty = true;
+            }
+            if !live_wallpaper {
                 let current =
                     lumi_render::wallpaper::contrast_generation(self.canvases[0].screen_dip());
                 if current != lumi_render::wallpaper::LOADING_GENERATION
@@ -1561,28 +2101,14 @@ impl FeatureModule for DesktopWidgetsModule {
             }
             self.dirty |= animating;
         }
-        let particles_active = self.active_particles() != "off";
-        let min_interval = if particles_active {
-            Duration::from_millis(33)
-        } else if self.config.seconds_visible() {
+        // 粒子的时钟独立于歌词和悬停刷新，避免频繁的卡片事件让粒子停住。
+        let particle_frame = self.advance_particles(now);
+        let min_interval = if self.config.seconds_visible() {
             Duration::from_millis(500)
         } else {
             Duration::from_secs(1)
         };
-
-        let elapsed = self
-            .last_draw
-            .map_or(min_interval, |last| now.duration_since(last));
-
-        if particles_active && elapsed >= Duration::from_millis(28) {
-            if let Some(first) = self.canvases.first()
-                && let Ok((w, h)) = first.window.client_size_dips()
-            {
-                self.ensure_particles(w, h);
-                self.step_particles(elapsed.as_secs_f32().clamp(0.01, 0.08), w, h);
-                self.dirty = true;
-            }
-        } else if self.config.enabled
+        if self.config.enabled
             && (self.config.shows(0) || self.config.shows(4) || self.config.shows(3))
             && self
                 .time_sample
@@ -1593,11 +2119,67 @@ impl FeatureModule for DesktopWidgetsModule {
             self.time_sample = Some((now, key));
         }
 
-        if self.dirty {
-            self.render();
-            self.last_draw = Some(now);
+        // 音乐卡片与独立歌词组件播放中平滑推进（暂停或隐藏时 0 FPS）
+        if self.lyrics_animating
+            && self.config.enabled
+            && self.config.shows(desktop_layout::LYRICS_WIDGET_INDEX)
+        {
+            self.dirty = true;
+            animating = true;
         }
-        particles_active || animating
+        if self.lyrics_waiting
+            && now.saturating_duration_since(self.lyrics_started_at) >= Duration::from_secs(4)
+        {
+            self.lyrics_waiting = false;
+            self.dirty |=
+                self.lyrics.is_none() && self.config.shows(desktop_layout::LYRICS_WIDGET_INDEX);
+        }
+        if self.lyrics_browse.is_some_and(|(_, until)| now >= until) {
+            self.lyrics_browse = None;
+            self.dirty = true;
+        }
+        let show_music = self.config.shows(1);
+        let show_lyrics = self.config.shows(desktop_layout::LYRICS_WIDGET_INDEX);
+        if self.config.enabled
+            && (show_music || show_lyrics)
+            && self.media.as_ref().is_some_and(|m| m.is_playing)
+        {
+            let spin = show_music || (show_lyrics && self.lyrics_spinning_visible);
+            if spin {
+                let prev = self.last_spin_tick.get_or_insert(now);
+                let dt = now.saturating_duration_since(*prev).as_secs_f32();
+                if dt >= 0.05 {
+                    self.media_spin_rad =
+                        (self.media_spin_rad + dt * 0.55) % std::f32::consts::TAU;
+                    *prev = now;
+                    self.dirty = true;
+                }
+            } else {
+                self.last_spin_tick = None;
+            }
+            if show_lyrics
+                && self.lyrics_browse.is_none()
+                && self.lyrics.as_ref().is_some_and(|l| l.is_synced())
+            {
+                if self
+                    .lyrics_last_tick
+                    .is_none_or(|prev| now.duration_since(prev) >= Duration::from_millis(16))
+                {
+                    self.lyrics_last_tick = Some(now);
+                    self.dirty = true;
+                }
+                animating = true;
+            }
+        } else {
+            self.last_spin_tick = None;
+            self.lyrics_last_tick = None;
+        }
+
+        if self.dirty || particle_frame {
+            self.render_layers(!self.dirty);
+        }
+        // 粒子使用宿主的 33ms 周期，仅交互动画需要切换到 16ms。
+        animating
     }
 }
 
@@ -1860,8 +2442,7 @@ mod tests {
         cfg.widgets.clock_enabled = true;
         cfg.widgets.fullscreen_pause = false;
         cfg.aesthetics.real_backdrop_blur = true;
-        let (sender, _rx) = std::sync::mpsc::channel();
-        let events = crate::host::EventSink { sender, thread: 0 };
+        let events = crate::host::EventSink::new(0);
         let mut module = DesktopWidgetsModule::default();
         let apply = |module: &mut DesktopWidgetsModule, config: &AppConfig| {
             module.on_config(
@@ -1910,7 +2491,16 @@ mod tests {
         assert!(module.on_window_message(OVERLAY_MOUSE_CLICK, source, up, &mut ctx));
         assert!(module.config.card(0).center.is_some());
         cfg.widgets.ambient = true;
+        cfg.aesthetics.ambient_particles = "auto_weather".into();
         apply(&mut module, &cfg);
+        assert_eq!(
+            module.canvases.iter().filter(|c| c.particle_target).count(),
+            1
+        );
+        let start = module.last_particle_frame.unwrap();
+        assert!(!module.advance_particles(start + Duration::from_millis(16)));
+        assert!(module.advance_particles(start + Duration::from_millis(33)));
+        assert!(!module.advance_particles(start + Duration::from_millis(34)));
         // 静默环境态下仍保留局部命中区，悬停卡片时浮现胶囊并支持直接编辑。
         assert!(
             module
@@ -1919,6 +2509,7 @@ mod tests {
                 .any(|c| !c.passthrough && !c.hit_regions.is_empty())
         );
         cfg.widgets.enabled = false;
+        cfg.aesthetics.ambient_particles = "off".into();
         apply(&mut module, &cfg);
         assert!(module.canvases.is_empty() && module.device.is_none());
         assert!(!unsafe { IsWindow(hwnd) }.as_bool());

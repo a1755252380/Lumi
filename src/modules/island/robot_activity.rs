@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use lumi_core::{config::RobotCompanionStyle, expressions::Expression};
-use lumi_island::RobotMood;
+use lumi_island::{BubbleIntent, RobotMood};
 use windows::Win32::{
     Foundation::{POINT, RECT},
     System::SystemInformation::{GetLocalTime, GetTickCount},
@@ -55,6 +55,8 @@ pub(crate) struct RobotActivity {
 pub(crate) struct ActivityFace {
     pub mood: Option<RobotMood>,
     pub reaction: Option<(Expression, f32)>,
+    /// 同步输出的陪伴气泡意图与上下文详情，供 Scene 接入 L1/L2/L3 统一气泡管线。
+    pub bubble: Option<(BubbleIntent, Option<String>)>,
 }
 
 impl RobotActivity {
@@ -268,8 +270,10 @@ impl RobotActivity {
         let mut face = ActivityFace::default();
         if teased {
             face.reaction = Some((Expression::Dizzy, 2.2));
+            face.bubble = Some((BubbleIntent::RobotTease, None));
         } else if let Some(nudge) = active_nudge {
             face.reaction = Some(nudge);
+            face.bubble = Some((BubbleIntent::FocusStreak, None));
         }
 
         if video {
@@ -279,6 +283,7 @@ impl RobotActivity {
                 if in_work_hours && !self.video_slacking_done && face.reaction.is_none() {
                     self.video_slacking_done = true;
                     face.reaction = Some((Expression::Slacking, 3.0));
+                    face.bubble = Some((BubbleIntent::VideoSlacking, None));
                 }
                 face.mood = Some(RobotMood::Face(Expression::Watching));
             }
@@ -289,6 +294,7 @@ impl RobotActivity {
 
         if woke {
             face.reaction = Some((Expression::Happy, 2.2));
+            face.bubble = Some((BubbleIntent::IdleWake, None));
             return self.apply_cooldown(now, cooldown, face);
         }
 
@@ -317,10 +323,11 @@ impl RobotActivity {
                 self.last_typing_think = Some(now);
                 face.reaction.get_or_insert((Expression::Thinking, 2.8));
             }
-        } else if finished_typing && style == RobotCompanionStyle::Playful && face.reaction.is_none() {
+        } else if finished_typing && face.reaction.is_none() {
             self.typing_finish_toggle = !self.typing_finish_toggle;
             let expr = if self.typing_finish_toggle { Expression::Smug } else { Expression::Done };
             face.reaction = Some((expr, 2.2));
+            face.bubble = Some((BubbleIntent::TypingFinish, None));
         } else if face.reaction.is_none() {
             let last = *self.last_daydream.get_or_insert(now);
             if now.saturating_duration_since(last) >= daydream_interval {
@@ -354,6 +361,7 @@ impl RobotActivity {
                     POOL[step % POOL.len()]
                 };
                 face.reaction = Some((expr, 3.0));
+                face.bubble = Some((BubbleIntent::IdleDaydream, None));
             }
         }
 

@@ -288,11 +288,10 @@ fn scan_local_directory(dir: &Path) -> io::Result<RegistryIndex> {
             if let Ok(plugin) = inspect_zip_package(&path) {
                 merge_detected_plugin(&mut plugins, plugin);
             }
-        } else if path.is_dir() && path.join("manifest.json").is_file() {
-            if let Ok(plugin) = inspect_manifest_dir(dir, &path) {
+        } else if path.is_dir() && path.join("manifest.json").is_file()
+            && let Ok(plugin) = inspect_manifest_dir(dir, &path) {
                 merge_detected_plugin(&mut plugins, plugin);
             }
-        }
     }
 
     if plugins.is_empty() {

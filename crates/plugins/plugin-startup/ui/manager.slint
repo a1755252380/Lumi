@@ -32,6 +32,13 @@ export component ManagerWindow inherits Window {
     background: Theme.bg-canvas;
 
     in property <bool> embedded: false;
+    out property <int> surface-index: Theme.surface;
+    public function apply-surface(material: int, tone: int, dark: bool) {
+        Theme.surface = material;
+        Theme.tone = tone;
+        Theme.dark-mode = dark;
+        root.dark-mode = dark;
+    }
     in-out property <bool> dark-mode: true;
     in-out property <int> accent-index: 0;
     in property <[StartupItemModel]> items: [];
@@ -118,8 +125,8 @@ export component ManagerWindow inherits Window {
         clip: true;
 
         VerticalLayout {
-            padding-left: 24px;
-            padding-right: 24px;
+            padding-left: root.embedded ? 6px : 24px;
+            padding-right: root.embedded ? 18px : 24px;
             padding-top: root.embedded ? 10px : 0px;
             padding-bottom: 20px;
             spacing: 14px;

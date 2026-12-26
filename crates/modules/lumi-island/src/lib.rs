@@ -26,7 +26,7 @@ fn rasterize_artwork(svg: &str, width: u32, height: u32) -> Option<Arc<ArtworkBi
     );
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     let mut pixels = pixmap.take();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Some(Arc::new(ArtworkBitmap { width, height, pixels }))

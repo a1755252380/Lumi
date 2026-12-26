@@ -11,25 +11,28 @@ component PersonaRadarChart inherits Rectangle {
     in property <bool> large: false;
     in property <[int]> scores: [];
 
-    private property <float> vb: root.large ? 220 : 180;
+    private property <float> vb: root.large ? 220 : 128;
+    private property <length> plot-size: root.large ? 220px : 128px;
+    private property <length> plot-x: (root.width - root.plot-size) / 2;
     private property <string> outer-ring: root.large
         ? "M 110 44 L 167.2 77 L 167.2 143 L 110 176 L 52.8 143 L 52.8 77 Z"
-        : "M 90 36 L 136.8 63 L 136.8 117 L 90 144 L 43.2 117 L 43.2 63 Z";
+        : "M 64 26 L 96.9 45 L 96.9 83 L 64 102 L 31.1 83 L 31.1 45 Z";
     private property <string> mid-ring: root.large
         ? "M 110 66 L 148.1 88 L 148.1 132 L 110 154 L 71.9 132 L 71.9 88 Z"
-        : "M 90 54 L 121.2 72 L 121.2 108 L 90 126 L 58.8 108 L 58.8 72 Z";
+        : "M 64 38.7 L 85.9 51.3 L 85.9 76.7 L 64 89.3 L 42.1 76.7 L 42.1 51.3 Z";
     private property <string> inner-ring: root.large
         ? "M 110 88 L 129.1 99 L 129.1 121 L 110 132 L 90.9 121 L 90.9 99 Z"
-        : "M 90 72 L 105.6 81 L 105.6 99 L 90 108 L 74.4 99 L 74.4 81 Z";
+        : "M 64 51.3 L 75 57.7 L 75 70.3 L 64 76.7 L 53 70.3 L 53 57.7 Z";
     private property <string> spokes: root.large
         ? "M 110 110 L 110 44 M 110 110 L 167.2 77 M 110 110 L 167.2 143 M 110 110 L 110 176 M 110 110 L 52.8 143 M 110 110 L 52.8 77"
-        : "M 90 90 L 90 36 M 90 90 L 136.8 63 M 90 90 L 136.8 117 M 90 90 L 90 144 M 90 90 L 43.2 117 M 90 90 L 43.2 63";
+        : "M 64 64 L 64 26 M 64 64 L 96.9 45 M 64 64 L 96.9 83 M 64 64 L 64 102 M 64 64 L 31.1 83 M 64 64 L 31.1 45";
 
-    width: root.large ? 220px : 180px;
-    height: root.large ? 220px : 180px;
+    width: root.large ? 220px : 164px;
+    height: root.large ? 220px : 128px;
 
     Path {
-        width: 100%; height: 100%;
+        x: root.plot-x; y: 0px;
+        width: root.plot-size; height: root.plot-size;
         viewbox-width: root.vb; viewbox-height: root.vb;
         commands: root.outer-ring;
         stroke: Theme.border-strong;
@@ -37,7 +40,8 @@ component PersonaRadarChart inherits Rectangle {
         fill: transparent;
     }
     Path {
-        width: 100%; height: 100%;
+        x: root.plot-x; y: 0px;
+        width: root.plot-size; height: root.plot-size;
         viewbox-width: root.vb; viewbox-height: root.vb;
         commands: root.mid-ring;
         stroke: Theme.border-subtle;
@@ -45,7 +49,8 @@ component PersonaRadarChart inherits Rectangle {
         fill: transparent;
     }
     Path {
-        width: 100%; height: 100%;
+        x: root.plot-x; y: 0px;
+        width: root.plot-size; height: root.plot-size;
         viewbox-width: root.vb; viewbox-height: root.vb;
         commands: root.inner-ring;
         stroke: Theme.border-subtle;
@@ -53,7 +58,8 @@ component PersonaRadarChart inherits Rectangle {
         fill: transparent;
     }
     Path {
-        width: 100%; height: 100%;
+        x: root.plot-x; y: 0px;
+        width: root.plot-size; height: root.plot-size;
         viewbox-width: root.vb; viewbox-height: root.vb;
         commands: root.spokes;
         stroke: Theme.border-subtle;
@@ -61,49 +67,50 @@ component PersonaRadarChart inherits Rectangle {
         fill: transparent;
     }
     if root.data-path != "": Path {
-        width: 100%; height: 100%;
+        x: root.plot-x; y: 0px;
+        width: root.plot-size; height: root.plot-size;
         viewbox-width: root.vb; viewbox-height: root.vb;
         commands: root.data-path;
         fill: root.accent.transparentize(0.8);
         stroke: root.accent;
-        stroke-width: root.large ? 2px : 1.6px;
+        stroke-width: root.large ? 2px : 1.5px;
     }
 
     // 6 个维度标签（顶点：话量 / 主动 / 表现力 / 共情 / 幽默 / Emoji）
     Text {
         text: root.large && root.scores.length == 6 ? "话量 " + root.scores[0] : "话量";
-        color: Theme.text-muted; font-size: Theme.hint-size;
-        x: 0px; y: root.large ? 16px : 12px; width: root.width;
+        color: Theme.text-muted; font-size: root.large ? Theme.hint-size : Theme.micro-size;
+        x: 0px; y: root.large ? 16px : 6px; width: root.width;
         horizontal-alignment: center;
     }
     Text {
         text: root.large && root.scores.length == 6 ? "主动\n" + root.scores[1] : "主动";
-        color: Theme.text-muted; font-size: Theme.hint-size;
-        x: root.large ? 170px : 140px; y: root.large ? 58px : 52px;
+        color: Theme.text-muted; font-size: root.large ? Theme.hint-size : Theme.micro-size;
+        x: root.large ? 170px : root.plot-x + 100px; y: root.large ? 58px : 35px;
         horizontal-alignment: left;
     }
     Text {
         text: root.large && root.scores.length == 6 ? "表现力\n" + root.scores[2] : "表现力";
-        color: Theme.text-muted; font-size: Theme.hint-size;
-        x: root.large ? 170px : 140px; y: root.large ? 132px : 112px;
+        color: Theme.text-muted; font-size: root.large ? Theme.hint-size : Theme.micro-size;
+        x: root.large ? 170px : root.plot-x + 100px; y: root.large ? 132px : 77px;
         horizontal-alignment: left;
     }
     Text {
         text: root.large && root.scores.length == 6 ? "共情 " + root.scores[3] : "共情";
-        color: Theme.text-muted; font-size: Theme.hint-size;
-        x: 0px; y: root.large ? 186px : 150px; width: root.width;
+        color: Theme.text-muted; font-size: root.large ? Theme.hint-size : Theme.micro-size;
+        x: 0px; y: root.large ? 186px : 107px; width: root.width;
         horizontal-alignment: center;
     }
     Text {
         text: root.large && root.scores.length == 6 ? "幽默\n" + root.scores[4] : "幽默";
-        color: Theme.text-muted; font-size: Theme.hint-size;
-        x: 0px; y: root.large ? 132px : 112px; width: root.large ? 48px : 39px;
+        color: Theme.text-muted; font-size: root.large ? Theme.hint-size : Theme.micro-size;
+        x: 0px; y: root.large ? 132px : 77px; width: root.large ? 48px : root.plot-x + 28px;
         horizontal-alignment: right;
     }
     Text {
         text: root.large && root.scores.length == 6 ? "Emoji\n" + root.scores[5] : "Emoji";
-        color: Theme.text-muted; font-size: Theme.hint-size;
-        x: 0px; y: root.large ? 58px : 52px; width: root.large ? 48px : 39px;
+        color: Theme.text-muted; font-size: root.large ? Theme.hint-size : Theme.micro-size;
+        x: 0px; y: root.large ? 58px : 35px; width: root.large ? 48px : root.plot-x + 28px;
         horizontal-alignment: right;
     }
 }
@@ -131,35 +138,48 @@ component PersonaGridCard inherits Rectangle {
     in property <bool> active;
     callback picked();
     callback detail-clicked();
+    callback resume-clicked();
+    callback delete-task-clicked();
 
-    height: 312px;
+    private property <bool> incomplete: root.item.kind == 3;
+    private property <bool> confirming-del: root.incomplete && Settings.persona-delete-task-id == root.item.task-id && root.item.task-id != "";
+
+    height: 236px;
     background: Theme.visual-card-bg;
     border-radius: Theme.card-radius;
     border-width: root.active ? 2px : 1px;
-    border-color: root.active ? Theme.accent-primary : (area.has-hover ? Theme.border-strong : Theme.border-subtle);
+    border-color: root.active ? Theme.accent-primary
+        : root.incomplete ? (area.has-hover ? root.item.accent : root.item.accent.transparentize(0.65))
+        : (area.has-hover ? Theme.border-strong : Theme.border-subtle);
     clip: true;
 
     area := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.picked(); }
+        clicked => {
+            if root.incomplete {
+                root.resume-clicked();
+            } else {
+                root.picked();
+            }
+        }
     }
 
     VerticalLayout {
-        padding: 14px;
-        spacing: 6px;
+        padding: 11px;
+        spacing: 5px;
         HorizontalLayout {
-            spacing: 8px;
+            spacing: 6px;
             alignment: space-between;
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 7px;
                 alignment: start;
                 Rectangle {
-                    width: 28px; height: 28px; border-radius: 9px;
+                    width: 24px; height: 24px; border-radius: 7px;
                     background: root.item.accent-bg;
                     Text {
                         text: root.item.avatar;
                         color: root.item.accent;
-                        font-size: Theme.body-size;
+                        font-size: Theme.caption-size;
                         font-weight: 600;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -168,7 +188,7 @@ component PersonaGridCard inherits Rectangle {
                 Text {
                     text: root.item.name;
                     color: Theme.text-primary;
-                    font-size: Theme.subtitle-size;
+                    font-size: Theme.body-size;
                     font-weight: 600;
                     vertical-alignment: center;
                     overflow: elide;
@@ -181,7 +201,7 @@ component PersonaGridCard inherits Rectangle {
             }
         }
 
-        if root.item.kind > 0: HorizontalLayout {
+        if root.item.kind == 1 || root.item.kind == 2: HorizontalLayout {
             alignment: center;
             PersonaRadarChart {
                 data-path: root.item.radar-path;
@@ -189,7 +209,7 @@ component PersonaGridCard inherits Rectangle {
             }
         }
         if root.item.kind == 0: Rectangle {
-            height: 180px;
+            height: 128px;
             border-radius: Theme.preview-radius;
             background: Theme.bg-card;
             border-width: 1px;
@@ -197,18 +217,59 @@ component PersonaGridCard inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 spacing: 4px;
+                padding: 8px;
                 Text {
                     text: "保持系统默认";
                     color: Theme.text-secondary;
-                    font-size: Theme.field-size;
+                    font-size: Theme.caption-size;
                     font-weight: 600;
                     horizontal-alignment: center;
                 }
                 Text {
                     text: "不叠加人格数值与台词覆写";
                     color: Theme.text-muted;
-                    font-size: Theme.caption-size;
+                    font-size: Theme.hint-size;
                     horizontal-alignment: center;
+                }
+            }
+        }
+        if root.incomplete: Rectangle {
+            height: 128px;
+            border-radius: Theme.preview-radius;
+            background: Theme.bg-card;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            VerticalLayout {
+                alignment: center;
+                spacing: 8px;
+                padding-left: 12px;
+                padding-right: 12px;
+                Text {
+                    text: root.item.stage-text;
+                    color: Theme.text-primary;
+                    font-size: Theme.caption-size;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+                Rectangle {
+                    height: 5px;
+                    border-radius: 3px;
+                    background: Theme.bg-control;
+                    Rectangle {
+                        x: 0px; y: 0px;
+                        height: 100%;
+                        width: parent.width * clamp(root.item.progress-pct, 0, 100) / 100.0;
+                        border-radius: 3px;
+                        background: root.item.accent;
+                    }
+                }
+                Text {
+                    text: root.item.error-short != "" ? root.item.error-short : "已暂存，点击继续";
+                    color: root.item.error-short != "" ? Theme.danger-text : Theme.text-secondary;
+                    font-size: Theme.hint-size;
+                    horizontal-alignment: center;
+                    overflow: elide;
                 }
             }
         }
@@ -216,23 +277,25 @@ component PersonaGridCard inherits Rectangle {
         Text {
             text: root.item.identity;
             color: Theme.text-secondary;
-            font-size: Theme.caption-size;
+            font-size: Theme.hint-size;
             overflow: elide;
         }
 
         Rectangle { height: 1px; background: Theme.border-subtle; }
 
-        HorizontalLayout {
+        if !root.confirming-del: HorizontalLayout {
             alignment: space-between;
             Text {
-                text: root.item.kind == 0 ? "原生风格" : root.item.source-label + " · " + root.item.events-count + "/32";
+                text: root.incomplete ? root.item.updated-label
+                    : root.item.kind == 0 ? "原生风格"
+                    : root.item.source-label + " · " + root.item.events-count + "/32";
                 color: Theme.text-muted;
                 font-size: Theme.hint-size;
                 vertical-alignment: center;
             }
-            detail-touch := TouchArea {
-                width: detail-label.preferred-width + 12px;
-                height: 22px;
+            if !root.incomplete: detail-touch := TouchArea {
+                width: detail-label.preferred-width + 10px;
+                height: 20px;
                 mouse-cursor: pointer;
                 clicked => { root.detail-clicked(); }
                 Rectangle {
@@ -241,10 +304,62 @@ component PersonaGridCard inherits Rectangle {
                     detail-label := Text {
                         text: "详情";
                         color: Theme.accent-text;
-                        font-size: Theme.detail-size;
+                        font-size: Theme.hint-size;
                         font-weight: 500;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                    }
+                }
+            }
+            if root.incomplete: del-touch := TouchArea {
+                width: del-label.preferred-width + 10px;
+                height: 20px;
+                mouse-cursor: pointer;
+                clicked => { Settings.persona-delete-task-id = root.item.task-id; }
+                Rectangle {
+                    border-radius: Theme.chip-radius;
+                    background: del-touch.has-hover ? Theme.danger-text.transparentize(0.88) : transparent;
+                    del-label := Text {
+                        text: "删除";
+                        color: Theme.danger-text;
+                        font-size: Theme.hint-size;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        if root.confirming-del: HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: "删除进度？";
+                color: Theme.danger-text;
+                font-size: Theme.hint-size;
+                vertical-alignment: center;
+            }
+            HorizontalLayout {
+                spacing: 4px;
+                yes-touch := TouchArea {
+                    width: yes-label.preferred-width + 10px;
+                    height: 20px;
+                    mouse-cursor: pointer;
+                    clicked => { root.delete-task-clicked(); }
+                    Rectangle {
+                        border-radius: Theme.chip-radius;
+                        background: yes-touch.has-hover ? Theme.danger-text.transparentize(0.88) : transparent;
+                        yes-label := Text { text: "确认"; color: Theme.danger-text; font-size: Theme.hint-size; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+                no-touch := TouchArea {
+                    width: no-label.preferred-width + 10px;
+                    height: 20px;
+                    mouse-cursor: pointer;
+                    clicked => { Settings.persona-delete-task-id = ""; }
+                    Rectangle {
+                        border-radius: Theme.chip-radius;
+                        background: no-touch.has-hover ? Theme.bg-card-hover : transparent;
+                        no-label := Text { text: "取消"; color: Theme.text-secondary; font-size: Theme.hint-size; horizontal-alignment: center; vertical-alignment: center; }
                     }
                 }
             }
@@ -254,7 +369,7 @@ component PersonaGridCard inherits Rectangle {
 
 export component PersonaCard inherits VerticalLayout {
     spacing: Theme.section-gap;
-    private property <int> cols: root.width >= 740px ? 3 : 2;
+    private property <int> cols: root.width >= 860px ? 4 : root.width >= 580px ? 3 : 2;
     private property <int> row-count: ceil(Settings.persona-visible-indices.length * 1.0 / root.cols);
     private property <PersonaCardItem> current-item:
         Settings.persona-cards.length > Settings.persona-index && Settings.persona-index >= 0
@@ -310,46 +425,48 @@ export component PersonaCard inherits VerticalLayout {
     }
 
     HorizontalLayout {
-        spacing: 8px;
         alignment: start;
-        for f[i] in ["全部", "内置", "自定义", "默认"]: TouchArea {
-            width: pill-txt.preferred-width + 24px;
-            height: 28px;
-            mouse-cursor: pointer;
-            clicked => { Settings.persona-action("filter", i); }
-            Rectangle {
-                border-radius: 14px;
-                background: Settings.persona-filter == i ? Theme.accent-soft : (parent.has-hover ? Theme.bg-card-hover : Theme.bg-control);
-                pill-txt := Text {
-                    text: f;
-                    color: Settings.persona-filter == i ? Theme.accent-text : Theme.text-secondary;
-                    font-size: Theme.caption-size;
-                    font-weight: Settings.persona-filter == i ? 600 : 500;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+        JellySegment {
+            width: min(root.width, 390px);
+            inline-control: true;
+            selected: Settings.persona-filter;
+            options: [
+                { label: "全部", enabled: true, selected: Settings.persona-filter == 0 },
+                { label: "内置", enabled: true, selected: Settings.persona-filter == 1 },
+                { label: "自定义", enabled: true, selected: Settings.persona-filter == 2 },
+                { label: "默认", enabled: true, selected: Settings.persona-filter == 3 },
+                {
+                    label: Settings.persona-incomplete-count > 0
+                        ? "未完成 (" + Settings.persona-incomplete-count + ")"
+                        : "未完成",
+                    enabled: true,
+                    selected: Settings.persona-filter == 4
                 }
-            }
+            ];
+            changed(i) => { Settings.persona-action("filter", i); }
         }
     }
 
     VerticalLayout {
-        spacing: 14px;
+        spacing: 10px;
         for r in root.row-count: HorizontalLayout {
-            spacing: 14px;
-            height: 312px;
+            spacing: 10px;
+            height: 236px;
             for c in root.cols: Rectangle {
                 horizontal-stretch: 1;
-                height: 312px;
+                height: 236px;
                 private property <int> pos: r * root.cols + c;
                 private property <bool> has-item: self.pos < Settings.persona-visible-indices.length;
                 private property <int> target-idx: self.has-item ? Settings.persona-visible-indices[self.pos] : -1;
                 if self.has-item && self.target-idx >= 0 && self.target-idx < Settings.persona-cards.length: PersonaGridCard {
                     width: parent.width;
-                    height: 312px;
+                    height: 236px;
                     item: Settings.persona-cards[parent.target-idx];
-                    active: Settings.persona-index == parent.target-idx;
+                    active: Settings.persona-index == parent.target-idx && Settings.persona-cards[parent.target-idx].kind != 3;
                     picked => { Settings.persona-action("select", parent.target-idx); }
                     detail-clicked => { Settings.persona-action("detail-open", parent.target-idx); }
+                    resume-clicked => { Settings.history-task-action("resume", Settings.persona-cards[parent.target-idx].task-id); }
+                    delete-task-clicked => { Settings.history-task-action("delete", Settings.persona-cards[parent.target-idx].task-id); }
                 }
             }
         }
@@ -428,7 +545,9 @@ export component PersonaDetailDialog inherits Rectangle {
     Modal {
         width: root.width;
         height: root.height;
-        opened: Settings.persona-detail-open && root.has-item;
+        opened: Settings.persona-detail-open && root.has-item && Settings.persona-delete-id == "";
+        leading-danger-label: root.item.kind == 2 ? "删除人格" : "";
+        leading-danger-activated => { Settings.persona-action("request-delete", root.item.index); }
         dialog-width: 720px;
         heading: root.item.name + "  ·  " + root.item.source-label + (root.is-current ? "（当前启用）" : "");
         message: root.item.relationship;
@@ -571,14 +690,21 @@ export component PersonaDetailDialog inherits Rectangle {
                                 Settings.pa-action("open", 0);
                             }
                         }
-                        if root.item.kind == 2: QuietButton {
-                            label: Settings.persona-detail-confirm ? "确认删除" : "删除";
-                            danger: true;
-                            activated => { Settings.persona-action("delete-at", root.item.index); }
-                        }
                     }
                 }
             }
         }
+    }
+
+    Modal {
+        width: root.width;
+        height: root.height;
+        opened: Settings.persona-detail-open && root.has-item && Settings.persona-delete-id != "";
+        heading: "删除人格「" + root.item.name + "」？";
+        message: (root.is-current ? "删除后将切换到「跟随原有风格」。" : "当前启用的人格不会改变。") + "此操作无法撤销。";
+        danger: true;
+        confirm-label: "确认删除";
+        dismissed => { Settings.persona-delete-id = ""; }
+        confirmed => { Settings.persona-action("delete-at", root.item.index); }
     }
 }

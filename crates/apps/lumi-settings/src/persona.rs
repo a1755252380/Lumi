@@ -3,6 +3,7 @@ use super::*;
 use crate::{PersonaCardItem, PersonaEventPreview};
 #[path = "persona_chat.rs"]
 mod chat;
+pub(crate) use chat::recall;
 use lumi_core::{
     config::BubbleAi,
     persona::{EVENTS, Library, PRESETS, Persona, Rule, presets},
@@ -45,10 +46,27 @@ const LABELS: [&str; 32] = [
     "USB 接入（仅模拟）",
 ];
 
+// 确认期间列表可能重新排序，不能仅凭卡片位置删除。
+fn delete_custom(lib: &mut Library, id: &str, confirmed: &str) -> Result<(), String> {
+    if id.is_empty() || id != confirmed || presets().contains_key(id) {
+        return Err("人格已变更或不可删除，请重新打开详情".into());
+    }
+    if lib.custom.remove(id).is_none() {
+        return Err("人格已变更或不可删除，请重新打开详情".into());
+    }
+    if lib.active == id {
+        lib.active.clear();
+    }
+    Ok(())
+}
+
 fn ids(lib: &Library) -> Vec<String> {
-    std::iter::once(String::new())
+    // 自定义人格默认排在最前，随后是内置预设，最后是系统默认。
+    lib.custom
+        .keys()
+        .cloned()
         .chain(PRESETS.iter().map(|v| v.to_string()))
-        .chain(lib.custom.keys().cloned())
+        .chain(std::iter::once(String::new()))
         .collect()
 }
 /// 生成六维雷达图 SVG 多边形路径（顶点顺序：话量、主动、表现力、共情、幽默、Emoji）。
@@ -101,6 +119,7 @@ fn display_extra_axes(id: &str, p: &Persona) -> (u8, u8) {
 fn persona_accent(id: &str, kind: i32) -> (slint::Color, slint::Color) {
     let rgb = match (kind, id) {
         (0, _) => (22, 163, 74),
+        (3, _) => (217, 119, 6),
         (1, "lumi") => (77, 144, 254),
         (1, "midnight") => (99, 102, 241),
         (1, "pudding") => (217, 119, 6),
@@ -114,11 +133,93 @@ fn persona_accent(id: &str, kind: i32) -> (slint::Color, slint::Color) {
     )
 }
 
+fn build_incomplete_card(
+    index: usize,
+    task: &chat::import_cache::CachedImportTask,
+) -> PersonaCardItem {
+    let (accent, accent_bg) = persona_accent(&task.id, 3);
+    let avatar = task
+        .name
+        .chars()
+        .next()
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "导".into());
+    let total = task.total_steps.max(1);
+    let pct = ((task.done_steps.min(total) * 100) / total) as i32;
+    let has_error = !task.last_error.trim().is_empty();
+    let stage_text = if has_error && !task.failed_stage.is_empty() {
+        format!("卡在{}", task.failed_stage)
+    } else if !task.failed_stage.is_empty() {
+        task.failed_stage.clone()
+    } else if task.phase == "scenes" {
+        format!("台词 {} / {}", task.done_steps, total)
+    } else {
+        format!("已暂停 · {}/{} 步", task.done_steps, total)
+    };
+    let error_short: String = if has_error {
+        task.last_error
+            .split('。')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(32)
+            .collect()
+    } else {
+        String::new()
+    };
+    let summary = if task.phase == "scenes" {
+        if task.done_steps >= total {
+            format!("已生成 {}/{} 场景 · 点击继续保存", task.done_steps, total)
+        } else {
+            format!("已生成 {}/{} 场景 · 点击继续", task.done_steps, total)
+        }
+    } else {
+        format!("已完成 {}/{} 步 · 点击继续", task.done_steps, total)
+    };
+    PersonaCardItem {
+        index: index as i32,
+        persona_id: Default::default(),
+        task_id: task.id.as_str().into(),
+        name: task.name.as_str().into(),
+        avatar: avatar.into(),
+        kind: 3,
+        source_label: "未完成".into(),
+        identity: summary.into(),
+        relationship: Default::default(),
+        address: Default::default(),
+        self_title: Default::default(),
+        catchphrase: Default::default(),
+        forbidden: Default::default(),
+        chat: Default::default(),
+        style_notes: Default::default(),
+        boundaries: Default::default(),
+        backstory: Default::default(),
+        events_count: task.done_steps as i32,
+        progress_pct: pct,
+        stage_text: stage_text.into(),
+        error_short: error_short.into(),
+        updated_label: task.updated_label.as_str().into(),
+        accent,
+        accent_bg,
+        speech: 0,
+        initiative: 0,
+        expression: 0,
+        empathy: 0,
+        humor: 0,
+        emoji: 0,
+        radar_path: Default::default(),
+        radar_detail_path: Default::default(),
+        events: model(Vec::new()),
+    }
+}
+
 fn build_card_item(index: usize, id: &str, p: Option<&Persona>, is_custom: bool) -> PersonaCardItem {
     let Some(p) = p else {
         let (accent, accent_bg) = persona_accent(id, 0);
         return PersonaCardItem {
             index: index as i32,
+            persona_id: id.into(),
+            task_id: Default::default(),
             name: "跟随原有风格".into(),
             avatar: "默".into(),
             kind: 0,
@@ -134,6 +235,10 @@ fn build_card_item(index: usize, id: &str, p: Option<&Persona>, is_custom: bool)
             boundaries: "遵循 Lumi 默认安全与陪伴边界。".into(),
             backstory: "无额外背景设定。开启后所有气泡与陪伴聊天均沿用默认提示词。".into(),
             events_count: 0,
+            progress_pct: 0,
+            stage_text: Default::default(),
+            error_short: Default::default(),
+            updated_label: Default::default(),
             accent,
             accent_bg,
             speech: 0,
@@ -172,6 +277,8 @@ fn build_card_item(index: usize, id: &str, p: Option<&Persona>, is_custom: bool)
         .collect();
     PersonaCardItem {
         index: index as i32,
+        persona_id: id.into(),
+        task_id: Default::default(),
         name: p.name.as_str().into(),
         avatar: avatar.into(),
         kind,
@@ -232,6 +339,10 @@ fn build_card_item(index: usize, id: &str, p: Option<&Persona>, is_custom: bool)
         }
         .into(),
         events_count: p.events.len() as i32,
+        progress_pct: 0,
+        stage_text: Default::default(),
+        error_short: Default::default(),
+        updated_label: Default::default(),
         accent,
         accent_bg,
         speech: p.speech as i32,
@@ -240,7 +351,7 @@ fn build_card_item(index: usize, id: &str, p: Option<&Persona>, is_custom: bool)
         empathy: empathy as i32,
         humor: humor as i32,
         emoji: p.emoji as i32,
-        radar_path: radar_svg_path(values, 90.0, 90.0, 54.0).into(),
+        radar_path: radar_svg_path(values, 64.0, 64.0, 38.0).into(),
         radar_detail_path: radar_svg_path(values, 110.0, 110.0, 66.0).into(),
         events: model(events),
     }
@@ -255,6 +366,7 @@ fn sync_visible(s: &Settings, filter: i32) {
                 1 => item.kind == 1,
                 2 => item.kind == 2,
                 3 => item.kind == 0,
+                4 => item.kind == 3,
                 _ => true,
             };
             matched.then_some(item.index)
@@ -267,6 +379,8 @@ fn sync_visible(s: &Settings, filter: i32) {
 
 pub(super) fn sync(ui: &SettingsCenter, lib: &Library) {
     let s = ui.global::<Settings>();
+    let incomplete = chat::import_cache::load_all();
+    let offset = incomplete.len();
     let keys = ids(lib);
     let names = keys
         .iter()
@@ -278,25 +392,28 @@ pub(super) fn sync(ui: &SettingsCenter, lib: &Library) {
                 .into()
         })
         .collect();
-    let cards: Vec<PersonaCardItem> = keys
+    let mut cards: Vec<PersonaCardItem> = incomplete
         .iter()
         .enumerate()
-        .map(|(index, id)| {
-            let custom = lib.custom.get(id);
-            let item = custom.or_else(|| presets().get(id));
-            build_card_item(index, id, item, custom.is_some())
-        })
+        .map(|(i, task)| build_incomplete_card(i, task))
         .collect();
+    cards.extend(keys.iter().enumerate().map(|(i, id)| {
+        let custom = lib.custom.get(id);
+        let item = custom.or_else(|| presets().get(id));
+        build_card_item(offset + i, id, item, custom.is_some())
+    }));
+    let active_pos = keys
+        .iter()
+        .position(|id| *id == lib.active)
+        .map(|p| offset + p)
+        .unwrap_or_else(|| offset + keys.len().saturating_sub(1));
     sync_vec_model(s.get_persona_names(), names, |v| s.set_persona_names(v));
+    s.set_persona_incomplete_count(offset as i32);
     s.set_persona_cards(model(cards));
-    s.set_persona_index(
-        keys.iter()
-            .position(|id| *id == lib.active)
-            .unwrap_or_default() as i32,
-    );
-    let detail_max = keys.len().saturating_sub(1) as i32;
+    s.set_persona_index(active_pos as i32);
+    let detail_max = (offset + keys.len()).saturating_sub(1) as i32;
     if s.get_persona_detail_index() > detail_max {
-        s.set_persona_detail_index(0);
+        s.set_persona_detail_index(offset as i32);
         s.set_persona_detail_open(false);
     }
     sync_visible(&s, s.get_persona_filter());
@@ -331,7 +448,9 @@ fn event(s: &Settings, p: &Persona, index: usize) {
     );
 }
 fn show(s: &Settings, p: &Persona, id: &str) {
+    s.set_history_memory(false);
     s.set_form_error(Default::default());
+    s.set_history_task_id("".into());
     trial::clear_calibration(s);
     s.set_editing_persona(!id.is_empty());
     s.set_persona_draft(serde_json::to_string(&(id, p)).unwrap_or_default().into());
@@ -515,7 +634,7 @@ impl Controller {
         }
         if action != "delete" && action != "delete-at" {
             s.set_persona_confirm(false);
-            s.set_persona_detail_confirm(false);
+            s.set_persona_delete_id(Default::default());
         }
         let mut library = self.state.borrow().file.config.personas().clone();
         let lib = &mut library;
@@ -527,6 +646,7 @@ impl Controller {
                 let unchanged = draft(&s).is_ok_and(|(id, value)| lib.custom.get(&id) == Some(&value));
                 if unchanged {
                     s.set_form_error(Default::default());
+                    s.set_history_task_id("".into());
                     s.invoke_reset_trial();
                     trial::clear_calibration(&s);
                     s.set_persona_open(false);
@@ -537,7 +657,12 @@ impl Controller {
                 return Ok(());
             }
             "close" => {
+                if s.get_history_memory() {
+                    s.set_history_memory(false);
+                    s.invoke_pa_action("drop-source".into(), 0);
+                }
                 s.set_form_error(Default::default());
+                s.set_history_task_id("".into());
                 s.invoke_reset_trial();
                 trial::clear_calibration(&s);
                 s.set_persona_open(false);
@@ -550,20 +675,27 @@ impl Controller {
                 return Ok(());
             }
             "detail-open" => {
-                let max = ids(lib).len().saturating_sub(1);
-                s.set_persona_detail_index(index.min(max) as i32);
-                s.set_persona_detail_tab(0);
-                s.set_persona_detail_confirm(false);
-                s.set_persona_detail_open(true);
+                let cards = s.get_persona_cards();
+                if let Some(item) = cards.row_data(index)
+                    && item.kind != 3
+                {
+                    s.set_persona_detail_index(index as i32);
+                    s.set_persona_detail_tab(0);
+                    s.set_persona_detail_open(true);
+                }
                 return Ok(());
             }
             "detail-close" => {
-                s.set_persona_detail_confirm(false);
                 s.set_persona_detail_open(false);
                 return Ok(());
             }
             "edit-at" | "copy-at" => {
-                let target_id = ids(lib).get(index).cloned().ok_or("人格已变更")?;
+                let target_id = s
+                    .get_persona_cards()
+                    .row_data(index)
+                    .filter(|c| c.kind != 3)
+                    .map(|c| c.persona_id.to_string())
+                    .ok_or("人格已变更")?;
                 let existing = action == "edit-at" && lib.custom.contains_key(&target_id);
                 let mut target = lib
                     .custom
@@ -580,7 +712,12 @@ impl Controller {
                 return Ok(());
             }
             "export-at" => {
-                let target_id = ids(lib).get(index).cloned().ok_or("人格已变更")?;
+                let target_id = s
+                    .get_persona_cards()
+                    .row_data(index)
+                    .filter(|c| c.kind != 3)
+                    .map(|c| c.persona_id.to_string())
+                    .ok_or("人格已变更")?;
                 let target = lib
                     .custom
                     .get(&target_id)
@@ -606,23 +743,40 @@ impl Controller {
                 });
                 return Ok(());
             }
-            "delete-at" => {
-                let target_id = ids(lib).get(index).cloned().ok_or("人格已变更")?;
-                if !lib.custom.contains_key(&target_id) {
-                    return Err("内置预设不可删除".into());
+            "request-delete" | "delete-at" => {
+                let pending = s.get_persona_delete_id();
+                s.set_persona_delete_id(Default::default());
+                if !s.get_persona_detail_open() || s.get_persona_detail_index() != index as i32 {
+                    return Err("请重新打开人格详情".into());
                 }
-                if !s.get_persona_detail_confirm() {
-                    s.set_persona_detail_confirm(true);
+                let target_id = s
+                    .get_persona_cards()
+                    .row_data(index)
+                    .filter(|c| c.kind != 3)
+                    .map(|c| c.persona_id.to_string())
+                    .ok_or("人格已变更")?;
+                if action == "request-delete" {
+                    if !lib.custom.contains_key(&target_id) || presets().contains_key(&target_id) {
+                        return Err("内置预设不可删除".into());
+                    }
+                    s.set_persona_delete_id(target_id.into());
                     return Ok(());
                 }
-                lib.custom.remove(&target_id);
-                if lib.active == target_id {
-                    lib.active.clear();
+                delete_custom(lib, &target_id, pending.as_str())?;
+                if lib.custom.is_empty() && s.get_persona_filter() == 2 {
+                    s.set_persona_filter(0);
                 }
-                s.set_persona_detail_confirm(false);
                 s.set_persona_detail_open(false);
             }
-            "select" => lib.active = ids(lib).get(index).ok_or("人格已变更")?.clone(),
+            "select" => {
+                let target_id = s
+                    .get_persona_cards()
+                    .row_data(index)
+                    .filter(|c| c.kind != 3)
+                    .map(|c| c.persona_id.to_string())
+                    .ok_or("人格已变更")?;
+                lib.active = target_id;
+            }
             "reset" => lib.active.clear(),
             "new" | "copy" | "edit" => {
                 if action == "new" {
@@ -643,8 +797,8 @@ impl Controller {
                     s.set_persona_confirm(true);
                     return Ok(());
                 }
-                lib.custom.remove(&lib.active);
-                lib.active.clear();
+                let id = lib.active.clone();
+                delete_custom(lib, &id, &id)?;
                 s.set_persona_confirm(false);
             }
             "save" => {
@@ -661,13 +815,17 @@ impl Controller {
                     && !pairs.is_empty()
                 {
                     let root = lumi_core::config::AppConfig::data_dir();
-                    if let Ok(mut vault) = crate::chat_memory::Vault::read(&root, &id) {
-                        if vault.merge_voice_samples(&pairs) > 0 {
+                    if let Ok(mut vault) = crate::chat_memory::Vault::read(&root, &id)
+                        && vault.merge_voice_samples(&pairs) > 0 {
                             let _ = vault.write(&root);
                         }
-                    }
                 }
                 s.set_pending_voice_samples(Default::default());
+                let cached_tid = s.get_history_task_id().to_string();
+                if !cached_tid.is_empty() {
+                    chat::import_cache::remove(&cached_tid);
+                    s.set_history_task_id(Default::default());
+                }
                 lib.custom.insert(id.clone(), p);
                 lib.active = id;
             }
@@ -794,4 +952,68 @@ pub(super) fn test_editor(ui: &SettingsCenter) {
     assert_eq!(parse(&serde_json::to_string(&p).unwrap()).unwrap(), p);
     s.set_persona_probability("101".into());
     assert!(draft(&s).is_err());
+}
+
+#[test]
+fn persona_delete_only_confirmed_custom() {
+    let mut lib = Library::default();
+    for id in ["a", "b"] {
+        lib.custom.insert(id.into(), presets()["lumi"].clone());
+    }
+    lib.active = "a".into();
+    let original = lib.clone();
+    for id in ids(&Library::default()) {
+        assert!(delete_custom(&mut lib, &id, &id).is_err());
+    }
+    assert!(delete_custom(&mut lib, "b", "a").is_err());
+    assert_eq!(lib, original);
+    delete_custom(&mut lib, "b", "b").unwrap();
+    assert_eq!(lib.active, "a");
+    assert!(delete_custom(&mut lib, "b", "b").is_err());
+    delete_custom(&mut lib, "a", "a").unwrap();
+    assert_eq!(lib, Library::default());
+}
+
+#[test]
+fn persona_detail_actions_render() {
+    let window = super::tests::test_settings_window();
+    let ui = SettingsCenter::new().unwrap();
+    let s = ui.global::<Settings>();
+    s.set_page(14);
+    let mut lib = Library::default();
+    let mut custom = presets()["lumi"].clone();
+    custom.name = "小雨".into();
+    lib.custom.insert("custom-test".into(), custom);
+    let (w, h) = (1050, 820);
+    window.set_size(slint::PhysicalSize::new(w, h));
+    ui.show().unwrap();
+    for (label, active, detail, pending) in [
+        ("builtin", "lumi", "lumi", ""),
+        ("custom", "lumi", "custom-test", ""),
+        ("current", "custom-test", "custom-test", ""),
+        ("confirm", "custom-test", "custom-test", "custom-test"),
+    ] {
+        lib.active = active.into();
+        sync(&ui, &lib);
+        let index = ids(&lib).iter().position(|id| id == detail).unwrap();
+        s.set_persona_detail_index(index as i32);
+        s.set_persona_detail_open(true);
+        s.set_persona_delete_id(pending.into());
+        let mut pixels = vec![slint::Rgb8Pixel::default(); (w * h) as usize];
+        // 首帧只启动弹窗淡入，推进动画后再检查弹窗覆盖区域。
+        slint::platform::update_timers_and_animations();
+        ui.window().request_redraw();
+        window.draw_if_needed(|r| {
+            r.render(&mut pixels, w as usize);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        slint::platform::update_timers_and_animations();
+        ui.window().request_redraw();
+        window.draw_if_needed(|r| {
+            r.render(&mut pixels, w as usize);
+        });
+        super::tests::capture_persona_frame(label, w, h, &pixels);
+        let scrim = pixels[20 * w as usize + 300];
+        assert!(scrim.r < 200 && scrim.g < 200 && scrim.b < 200, "{label}");
+    }
 }

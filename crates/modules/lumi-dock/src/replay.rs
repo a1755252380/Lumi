@@ -175,7 +175,7 @@ fn dock_replay() {
     let mut now = Instant::now();
     let mut sample = |bar: &mut DockBar, active, point, ms| {
         now += Duration::from_millis(ms);
-        bar.update_target(active, Some(point), false, now);
+        bar.update_target(active, Some(point), false, false, now);
     };
     let mut wakes = 0;
     let mut false_opens = 0;
@@ -369,7 +369,7 @@ fn native_first_frame() {
         let start = Instant::now();
         bar.set_revealed(true);
         bar.step(frame);
-        bar.draw(&device, false, false, true, 62, &mut None, &[], &widgets).unwrap();
+        bar.draw(&device, false, false, true, 62, "liquid_glass", false, &mut None, &[], &widgets).unwrap();
         samples.push(start.elapsed());
         assert!(bar.progress() > 0.0 && bar.window.hwnd() != HWND::default());
     }
@@ -507,9 +507,15 @@ fn native_edit_round_trip() {
                     .as_ref()
                     .is_some_and(|drag| drag.active)
             );
+            assert!(runtime.bars[1].external_insertion.is_some());
+            assert!(runtime.bars[1].dirty);
+        }
+        if message == OVERLAY_CAPTURE_LOST {
+            assert!(runtime.bars[1].external_insertion.is_none());
         }
     }
     assert!(runtime.pending_edit.is_none() && runtime.bars[0].drag.is_none());
+    assert!(runtime.bars[1].external_insertion.is_none());
     assert_eq!(runtime.bars[0].config, config.dock.bars[0]);
     assert_eq!(
         std::fs::read(AppConfig::dock_bar_path(&path, &config.dock.bars[0].id)).unwrap(),
@@ -532,6 +538,7 @@ fn native_edit_round_trip() {
         assert!(runtime.handle(&msg, &path, &config).unwrap());
     }
     assert!(runtime.pending_edit.is_some());
+    assert!(runtime.bars[1].external_insertion.is_none());
     wait_for_save(&mut manager, &config);
     let saved = AppConfig::load(&path).unwrap();
     assert!(saved.dock.bars[0].click_through_gaps);
@@ -617,6 +624,7 @@ fn native_material_matrix() {
     bar.reveal.snap(1.0);
     let widgets = Widgets::default();
     for material in [
+        Follow,
         Transparent,
         AppleGlass,
         ModularPills,
@@ -624,6 +632,13 @@ fn native_material_matrix() {
         PrismGlass,
         AmbientAura,
         MultiGrid,
+        LiquidGlass,
+        Acrylic,
+        Mica,
+        Metal,
+        Paper,
+        Obsidian,
+        Borderless,
     ] {
         bar.config.containers[0].material = material;
         bar.rebuild();
@@ -639,10 +654,14 @@ fn native_material_matrix() {
                                 light,
                                 real_backdrop_blur,
                                 glass_refraction: true,
+                                unified_material: "liquid_glass",
+                                glass_intensity: 65,
+                                wallpaper: None,
                                 reveal_alpha: 1.0,
                                 resizing: None,
                                 hover: Some((0, Some(0))),
                                 dragging: None,
+                                hide_drag_preview: false,
                                 icons: &mut None,
                                 windows: &[],
                                 widgets: &widgets,

@@ -135,6 +135,7 @@ fn dist_sq(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
 }
 
 /// 绘制组件右上角“设置齿轮 + 锁定/解锁”悬浮胶囊与右下角圆弧缩放手柄。
+#[allow(clippy::too_many_arguments)]
 pub fn draw_chrome(
     canvas: &Canvas,
     layout: &ChromeLayout,

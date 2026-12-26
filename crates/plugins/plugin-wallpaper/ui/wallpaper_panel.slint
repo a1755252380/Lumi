@@ -99,6 +99,12 @@ export component AppWindow inherits Window {
     default-font-family: "MiSans";
     background: Theme.bg-canvas;
 
+    public function apply-surface(material: int, tone: int, dark: bool) {
+        Theme.surface = material;
+        Theme.tone = tone;
+        Theme.dark-mode = dark;
+        root.is-light = !dark;
+    }
     in-out property <bool> is-light: false;
     in-out property <bool> we-running: false;
     in-out property <bool> we-paused: false;

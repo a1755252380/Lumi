@@ -4,7 +4,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use lumi_core::config::RobotCompanionStyle;
+use lumi_core::config::{ProactivityLevel, RobotCompanionStyle};
 use serde::Deserialize;
 
 use crate::BubbleTone;
@@ -46,6 +46,14 @@ pub enum BubbleIntent {
     LockScreenReunion,
     RapidWindowSwitch,
     WindowShakeDizzy,
+    RobotTease,
+    IdleWake,
+    TypingFinish,
+    VideoSlacking,
+    IdleDaydream,
+    SceneSwitch,
+    MeetingEnd,
+    MusicComment,
     /// 自定义意图或原始文案（兼容后续新事件线与声明式 JSON 自由扩展）。
     Custom {
         domain: String,
@@ -54,7 +62,7 @@ pub enum BubbleIntent {
 }
 
 impl BubbleIntent {
-    /// 返回用于 L1 JSON 词库查找的精确事件 key（与 `docs/BUBBLE_COPY_SPEC.md` 规范一致）。
+    /// 返回用于 L1 JSON 词库查找的精确事件 key（与 `docs/features/BUBBLE_COPY_SPEC.md` 规范一致）。
     pub fn event_key(&self) -> &str {
         match self {
             Self::TimeMorning => "time_greeting",
@@ -85,6 +93,14 @@ impl BubbleIntent {
             Self::LockScreenReunion => "lock_screen_reunion",
             Self::RapidWindowSwitch => "rapid_window_switch",
             Self::WindowShakeDizzy => "window_shake_dizzy",
+            Self::RobotTease => "robot_tease",
+            Self::IdleWake => "idle_wake",
+            Self::TypingFinish => "typing_finish",
+            Self::VideoSlacking => "video_slacking",
+            Self::IdleDaydream => "idle_daydream",
+            Self::SceneSwitch => "scene_switch",
+            Self::MeetingEnd => "meeting_end",
+            Self::MusicComment => "music_comment",
             Self::Custom { domain, .. } => domain.as_str(),
         }
     }
@@ -113,8 +129,48 @@ impl BubbleIntent {
             Self::LockScreenReunion => "lock_screen_reunion",
             Self::RapidWindowSwitch => "rapid_window_switch",
             Self::WindowShakeDizzy => "window_shake_dizzy",
+            Self::RobotTease => "robot_tease",
+            Self::IdleWake => "idle_wake",
+            Self::TypingFinish => "typing_finish",
+            Self::VideoSlacking => "video_slacking",
+            Self::IdleDaydream => "idle_daydream",
+            Self::SceneSwitch => "scene_switch",
+            Self::MeetingEnd => "meeting_end",
+            Self::MusicComment => "music_comment",
             Self::Custom { domain, .. } => domain.as_str(),
         }
+    }
+
+    /// 重点高价值气泡（双模式融入陪伴聊天时直接入对话流，其余碎碎念仅底栏引用）。
+    pub fn is_high_value(&self) -> bool {
+        matches!(
+            self,
+            Self::TimeMorning
+                | Self::TimeOffWork
+                | Self::TimeLateNight
+                | Self::FocusStreak
+                | Self::LockScreenReunion
+                | Self::SceneSwitch
+                | Self::MeetingEnd
+                | Self::VideoSlacking
+        )
+    }
+
+    /// 纯系统微提示（自动过滤，不融入陪伴聊天，避免刷屏）。
+    pub fn is_system_noise(&self) -> bool {
+        matches!(
+            self,
+            Self::ClipboardCopy
+                | Self::Screenshot
+                | Self::VolumeMuted
+                | Self::VolumeLoud
+                | Self::NetworkOffline
+                | Self::NetworkRestored
+                | Self::HighLoadWarm
+                | Self::HighLoadHot
+                | Self::HighLoadCool
+                | Self::CapsLockShout
+        ) || matches!(self, Self::Custom { domain, .. } if domain.starts_with("sys_"))
     }
 
     /// 将现有事件线 `source_id` 与原始短语映射为结构化 [`BubbleIntent`]，
@@ -245,7 +301,7 @@ pub trait BubblePoolSource {
     fn pop(&mut self, domain: &str, style: RobotCompanionStyle) -> Option<String>;
 }
 
-/// 外置 JSON 词库 Schema（`v1.0` / `v1.1`，详见 `docs/BUBBLE_COPY_SPEC.md`）。
+/// 外置 JSON 词库 Schema（`v1.0` / `v1.1`，详见 `docs/features/BUBBLE_COPY_SPEC.md`）。
 #[derive(Debug, Clone, Deserialize)]
 pub struct BubbleCopyPack {
     #[serde(default)]
@@ -310,6 +366,7 @@ pub struct BubbleCopyEngine {
     pack: Option<BubbleCopyPack>,
     last_ambient: Option<Instant>,
     min_ambient_secs: u64,
+    proactivity: ProactivityLevel,
     event_cooldowns: HashMap<String, Instant>,
 }
 
@@ -320,8 +377,10 @@ impl Default for BubbleCopyEngine {
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0x51a7_2026_beef_cafe);
         let mut engine = Self::with_seed(nanos | 1);
-        // 优先加载运行时热覆盖词库 `config/bubble_copy_l1.json`，其次回退 `assets/bubble_copy_l1.json`。
-        if !engine.load_from_path(Path::new("config/bubble_copy_l1.json"))
+        // 优先加载数据目录中的热覆盖词库 `bubble_copy_l1.json`，其次兼容工作目录与 `assets/bubble_copy_l1.json`。
+        let data_pack = lumi_core::config::AppConfig::data_dir().join("bubble_copy_l1.json");
+        if !engine.load_from_path(&data_pack)
+            && !engine.load_from_path(Path::new("config/bubble_copy_l1.json"))
             && !engine.load_from_path(Path::new("assets/bubble_copy_l1.json"))
         {
             let _ = engine.load_pack_json(include_str!("../../../../assets/bubble_copy_l1.json"));
@@ -338,6 +397,7 @@ impl BubbleCopyEngine {
             pack: None,
             last_ambient: None,
             min_ambient_secs: 15,
+            proactivity: ProactivityLevel::Balanced,
             event_cooldowns: HashMap::new(),
         }
     }
@@ -345,6 +405,11 @@ impl BubbleCopyEngine {
     /// 同步全局主动气泡最短间隔（最低 5 秒），避免底层 60s 硬冷却架空用户拖动条设置。
     pub fn set_min_ambient_interval(&mut self, secs: u64) {
         self.min_ambient_secs = secs.max(5);
+    }
+
+    /// 同步主动打扰程度档位（统一调节单事件冷却与概率倍率，静默档阻断主动气泡）。
+    pub fn set_proactivity(&mut self, level: ProactivityLevel) {
+        self.proactivity = level;
     }
 
     /// 从 JSON 字符串加载 L1 词库包（供单元测试、热重载与 `import_bubble_copy.bat` 配合使用）。
@@ -407,6 +472,9 @@ impl BubbleCopyEngine {
         ambient: bool,
         mood_line: Option<&str>,
     ) -> Option<String> {
+        if ambient && !self.proactivity.allow_ambient() {
+            return None;
+        }
         if ambient
             && self
                 .last_ambient
@@ -417,10 +485,15 @@ impl BubbleCopyEngine {
         let key = intent.event_key();
         let rule = persona.and_then(|p| p.events.get(key));
         let event = self.pack.as_ref().and_then(|p| p.events.get(key));
-        let cooldown = rule
+        let raw_cooldown = rule
             .and_then(|r| r.cooldown)
             .map(u64::from)
             .unwrap_or_else(|| event.map_or(0, |e| e.cooldown_sec));
+        let cooldown = if ambient && rule.and_then(|r| r.cooldown).is_none() {
+            ((raw_cooldown as f32) * self.proactivity.cooldown_scale()).round() as u64
+        } else {
+            raw_cooldown
+        };
         let scale = persona.map_or(1.0, |p| {
             if ambient {
                 p.initiative as f32 / 65.0
@@ -428,10 +501,11 @@ impl BubbleCopyEngine {
                 p.speech as f32 / 70.0
             }
         });
+        let proactivity_prob = if ambient { self.proactivity.prob_scale() } else { 1.0 };
         let chance = rule
             .and_then(|r| r.probability)
             .map_or_else(
-                || event.map_or(1.0, |e| e.speak_prob) * scale,
+                || event.map_or(1.0, |e| e.speak_prob) * scale * proactivity_prob,
                 |v| v as f32 / 100.0,
             )
             .clamp(0., 1.);
@@ -916,6 +990,53 @@ fn templates_for(intent: &BubbleIntent, style: RobotCompanionStyle) -> &'static 
         ],
         BubbleIntent::RapidWindowSwitch => &["切窗好快，眼睛跟不上啦", "多线程切换大师{soft_tail}"],
         BubbleIntent::WindowShakeDizzy => &["别晃啦，天旋地转了~", "头好晕呀…"],
+        BubbleIntent::RobotTease => {
+            if playful {
+                &[
+                    "晃来晃去干嘛呀，头晕啦~",
+                    "别拿鼠标逗我玩啦✨",
+                    "眼睛跟不上你啦{soft_tail}",
+                ]
+            } else {
+                &["别老晃鼠标逗我啦", "头有点晕咯{soft_tail}"]
+            }
+        }
+        BubbleIntent::IdleWake => &[
+            "回来啦，刚刚在偷看你呢{soft_tail}",
+            "欢迎回桌，继续加油呀✨",
+            "刚打了个盹，你回来咯",
+        ],
+        BubbleIntent::TypingFinish => &[
+            "一口气敲了这么久，晃晃手腕呀",
+            "这段写顺了吧，歇口气{soft_tail}",
+            "打字好认真，给你点个赞✨",
+        ],
+        BubbleIntent::VideoSlacking => &[
+            "抓到一只悄悄看视频的你{soft_tail}",
+            "摸会儿鱼也没关系啦✨",
+            "工作间隙充会儿电吧",
+        ],
+        BubbleIntent::IdleDaydream => &[
+            "刚才在岛里发了会儿呆，忙啥呢~",
+            "悄悄看你一眼，一切都顺吗✨",
+            "{period}过得怎么样呀{soft_tail}",
+            "我一直都在旁边陪着你呢",
+        ],
+        BubbleIntent::SceneSwitch => &[
+            "切换节奏啦，{detail}",
+            "换个窗口透透气也好呀{soft_tail}",
+            "忙完一阵换换脑子吧✨",
+        ],
+        BubbleIntent::MeetingEnd => &[
+            "麦克风关啦，会议终于结束咯✨",
+            "开完会缓口气吧，{care_action}",
+            "辛苦啦，刚刚开会没累着吧",
+        ],
+        BubbleIntent::MusicComment => &[
+            "在听《{detail}》呀，挺有感觉✨",
+            "切到《{detail}》啦，节奏不错",
+            "陪你一起听《{detail}》{soft_tail}",
+        ],
         BubbleIntent::Custom { .. } => &[],
     }
 }
@@ -923,6 +1044,20 @@ fn templates_for(intent: &BubbleIntent, style: RobotCompanionStyle) -> &'static 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bubble_length_matches_import_samples() {
+        let samples: HashMap<String, String> =
+            serde_json::from_str(include_str!("../tests/fixtures/bubble_copy_lengths.json"))
+                .unwrap();
+        for (id, text) in samples {
+            assert_eq!(
+                sanitize_bubble_copy(&text).is_some(),
+                id.starts_with("accept_"),
+                "{id}"
+            );
+        }
+    }
 
     struct MockPool(Option<String>);
     impl BubblePoolSource for MockPool {

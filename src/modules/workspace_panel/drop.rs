@@ -32,7 +32,7 @@ pub(crate) fn accepts_files(data: &IDataObject) -> bool {
 fn file_format() -> FORMATETC {
     FORMATETC {
         cfFormat: CF_HDROP.0,
-        dwAspect: DVASPECT_CONTENT.0 as u32,
+        dwAspect: DVASPECT_CONTENT.0,
         lindex: -1,
         tymed: TYMED_HGLOBAL.0 as u32,
         ..Default::default()
@@ -231,7 +231,7 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(effect, DROPEFFECT_COPY);
-        assert_eq!(panel.state.borrow().files, [path.clone()]);
+        assert_eq!(panel.state.borrow().files, std::slice::from_ref(&path));
 
         super::super::activate(panel.hwnd, super::super::Hit::Remove(0));
         assert!(panel.state.borrow().files.is_empty());

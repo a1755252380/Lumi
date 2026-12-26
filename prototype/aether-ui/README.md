@@ -37,4 +37,4 @@
 
 ## 同步回正式实现
 
-在原型中确认视觉或交互调整后，按 `docs/AETHER_UI.md` 与 `docs/COMPONENTS.md` 同步修改 `crates/foundation/aether-ui/ui/` 对应 `.slint` 文件，并通过 `cargo run -p aether-gallery` 进行原生端验收。
+在原型中确认视觉或交互调整后，按 `docs/components/AETHER_UI.md` 与 `docs/components/COMPONENTS.md` 同步修改 `crates/foundation/aether-ui/ui/` 对应 `.slint` 文件，并通过 `cargo run -p aether-gallery` 进行原生端验收。

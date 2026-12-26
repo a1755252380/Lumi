@@ -1,0 +1,47 @@
+#panel .record {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--inset);
+  align-items: center;
+}
+#panel .record input[type="text"],
+#panel #query {
+  width: 100%;
+  min-width: 0;
+}
+#panel .record input[type="text"] {
+  margin-block: 6px;
+}
+#panel summary {
+  cursor: pointer;
+  color: var(--sub);
+}
+#panel .options {
+  display: grid;
+  gap: 8px;
+}
+#panel .foot {
+  flex-wrap: wrap;
+}
+#panel .foot small {
+  flex: 1;
+}
+#panel .speaker {
+  color: var(--active);
+  font-weight: 600;
+}
+#panel .answer {
+  background: var(--soft);
+}
+#panel .record:has(input:checked) {
+  box-shadow: inset 3px 0 var(--accent);
+}
+@media (max-width: 760px) {
+  #panel .record {
+    grid-template-columns: 1fr;
+  }
+  #panel .options {
+    display: flex;
+    flex-wrap: wrap;
+  }
+}

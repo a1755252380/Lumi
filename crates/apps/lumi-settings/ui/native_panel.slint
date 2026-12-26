@@ -1,3 +1,4 @@
+import { Settings } from "settings.slint";
 import {
     Theme, PanelButton, FlatCard, CountButton, SettingInput, JellyToggle, IntervalBar, ScopedLoadingOverlay
 } from "@aether-ui";
@@ -93,19 +94,26 @@ export global NativePanel {
     callback edit-input(string, string);
 }
 
+component NativeSurfaceCard inherits FlatCard {
+    background: Theme.surface == 7 ? Theme.surface-colors[Settings.desktop-index] : Theme.card-fill;
+}
+
 export component NativePanelView inherits Rectangle {
-    background: transparent;
+    // 宿主外框保留设置中心颜色，面板自身在原生模式下读取桌面方案。
+    private property <bool> dark-fallback: Theme.surface == 7 && Settings.desktop-index == 5;
+    private property <color> panel-accent: Theme.surface == 7 ? Theme.tones[Settings.desktop-index] : Theme.accent-primary;
+    background: Theme.surface == 7 ? Theme.surface-colors[Settings.desktop-index] : transparent;
     min-height: content.preferred-height;
 
     content := VerticalLayout {
         width: parent.width;
         spacing: 12px;
 
-    if !NativePanel.ready: FlatCard {
+    if !NativePanel.ready: NativeSurfaceCard {
         height: 160px;
         Text {
             text: "正在加载插件面板…";
-            color: Theme.text-subdued;
+            color: root.dark-fallback ? #c1c3d1 : Theme.text-subdued;
             font-size: Theme.body-size;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -144,7 +152,7 @@ export component NativePanelView inherits Rectangle {
     if NativePanel.ready && NativePanel.banner != "": Text {
         text: NativePanel.banner;
         font-size: Theme.caption-size;
-        color: Theme.text-subdued;
+        color: root.dark-fallback ? #c1c3d1 : Theme.text-subdued;
         wrap: word-wrap;
     }
 
@@ -154,7 +162,7 @@ export component NativePanelView inherits Rectangle {
             spacing: 10px;
 
             // kind == 0: 内联表单卡片
-            if section.kind == 0: FlatCard {
+            if section.kind == 0: NativeSurfaceCard {
                 VerticalLayout {
                     padding: 14px;
                     spacing: 10px;
@@ -185,11 +193,11 @@ export component NativePanelView inherits Rectangle {
             }
 
             // kind == 1: 卡片列表（含空态）
-            if section.kind == 1 && section.items.length == 0: FlatCard {
+            if section.kind == 1 && section.items.length == 0: NativeSurfaceCard {
                 height: section.compact ? 180px : 160px;
                 Text {
                     text: section.empty-text;
-                    color: Theme.text-subdued;
+                    color: root.dark-fallback ? #c1c3d1 : Theme.text-subdued;
                     font-size: Theme.body-size;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -199,11 +207,11 @@ export component NativePanelView inherits Rectangle {
             if section.kind == 1 && section.items.length > 0: VerticalLayout {
                 spacing: section.compact ? 8px : 10px;
 
-                for item in section.items: FlatCard {
+                for item in section.items: NativeSurfaceCard {
                     border-radius: section.compact ? Theme.tile-radius : Theme.card-radius;
                     border-color: item.highlight == 1 ? Theme.amber
                         : item.highlight == 2 ? Theme.mint
-                        : item.highlight == 3 ? Theme.accent-primary
+                        : item.highlight == 3 ? root.panel-accent
                         : item.highlight == 4 ? Theme.danger
                         : Theme.border-faint;
 
@@ -221,14 +229,14 @@ export component NativePanelView inherits Rectangle {
                                     text: item.title;
                                     font-size: section.compact ? Theme.body-size : Theme.subtitle-size;
                                     font-weight: 700;
-                                    color: Theme.text-bright;
+                                    color: root.dark-fallback ? #f3f4f6 : Theme.text-bright;
                                     vertical-alignment: center;
                                 }
                                 for badge in item.badges: Rectangle {
                                     border-radius: Theme.badge-radius;
                                     background: badge.tone == 1 ? #E5A05526
                                         : badge.tone == 2 ? #4CC38A24
-                                        : badge.tone == 3 ? Theme.accent-primary.transparentize(0.84)
+                                        : badge.tone == 3 ? root.panel-accent.transparentize(0.84)
                                         : badge.tone == 4 ? #F0706A24
                                         : Theme.bg-control;
                                     HorizontalLayout {
@@ -242,7 +250,7 @@ export component NativePanelView inherits Rectangle {
                                             font-weight: 600;
                                             color: badge.tone == 1 ? Theme.amber
                                                 : badge.tone == 2 ? Theme.mint
-                                                : badge.tone == 3 ? Theme.accent-primary
+                                                : badge.tone == 3 ? root.panel-accent
                                                 : badge.tone == 4 ? Theme.danger
                                                 : Theme.text-secondary;
                                             vertical-alignment: center;
@@ -290,9 +298,9 @@ export component NativePanelView inherits Rectangle {
                             font-size: Theme.hint-size;
                             color: line.tone == 1 ? Theme.amber
                                 : line.tone == 2 ? Theme.mint
-                                : line.tone == 3 ? Theme.accent-primary
+                                : line.tone == 3 ? root.panel-accent
                                 : line.tone == 4 ? Theme.danger
-                                : Theme.text-subdued;
+                                : root.dark-fallback ? #c1c3d1 : Theme.text-subdued;
                             overflow: elide;
                         }
                     }
@@ -318,7 +326,7 @@ export component NativePanelView inherits Rectangle {
             }
 
             // kind == 2: 时间轴区间条卡片
-            if section.kind == 2: FlatCard {
+            if section.kind == 2: NativeSurfaceCard {
                 VerticalLayout {
                     padding: 14px;
                     spacing: 8px;
@@ -326,7 +334,7 @@ export component NativePanelView inherits Rectangle {
                         text: section.title;
                         font-size: Theme.subtitle-size;
                         font-weight: 600;
-                        color: Theme.text-bright;
+                        color: root.dark-fallback ? #f3f4f6 : Theme.text-bright;
                     }
                     for bar in section.bars: HorizontalLayout {
                         height: 24px;
@@ -335,7 +343,7 @@ export component NativePanelView inherits Rectangle {
                             width: 150px;
                             text: bar.label;
                             font-size: Theme.caption-size;
-                            color: Theme.text-secondary;
+                            color: root.dark-fallback ? #c1c3d1 : Theme.text-secondary;
                             overflow: elide;
                             vertical-alignment: center;
                         }
@@ -347,14 +355,14 @@ export component NativePanelView inherits Rectangle {
                                 y: 7px;
                                 start: bar.start;
                                 span: bar.span;
-                                fill: bar.failed ? Theme.danger : Theme.accent-primary;
+                                fill: bar.failed ? Theme.danger : root.panel-accent;
                             }
                         }
                         Text {
                             width: 86px;
                             text: bar.duration;
                             font-size: Theme.caption-size;
-                            color: Theme.text-primary;
+                            color: root.dark-fallback ? #f3f4f6 : Theme.text-primary;
                             horizontal-alignment: right;
                             vertical-alignment: center;
                         }
@@ -363,7 +371,7 @@ export component NativePanelView inherits Rectangle {
             }
 
             // kind == 3: 只读详情/日志卡片
-            if section.kind == 3: FlatCard {
+            if section.kind == 3: NativeSurfaceCard {
                 VerticalLayout {
                     padding: 14px;
                     spacing: 8px;
@@ -371,13 +379,13 @@ export component NativePanelView inherits Rectangle {
                         text: section.title;
                         font-size: Theme.subtitle-size;
                         font-weight: 600;
-                        color: Theme.text-bright;
+                        color: root.dark-fallback ? #f3f4f6 : Theme.text-bright;
                     }
                     Text {
                         text: section.body;
                         font-family: "Cascadia Mono";
                         font-size: Theme.caption-size;
-                        color: Theme.text-secondary;
+                        color: root.dark-fallback ? #c1c3d1 : Theme.text-secondary;
                         wrap: word-wrap;
                     }
                 }

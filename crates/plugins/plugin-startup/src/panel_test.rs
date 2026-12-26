@@ -73,6 +73,24 @@ fn cross_process_panel() {
 fn run_panel(parent_hwnd: u64) {
     let win = ManagerWindow::new().unwrap();
     let panel = EmbedController::default();
+    let independent = ManagerWindow::new().unwrap();
+    let publish = |revision: u64, embedded: &str| {
+        assert!(
+            lumi_sdk::surface::CURRENT
+                .accept(serde_json::json!({
+                    "revision":revision,
+                    "embedded":{"material":embedded,"tone":"default","dark":false},
+                    "standalone":{"material":"metal","tone":"default","dark":true}
+                }))
+                .embedded
+        );
+    };
+    publish(1, "paper");
+    lumi_sdk::apply_panel_surface!(independent, false);
+    independent
+        .window()
+        .set_position(slint::PhysicalPosition::new(-30000, -30000));
+    independent.show().unwrap();
     let mut req = PanelEmbed {
         parent_hwnd,
         x: 222,
@@ -90,9 +108,15 @@ fn run_panel(parent_hwnd: u64) {
         match step {
             0 => {
                 win.set_embedded(true);
+                lumi_sdk::apply_panel_surface!(win, true);
                 panel.attach(&win, req, |_| panic!("挂载失败"));
             }
             1..=3 => {
+                assert!(independent.window().is_visible());
+                assert_eq!(independent.get_surface_index(), 3);
+                assert!(independent.get_dark_mode());
+                assert_eq!(win.get_surface_index(), if step == 2 { 3 } else { 4 });
+                assert!(!win.get_dark_mode());
                 let child = hwnd(win.window()).unwrap();
                 // SAFETY: 仅读写自己的测试面板，模拟后端覆盖挂载状态。
                 unsafe {
@@ -118,17 +142,24 @@ fn run_panel(parent_hwnd: u64) {
                         (req.x, req.y, req.width, req.height)
                     );
                     if step == 1 {
+                        publish(2, "metal");
+                        lumi_sdk::apply_panel_surface!(win, true);
                         let _ = ShowWindow(child, SW_HIDE);
                         let _ = SetParent(child, HWND::default());
                         SetWindowLongPtrW(child, GWL_STYLE, WS_POPUP.0 as isize);
                         SetWindowLongPtrW(child, GWL_EXSTYLE, WS_EX_APPWINDOW.0 as isize);
                         assert!(!panel.is_embedded());
                     } else if step == 2 {
+                        publish(3, "paper");
+                        lumi_sdk::apply_panel_surface!(win, true);
                         req.width -= 100;
                         req.x += 10;
                         panel.attach(&win, req, |_| panic!("调整尺寸失败"));
                     } else {
                         panel.detach(&win);
+                        publish(4, "mica");
+                        lumi_sdk::apply_panel_surface!(win, true);
+                        assert_eq!(win.get_surface_index(), 2);
                         panel.attach(&win, req, |_| panic!("重新挂载失败"));
                         panel.detach(&win);
                     }
@@ -138,6 +169,7 @@ fn run_panel(parent_hwnd: u64) {
                 assert!(!panel.is_embedded());
                 assert!(!win.window().is_visible());
                 if step == 6 {
+                    independent.hide().unwrap();
                     slint::quit_event_loop().unwrap();
                 }
             }

@@ -7,6 +7,9 @@ edition = "2024"
 lumi-core = { path = "../../foundation/lumi-core" }
 lumi-audio = { path = "../../providers/lumi-audio" }
 lumi-render = { path = "../../foundation/lumi-render" }
+notify = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 windows = { workspace = true, features = [
     "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis",

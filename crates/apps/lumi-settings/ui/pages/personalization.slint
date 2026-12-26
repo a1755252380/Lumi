@@ -1,4 +1,4 @@
-import { Card as FieldCard, JellyToggle, QuietButton, Theme } from "@aether-ui";
+import { Card as FieldCard, JellySegment, JellyToggle, OptionItem, QuietButton, Theme } from "@aether-ui";
 import { FieldRow } from "../fields.slint";
 import { Settings } from "../settings.slint";
 
@@ -68,39 +68,166 @@ component ScenicVista inherits Rectangle {
     }
 }
 
-component ScopeRow inherits VerticalLayout {
+component StatusPill inherits Rectangle {
+    in property <string> label;
+    in property <bool> warm: false;
+    in property <bool> neutral: false;
+    height: 22px;
+    width: pill-text.preferred-width + 16px;
+    border-radius: 11px;
+    background: root.warm ? Theme.amber.transparentize(0.82)
+        : root.neutral ? Theme.bg-control.transparentize(0.35)
+        : Theme.accent-soft;
+    border-width: root.neutral ? 1px : 0px;
+    border-color: Theme.border-subtle;
+    pill-text := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        color: root.warm ? Theme.text-primary
+            : root.neutral ? Theme.text-secondary
+            : Theme.accent-text;
+        font-size: Theme.hint-size;
+        font-weight: root.neutral ? 500 : 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component ScopeTile inherits Rectangle {
     in property <string> label;
     in-out property <bool> checked;
-    in property <bool> divided: true;
+    in property <bool> shortcut: false;
+    in property <bool> warn: false;
+    callback jump();
+    callback toggled(bool);
 
-    if root.divided: Rectangle {
-        height: 1px;
-        background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
-    }
+    horizontal-stretch: 1;
+    height: 44px;
+    border-radius: Theme.field-radius;
+    background: Theme.bg-control.transparentize(0.45);
+    border-width: 1px;
+    border-color: root.warn ? Theme.amber.transparentize(0.55) : Theme.border-subtle;
+
     HorizontalLayout {
-        height: 52px;
-        padding-left: Theme.row-inset;
-        padding-right: Theme.row-inset;
-        spacing: 12px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
         Text {
             text: root.label;
             color: Theme.text-primary;
-            font-size: 13px;
+            font-size: Theme.field-size;
             font-weight: 500;
             vertical-alignment: center;
             horizontal-stretch: 1;
             overflow: elide;
         }
-        JellyToggle {
-            label: root.label;
-            checked: root.checked;
-            changed(on) => { root.checked = on; }
+        if root.shortcut: VerticalLayout {
+            alignment: center;
+            QuietButton {
+                label: "→";
+                ghost: true;
+                width: 28px;
+                height: 26px;
+                activated => { root.jump(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            JellyToggle {
+                label: root.label;
+                checked: root.checked;
+                changed(on) => {
+                    root.toggled(on);
+                    if !root.shortcut { root.checked = on; }
+                }
+            }
         }
     }
 }
 
-export component ThemeCenterPage inherits VerticalLayout {
-    spacing: Theme.section-gap;
+component WidgetTile inherits Rectangle {
+    in property <int> idx;
+    in property <string> label;
+    in property <bool> checked;
+    in property <bool> master-enabled: true;
+    callback toggled(bool);
+
+    horizontal-stretch: 1;
+    height: 50px;
+    border-radius: Theme.switch-radius;
+    background: root.checked ? Theme.visual-card-bg : Theme.bg-control.transparentize(0.45);
+    border-width: 1px;
+    border-color: root.checked ? Theme.accent-primary.transparentize(0.62) : Theme.border-subtle;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 26px;
+                height: 26px;
+                border-radius: Theme.badge-radius;
+                background: root.checked ? Theme.accent-soft : Theme.bg-control;
+                Path {
+                    x: 5px;
+                    y: 5px;
+                    width: 16px;
+                    height: 16px;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    fill: transparent;
+                    stroke: root.checked ? Theme.accent-text : Theme.text-muted;
+                    stroke-width: 1.5px;
+                    commands: root.idx == 0 ? "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0 -11z M8 4.8V8L10.2 9.4"
+                        : root.idx == 1 ? "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0 -11z M8 6.3a1.7 1.7 0 1 0 0 3.4a1.7 1.7 0 1 0 0 -3.4z"
+                        : root.idx == 2 ? "M3.2 3.2h9.6v9.6H3.2z M6 6h4v4H6z"
+                        : root.idx == 3 ? "M4.5 2.5h7 M4.5 13.5h7 M5.5 2.5C5.5 5.5 10.5 5.5 10.5 8S5.5 10.5 5.5 13.5 M10.5 2.5C10.5 5.5 5.5 5.5 5.5 8S10.5 10.5 10.5 13.5"
+                        : root.idx == 4 ? "M2.5 3.5h11v10h-11z M2.5 6.8h11 M5.5 2v2.4 M10.5 2v2.4"
+                        : root.idx == 5 ? "M5 11.5h6.2a2.5 2.5 0 0 0 .3-5a3.6 3.6 0 0 0-6.8-1A2.8 2.8 0 0 0 5 11.5z"
+                        : root.idx == 6 ? "M2.2 4.8h10.4v6.4H2.2z M13.8 6.8v2.4 M4.8 7h3.8v2H4.8z"
+                        : root.idx == 7 ? "M2.8 2.8h10.4v10.4H2.8z M5.2 8.2L7 10L10.8 6"
+                        : root.idx == 8 ? "M3 4.2h10v6.2H7.2L4 12.6v-2.2H3z"
+                        : "M3 4.5h10 M3 8h7.5 M3 11.5h5.5 M12.2 7.2v4.6a1.1 1.1 0 1 1-1.1-1.1";
+                }
+            }
+        }
+        Text {
+            text: root.label;
+            color: Theme.text-primary;
+            font-size: Theme.body-size;
+            font-weight: 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            JellyToggle {
+                enabled: root.master-enabled && !Settings.form-busy;
+                label: root.label;
+                checked: root.checked;
+                changed(on) => { root.toggled(on); }
+            }
+        }
+    }
+}
+
+export component ThemeCenterPage inherits HorizontalLayout {
+    callback open-material();
+    alignment: center;
+
+    private property <int> scene;
+    private property <bool> scope-expanded: false;
+    private property <length> inner-width: min(1080px, root.width);
+    private property <bool> narrow: root.inner-width < 740px;
+
+    function preview(id: string) {
+        Settings.preview-theme(id, root.scope-app, root.scope-island, root.scope-dock, root.scope-widget,
+            root.scope-atmosphere, root.scope-taskbar, root.scope-layout, root.scope-hide-icons);
+    }
 
     private property <[ThemePresetVisual]> presets: [
         {
@@ -175,345 +302,1076 @@ export component ThemeCenterPage inherits VerticalLayout {
             dock-radius: 11px,
             clock-color: #F8F4FF,
         },
+        {
+            id: "warm_paper",
+            label: "暖纸书房",
+            sky: #E7DFD1,
+            glow: #F7F2E8,
+            hill: #CBBFA9,
+            base: #8B7E6A,
+            light-island: true,
+            dock-bg: #F4F2ECE6,
+            dock-radius: 9px,
+            clock-color: #242320,
+        },
+        {
+            id: "anodized_studio",
+            label: "精密工坊",
+            sky: #232833,
+            glow: #4B5566,
+            hill: #323846,
+            base: #151820,
+            light-island: false,
+            dock-bg: #2A2F3AE8,
+            dock-radius: 9px,
+            clock-color: #E2E8F0,
+        },
+        {
+            id: "editorial_borderless",
+            label: "极境无界",
+            sky: #2D3748,
+            glow: #94A3B8,
+            hill: #334155,
+            base: #0F172A,
+            light-island: false,
+            dock-bg: #0F172A40,
+            dock-radius: 14px,
+            clock-color: #FFFFFF,
+        },
     ];
     private property <int> selected-look:
-        Settings.active-theme-preset == "liquid_glass_light" ? 1
-        : Settings.active-theme-preset == "obsidian_midnight" ? 2
-        : Settings.active-theme-preset == "cyber_neon" ? 3
-        : Settings.active-theme-preset == "forest_cream" ? 4
-        : Settings.active-theme-preset == "macos_studio" ? 5
+        Settings.preview-id == "liquid_glass_light" ? 1
+        : Settings.preview-id == "obsidian_midnight" ? 2
+        : Settings.preview-id == "cyber_neon" ? 3
+        : Settings.preview-id == "forest_cream" ? 4
+        : Settings.preview-id == "macos_studio" ? 5
+        : Settings.preview-id == "warm_paper" ? 6
+        : Settings.preview-id == "anodized_studio" ? 7
+        : Settings.preview-id == "editorial_borderless" ? 8
         : 0;
     private property <bool> scope-app: true;
     private property <bool> scope-island: true;
     private property <bool> scope-dock: true;
+    private property <bool> scope-widget: true;
+    private property <bool> scope-atmosphere: true;
+    private property <bool> scope-taskbar: true;
+    private property <bool> scope-layout: false;
+    private property <bool> scope-hide-icons: false;
+
+    changed scope-app => { root.preview(""); }
+    changed scope-island => { root.preview(""); }
+    changed scope-dock => { root.preview(""); }
+    changed scope-widget => { root.preview(""); }
+    changed scope-atmosphere => { root.preview(""); }
+    changed scope-taskbar => { root.preview(""); }
+    changed scope-layout => { root.preview(""); }
+    changed scope-hide-icons => { root.preview(""); }
 
     private property <ThemePresetVisual> current: root.presets[root.selected-look];
+    private property <bool> is-active-modified:
+        root.current.id != "custom"
+        && root.current.id == Settings.active-theme-preset
+        && Settings.active-theme-modified;
+    private property <string> display-title:
+        Settings.import-name != "" ? "导入预览 · " + Settings.import-name
+        : root.is-active-modified ? root.current.label + " · 自定义"
+        : root.current.label;
+    private property <int> appearance-count:
+        (Settings.material-follow ? 1 : 0)
+        + (root.scope-app ? 1 : 0)
+        + (root.scope-island ? 1 : 0)
+        + (root.scope-dock ? 1 : 0)
+        + (root.scope-widget ? 1 : 0)
+        + (root.scope-atmosphere ? 1 : 0)
+        + (root.scope-taskbar ? 1 : 0);
+    private property <int> enabled-widgets-count:
+        (Settings.widget-switches[0] ? 1 : 0)
+        + (Settings.widget-switches[1] ? 1 : 0)
+        + (Settings.widget-switches[2] ? 1 : 0)
+        + (Settings.widget-switches[3] ? 1 : 0)
+        + (Settings.widget-switches[4] ? 1 : 0)
+        + (Settings.widget-switches[5] ? 1 : 0)
+        + (Settings.widget-switches[6] ? 1 : 0)
+        + (Settings.widget-switches[7] ? 1 : 0)
+        + (Settings.widget-switches[8] ? 1 : 0)
+        + (Settings.widget-switches[9] ? 1 : 0);
+    private property <[OptionItem]> scene-options: [
+        { label: "桌面", enabled: true },
+        { label: "设置窗口", enabled: true },
+        { label: "插件", enabled: true },
+    ];
+    private property <int> gallery-cols: root.narrow ? 2 : 4;
+    private property <int> gallery-rows: root.narrow ? 4 : 2;
 
-    // 标题行
-    HorizontalLayout {
-        spacing: 12px;
-        Text {
-            text: "桌面主题";
-            color: Theme.text-primary;
-            font-size: 17px;
-            font-weight: 650;
-            vertical-alignment: center;
-        }
-        Text {
-            text: "选择主题预览效果，应用后生效";
-            color: Theme.text-secondary;
-            font-size: 12px;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-        }
-        if Settings.theme-can-undo: QuietButton {
-            label: "撤销上次应用";
-            ghost: true;
-            width: self.min-width;
-            height: 28px;
-            activated => { Settings.undo-theme-apply(); }
-        }
-    }
+    VerticalLayout {
+        width: root.inner-width;
+        spacing: Theme.section-gap;
 
-    // 5 套主题预设卡片栏
-    HorizontalLayout {
-        spacing: 12px;
-        for preset[index] in root.presets: Rectangle {
-            horizontal-stretch: 1;
-            height: 112px;
-            border-radius: 12px;
-            background: Theme.bg-card;
-            border-width: root.selected-look == index ? 2px : 1px;
-            border-color: root.selected-look == index
-                ? Theme.accent-primary
-                : tile-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
-            drop-shadow-color: Theme.card-shadow;
-            drop-shadow-offset-y: 2px;
-            drop-shadow-blur: 10px;
-            clip: true;
-
-            VerticalLayout {
-                padding: 5px;
-                spacing: 0px;
-
-                ScenicVista {
-                    height: 74px;
-                    border-radius: 8px;
-                    sky: preset.sky;
-                    glow: preset.glow;
-                    hill: preset.hill;
-                    base: preset.base;
+        // 区块 1：主预览舞台卡片（顶部紧凑场景切换 + 舒展舞台 + 统一底栏 + 可折叠应用范围）
+        FieldCard {
+            // 卡片顶栏
+            if !root.narrow: HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 12px;
+                padding-bottom: 10px;
+                spacing: 10px;
+                Text {
+                    text: root.display-title;
+                    color: Theme.text-primary;
+                    font-size: Theme.subtitle-size;
+                    font-weight: 650;
+                    vertical-alignment: center;
                 }
+                VerticalLayout {
+                    alignment: center;
+                    StatusPill {
+                        label: Settings.material-dirty ? "预览中" : "当前生效";
+                        warm: Settings.material-dirty;
+                    }
+                }
+                Text {
+                    text: Settings.material-dirty ? "应用后生效，不影响未勾选范围" : "选择下方主题卡片即时预览";
+                    color: Theme.text-muted;
+                    font-size: Theme.caption-size;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    JellySegment {
+                        inline-control: true;
+                        width: 232px;
+                        options: root.scene-options;
+                        selected: root.scene;
+                        changed(i) => { root.scene = i; }
+                    }
+                }
+            }
+            if root.narrow: VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 12px;
+                padding-bottom: 10px;
+                spacing: 8px;
                 HorizontalLayout {
-                    height: 28px;
-                    padding-left: 6px;
-                    padding-right: 6px;
-                    spacing: 4px;
+                    spacing: 8px;
                     Text {
-                        text: preset.label;
-                        color: root.selected-look == index ? Theme.accent-text : Theme.text-primary;
-                        font-size: 12px;
-                        font-weight: root.selected-look == index ? 600 : 500;
+                        text: root.display-title;
+                        color: Theme.text-primary;
+                        font-size: Theme.subtitle-size;
+                        font-weight: 650;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                         overflow: elide;
                     }
-                    if root.selected-look == index: VerticalLayout {
+                    VerticalLayout {
                         alignment: center;
+                        StatusPill {
+                            label: Settings.material-dirty ? "预览中" : "当前生效";
+                            warm: Settings.material-dirty;
+                        }
+                    }
+                }
+                JellySegment {
+                    inline-control: true;
+                    width: 232px;
+                    options: root.scene-options;
+                    selected: root.scene;
+                    changed(i) => { root.scene = i; }
+                }
+            }
+
+            // 预览视口（左右 12px 留白，固定舒展高度）
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                Rectangle {
+                    height: root.narrow ? 210px : 248px;
+                    border-radius: Theme.preview-radius;
+                    clip: true;
+
+                    if root.scene != 0: Rectangle {
+                        property <int> look: root.scene == 1 || Settings.source-index != 7 ? Settings.source-index : Settings.preview-desktop-index;
+                        property <bool> dark: Theme.dark-mode || self.look == 5;
+                        width: parent.width;
+                        height: parent.height;
+                        background: Theme.window-samples[self.look];
+                        scene-frame := Rectangle {
+                            property <int> look: parent.look;
+                            property <bool> ink-dark: parent.dark;
+                            x: parent.width * 0.08;
+                            y: parent.height * 0.1;
+                            width: 84%;
+                            height: 80%;
+                            border-radius: Theme.panel-radius;
+                            background: self.look == 6 ? transparent : Theme.sample-panel[self.look];
+                            border-width: self.look == 6 || self.look == 7 ? 0px : 1px;
+                            border-color: self.look == 0 ? (self.ink-dark ? #ffffff60 : #ffffffdd) : Theme.border-subtle;
+                            drop-shadow-color: self.look == 6 ? transparent : Theme.card-shadow;
+                            drop-shadow-offset-y: 6px;
+                            drop-shadow-blur: 18px;
+                            HorizontalLayout {
+                                padding: Theme.row-inset;
+                                spacing: Theme.item-gap;
+                                if root.scene == 1: Rectangle {
+                                    width: 26%;
+                                    background: scene-frame.look == 6 ? transparent : Theme.bg-sidebar;
+                                    border-radius: Theme.control-radius;
+                                    border-width: scene-frame.look == 0 || scene-frame.look == 1 ? 1px : 0px;
+                                    border-color: Theme.border-subtle;
+                                    Rectangle {
+                                        x: 6px;
+                                        y: parent.height * 0.18;
+                                        width: parent.width - 12px;
+                                        height: 22%;
+                                        background: Theme.nav-active-brush;
+                                        border-radius: 6px;
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: Theme.item-gap;
+                                    Text {
+                                        text: root.scene == 1 ? "界面与主题" : "插件面板";
+                                        color: (scene-frame.ink-dark || scene-frame.look == 6) ? #f3f6ff : Theme.text-primary;
+                                        font-size: Theme.heading-size;
+                                        font-weight: 600;
+                                    }
+                                    Rectangle {
+                                        background: scene-frame.look == 6 ? #ffffff22 : Theme.card-brush;
+                                        border-radius: Theme.control-radius;
+                                        border-width: scene-frame.look == 0 || scene-frame.look == 1 ? 1px : 0px;
+                                        border-color: Theme.border-subtle;
+                                        height: Theme.row-height;
+                                        Rectangle {
+                                            x: parent.width * 0.08;
+                                            y: parent.height * 0.38;
+                                            width: 52%;
+                                            height: 24%;
+                                            background: Theme.accent-primary;
+                                            border-radius: Theme.control-radius;
+                                        }
+                                    }
+                                    Text {
+                                        text: Settings.import-name != "" ? Settings.import-name : root.current.label;
+                                        overflow: elide;
+                                        color: (scene-frame.ink-dark || scene-frame.look == 6) ? #dbe5ff : Theme.text-secondary;
+                                        font-size: Theme.body-size;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.scene == 0: ScenicVista {
+                        width: parent.width;
+                        height: parent.height;
+                        sky: root.current.sky;
+                        glow: root.current.glow;
+                        hill: root.current.hill;
+                        base: root.current.base;
+
+                        // 微氛围粒子示意点
+                        if root.scope-atmosphere: Rectangle {
+                            width: parent.width;
+                            height: parent.height;
+                            Rectangle { x: parent.width * 0.18; y: parent.height * 0.28; width: 4px; height: 4px; border-radius: 2px; background: #FFFFFFB8; }
+                            Rectangle { x: parent.width * 0.76; y: parent.height * 0.22; width: 5px; height: 5px; border-radius: 2.5px; background: #FFF8D2B0; }
+                            Rectangle { x: parent.width * 0.38; y: parent.height * 0.18; width: 3px; height: 3px; border-radius: 1.5px; background: #FFFFFF80; }
+                            Rectangle { x: parent.width * 0.84; y: parent.height * 0.46; width: 4px; height: 4px; border-radius: 2px; background: #FFFFFF85; }
+                            Rectangle { x: parent.width * 0.26; y: parent.height * 0.52; width: 3px; height: 3px; border-radius: 1.5px; background: #FFF4D673; }
+                        }
+
+                        // 左上角桌面图标示意块（随“同步隐藏桌面图标”显隐）
+                        if !root.scope-hide-icons: VerticalLayout {
+                            x: 16px;
+                            y: 20px;
+                            width: 22px;
+                            spacing: 9px;
+                            for _i in [0, 1, 2]: Rectangle {
+                                width: 22px;
+                                height: 22px;
+                                border-radius: 6px;
+                                background: #FFFFFF57;
+                                border-width: 1px;
+                                border-color: #FFFFFF6B;
+                            }
+                        }
+
+                        // 模拟灵动岛
                         Rectangle {
-                            width: 17px;
-                            height: 17px;
-                            border-radius: 8.5px;
-                            background: Theme.accent-primary;
+                            x: (parent.width - self.width) / 2;
+                            y: 14px;
+                            width: 96px;
+                            height: 24px;
+                            border-radius: 12px;
+                            background: (root.scope-island ? root.current.light-island : !Theme.dark-mode) ? #FFFFFFD9 : #10111AE8;
+                            drop-shadow-color: #0E132930;
+                            drop-shadow-offset-y: 4px;
+                            drop-shadow-blur: 12px;
                             Text {
                                 width: parent.width;
                                 height: parent.height;
-                                text: "✓";
-                                color: Theme.accent-ink;
-                                font-size: 10px;
-                                font-weight: 700;
+                                text: "• ᴗ •";
+                                color: (root.scope-island ? root.current.light-island : !Theme.dark-mode) ? #252532 : #FFFFFF;
+                                font-size: 11px;
+                                font-weight: 600;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
                         }
-                    }
-                }
-            }
 
-            tile-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.selected-look = index; }
-            }
-        }
-    }
+                        // 模拟桌面时钟
+                        VerticalLayout {
+                            x: 0px;
+                            height: 78px;
+                            y: max(46px, parent.height * 0.19);
+                            width: parent.width;
+                            spacing: 2px;
+                            Text {
+                                text: "10:08";
+                                color: root.scope-widget ? root.current.clock-color : #FFFFFF;
+                                font-size: 46px;
+                                font-weight: 500;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: "星期日  12 月 20 日";
+                                color: (root.scope-widget ? root.current.clock-color : #FFFFFF).transparentize(0.15);
+                                font-size: 11.5px;
+                                horizontal-alignment: center;
+                            }
+                        }
 
-    // 中部双栏：左实时预览舞台 + 右应用范围卡片
-    HorizontalLayout {
-        spacing: Theme.section-gap;
+                        // 右侧官方推荐组件布局示意卡
+                        if root.scope-layout: VerticalLayout {
+                            x: parent.width - self.width - 18px;
+                            y: 50px;
+                            width: 112px;
+                            spacing: 8px;
+                            Rectangle {
+                                height: 30px;
+                                border-radius: 9px;
+                                background: #FFFFFF3D;
+                                border-width: 1px;
+                                border-color: #FFFFFF57;
+                                HorizontalLayout {
+                                    padding-left: 9px;
+                                    padding-right: 9px;
+                                    Text { text: "天气"; color: #FFFFFF; font-size: 10.5px; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Text { text: "21°"; color: #FFFFFF; font-size: 10.5px; font-weight: 600; vertical-alignment: center; }
+                                }
+                            }
+                            Rectangle {
+                                height: 30px;
+                                border-radius: 9px;
+                                background: #FFFFFF3D;
+                                border-width: 1px;
+                                border-color: #FFFFFF57;
+                                HorizontalLayout {
+                                    padding-left: 9px;
+                                    padding-right: 9px;
+                                    Text { text: "待办"; color: #FFFFFF; font-size: 10.5px; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Text { text: "3 项"; color: #FFFFFF; font-size: 10.5px; font-weight: 600; vertical-alignment: center; }
+                                }
+                            }
+                        }
 
-        FieldCard {
-            horizontal-stretch: 1;
-
-            ScenicVista {
-                height: 224px;
-                sky: root.current.sky;
-                glow: root.current.glow;
-                hill: root.current.hill;
-                base: root.current.base;
-
-                // 模拟灵动岛
-                Rectangle {
-                    x: (parent.width - self.width) / 2;
-                    y: 14px;
-                    width: 96px;
-                    height: 24px;
-                    border-radius: 12px;
-                    background: (root.scope-island ? root.current.light-island : !Theme.dark-mode) ? #FFFFFFD9 : #10111AE8;
-                    drop-shadow-color: #0E132930;
-                    drop-shadow-offset-y: 4px;
-                    drop-shadow-blur: 12px;
-                    Text {
-                        width: parent.width;
-                        height: parent.height;
-                        text: "• ᴗ •";
-                        color: (root.scope-island ? root.current.light-island : !Theme.dark-mode) ? #252532 : #FFFFFF;
-                        font-size: 11px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-
-                // 模拟桌面时钟
-                VerticalLayout {
-                    x: 0px;
-                    y: 54px;
-                    width: parent.width;
-                    spacing: 2px;
-                    Text {
-                        text: "10:08";
-                        color: root.current.clock-color;
-                        font-size: 46px;
-                        font-weight: 500;
-                        horizontal-alignment: center;
-                    }
-                    Text {
-                        text: "星期日  12 月 20 日";
-                        color: root.current.clock-color.transparentize(0.15);
-                        font-size: 11.5px;
-                        horizontal-alignment: center;
-                    }
-                }
-
-                // 模拟底部 Dock 图标栏
-                Rectangle {
-                    x: (parent.width - self.width) / 2;
-                    y: parent.height - self.height - 16px;
-                    width: dock-preview-icons.preferred-width + 16px;
-                    height: 44px;
-                    border-radius: root.current.dock-radius;
-                    background: root.scope-dock ? root.current.dock-bg : #20222ECC;
-                    border-width: 1px;
-                    border-color: #FFFFFF44;
-                    drop-shadow-color: #10152940;
-                    drop-shadow-offset-y: 6px;
-                    drop-shadow-blur: 16px;
-
-                    dock-preview-icons := HorizontalLayout {
-                        x: 8px;
-                        y: 7px;
-                        height: 30px;
-                        spacing: 7px;
-                        for icon-color in [#408BF4, #7557DC, #31B997, #F35071, #25283B, #FFFFFF48]: Rectangle {
-                            width: 30px;
-                            height: 30px;
-                            border-radius: 9px;
-                            background: icon-color;
+                        // 模拟底部 Dock 图标栏
+                        Rectangle {
+                            x: (parent.width - self.width) / 2;
+                            y: parent.height - self.height - 20px;
+                            width: dock-preview-icons.preferred-width + 16px;
+                            height: 44px;
+                            border-radius: root.current.dock-radius;
+                            background: root.scope-dock ? root.current.dock-bg : #20222ECC;
                             border-width: 1px;
-                            border-color: #FFFFFF40;
+                            border-color: #FFFFFF44;
+                            drop-shadow-color: #10152940;
+                            drop-shadow-offset-y: 6px;
+                            drop-shadow-blur: 16px;
+
+                            dock-preview-icons := HorizontalLayout {
+                                x: 8px;
+                                y: 7px;
+                                height: 30px;
+                                spacing: 7px;
+                                for icon-color in [#408BF4, #7557DC, #31B997, #F35071, #25283B, #FFFFFF48]: Rectangle {
+                                    width: 30px;
+                                    height: 30px;
+                                    border-radius: 9px;
+                                    background: icon-color;
+                                    border-width: 1px;
+                                    border-color: #FFFFFF40;
+                                }
+                            }
+                        }
+
+                        // 最底端任务栏示意条（随“任务栏透明外观”切换透明度）
+                        Rectangle {
+                            x: 0px;
+                            y: parent.height - 12px;
+                            width: parent.width;
+                            height: 12px;
+                            background: root.scope-taskbar ? #FFFFFF24 : #0F172A6B;
+                            border-width: 1px;
+                            border-color: root.scope-taskbar ? #FFFFFF42 : #FFFFFF24;
                         }
                     }
                 }
             }
 
+            Rectangle { height: 10px; background: transparent; }
             Rectangle {
                 height: 1px;
                 background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
             }
 
-            HorizontalLayout {
-                height: 56px;
-                padding-left: Theme.row-inset;
-                padding-right: Theme.row-inset;
-                spacing: 10px;
+            // 统一底部控制栏（左应用范围摘要与折叠开关 + 右主操作按钮组）
+            if !root.narrow: HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 10px;
+                padding-bottom: 12px;
+                spacing: 8px;
                 Text {
-                    text: root.current.label;
-                    color: Theme.text-primary;
-                    font-size: 13.5px;
+                    text: "应用范围";
+                    color: Theme.text-secondary;
+                    font-size: Theme.caption-size;
                     font-weight: 600;
                     vertical-alignment: center;
                 }
-                Text {
-                    text: root.current.id == "custom" ? "老版本默认 / 用户自定义风格" : "示意壁纸";
-                    color: Theme.text-muted;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                if root.current.id == "custom": VerticalLayout {
+                VerticalLayout {
                     alignment: center;
-                    QuietButton {
-                        label: "保存当前样式";
-                        ghost: true;
-                        width: 104px;
-                        height: 32px;
-                        activated => { Settings.save-custom-theme(); }
-                    }
+                    StatusPill { label: "外观 " + root.appearance-count + "/7"; }
                 }
-                if root.current.id != "custom"
-                    && root.current.id == Settings.active-theme-preset
-                    && Settings.active-theme-modified: VerticalLayout {
+                if root.scope-layout: VerticalLayout {
                     alignment: center;
-                    QuietButton {
-                        label: "恢复默认";
-                        ghost: true;
-                        width: 88px;
-                        height: 32px;
-                        activated => { Settings.reset-active-theme(); }
-                    }
+                    StatusPill { label: "+ 推荐布局"; warm: true; }
+                }
+                if root.scope-hide-icons: VerticalLayout {
+                    alignment: center;
+                    StatusPill { label: "+ 隐藏图标"; warm: true; }
+                }
+                if !root.scope-layout && !root.scope-hide-icons: VerticalLayout {
+                    alignment: center;
+                    StatusPill { label: "不改动布局与图标"; neutral: true; }
                 }
                 VerticalLayout {
                     alignment: center;
                     QuietButton {
+                        label: root.scope-expanded ? "收起范围 ▴" : "自定义范围 ▾";
+                        ghost: true;
+                        height: 28px;
+                        activated => { root.scope-expanded = !root.scope-expanded; }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if Settings.material-dirty: VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "放弃预览";
+                        ghost: true;
+                        height: 28px;
+                        activated => { Settings.material-action("discard"); }
+                    }
+                }
+                if Settings.theme-can-undo: VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "撤销上次应用";
+                        ghost: true;
+                        height: 28px;
+                        activated => { Settings.material-action("undo"); }
+                    }
+                }
+                if root.current.id == "custom" && !Settings.material-dirty: VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "保存当前样式";
+                        height: 28px;
+                        activated => { Settings.material-action("custom"); }
+                    }
+                }
+                if root.is-active-modified && !Settings.material-dirty: VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "恢复该主题默认";
+                        height: 28px;
+                        activated => { Settings.material-action("reset"); }
+                    }
+                }
+                if Settings.material-dirty: VerticalLayout {
+                    alignment: center;
+                    QuietButton {
                         label: "应用主题";
                         emphasized: true;
-                        width: 96px;
-                        height: 32px;
-                        enabled: root.scope-app || root.scope-island || root.scope-dock;
+                        height: 28px;
+                        enabled: Settings.material-dirty && !Settings.form-busy;
+                        activated => { Settings.material-action("apply"); }
+                    }
+                }
+            }
+            if root.narrow: VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 10px;
+                padding-bottom: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "应用范围";
+                        color: Theme.text-secondary;
+                        font-size: Theme.caption-size;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        StatusPill { label: "外观 " + root.appearance-count + "/7"; }
+                    }
+                    if root.scope-layout: VerticalLayout {
+                        alignment: center;
+                        StatusPill { label: "+ 布局"; warm: true; }
+                    }
+                    if root.scope-hide-icons: VerticalLayout {
+                        alignment: center;
+                        StatusPill { label: "+ 隐藏图标"; warm: true; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        QuietButton {
+                            label: root.scope-expanded ? "收起 ▴" : "自定义范围 ▾";
+                            ghost: true;
+                            height: 28px;
+                            activated => { root.scope-expanded = !root.scope-expanded; }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    if Settings.material-dirty: QuietButton {
+                        label: "放弃预览";
+                        ghost: true;
+                        height: 28px;
+                        activated => { Settings.material-action("discard"); }
+                    }
+                    if Settings.theme-can-undo: QuietButton {
+                        label: "撤销上次应用";
+                        ghost: true;
+                        height: 28px;
+                        activated => { Settings.material-action("undo"); }
+                    }
+                    if root.current.id == "custom" && !Settings.material-dirty: QuietButton {
+                        label: "保存当前样式";
+                        height: 28px;
+                        activated => { Settings.material-action("custom"); }
+                    }
+                    if root.is-active-modified && !Settings.material-dirty: QuietButton {
+                        label: "恢复该主题默认";
+                        height: 28px;
+                        activated => { Settings.material-action("reset"); }
+                    }
+                    if Settings.material-dirty: QuietButton {
+                        label: "应用主题";
+                        emphasized: true;
+                        height: 28px;
+                        enabled: Settings.material-dirty && !Settings.form-busy;
+                        activated => { Settings.material-action("apply"); }
+                    }
+                }
+            }
+
+            // 可折叠分组「应用范围」面板（默认收起）
+            if root.scope-expanded: VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 14px;
+                padding-bottom: 16px;
+                spacing: 12px;
+
+                Rectangle {
+                    height: 1px;
+                    background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+                }
+
+                // 组 1：外观与材质同步（7 项）
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "外观与材质同步";
+                        color: Theme.text-secondary;
+                        font-size: Theme.caption-size;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        StatusPill { label: root.appearance-count + "/7"; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    QuietButton {
+                        label: "全选外观";
+                        ghost: true;
+                        height: 26px;
                         activated => {
-                            Settings.apply-theme-scoped(
-                                root.current.id,
-                                root.scope-app,
-                                root.scope-island,
-                                root.scope-dock,
-                                false
-                            );
+                            if !Settings.material-follow {
+                                Settings.material-action("toggle");
+                            }
+                            root.scope-app = true;
+                            root.scope-island = true;
+                            root.scope-dock = true;
+                            root.scope-widget = true;
+                            root.scope-atmosphere = true;
+                            root.scope-taskbar = true;
+                        }
+                    }
+                }
+
+                if !root.narrow: VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ScopeTile {
+                            label: "设置中心材质";
+                            shortcut: true;
+                            checked: Settings.material-follow;
+                            toggled(on) => { Settings.material-action("toggle"); }
+                            jump => { root.open-material(); }
+                        }
+                        ScopeTile { label: "设置中心配色"; checked <=> root.scope-app; }
+                        ScopeTile { label: "灵动岛配色"; checked <=> root.scope-island; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ScopeTile { label: "Dock 材质"; checked <=> root.scope-dock; }
+                        ScopeTile { label: "桌面组件材质与样式"; checked <=> root.scope-widget; }
+                        ScopeTile { label: "微氛围粒子"; checked <=> root.scope-atmosphere; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ScopeTile { label: "任务栏透明外观"; checked <=> root.scope-taskbar; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+                if root.narrow: VerticalLayout {
+                    spacing: 8px;
+                    ScopeTile {
+                        label: "设置中心材质";
+                        shortcut: true;
+                        checked: Settings.material-follow;
+                        toggled(on) => { Settings.material-action("toggle"); }
+                        jump => { root.open-material(); }
+                    }
+                    ScopeTile { label: "设置中心配色"; checked <=> root.scope-app; }
+                    ScopeTile { label: "灵动岛配色"; checked <=> root.scope-island; }
+                    ScopeTile { label: "Dock 材质"; checked <=> root.scope-dock; }
+                    ScopeTile { label: "桌面组件材质与样式"; checked <=> root.scope-widget; }
+                    ScopeTile { label: "微氛围粒子"; checked <=> root.scope-atmosphere; }
+                    ScopeTile { label: "任务栏透明外观"; checked <=> root.scope-taskbar; }
+                }
+
+                // 组 2：桌面布局与图标（高影响项，默认关闭）
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "桌面布局与图标";
+                        color: Theme.text-secondary;
+                        font-size: Theme.caption-size;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        StatusPill { label: "高影响项 · 默认关闭"; warm: true; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if !root.narrow: HorizontalLayout {
+                    spacing: 8px;
+                    ScopeTile { label: "套用官方推荐组件布局"; warn: true; checked <=> root.scope-layout; }
+                    ScopeTile { label: "同步隐藏桌面图标"; warn: true; checked <=> root.scope-hide-icons; }
+                }
+                if root.narrow: VerticalLayout {
+                    spacing: 8px;
+                    ScopeTile { label: "套用官方推荐组件布局"; warn: true; checked <=> root.scope-layout; }
+                    ScopeTile { label: "同步隐藏桌面图标"; warn: true; checked <=> root.scope-hide-icons; }
+                }
+
+                Text {
+                    text: "一键套用会重置卡片单项材质为跟随新主题；始终保留私人待办、账户与 Dock 固定应用，并支持单步撤销。";
+                    color: Theme.text-muted;
+                    font-size: Theme.detail-size;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // 区块 2：紧凑主题画廊（自定义主题独立胶囊 + 8 套官方预设 4×2 / 窄窗 2×4）
+        VerticalLayout {
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "桌面主题";
+                    color: Theme.text-primary;
+                    font-size: Theme.heading-size;
+                    font-weight: 650;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: "8 套官方预设";
+                    color: Theme.text-muted;
+                    font-size: Theme.caption-size;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                custom-chip := Rectangle {
+                    height: 34px;
+                    width: custom-row.preferred-width;
+                    border-radius: 17px;
+                    background: Theme.bg-card;
+                    border-width: root.selected-look == 0 ? 2px : 1px;
+                    border-color: root.selected-look == 0 ? Theme.accent-primary
+                        : custom-touch.has-hover ? Theme.border-strong
+                        : Theme.border-subtle;
+                    drop-shadow-color: Theme.card-shadow;
+                    drop-shadow-offset-y: 2px;
+                    drop-shadow-blur: 8px;
+
+                    custom-row := HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 22px;
+                                height: 22px;
+                                border-radius: 11px;
+                                background: @linear-gradient(145deg, #3E4E78 0%, #C4B5FD 62%, #1B2038 100%);
+                                border-width: 1px;
+                                border-color: #FFFFFF99;
+                            }
+                        }
+                        Text {
+                            text: "自定义主题";
+                            color: root.selected-look == 0 ? Theme.accent-text : Theme.text-primary;
+                            font-size: Theme.field-size;
+                            font-weight: root.selected-look == 0 ? 600 : 500;
+                            vertical-alignment: center;
+                        }
+                        if Settings.active-theme-preset == "custom": VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 17px;
+                                height: 17px;
+                                border-radius: 8.5px;
+                                background: Theme.accent-primary;
+                                Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: "✓";
+                                    color: Theme.accent-ink;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    FocusScope {
+                        accessible-role: button;
+                        accessible-label: "自定义主题";
+                        key-pressed(e) => {
+                            if e.text == Key.Return || e.text == " " { root.preview("custom"); return accept; }
+                            return reject;
+                        }
+                        if self.has-focus: Rectangle {
+                            border-radius: 17px;
+                            border-width: 2px;
+                            border-color: Theme.accent-primary;
+                        }
+                    }
+                    custom-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.preview("custom"); }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 10px;
+                for row in root.gallery-rows: gallery-row := HorizontalLayout {
+                    spacing: 10px;
+                    for col in root.gallery-cols: tile := Rectangle {
+                        property <int> index: 1 + row * root.gallery-cols + col;
+                        property <ThemePresetVisual> preset: root.presets[self.index];
+                        property <bool> is-active-modified:
+                            self.preset.id == Settings.active-theme-preset
+                            && Settings.active-theme-modified;
+
+                        // 逐行按同一列宽排版，避免长名称和选中标记挤偏其他列。
+                        width: (gallery-row.width - (root.gallery-cols - 1) * gallery-row.spacing) / root.gallery-cols;
+                        height: 104px;
+                        border-radius: Theme.preview-radius;
+                        background: Theme.bg-card;
+                        border-width: root.selected-look == self.index ? 2px : 1px;
+                        border-color: root.selected-look == self.index
+                            ? Theme.accent-primary
+                            : tile-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
+                        drop-shadow-color: Theme.card-shadow;
+                        drop-shadow-offset-y: 2px;
+                        drop-shadow-blur: 10px;
+                        clip: true;
+
+                        VerticalLayout {
+                            padding: 5px;
+                            spacing: 0px;
+
+                            ScenicVista {
+                                height: 66px;
+                                border-radius: Theme.thumb-radius;
+                                sky: tile.preset.sky;
+                                glow: tile.preset.glow;
+                                hill: tile.preset.hill;
+                                base: tile.preset.base;
+                            }
+                            HorizontalLayout {
+                                height: 28px;
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                spacing: 4px;
+                                Text {
+                                    text: tile.is-active-modified
+                                        ? tile.preset.label + " · 自定义"
+                                        : tile.preset.label;
+                                    color: root.selected-look == tile.index ? Theme.accent-text : Theme.text-primary;
+                                    font-size: Theme.caption-size;
+                                    font-weight: root.selected-look == tile.index ? 600 : 500;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                if tile.preset.id == Settings.active-theme-preset: VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 17px;
+                                        height: 17px;
+                                        border-radius: 8.5px;
+                                        background: Theme.accent-primary;
+                                        Text {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            text: "✓";
+                                            color: Theme.accent-ink;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        FocusScope {
+                            accessible-role: button;
+                            accessible-label: tile.preset.label;
+                            key-pressed(e) => {
+                                if e.text == Key.Return || e.text == " " { root.preview(tile.preset.id); return accept; }
+                                return reject;
+                            }
+                            if self.has-focus: Rectangle {
+                                border-radius: Theme.preview-radius;
+                                border-width: 2px;
+                                border-color: Theme.accent-primary;
+                            }
+                        }
+                        tile-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.preview(tile.preset.id); }
                         }
                     }
                 }
             }
         }
 
+        // 区块 3：独立小卡片网格「桌面小组件」
         FieldCard {
-            width: 268px;
-            horizontal-stretch: 0;
-
-            HorizontalLayout {
-                height: 46px;
-                padding-left: Theme.row-inset;
-                padding-right: Theme.row-inset;
+            if !root.narrow: HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 14px;
+                padding-bottom: 12px;
+                spacing: 10px;
                 Text {
-                    text: "应用范围";
-                    color: Theme.text-secondary;
-                    font-size: 12.5px;
-                    font-weight: 600;
+                    text: "桌面小组件";
+                    font-size: Theme.heading-size;
+                    font-weight: 650;
+                    color: Theme.text-primary;
                     vertical-alignment: center;
                 }
-            }
-            ScopeRow { label: "设置中心配色"; checked <=> root.scope-app; }
-            ScopeRow { label: "灵动岛配色"; checked <=> root.scope-island; }
-            ScopeRow { label: "Dock 材质"; checked <=> root.scope-dock; }
-
-        }
-    }
-
-    Text {
-        text: "保留当前壁纸、桌面布局、组件开关和任务栏设置。";
-        color: Theme.text-secondary;
-        font-size: 12px;
-    }
-
-    FieldCard {
-        HorizontalLayout {
-            height: Theme.row-height;
-            padding-left: Theme.row-inset;
-            padding-right: Theme.row-inset;
-            spacing: Theme.item-gap;
-            Text {text:"桌面小组件"; font-size:Theme.heading-size; font-weight:600; color:Theme.text-primary; vertical-alignment:center;}
-            JellyToggle {enabled: !Settings.form-busy;label:"桌面小组件";checked: Settings.widgets-enabled; changed(on)=>{Settings.toggle-quick-widget(9,on);}}
-            Rectangle {horizontal-stretch:1;}
-            Text {
-                text: "静默环境态";
-                color: Theme.text-secondary;
-                font-size: Theme.body-size;
-                vertical-alignment: center;
-            }
-            JellyToggle {
-                enabled: Settings.widgets-enabled && !Settings.form-busy;
-                label: "静默环境态";
-                checked: Settings.widgets-ambient;
-                changed(on) => { Settings.toggle-quick-widget(10, on); }
-            }
-            VerticalLayout {
-                alignment: center;
-                QuietButton {
-                    label: "编辑桌面";
-                    emphasized: true;
-                    width: 96px;
-                    height: 32px;
-                    enabled: Settings.widgets-enabled && !Settings.form-busy;
-                    activated => { Settings.edit-desktop(); }
+                VerticalLayout {
+                    alignment: center;
+                    JellyToggle {
+                        enabled: !Settings.form-busy;
+                        label: "桌面小组件";
+                        checked: Settings.widgets-enabled;
+                        changed(on) => { Settings.toggle-quick-widget(10, on); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    StatusPill {
+                        label: "已启用 " + root.enabled-widgets-count + " / 10";
+                        neutral: true;
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: "静默环境态";
+                    color: Theme.text-secondary;
+                    font-size: Theme.body-size;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    JellyToggle {
+                        enabled: Settings.widgets-enabled && !Settings.form-busy;
+                        label: "静默环境态";
+                        checked: Settings.widgets-ambient;
+                        changed(on) => { Settings.toggle-quick-widget(11, on); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "编辑桌面";
+                        emphasized: true;
+                        width: 96px;
+                        height: 30px;
+                        enabled: Settings.widgets-enabled && !Settings.form-busy;
+                        activated => { Settings.edit-desktop(); }
+                    }
                 }
             }
-        }
-        for line in [0,1,2]: HorizontalLayout {
-            height:Theme.row-height;
-            for col in [0,1,2]: HorizontalLayout {
-                padding-left:Theme.row-inset;
-                padding-right:Theme.row-inset;
-                property <int> idx: line * 3 + col;
-                Text {text:Settings.widget-names[parent.idx];color:Theme.text-primary;font-size:Theme.body-size;vertical-alignment:center; horizontal-stretch:1;overflow:elide;}
-                JellyToggle {enabled: !Settings.form-busy;label:Settings.widget-names[parent.idx];checked:Settings.widget-switches[parent.idx];changed(on)=>{Settings.toggle-quick-widget(parent.idx,on);}}
+            if root.narrow: VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 14px;
+                padding-bottom: 12px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: "桌面小组件";
+                        font-size: Theme.heading-size;
+                        font-weight: 650;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        JellyToggle {
+                            enabled: !Settings.form-busy;
+                            label: "桌面小组件";
+                            checked: Settings.widgets-enabled;
+                            changed(on) => { Settings.toggle-quick-widget(10, on); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        StatusPill {
+                            label: "已启用 " + root.enabled-widgets-count + " / 10";
+                            neutral: true;
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: "静默环境态";
+                        color: Theme.text-secondary;
+                        font-size: Theme.body-size;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        JellyToggle {
+                            enabled: Settings.widgets-enabled && !Settings.form-busy;
+                            label: "静默环境态";
+                            checked: Settings.widgets-ambient;
+                            changed(on) => { Settings.toggle-quick-widget(11, on); }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    QuietButton {
+                        label: "编辑桌面";
+                        emphasized: true;
+                        width: 96px;
+                        height: 30px;
+                        enabled: Settings.widgets-enabled && !Settings.form-busy;
+                        activated => { Settings.edit-desktop(); }
+                    }
+                }
+            }
+
+            if !root.narrow: VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 16px;
+                spacing: 10px;
+                opacity: Settings.widgets-enabled ? 1 : 0.48;
+                for line in [0, 1, 2, 3]: widget-row := HorizontalLayout {
+                    spacing: 10px;
+                    for col in [0, 1, 2]: wide-cell := Rectangle {
+                        property <int> idx: line * 3 + col;
+                        width: (widget-row.width - 2 * widget-row.spacing) / 3;
+                        height: 50px;
+                        if wide-cell.idx < 10: WidgetTile {
+                            width: parent.width;
+                            height: parent.height;
+                            idx: wide-cell.idx;
+                            label: Settings.widget-names[wide-cell.idx];
+                            checked: Settings.widget-switches[wide-cell.idx];
+                            master-enabled: Settings.widgets-enabled;
+                            toggled(on) => { Settings.toggle-quick-widget(wide-cell.idx, on); }
+                        }
+                    }
+                }
+            }
+            if root.narrow: VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 16px;
+                spacing: 10px;
+                opacity: Settings.widgets-enabled ? 1 : 0.48;
+                for line in [0, 1, 2, 3, 4]: narrow-row := HorizontalLayout {
+                    spacing: 10px;
+                    for col in [0, 1]: cell := Rectangle {
+                        property <int> idx: line * 2 + col;
+                        width: (narrow-row.width - narrow-row.spacing) / 2;
+                        height: 50px;
+                        if cell.idx < 10: WidgetTile {
+                            width: parent.width;
+                            height: parent.height;
+                            idx: cell.idx;
+                            label: Settings.widget-names[cell.idx];
+                            checked: Settings.widget-switches[cell.idx];
+                            master-enabled: Settings.widgets-enabled;
+                            toggled(on) => { Settings.toggle-quick-widget(cell.idx, on); }
+                        }
+                    }
+                }
             }
         }
     }

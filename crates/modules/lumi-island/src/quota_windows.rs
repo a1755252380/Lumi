@@ -73,33 +73,66 @@ pub(crate) fn same_group(a: &QuotaSnapshot, b: &QuotaSnapshot) -> bool {
     }
 }
 
-/// 同一账户的多个模型可在一屏比较。超出四环、重复窗口或错误状态保留逐组详情。
+/// 同一账户的多个模型百分比窗口合并在一屏展示（最多 4 环），跳过停用/错误或非百分比条目，与设置中心一致。
 pub(crate) fn comparison<'a>(
     items: &'a [QuotaSnapshot],
     selected: &QuotaSnapshot,
 ) -> Vec<&'a QuotaSnapshot> {
-    if key(selected).1.is_none() || balance_source(selected) {
+    if balance_source(selected) {
         return Vec::new();
     }
     let mut rows: Vec<&QuotaSnapshot> = Vec::new();
     for item in items {
-        if item.provider != selected.provider || item.source_account != selected.source_account
-            || balance_source(item) || key(item).1.is_none()
+        if item.provider != selected.provider
+            || item.source_account != selected.source_account
+            || balance_source(item)
+            || percent(item, true).is_none()
         {
             continue;
         }
-        if rows.len() == 4 || percent(item, true).is_none()
-            || rows.iter().any(|other| key(other) == key(item))
-        {
-            return Vec::new();
+        let dup = rows.iter().any(|other| {
+            let (ka, pa) = key(other);
+            let (kb, pb) = key(item);
+            if pa.is_some() && pb.is_some() {
+                ka == kb && pa == pb
+            } else {
+                other.account_label == item.account_label
+            }
+        });
+        if dup {
+            continue;
         }
         rows.push(item);
+        if rows.len() == 4 {
+            break;
+        }
     }
-    if rows.len() < 3 {
+    if rows.len() >= 2 || (rows.len() == 1 && percent(selected, true).is_none()) {
+        rows
+    } else {
+        Vec::new()
+    }
+}
+
+/// 同一账户中无法画为百分比圆环的附加信息行（如停用提示、积分等），与设置中心卡片 `extras` 对齐。
+pub(crate) fn extras<'a>(
+    items: &'a [QuotaSnapshot],
+    selected: &QuotaSnapshot,
+) -> Vec<&'a QuotaSnapshot> {
+    if balance_source(selected) {
         return Vec::new();
     }
-    rows.sort_by_key(|item| key(item).1 == Some(Period::Week));
-    rows
+    items
+        .iter()
+        .filter(|item| {
+            item.provider == selected.provider
+                && item.source_account == selected.source_account
+                && !balance_source(item)
+                && percent(item, true).is_none()
+                && (matches!(item.status, QuotaStatus::Error(_))
+                    || (!item.unit.is_empty() && item.used.is_finite()))
+        })
+        .collect()
 }
 
 pub(crate) fn windows<'a>(
@@ -163,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn comparison_keeps_accounts_separate_and_falls_back_on_overflow() {
+    fn comparison_keeps_accounts_separate_and_caps_at_four() {
         let mut items = vec![
             sample("A 5 小时", Some(18_000)),
             sample("B 本周", Some(604_800)),
@@ -171,12 +204,43 @@ mod tests {
             sample("A 本周", Some(604_800)),
             sample("C 5 小时", Some(18_000)),
         ];
-        assert!(comparison(&items, &items[0]).is_empty());
+        // 超出四环时保留前 4 个有效窗口，不丢弃同账户其他模型
+        assert_eq!(comparison(&items, &items[0]).len(), 4);
         items[4].source_account = "Other".into();
         assert_eq!(comparison(&items, &items[0]).len(), 4);
         assert!(comparison(&items, &items[4]).is_empty());
+        // 某个兄弟窗口停用/报错时跳过该条，保留其余 3 个有效圆环
         items[2].status = QuotaStatus::Error("offline".into());
-        assert!(comparison(&items, &items[0]).is_empty());
+        assert_eq!(comparison(&items, &items[0]).len(), 3);
+        assert_eq!(extras(&items, &items[0]).len(), 1);
+    }
+
+    #[test]
+    fn comparison_and_extras_match_antigravity_cli_with_disabled_window_and_points() {
+        let mut claude_wk = sample("Claude/GPT 本周", Some(604_800));
+        claude_wk.used = 100.0;
+        let mut gemini_5h = sample("Gemini 5 小时", Some(18_000));
+        gemini_5h.used = 66.37;
+        let mut gemini_wk = sample("Gemini 本周", Some(604_800));
+        gemini_wk.used = 59.91;
+        let mut claude_5h = sample("Claude/GPT 5 小时", Some(18_000));
+        claude_5h.status = QuotaStatus::Error("额度已停用".into());
+        let mut points = sample("积分", None);
+        points.used = 0.0;
+        points.limit = 0.0;
+        points.unit = "积分".into();
+
+        let items = [claude_wk, gemini_5h, gemini_wk, claude_5h, points];
+        let rings = comparison(&items, &items[0]);
+        assert_eq!(rings.len(), 3);
+        assert_eq!(label(rings[0]), "Claude/GPT 本周");
+        assert_eq!(label(rings[1]), "Gemini 5 小时");
+        assert_eq!(label(rings[2]), "Gemini 本周");
+
+        let extra_rows = extras(&items, &items[0]);
+        assert_eq!(extra_rows.len(), 2);
+        assert_eq!(label(extra_rows[0]), "Claude/GPT 5 小时");
+        assert_eq!(label(extra_rows[1]), "积分");
     }
 
     #[test]

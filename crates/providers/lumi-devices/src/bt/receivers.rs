@@ -508,6 +508,7 @@ fn merge_enhanced(
     Some(merged)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_scans(
     tx: SyncSender<Vec<Device>>,
     stop: Arc<AtomicBool>,

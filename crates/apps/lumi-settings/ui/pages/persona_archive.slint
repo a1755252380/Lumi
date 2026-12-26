@@ -1,5 +1,5 @@
 import { Modal, Theme, JellyToggle, JellySegment, QuietButton, SettingInput, StringSelect } from "@aether-ui";
-import { ScrollView, TextEdit } from "std-widgets.slint";
+import { ScrollView, TextEdit, ListView } from "std-widgets.slint";
 import { Settings } from "../settings.slint";
 
 component Note inherits Text {
@@ -17,7 +17,7 @@ export component ArchiveDialog inherits Rectangle {
         opened: Settings.pa-open;
         dialog-width: 2 * Theme.dialog-width;
         heading: Settings.pa-title;
-        confirm-label: root.phase == 3 ? "确认删除" : root.phase == 4 ? "确认恢复" :
+        confirm-label: root.phase == 5 ? "确认更改授权" : root.phase == 3 ? "确认删除" : root.phase == 4 ? "确认恢复" :
             root.tab == 2 ? "保存纠正" : root.tab != 0 ? "完成" :
             root.phase == 0 ? "预览增量" : root.phase == 1 ? "确认发送" : "保存所选";
         confirm-enabled: !Settings.persona-busy && (root.tab != 2 || Settings.pa-dirty);
@@ -66,14 +66,22 @@ export component ArchiveDialog inherits Rectangle {
                         SettingInput {input-label:"结束日期"; placeholder-text:"结束 YYYY-MM-DD，留空不限"; text <=> Settings.pa-end;}
                     }
                     HorizontalLayout {
-                        Note {horizontal-stretch:1; text:"同时提取共同经历，逐条确认后加入私人时间线";}
+                        Note {horizontal-stretch:1; text:"提取人物喜好、关系变化、经历、约定和专属玩笑，逐条核对";}
                         JellyToggle {label:"共同经历";checked:Settings.pa-memory; changed(on)=>{Settings.pa-memory=on;}}
                     }
                 }
                 if root.phase == 1: VerticalLayout {
                     spacing:Theme.item-gap;
-                    Note {text:Settings.pa-info + "。以下全部内容将分批发送至人格 AI，可能计费。请确认授权并检查隐私，返回可调整材料。";}
-                    TextEdit {height:Theme.body-size * 12; font-size:Theme.body-size; read-only:true; text:Settings.pa-preview;}
+                    Note {text:Settings.pa-info + "。以下勾选内容将分批发送至人格 AI，可能计费。请确认授权并检查隐私，返回可调整材料。";}
+                    ListView {
+                        height:Theme.body-size * 14;
+                        for line[i] in Settings.pa-lines: HorizontalLayout {
+                            padding-bottom: Theme.item-gap;
+                            spacing:Theme.item-gap;
+                            JellyToggle {label:"发送";checked:Settings.pa-include[i];changed(on)=>{Settings.pa-action("exclude",i);}}
+                            Note {horizontal-stretch:1;text:line;}
+                        }
+                    }
                 }
                 if root.phase == 2: VerticalLayout {
                     spacing: Theme.item-gap;
@@ -84,9 +92,17 @@ export component ArchiveDialog inherits Rectangle {
                     StringSelect {label:"回应习惯";model:Settings.pa-chats;current-index:Settings.pa-c;selected(i,_)=>{Settings.pa-c=i;}}
                     Note {text:Settings.pa-detail;}
                     if Settings.pa-c > 0: Note {text:Settings.pa-chats[Settings.pa-c];color:Theme.text-primary;}
-                    for value[i] in Settings.pa-events: HorizontalLayout {
-                        Note {horizontal-stretch:1;text:value;}
-                        JellyToggle {label:"加入时间线";checked:Settings.pa-picked[i];changed(on)=>{Settings.pa-action("pick",i);}}
+                    for value[i] in Settings.pa-events: VerticalLayout {
+                        spacing:Theme.item-gap;
+                        SettingInput {input-label:"记忆摘要";text:value;edited(v)=>{Settings.pa-events[i]=v;}}
+                        Note {text:"核对原文　" + Settings.pa-evidence[i];}
+                        HorizontalLayout {
+                            spacing:Theme.item-gap;
+                            Note {text:"保存到本机";}
+                            JellyToggle {label:"加入时间线";checked:Settings.pa-picked[i];changed(on)=>{Settings.pa-action("pick",i);}}
+                            if Settings.pa-picked[i]: Note {text:"允许发送给陪伴聊天模型";}
+                            if Settings.pa-picked[i]: JellyToggle {label:"允许聊天引用";checked:Settings.pa-share[i];changed(on)=>{Settings.pa-action("grant",i);}}
+                        }
                     }
                 }
                 if root.phase >= 3: Note {text:Settings.pa-detail; color:Theme.text-primary;}
@@ -105,10 +121,19 @@ export component ArchiveDialog inherits Rectangle {
                     TextEdit {height:Theme.body-size * 7;font-size:Theme.body-size;text <=> Settings.pa-chat;}
                     Note {text:"锁定后新增材料不会改写该项。保存会创建新版本。";}
                 }
-                if root.tab == 1 && root.phase == 0: Note {text: Settings.pa-events.length == 0 ? "暂无共同经历。请在材料页开启提取，逐条审核。" : "仅保存在本机，不进入人格导出、气泡或插件。";}
+                if root.tab == 1 && root.phase == 0: Note {text: Settings.pa-events.length == 0 ? "暂无共同经历。请在材料页开启提取，逐条审核。" : "只在开启发送相关记忆后向当前人格的陪伴聊天发送匹配的授权摘要。临时聊天不引用。";}
+                if root.tab == 1 && root.phase == 0: VerticalLayout {
+                    HorizontalLayout {
+                        spacing:Theme.item-gap;
+                        SettingInput {input-label:"试聊问题";placeholder-text:"输入问题，本地预览匹配结果";text <=> Settings.pa-query;edited(v)=>{Settings.pa-match="";}}
+                        QuietButton {label:"预览引用";activated=>{Settings.pa-action("match",0);}}
+                    }
+                    Note {text:Settings.pa-match;}
+                }
                 if root.phase == 0 && (root.tab == 1 || root.tab == 3): VerticalLayout { spacing:Theme.item-gap; for item[i] in Settings.pa-events: HorizontalLayout {
                     spacing:Theme.item-gap;
                     Note {horizontal-stretch:1;text:root.tab == 3 && i == 0 ? "当前版本 · " + item : item;color:Theme.text-primary;}
+                    if root.tab == 1: QuietButton {label:Settings.pa-share[i] ? "撤销引用" : "允许引用";activated=>{Settings.pa-action("access",i);}}
                     if root.tab == 1 || i != 0: QuietButton {label:root.tab == 1 ? "删除记忆" : "恢复此版本";danger:root.tab==1;activated=>{Settings.pa-action("select",i);}}
                 } }
             }

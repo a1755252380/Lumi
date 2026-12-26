@@ -5,19 +5,6 @@ use super::{
 };
 use slint::{ModelRc, VecModel};
 
-const PRESETS: &[&[(usize, i32, i32, u32)]] = &[
-    &[(0, 5000, 2600, 115), (5, 5000, 7400, 85)],
-    &[
-        (0, 2400, 2300, 90),
-        (4, 7600, 2300, 95),
-        (3, 2400, 7400, 90),
-        (7, 7600, 7400, 100),
-    ],
-    &[(0, 5000, 2300, 85), (1, 5000, 6700, 140)],
-    &[(2, 2600, 2800, 90), (6, 7800, 2800, 85)],
-    &[(0, 5000, 2400, 100), (7, 5000, 7400, 120)],
-    &[(5, 2300, 2500, 90), (8, 7600, 7400, 110)],
-];
 fn capture(cfg: &DesktopWidgets, display: &str, name: String, local: &[usize]) -> SavedLayout {
     let flags = cfg.slots();
     let items = local
@@ -42,35 +29,12 @@ fn arrange(
     cfg: &mut DesktopWidgets,
     display: &str,
     local: &[usize],
-    preset: Option<usize>,
-    plan: Option<&SavedLayout>,
+    plan: &SavedLayout,
 ) -> Result<(), &'static str> {
-    let mut items = Vec::new();
-    if let Some(index) = preset {
-        for &(kind, x, y, scale) in *PRESETS.get(index).ok_or("方案不存在")? {
-            // 已放在另一屏的原件保持不动，优先复用当前屏的副本。
-            let slot = match local.iter().copied().find(|&i| cfg.kind(i) == kind) {
-                Some(i) => i,
-                None => cfg
-                    .duplicate(kind)
-                    .ok_or("副本已达上限，无法跨屏创建组件")?,
-            };
-            let mut card = cfg.card(slot).clone();
-            card.center = Some([x, y]);
-            card.scale = scale;
-            card.material = if kind == 0 { "borderless" } else { "glass" }.into();
-            card.opacity = 80;
-            card.monitor = Some(display.to_owned());
-            items.push(Placement { slot, card });
-        }
-    } else if let Some(p) = plan {
-        if p.display != display || p.items.iter().any(|item| !local.contains(&item.slot)) {
-            return Err("布局中的组件已移至其他屏幕，请先移回或另存布局");
-        }
-        items.clone_from(&p.items);
-    } else {
-        return Err("未找到布局");
+    if plan.display != display || plan.items.iter().any(|item| !local.contains(&item.slot)) {
+        return Err("布局中的组件已移至其他屏幕，请先移回或另存布局");
     }
+    let items = plan.items.clone();
     for &i in local {
         cfg.set_slot(i, false)
     }
@@ -111,6 +75,12 @@ impl Session {
                 if action == "discard-plan" {
                     self.draft = before
                 } else {
+                    // 应用布局后，本轮编辑中未显式锁定过的组件继续保持解锁态。
+                    for i in 0..self.draft.slot_count() {
+                        if !self.lock_overridden.get(i).copied().unwrap_or(false) {
+                            self.draft.card_mut(i).locked = false;
+                        }
+                    }
                     self.history.record(before, &self.draft, "layout", 0)
                 }
                 ui.set_selected(-3);
@@ -141,24 +111,13 @@ impl Session {
             .map(|(i, _)| i);
         let old = cfg.clone();
         match action {
-            "preset" | "try-plan" => {
-                let plan = if action == "try-plan" {
-                    Some(
-                        old.layouts
-                            .get(index.ok_or("未找到布局")?)
-                            .ok_or("未找到布局")?,
-                    )
-                } else {
-                    None
-                };
+            "try-plan" => {
+                let plan = old
+                    .layouts
+                    .get(index.ok_or("未找到布局")?)
+                    .ok_or("未找到布局")?;
                 let mut next = old.clone();
-                arrange(
-                    &mut next,
-                    &display,
-                    &local,
-                    (action == "preset").then_some(j),
-                    plan,
-                )?;
+                arrange(&mut next, &display, &local, plan)?;
                 self.trial = Some(old);
                 *cfg = next;
                 ui.set_selected(-1);
@@ -222,20 +181,19 @@ mod tests {
         let local = (1..COUNT).collect::<Vec<_>>();
         let plan = capture(&cfg, "screen", "日常".into(), &local);
         let other = cfg.cards[0].clone();
-        for i in 0..PRESETS.len() {
-            let mut trial = cfg.clone();
-            arrange(&mut trial, "screen", &local, Some(i), None).unwrap();
-            assert_eq!(trial.cards[0], other);
-            assert!(trial.clock_enabled);
-            trial.todos[0].done = true;
-            let current = (1..trial.slot_count()).collect::<Vec<_>>();
-            arrange(&mut trial, "screen", &current, None, Some(&plan)).unwrap();
-            assert_eq!(trial.switches(), cfg.switches());
-            assert!(trial.todos[0].done);
-            assert!(trial.instances.iter().all(|x| !x.enabled));
-            let before = trial.clone();
-            assert!(arrange(&mut trial, "other", &current, None, Some(&plan)).is_err());
-            assert_eq!(trial, before);
-        }
+        let mut trial = cfg.clone();
+        trial.todo_enabled = false;
+        trial.calendar_enabled = true;
+        trial.todos[0].done = true;
+        let current = (1..trial.slot_count()).collect::<Vec<_>>();
+        arrange(&mut trial, "screen", &current, &plan).unwrap();
+        assert_eq!(trial.cards[0], other);
+        assert!(trial.clock_enabled);
+        assert_eq!(trial.switches(), cfg.switches());
+        assert!(trial.todos[0].done);
+        assert!(trial.instances.iter().all(|x| !x.enabled));
+        let before = trial.clone();
+        assert!(arrange(&mut trial, "other", &current, &plan).is_err());
+        assert_eq!(trial, before);
     }
 }

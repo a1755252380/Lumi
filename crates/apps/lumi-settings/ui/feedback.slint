@@ -80,7 +80,7 @@ export component SettingsFeedback inherits Rectangle {
         cancel-label: "继续编辑";
         secondary-label: "放弃修改";
         secondary-danger: true;
-        confirm-label: Settings.persona-open ? "保存并启用" : "保存并继续";
+        confirm-label: Settings.material-dirty ? "应用并继续" : Settings.persona-open ? "保存并启用" : "保存并继续";
         dismissed => {
             Settings.unsaved-open = false;
             root.unsaved-cancelled();

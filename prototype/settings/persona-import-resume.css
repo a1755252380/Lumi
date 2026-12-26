@@ -1,0 +1,260 @@
+/* 精简增量样式：保持与 persona-grid.css 一致的克制留白 */
+
+:root {
+  --danger-soft: rgba(220, 38, 38, 0.1);
+  --incomplete: #d97706;
+  --incomplete-soft: rgba(217, 119, 6, 0.12);
+  --incomplete-border: rgba(217, 119, 6, 0.32);
+}
+
+.dark {
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --incomplete: #fbbf24;
+  --incomplete-soft: rgba(251, 191, 36, 0.15);
+  --incomplete-border: rgba(251, 191, 36, 0.36);
+}
+
+.filter-pill .pill-count {
+  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--incomplete);
+}
+
+.filter-pill.active .pill-count {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+/* 未完成卡片：居中简洁展示卡点与进度 */
+.card.incomplete-card {
+  border-color: var(--incomplete-border);
+}
+
+.card.incomplete-card:hover {
+  border-color: var(--incomplete);
+}
+
+.badge.incomplete {
+  background: var(--incomplete-soft);
+  color: var(--incomplete);
+}
+
+.incomplete-panel {
+  height: 158px;
+  margin: 6px 0 4px;
+  border-radius: var(--radius-md);
+  background: var(--card);
+  border: 1px solid var(--line);
+  padding: 18px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.incomplete-where {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.mini-progress-track {
+  width: 100%;
+  max-width: 180px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--control);
+  overflow: hidden;
+}
+
+.mini-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--incomplete);
+  transition: width 0.2s ease;
+}
+
+.incomplete-reason {
+  font-size: 12px;
+  color: var(--danger);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-link.danger {
+  color: var(--danger);
+}
+
+.card-link.danger:hover {
+  background: var(--danger-soft);
+}
+
+.card-confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--danger);
+  width: 100%;
+}
+
+.card-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.empty-state {
+  grid-column: 1 / -1;
+  padding: 40px 20px;
+  border-radius: var(--radius-lg);
+  border: 1px dashed var(--line-strong);
+  background: var(--card);
+  text-align: center;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+/* 底部原型调试条 */
+.sim-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sim-select {
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 3px 8px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+/* 精简续传 Modal */
+.resume-modal {
+  width: min(520px, 90vw);
+}
+
+.resume-body {
+  padding: 18px 22px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+
+.muted-text {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--control);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.status-card {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.status-card.running {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-ring);
+}
+
+.status-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+}
+
+.spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--accent-ring);
+  border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.status-card.error {
+  background: var(--danger-soft);
+  border: 1px solid rgba(220, 38, 38, 0.2);
+}
+
+.error-msg {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--danger);
+  line-height: 1.5;
+}
+
+.recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.status-card.ready {
+  background: var(--success-soft);
+  border: 1px solid rgba(22, 163, 74, 0.25);
+  font-size: 13px;
+}
+
+.btn.sm {
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.inline-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--danger);
+}

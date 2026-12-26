@@ -155,6 +155,7 @@ pub struct IslandState {
     pub show_lyric_controls: bool,
     pub(crate) quota: Vec<QuotaSnapshot>,
     pub(crate) quota_page: usize,
+    remembered_quota_account: Option<(String, String)>,
     pub wireless_panel: bool,
     pub workspace_clipboard: bool,
     pub workspace: lumi_core::event::WorkspacePreview,
@@ -319,6 +320,7 @@ impl IslandState {
             show_lyric_controls: false,
             quota: Vec::new(),
             quota_page: 0,
+            remembered_quota_account: load_remembered_quota(),
             wireless_panel: false,
             workspace_clipboard: false,
             shelf_drop_reaction: false,
@@ -641,12 +643,14 @@ impl IslandState {
             }
             self.mode = mode;
             self.hovered_hit = None;
-            if mode == IslandMode::Expanded
-                && self.current_page() == IslandPage::Companion
-                && self.salary.is_some()
-            {
-                self.salary_fx.trigger_shimmer();
-                self.salary_fx.odometer.trigger_pop();
+            if mode == IslandMode::Expanded {
+                self.snap_quota_seg();
+                self.weather_seg_pos
+                    .snap(if self.weather_daily_tab { 1.0 } else { 0.0 });
+                if self.current_page() == IslandPage::Companion && self.salary.is_some() {
+                    self.salary_fx.trigger_shimmer();
+                    self.salary_fx.odometer.trigger_pop();
+                }
             }
         }
         if mode != IslandMode::Expanded {
@@ -949,6 +953,8 @@ impl IslandState {
         self.panel_page = dynamic.map(|index| self.pages_iter().count() + index)
             .or(builtin).unwrap_or(0);
         self.page_offset.snap(self.panel_page as f32);
+        self.dock_indicator.snap(self.panel_page as f32);
+        self.snap_quota_seg();
     }
 
     fn pages_iter(&self) -> impl Iterator<Item = IslandPage> {
@@ -1048,6 +1054,37 @@ impl IslandState {
         self.quota_seg_pos.position()
     }
 
+    pub(crate) fn is_quota_seg_animating(&self) -> bool {
+        self.quota_seg_pos.is_active()
+    }
+
+    fn snap_quota_seg(&mut self) {
+        let accounts = self.unique_quota_account_indices();
+        let slot = self.current_quota_account_slot(&accounts);
+        self.quota_seg_pos.snap((slot % 4) as f32);
+    }
+
+    fn sync_quota_seg_transition(&mut self, old_page_group: usize) {
+        let accounts = self.unique_quota_account_indices();
+        let slot = self.current_quota_account_slot(&accounts);
+        if slot / 4 == old_page_group {
+            self.quota_seg_pos.target((slot % 4) as f32);
+        } else {
+            self.quota_seg_pos.snap((slot % 4) as f32);
+        }
+    }
+
+    fn remember_current_quota(&mut self) {
+        let Some(item) = self.quota.get(self.quota_page) else {
+            return;
+        };
+        let next = (item.provider.clone(), item.source_account.clone());
+        if self.remembered_quota_account.as_ref() != Some(&next) {
+            self.remembered_quota_account = Some(next.clone());
+            save_remembered_quota(next.0, next.1);
+        }
+    }
+
     pub(crate) fn local_drag_dx(&self) -> f32 {
         self.local_drag_dx
     }
@@ -1120,8 +1157,10 @@ impl IslandState {
                     cur.saturating_sub(1)
                 };
                 if let Some(&idx) = accounts.get(next) {
+                    let old_page_group = cur / 4;
                     self.quota_page = idx;
-                    self.quota_seg_pos.target((next % 4) as f32);
+                    self.remember_current_quota();
+                    self.sync_quota_seg_transition(old_page_group);
                 }
             }
             _ => {}
@@ -1207,6 +1246,14 @@ impl IslandState {
             }
             self.panel_page = target;
             self.dock_indicator.target(target as f32);
+            match self.current_page() {
+                IslandPage::Quota => self.snap_quota_seg(),
+                IslandPage::Weather => {
+                    self.weather_seg_pos
+                        .snap(if self.weather_daily_tab { 1.0 } else { 0.0 });
+                }
+                _ => {}
+            }
         }
         self.page_swiping = false;
         self.cancel_page_swipe();
@@ -1394,12 +1441,45 @@ impl IslandState {
         if self.quota == quota {
             return false;
         }
+        if quota.is_empty() {
+            self.quota = quota;
+            self.quota_page = 0;
+            self.quota_seg_pos.snap(0.0);
+            self.retarget_size();
+            return self.mode == IslandMode::Expanded
+                || (self.mode == IslandMode::Idle
+                    && self
+                        .standby_icons
+                        .iter()
+                        .flatten()
+                        .any(|icon| *icon == StandbyIcon::Quota));
+        }
         let selected = self.quota.get(self.quota_page);
-        self.quota_page = selected
-            .and_then(|selected| quota.iter().position(|item| crate::quota_windows::same_group(item, selected)))
-            .or_else(|| quota.iter().position(|item| !matches!(item.status, QuotaStatus::Error(_))))
+        let next_page = if let Some((ref prov, ref acc)) = self.remembered_quota_account {
+            selected
+                .filter(|sel| sel.provider == *prov && sel.source_account == *acc)
+                .and_then(|sel| {
+                    quota
+                        .iter()
+                        .position(|item| crate::quota_windows::same_group(item, sel))
+                })
+                .or_else(|| {
+                    quota
+                        .iter()
+                        .position(|item| item.provider == *prov && item.source_account == *acc)
+                })
+        } else {
+            None
+        };
+        self.quota_page = next_page
+            .or_else(|| {
+                quota
+                    .iter()
+                    .position(|item| !matches!(item.status, QuotaStatus::Error(_)))
+            })
             .unwrap_or(0);
         self.quota = quota;
+        self.snap_quota_seg();
         let has_error = self.quota.iter().any(|item| matches!(item.status, QuotaStatus::Error(_)));
         let low_quota = self.quota.iter().any(|item| {
             item.limit > 0.0
@@ -1440,8 +1520,12 @@ impl IslandState {
                 self.same_quota_page(&self.quota[index], selected)
             })
         {
+            let old_page_group =
+                self.current_quota_account_slot(&self.unique_quota_account_indices()) / 4;
             let count = groups.len();
             self.quota_page = groups[(current + if forward { 1 } else { count - 1 }) % count];
+            self.remember_current_quota();
+            self.sync_quota_seg_transition(old_page_group);
         }
     }
 
@@ -1581,7 +1665,11 @@ impl IslandState {
 
     pub fn select_quota(&mut self, index: usize) {
         if index < self.quota.len() {
+            let old_page_group =
+                self.current_quota_account_slot(&self.unique_quota_account_indices()) / 4;
             self.quota_page = index;
+            self.remember_current_quota();
+            self.sync_quota_seg_transition(old_page_group);
         }
     }
 
@@ -1894,7 +1982,7 @@ impl IslandState {
         self.reset_lyric_transition();
     }
 
-    pub(crate) fn local_elapsed_secs(&self, now: Instant) -> f64 {
+    pub fn local_elapsed_secs(&self, now: Instant) -> f64 {
         let running = self
             .local_started_at
             .map_or(Duration::ZERO, |start| now.saturating_duration_since(start));
@@ -2361,14 +2449,33 @@ impl IslandState {
         self.hovered_hit = None;
     }
 
+    // 只对拖动时的重绘判断分档，弹簧积分和实际绘制仍保留原始精度。
+    // 比较绝对位置而非相邻帧的差值，慢速变化累积后也能触发刷新。
+    fn jelly_redraw_key(&self) -> (f32, f32) {
+        let skew = self.jelly_skew.position();
+        let stretch = self.jelly_stretch.position();
+        if !self.jelly_dragging {
+            return (skew, stretch);
+        }
+        let (width, height) = self.current_size_dips();
+        let (main, cross) = match self.edge {
+            DockEdge::Top | DockEdge::Bottom => (width, height),
+            DockEdge::Left | DockEdge::Right => (height, width),
+        };
+        // 按边缘位移的 1/16 DIP 分档，长岛和展开面板自动使用更细的形变步长。
+        (
+            (skew * cross * 16.0).round(),
+            (stretch * main.max(cross) * 16.0).round(),
+        )
+    }
+
     pub fn advance(&mut self, dt: Duration) -> bool {
         let before = (
             self.current_size_dips(),
             self.page_offset(),
             self.weather_page_offset(),
             self.anchor.position(),
-            self.jelly_skew.position(),
-            self.jelly_stretch.position(),
+            self.jelly_redraw_key(),
             self.lyric_anim.position(),
         );
         self.width.advance(dt);
@@ -2462,8 +2569,7 @@ impl IslandState {
                 self.page_offset(),
                 self.weather_page_offset(),
                 self.anchor.position(),
-                self.jelly_skew.position(),
-                self.jelly_stretch.position(),
+                self.jelly_redraw_key(),
                 self.lyric_anim.position(),
             )
     }
@@ -2586,11 +2692,10 @@ impl IslandState {
                     self.robot.event_react(Expression::Charging, 2.2);
                 }
             }
-            DeviceAlertKind::Disconnected | DeviceAlertKind::Offline => {
-                if self.companion_style != RobotCompanionStyle::Quiet {
+            DeviceAlertKind::Disconnected | DeviceAlertKind::Offline
+                if self.companion_style != RobotCompanionStyle::Quiet => {
                     self.robot.event_react(Expression::Sad, 1.8);
                 }
-            }
             _ => {}
         }
     }
@@ -3247,11 +3352,13 @@ mod tests {
         state.advance(Duration::from_secs(1));
         assert_eq!(state.current_size_dips().0, 132.0);
 
-        let mut config = Island::default();
-        config.standby_icons = [
-            vec![StandbyIcon::Quota],
-            vec![StandbyIcon::Device { id: "headset".into(), name: "Headset".into() }],
-        ];
+        let config = Island {
+            standby_icons: [
+                vec![StandbyIcon::Quota],
+                vec![StandbyIcon::Device { id: "headset".into(), name: "Headset".into() }],
+            ],
+            ..Default::default()
+        };
         state.sync_monitor_settings(&config, &Quota { enabled: true, ..Quota::default() },
             &Devices { enabled: true, ..Devices::default() }, &Weather::default());
         let mut quota = QuotaSnapshot {
@@ -3875,6 +3982,21 @@ mod tests {
     }
 
     #[test]
+    fn drag_redraw_ignores_float_noise_but_tracks_slow_deformation() {
+        let mut state = IslandState::new(&Island::default());
+        state.begin_drag();
+        let initial = state.jelly_redraw_key();
+        state.jelly_skew.snap(1e-7);
+        assert_eq!(state.jelly_redraw_key(), initial);
+        for i in 1..=1000 {
+            state.jelly_skew.snap(i as f32 * 0.00001);
+        }
+        assert_ne!(state.jelly_redraw_key(), initial);
+        state.cancel_drag();
+        assert_eq!(state.jelly_redraw_key().0, state.jelly_skew.position());
+    }
+
+    #[test]
     fn edge_drag_anchors_freely_and_wobbles_like_jelly_before_settling() {
         let mut state = IslandState::new(&Island::default());
         let monitor = RECT {
@@ -4025,4 +4147,122 @@ mod tests {
         assert!(!state.update_media_at(Some(idle_web_video), t + Duration::from_secs(5)));
         assert_eq!(state.media.as_ref().map(|m| m.title.as_str()), Some("Song B"));
     }
+
+    #[test]
+    fn quota_tab_remembers_selection_and_keeps_indicator_synced() {
+        let snap = |provider: &str, account: &str, status| QuotaSnapshot {
+            provider: provider.into(),
+            source_account: account.into(),
+            account_label: account.into(),
+            used: 20.0,
+            limit: 100.0,
+            unit: "%".into(),
+            reset_at: None,
+            window_seconds: None,
+            balance_details: None,
+            status,
+            accent_rgb: None,
+        };
+        let ag = |status| snap("antigravity_local", "Antigravity", status);
+        let ds = || snap("deepseek", "DeepSeek", QuotaStatus::Ok);
+        let cx = || snap("codex_local", "Codex 订阅", QuotaStatus::Ok);
+
+        // 1) 未手动选择前，渐进加载先到 DeepSeek 不应抢占后续排在前面的 Antigravity
+        let mut state = IslandState::new(&Island::default());
+        state.quota_enabled = true;
+        state.set_mode(IslandMode::Expanded);
+        state.update_quota(vec![ds()]);
+        assert_eq!(state.quota_page, 0);
+        assert_eq!(state.quota_seg_pos(), 0.0);
+        state.update_quota(vec![ag(QuotaStatus::Ok), ds(), cx()]);
+        assert_eq!(state.quota_page, 0);
+        assert_eq!(state.quota_seg_pos(), 0.0);
+
+        // 2) 首项报错时自动选到 DeepSeek，且分段指示器同步落在第 1 项（不再停留在 0）
+        let mut err_state = IslandState::new(&Island::default());
+        err_state.quota_enabled = true;
+        err_state.update_quota(vec![ag(QuotaStatus::Error("offline".into())), ds(), cx()]);
+        assert_eq!(err_state.quota_page, 1);
+        assert_eq!(err_state.quota_seg_pos(), 1.0);
+
+        // 3) 用户显式选中 Codex 后，切页返回以及经历临时清空/渐进加载仍能恢复 Codex 并对齐胶囊
+        state.select_quota(2);
+        assert_eq!(state.quota_page, 2);
+        state.advance(Duration::from_secs(1));
+        assert!((state.quota_seg_pos() - 2.0).abs() < 0.01);
+
+        state.select_page(IslandPage::Companion);
+        state.select_page(IslandPage::Quota);
+        assert_eq!(state.quota_page, 2);
+        assert_eq!(state.quota_seg_pos(), 2.0);
+
+        state.update_quota(Vec::new());
+        assert_eq!(state.quota_page, 0);
+        state.update_quota(vec![ag(QuotaStatus::Ok)]);
+        assert_eq!(state.quota_page, 0);
+        assert_eq!(state.quota_seg_pos(), 0.0);
+        state.update_quota(vec![ag(QuotaStatus::Ok), ds(), cx()]);
+        assert_eq!(state.quota_page, 2);
+        assert_eq!(state.quota_seg_pos(), 2.0);
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct PersistedIslandUiState {
+    quota_provider: String,
+    quota_account: String,
+}
+
+fn island_ui_state_path() -> std::path::PathBuf {
+    lumi_core::config::AppConfig::data_dir()
+        .join("cache")
+        .join("island-ui-state.json")
+}
+
+fn load_remembered_quota() -> Option<(String, String)> {
+    if cfg!(test) {
+        return None;
+    }
+    let path = island_ui_state_path();
+    let meta = std::fs::metadata(&path).ok()?;
+    if meta.len() > 4096 {
+        return None;
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    let parsed: PersistedIslandUiState = serde_json::from_slice(&bytes).ok()?;
+    if parsed.quota_provider.trim().is_empty() {
+        return None;
+    }
+    Some((parsed.quota_provider, parsed.quota_account))
+}
+
+fn save_remembered_quota(provider: String, account: String) {
+    if cfg!(test) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("island-ui-state".into())
+        .spawn(move || {
+            let path = island_ui_state_path();
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let payload = PersistedIslandUiState {
+                quota_provider: provider,
+                quota_account: account,
+            };
+            let Ok(bytes) = serde_json::to_vec(&payload) else {
+                return;
+            };
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, &bytes).is_ok() {
+                if std::fs::rename(&tmp, &path).is_err() {
+                    let _ = std::fs::write(&path, &bytes);
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            } else {
+                let _ = std::fs::write(&path, &bytes);
+            }
+        });
 }

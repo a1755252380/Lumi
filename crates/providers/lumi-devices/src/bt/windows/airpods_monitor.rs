@@ -259,11 +259,9 @@ impl Watcher {
             if let Some((observation, route)) = args
                 .as_ref()
                 .and_then(|args| read_advertisement(&groups, args))
-            {
-                if let Ok(mut pending) = inbox.lock() {
+                && let Ok(mut pending) = inbox.lock() {
                     pending.record(observation, route);
                 }
-            }
             Ok(())
         });
         let token = native.Received(&handler)?;
@@ -429,14 +427,13 @@ impl Monitor {
                 continue;
             };
             device.airpods = reading.map(battery_snapshot);
-            if let Some(reading) = device.airpods.as_ref().and_then(summary) {
-                if device.reading.as_ref().is_none_or(|reading| {
+            if let Some(reading) = device.airpods.as_ref().and_then(summary)
+                && device.reading.as_ref().is_none_or(|reading| {
                     now.saturating_duration_since(reading.observed) > FRESH_FOR
                 }) {
                     device.battery = Some(reading.percent);
                     device.reading = Some(reading.clone());
                 }
-            }
         }
     }
 }

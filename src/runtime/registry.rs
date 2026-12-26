@@ -31,6 +31,7 @@ impl ModuleRegistry {
         registry.add_feature(crate::modules::workspace_panel::WorkspacePanel::default());
         registry.add_feature(crate::modules::desktop_aesthetics::DesktopAestheticsModule::default());
         registry.add_feature(crate::modules::desktop_widgets::DesktopWidgetsModule::default());
+        registry.add_feature(crate::modules::lyrics::DesktopLyricsModule::default());
         registry
     }
 
@@ -91,6 +92,10 @@ impl ModuleRegistry {
             animating |= feature.tick_and_render(now, ctx);
         }
         animating
+    }
+
+    pub fn wants_idle_tick(&self) -> bool {
+        self.features.iter().any(|feature| feature.wants_idle_tick())
     }
 
     pub fn dispatch_window_message(

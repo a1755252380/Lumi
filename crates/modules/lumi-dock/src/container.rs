@@ -12,7 +12,7 @@ use windows::{
         Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP},
         Direct2D::{D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT},
     },
-    core::Result,
+    core::{Interface, Result},
 };
 
 use crate::{
@@ -396,6 +396,7 @@ pub(crate) struct DockLayout {
     hover_moved: bool,
 }
 
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Insertion {
     pub container: usize,
     pub index: usize,
@@ -835,6 +836,14 @@ impl DockLayout {
         (self.icon + self.containers[container].style.spacing) * self.fit
     }
 
+    /// 返回拖拽浮层图标的半宽（布局 DIP）及当前布局缩放系数。
+    pub fn drag_ghost_metrics(&self, container: usize, index: usize) -> Option<(f32, f32)> {
+        let item = self.containers.get(container)?.items.get(index)?;
+        let original = item.visual_bounds(self.edge, self.fit);
+        let half = (original.right - original.left).min(original.bottom - original.top) * 0.53;
+        Some((half, self.fit))
+    }
+
     pub fn hit(&self, x: f32, y: f32) -> Option<(usize, Option<usize>)> {
         for (index, container) in self.containers.iter().enumerate() {
             if !contains(container.bounds, x, y) {
@@ -1038,23 +1047,15 @@ impl DockLayout {
         visit(segment(pill_start, end), None)
     }
 
-    pub(crate) fn blur_shapes(&self) -> Result<Vec<D2D1_ROUNDED_RECT>> {
+    pub(crate) fn blur_shapes(&self, unified_material: &str) -> Result<Vec<D2D1_ROUNDED_RECT>> {
         let mut shapes = Vec::new();
         for container in &self.containers {
             let style = &container.style;
-            // 五套新材质及纯透明统一由前景 Direct2D 原生抗锯齿圆角渲染，
-            // 不再启用会在 Win11 24H2/25H2 圆角外溢出直角模糊框的 BlurBehind 副窗。
-            if !style.real_backdrop_blur
-                || matches!(
-                    style.material,
-                    DockMaterial::Transparent
-                        | DockMaterial::LiquidGlass
-                        | DockMaterial::Mica
-                        | DockMaterial::Borderless
-                        | DockMaterial::Metal
-                        | DockMaterial::Paper
-                )
-            {
+            // 仅对开启了 real_backdrop_blur 且底层物理材质支持半透明模糊的容器启用超椭圆 DWM 实时模糊；
+            // 不透明物理材质（metal / paper / obsidian）与无界/纯透明直接关闭 DWM 模糊释放合成开销。
+            let resolved = style.material.resolve_surface_key(unified_material);
+            let wants_dwm_blur = matches!(resolved, Some("liquid_glass" | "acrylic" | "mica"));
+            if !style.real_backdrop_blur || !wants_dwm_blur {
                 continue;
             }
             let radius = self.corner_radius(container);
@@ -1070,6 +1071,7 @@ impl DockLayout {
         Ok(shapes)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_material(
         &self,
         canvas: &Canvas,
@@ -1077,6 +1079,9 @@ impl DockLayout {
         light: bool,
         real_blur: bool,
         refraction: bool,
+        unified_material: &str,
+        glass_intensity: u32,
+        wallpaper: Option<lumi_render::wallpaper::WallpaperViewport>,
     ) -> Result<()> {
         let style = &container.style;
         let bounds = container.bounds;
@@ -1092,43 +1097,68 @@ impl DockLayout {
                 refraction,
             )
         };
+        let container_wallpaper = |sub: D2D_RECT_F| {
+            wallpaper.map(|vp| lumi_render::wallpaper::WallpaperViewport {
+                monitor_size: vp.monitor_size,
+                card_origin: [
+                    vp.card_origin[0] + sub.left * vp.card_scale,
+                    vp.card_origin[1] + sub.top * vp.card_scale,
+                ],
+                card_scale: vp.card_scale,
+            })
+        };
         match style.material {
             DockMaterial::Transparent => Ok(()),
             DockMaterial::Borderless => Ok(()),
-            DockMaterial::LiquidGlass
+            DockMaterial::Follow
+            | DockMaterial::LiquidGlass
+            | DockMaterial::Acrylic
             | DockMaterial::Mica
             | DockMaterial::Metal
-            | DockMaterial::Paper => {
-                let key = match style.material {
-                    DockMaterial::Metal => "metal",
-                    DockMaterial::Paper => "paper",
-                    DockMaterial::Mica => "mica",
-                    _ => "glass",
+            | DockMaterial::Paper
+            | DockMaterial::Obsidian => {
+                let Some(key) = style.material.resolve_surface_key(unified_material) else {
+                    return Ok(());
                 };
+                if key == "borderless" {
+                    return Ok(());
+                }
                 let alpha = (style.glass / 0.7).clamp(0., 1.);
+                let border = style.border * self.fit;
+                let use_live_backdrop =
+                    effective_blur && matches!(key, "liquid_glass" | "acrylic" | "mica");
+                let mut opts = lumi_render::surface::SurfaceOptions::new(key, light);
+                opts.alpha = alpha;
+                opts.border = if style.border_rgb.is_some() { 0.0 } else { border };
+                opts.glass_intensity = glass_intensity;
+                opts.wallpaper = container_wallpaper(bounds);
+                opts.use_live_backdrop = use_live_backdrop;
+                lumi_render::surface::draw_surface(canvas, bounds, radius, opts)?;
                 if let Some(rgb) = style.tint_rgb
                     && style.opacity > 0.
                 {
-                    canvas.solid_round_rect(rounded(bounds, radius), color(rgb, style.opacity))?;
+                    let geo: windows::Win32::Graphics::Direct2D::ID2D1Geometry = canvas
+                        .squircle_geometry(
+                            bounds,
+                            radius,
+                            lumi_render::surface::DEFAULT_SQUIRCLE_SMOOTHING,
+                        )?
+                        .cast()?;
+                    canvas.fill_geometry_solid(&geo, color(rgb, style.opacity))?;
                 }
-                let border = style.border * self.fit;
-                lumi_render::widgets::draw_surface(
-                    canvas,
-                    bounds,
-                    radius,
-                    light,
-                    key,
-                    alpha,
-                    if style.border_rgb.is_some() {
-                        0.
-                    } else {
-                        border
-                    },
-                )?;
                 if let Some(rgb) = style.border_rgb
                     && border > 0.
                 {
-                    canvas.stroke_round_rect(rounded(bounds, radius), color(rgb, alpha), border)?;
+                    let rim_b = lumi_render::surface::inset_rect(bounds, 0.5 * border);
+                    let rim_r = lumi_render::surface::concentric_radius(radius, 0.5 * border, 0.5);
+                    let geo: windows::Win32::Graphics::Direct2D::ID2D1Geometry = canvas
+                        .squircle_geometry(
+                            rim_b,
+                            rim_r,
+                            lumi_render::surface::DEFAULT_SQUIRCLE_SMOOTHING,
+                        )?
+                        .cast()?;
+                    canvas.stroke_geometry_solid(&geo, color(rgb, alpha), border)?;
                 }
                 Ok(())
             }
@@ -1260,12 +1290,16 @@ impl DockLayout {
         for (index, container) in self.containers.iter().enumerate() {
             let style = &container.style;
             let bounds = container.bounds;
+            let container_radius = self.corner_radius(container);
             self.draw_material(
                 canvas,
                 container,
                 data.light,
                 data.real_backdrop_blur,
                 data.glass_refraction,
+                data.unified_material,
+                data.glass_intensity,
+                data.wallpaper,
             )?;
             if data.resizing == Some(index) {
                 let [cols, rows] = container.dimensions(self.edge);
@@ -1301,7 +1335,13 @@ impl DockLayout {
                     .position()
                     .max(item.bounce.position() / 10.0)
                     .clamp(0.0, 1.0);
-                let badge_radius = ((bounds.right - bounds.left) * 0.26).max(6.0);
+                // 嵌套图标底板圆角按外层 Dock 容器圆角与内边距同心计算，保证双圆角曲率一致。
+                let badge_radius = lumi_render::surface::concentric_inner_radius(
+                    container.bounds,
+                    container_radius,
+                    bounds,
+                    6.0,
+                );
                 let has_badge =
                     matches!(item.config, DockItemConfig::App { .. }) && style.icon_glass_badge;
                 if focus > 0.002 && !has_badge {
@@ -1346,30 +1386,59 @@ impl DockLayout {
                             )?;
                         }
                         let draw_bounds = if style.icon_glass_badge {
-                            // 统一圆角玻璃图标底板（Squircle Glass Badge），自动收敛杂乱第三方图标视觉。
-                            let badge = rounded(bounds, badge_radius);
+                            // 同心圆角 G2 超椭圆玻璃图标底板，与外层 Dock 容器圆角曲率中心一致。
+                            let badge_geo: windows::Win32::Graphics::Direct2D::ID2D1Geometry =
+                                canvas
+                                    .squircle_geometry(
+                                        bounds,
+                                        badge_radius,
+                                        lumi_render::surface::DEFAULT_SQUIRCLE_SMOOTHING,
+                                    )?
+                                    .cast()?;
                             let badge_stops = if data.light {
                                 [
-                                    (0.0, color([255, 255, 255], 0.76)),
-                                    (1.0, color([235, 241, 250], 0.56)),
+                                    D2D1_GRADIENT_STOP {
+                                        position: 0.0,
+                                        color: color([255, 255, 255], 0.76),
+                                    },
+                                    D2D1_GRADIENT_STOP {
+                                        position: 1.0,
+                                        color: color([235, 241, 250], 0.56),
+                                    },
                                 ]
                             } else {
                                 [
-                                    (0.0, color([255, 255, 255], 0.16)),
-                                    (1.0, color([255, 255, 255], 0.06)),
+                                    D2D1_GRADIENT_STOP {
+                                        position: 0.0,
+                                        color: color([255, 255, 255], 0.16),
+                                    },
+                                    D2D1_GRADIENT_STOP {
+                                        position: 1.0,
+                                        color: color([255, 255, 255], 0.06),
+                                    },
                                 ]
                             };
-                            gradient(canvas, badge, &badge_stops)?;
-                            canvas.stroke_round_rect(
-                                badge,
+                            let grad_dir = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                                startPoint: D2D_POINT_2F {
+                                    x: bounds.left,
+                                    y: bounds.top,
+                                },
+                                endPoint: D2D_POINT_2F {
+                                    x: bounds.left,
+                                    y: bounds.bottom,
+                                },
+                            };
+                            canvas.fill_geometry_linear(&badge_geo, grad_dir, &badge_stops)?;
+                            canvas.stroke_geometry_solid(
+                                &badge_geo,
                                 color([255; 3], if data.light { 0.62 } else { 0.22 }),
                                 0.9 * self.fit,
                             )?;
                             if focus > 0.002 {
-                                // 焦点高亮边框紧贴底板轮廓，避免与圆角底板之间出现缝隙。
-                                canvas.solid_round_rect(badge, color(accent, 0.12 * focus))?;
-                                canvas.stroke_round_rect(
-                                    badge,
+                                // 焦点高亮边框紧贴超椭圆底板轮廓，无缝隙。
+                                canvas.fill_geometry_solid(&badge_geo, color(accent, 0.12 * focus))?;
+                                canvas.stroke_geometry_solid(
+                                    &badge_geo,
                                     color(accent, 0.78 * focus),
                                     1.5 * self.fit,
                                 )?;
@@ -1427,30 +1496,23 @@ impl DockLayout {
                 }
             }
         }
-        if let Some(drag) = data.dragging {
+        if !data.hide_drag_preview
+            && let Some(drag) = data.dragging
+        {
             let item = &self.containers[drag.item.0].items[drag.item.1];
             if let DockItemConfig::App { target, .. } = &item.config {
-                let [x, y] = drag.center;
                 let original = item.visual_bounds(self.edge, self.fit);
                 let half =
                     (original.right - original.left).min(original.bottom - original.top) * 0.53;
-                let bounds = rect(x - half, y - half, x + half, y + half);
-                let plate = rounded(inset(bounds, -4.0 * self.fit), 14.0 * self.fit);
-                canvas.solid_round_rect(
-                    plate,
-                    color(if data.light { [250; 3] } else { [25, 31, 44] }, 0.92),
+                draw_drag_ghost_plate(
+                    canvas,
+                    target,
+                    drag.center,
+                    half,
+                    self.fit,
+                    data.light,
+                    data.icons,
                 )?;
-                canvas.stroke_round_rect(plate, color(accent, 0.8), 1.5 * self.fit)?;
-                let bitmap = if let Some(icons) = &mut data.icons {
-                    icons.bitmap(canvas, target)?
-                } else {
-                    None
-                };
-                if let Some(bitmap) = bitmap {
-                    canvas.draw_bitmap(&bitmap, bounds);
-                } else {
-                    draw_app_placeholder(canvas, bounds, color(ink, 1.0))?;
-                }
             }
         }
         Ok(())
@@ -1543,10 +1605,14 @@ pub(crate) struct DrawData<'a> {
     pub light: bool,
     pub real_backdrop_blur: bool,
     pub glass_refraction: bool,
+    pub unified_material: &'a str,
+    pub glass_intensity: u32,
+    pub wallpaper: Option<lumi_render::wallpaper::WallpaperViewport>,
     pub reveal_alpha: f32,
     pub resizing: Option<usize>,
     pub hover: Option<(usize, Option<usize>)>,
     pub dragging: Option<ItemPosition>,
+    pub hide_drag_preview: bool,
     pub icons: &'a mut Option<Icons>,
     pub windows: &'a [RunningWindow],
     pub widgets: &'a Widgets,
@@ -1657,6 +1723,42 @@ fn oriented(
             (major + width) * scale,
             end * scale,
         )
+    }
+}
+
+/// 绘制跨栏/栏内拖拽时的应用图标浮层卡片，返回是否已绘出真实位图。
+pub(crate) fn draw_drag_ghost_plate(
+    canvas: &Canvas,
+    target: &str,
+    [x, y]: [f32; 2],
+    half: f32,
+    fit: f32,
+    light: bool,
+    icons: &mut Option<Icons>,
+) -> Result<bool> {
+    let (ink, accent) = if light {
+        ([28, 28, 30], [21, 96, 174])
+    } else {
+        ([245, 245, 247], [120, 190, 255])
+    };
+    let bounds = rect(x - half, y - half, x + half, y + half);
+    let plate = rounded(inset(bounds, -4.0 * fit), 14.0 * fit);
+    canvas.solid_round_rect(
+        plate,
+        color(if light { [250; 3] } else { [25, 31, 44] }, 0.92),
+    )?;
+    canvas.stroke_round_rect(plate, color(accent, 0.8), 1.5 * fit)?;
+    let bitmap = if let Some(icons) = icons {
+        icons.bitmap(canvas, target)?
+    } else {
+        None
+    };
+    if let Some(bitmap) = bitmap {
+        canvas.draw_bitmap(&bitmap, bounds);
+        Ok(true)
+    } else {
+        draw_app_placeholder(canvas, bounds, color(ink, 1.0))?;
+        Ok(false)
     }
 }
 

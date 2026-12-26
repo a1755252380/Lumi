@@ -12,17 +12,22 @@ use std::time::{Duration, Instant};
 
 use windows::{
     Win32::{
-        Foundation::FILETIME,
+        Foundation::{CloseHandle, FILETIME},
         System::{
             DataExchange::{GetClipboardSequenceNumber, IsClipboardFormatAvailable},
-            Threading::GetSystemTimes,
+            Threading::{
+                GetSystemTimes, OpenProcess, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+            },
         },
         UI::{
             Shell::{QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME, SHQueryUserNotificationState},
-            WindowsAndMessaging::{FindWindowW, IsWindowVisible},
+            WindowsAndMessaging::{
+                FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+            },
         },
     },
-    core::w,
+    core::{PWSTR, w},
 };
 
 #[cfg(test)]
@@ -42,6 +47,31 @@ const CF_BITMAP: u32 = 2;
 const CF_DIB: u32 = 8;
 const CF_DIBV5: u32 = 17;
 
+/// 前台应用粗粒度活动类别（仅根据进程文件名分类，不读取窗口标题或正文）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ForegroundActivity {
+    #[default]
+    Other,
+    Coding,
+    Video,
+    Chat,
+    Docs,
+    Game,
+}
+
+impl ForegroundActivity {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Coding => "写代码",
+            Self::Video => "看视频刷网页",
+            Self::Chat => "聊天摸鱼",
+            Self::Docs => "看文档写方案",
+            Self::Game => "打游戏",
+            Self::Other => "桌面切换",
+        }
+    }
+}
+
 pub(crate) struct SignalSnapshot {
     pub cpu_load_pct: u8,
     pub network_online: bool,
@@ -50,6 +80,7 @@ pub(crate) struct SignalSnapshot {
     pub mic_on: bool,
     pub auth_status: Option<SystemAuthStatus>,
     pub clipboard_event: Option<ClipboardKind>,
+    pub foreground_activity: ForegroundActivity,
 }
 
 pub(crate) struct SignalProbes {
@@ -63,6 +94,7 @@ pub(crate) struct SignalProbes {
     mic_on: bool,
     last_auth_status: SystemAuthStatus,
     last_clipboard_seq: Option<u32>,
+    foreground_activity: ForegroundActivity,
 }
 
 impl Default for SignalProbes {
@@ -78,6 +110,7 @@ impl Default for SignalProbes {
             mic_on: false,
             last_auth_status: SystemAuthStatus::None,
             last_clipboard_seq: None,
+            foreground_activity: ForegroundActivity::Other,
         }
     }
 }
@@ -112,6 +145,7 @@ impl SignalProbes {
                 }
             }
             self.dnd_enabled = sample_dnd_enabled();
+            self.foreground_activity = sample_foreground_activity();
             let camera_hit = active_camera_entry(IGNORED_CAMERA_PROCESSES);
             let next_camera_on = camera_hit.is_some();
             if next_camera_on != self.camera_on {
@@ -147,6 +181,7 @@ impl SignalProbes {
             mic_on: self.mic_on,
             auth_status,
             clipboard_event,
+            foreground_activity: self.foreground_activity,
         }
     }
 }
@@ -262,6 +297,117 @@ const IGNORED_MIC_PROCESSES: &[&str] = &["hxn-srv-audio-engine.exe"];
 
 /// Lumi 自有放哨插件进程（仅用于摄像头隐私提示过滤，避免开启放哨时自身把小表情锁死在隐私保护态）。
 const IGNORED_CAMERA_PROCESSES: &[&str] = &["plugin-moyu-buddy.exe"];
+
+fn sample_foreground_activity() -> ForegroundActivity {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return ForegroundActivity::Other;
+    }
+    let mut pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return ForegroundActivity::Other;
+    }
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return ForegroundActivity::Other;
+    };
+    let mut buf = [0u16; 260];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+    }
+    .is_ok();
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    if !ok || len == 0 {
+        return ForegroundActivity::Other;
+    }
+    let full = String::from_utf16_lossy(&buf[..len as usize]);
+    let exe = full
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    classify_foreground_exe(&exe)
+}
+
+fn classify_foreground_exe(exe: &str) -> ForegroundActivity {
+    if matches!(
+        exe,
+        "code.exe"
+            | "cursor.exe"
+            | "windsurf.exe"
+            | "zed.exe"
+            | "devenv.exe"
+            | "idea64.exe"
+            | "clion64.exe"
+            | "rustrover64.exe"
+            | "pycharm64.exe"
+            | "webstorm64.exe"
+            | "goland64.exe"
+            | "windowsterminal.exe"
+            | "wezterm-gui.exe"
+            | "alacritty.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+    ) {
+        ForegroundActivity::Coding
+    } else if matches!(
+        exe,
+        "bilibili.exe"
+            | "potplayermini64.exe"
+            | "vlc.exe"
+            | "mpv.exe"
+            | "douyin.exe"
+            | "iqiyi.exe"
+            | "qqlive.exe"
+    ) {
+        ForegroundActivity::Video
+    } else if matches!(
+        exe,
+        "wechat.exe"
+            | "weixin.exe"
+            | "qq.exe"
+            | "tim.exe"
+            | "telegram.exe"
+            | "discord.exe"
+            | "slack.exe"
+            | "feishu.exe"
+            | "lark.exe"
+            | "dingtalk.exe"
+            | "wxwork.exe"
+    ) {
+        ForegroundActivity::Chat
+    } else if matches!(
+        exe,
+        "winword.exe"
+            | "excel.exe"
+            | "powerpnt.exe"
+            | "wps.exe"
+            | "obsidian.exe"
+            | "notion.exe"
+            | "typora.exe"
+    ) {
+        ForegroundActivity::Docs
+    } else if matches!(
+        exe,
+        "steam.exe"
+            | "genshinimpact.exe"
+            | "yuanshen.exe"
+            | "starrail.exe"
+            | "league of legends.exe"
+            | "valorant-win64-shipping.exe"
+            | "cs2.exe"
+            | "dota2.exe"
+    ) {
+        ForegroundActivity::Game
+    } else {
+        ForegroundActivity::Other
+    }
+}
 
 #[cfg(test)]
 mod tests {

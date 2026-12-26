@@ -400,8 +400,8 @@ fn parse_sub2api(v: &Value) -> Result<Vec<Amount>, String> {
     if amounts.is_empty() {
         return Err("站点未返回可用的额度明细".into());
     }
-    if v["mode"] == "quota_limited" {
-        if let Some(remaining) = numeric(&v["remaining"]).filter(|n| *n >= 0.0) {
+    if v["mode"] == "quota_limited"
+        && let Some(remaining) = numeric(&v["remaining"]).filter(|n| *n >= 0.0) {
             amounts.insert(
                 0,
                 amount(
@@ -414,7 +414,6 @@ fn parse_sub2api(v: &Value) -> Result<Vec<Amount>, String> {
                 ),
             );
         }
-    }
     let expires = expiry(&v["expires_at"]).or_else(|| expiry(&v["subscription"]["expires_at"]));
     Ok(with_expiry(amounts, expires))
 }

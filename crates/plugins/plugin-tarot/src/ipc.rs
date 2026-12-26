@@ -56,6 +56,7 @@ pub enum HostToUi {
         data_dir: Option<PathBuf>,
     },
     ApplyConfig(TarotConfig),
+    SurfaceChanged(lumi_sdk::surface::Changes),
     ThemeChanged {
         light: bool,
     },
@@ -283,6 +284,12 @@ pub(super) fn bridge(mut client: Client) -> IpcBridge {
                             }
                         } else if let Some(id) = msg.id {
                             let _ = client.reject(id, -32602, "invalid config payload");
+                        }
+                    }
+                    lumi_sdk::surface::CHANGED => {
+                        let changes = lumi_sdk::surface::CURRENT.accept(msg.params);
+                        if changes.embedded || changes.standalone {
+                            let _ = tx_ui.send(HostToUi::SurfaceChanged(changes));
                         }
                     }
                     rpc::THEME_CHANGED => {

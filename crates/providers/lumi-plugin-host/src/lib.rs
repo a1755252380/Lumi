@@ -12,6 +12,7 @@ pub mod store;
 mod weather_migration;
 pub use weather_migration::{migrate_legacy_configs, migrate_weather_config};
 mod supervisor;
+mod surface;
 pub use supervisor::{DevHost, HostPluginEvent};
 pub mod pipe_host;
 pub mod protocol;

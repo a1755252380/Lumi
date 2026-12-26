@@ -1,6 +1,61 @@
 export global Theme {
     in property <bool> dark-mode: false;
     in property <int> accent-index;
+    // 每个 Slint 窗口有独立全局实例。未接入的窗口默认使用原生语义色。
+    in property <int> surface: 7;
+    in property <int> tone: 7;
+    out property <[color]> surface-colors: dark-mode
+        ? [#081224,#191c22,#0e1e19,#202630,#24201b,#111321,#0e131f,#141519]
+        : [#eaf3ff,#f3f6fa,#edf0df,#cfd7e3,#e9dfcb,#111321,#f8faff,#eef0f5];
+    out property <[color]> tones: dark-mode
+        ? [#a7c7ff,#8dd7cf,#acceb2,#c1d3e7,#ecbb87,#b8b6ed,#bdcfff,#9380ed,#89dbef,#b8c3ff]
+        : [#385e9a,#23686d,#45634e,#405267,#88502f,#b8b6ed,#354a87,#9380ed,#265e83,#4556a0];
+    out property <bool> glass: surface == 0;
+    out property <bool> acrylic: surface == 1;
+    out property <bool> mica: surface == 2;
+    out property <bool> metal: surface == 3;
+    out property <bool> paper: surface == 4;
+    out property <bool> obsidian: surface == 5;
+    out property <bool> seamless: surface == 6;
+    out property <color> raised: dark-mode ? bg-canvas.brighter(0.24) : bg-canvas.brighter(0.065);
+    out property <[brush]> sample-panel: dark-mode ? [
+        @linear-gradient(135deg,#3d5c8f88,#101d346b,#233c6688),
+        @linear-gradient(135deg,#2b2f38c4,#20232ab5,#272b33bf),
+        @linear-gradient(122deg,#253d33ee,#23332be3,#343b2de8),
+        @linear-gradient(145deg,#353b47,#222630),
+        #363027,
+        #191b2c,
+        transparent,
+        #1a1b22
+    ] : [
+        @linear-gradient(135deg,#ffffffb8,#f0f8ff5c,#e2f2ff88),
+        @linear-gradient(135deg,#ffffffcc,#f8fafcb8,#fcfdfec4),
+        @linear-gradient(125deg,#fbfdf7eb,#f5f8efca,#fffaf0d9),
+        @linear-gradient(145deg,#eff3f8,#c5cedb),
+        #fcf8ec,
+        #191b2c,
+        transparent,
+        #eef0f5
+    ];
+    out property <[brush]> window-samples: dark-mode ? [
+        @linear-gradient(135deg,#060d1c,#1d4e9e,#127d9e,#4b2c91),
+        @linear-gradient(135deg,#0b0e14,#1d55a6,#184a7c),
+        @linear-gradient(135deg,#0f2b22,#244d3e,#3d4a30),
+        @linear-gradient(122deg,#242c38,#4d596b,#1f2630),
+        @linear-gradient(145deg,#332a1f,#241e17),
+        @linear-gradient(140deg,#303550,#0c0d16),
+        @linear-gradient(135deg,#1d2d4f,#2a355c,#141d34),
+        #202128
+    ] : [
+        @linear-gradient(132deg,#7cb6ff,#94e2f5,#cbb8fa),
+        @linear-gradient(135deg,#73acf7,#c9def7,#d7e4f5),
+        @linear-gradient(135deg,#76a693,#c9dac2,#ede6c5),
+        @linear-gradient(122deg,#8c9bb0,#eff3fa,#95a4b8),
+        @linear-gradient(145deg,#f5ead7,#dfd0b8),
+        @linear-gradient(140deg,#303550,#0c0d16),
+        @linear-gradient(135deg,#3b5280,#526091,#4b6394),
+        #f8f9fc
+    ];
     out property <duration> standard-motion: 260ms;
     out property <duration> cycle-motion: 1200ms;
     out property <length> title-size: 22px;
@@ -30,22 +85,175 @@ export global Theme {
     out property <length> overlay-padding: 20px;
     out property <duration> drawer-motion: anim-duration == 0ms ? 0ms : 340ms;
 
-    out property <color> bg-canvas: dark-mode ? #141519 : #EEF0F5;
-    out property <color> bg-sidebar: dark-mode ? #1A1B22 : #F5F6FA;
-    out property <color> bg-card: dark-mode ? #202128 : #F8F9FC;
-    out property <color> bg-card-hover: dark-mode ? #282A34 : #E6E9F0;
-    out property <color> bg-control: dark-mode ? #16171D : #E3E6EE;
-    out property <color> border-subtle: #80809420;
-    out property <color> border-strong: #80809436;
-    out property <color> text-primary: dark-mode ? #F3F4F6 : #18181B;
-    out property <color> text-secondary: dark-mode ? #A1A1AE : #52525B;
-    out property <color> text-muted: dark-mode ? #858694 : #676D77;
+    out property <color> bg-canvas: surface != 7 ? (surface-colors[surface]) : dark-mode ? #141519 : #EEF0F5;
+    out property <color> bg-sidebar: surface == 7 ? (dark-mode ? #1A1B22 : #F5F6FA)
+        : seamless ? transparent
+        : glass ? (dark-mode ? #1a2c4878 : #ffffff88)
+        : acrylic ? (dark-mode ? #232730b8 : #f7fafcc4)
+        : mica ? (dark-mode ? #24362de6 : #f6f9f0e6)
+        : metal ? (dark-mode ? #272e3ad4 : #e6ecf4c4)
+        : paper ? (dark-mode ? #30291f : #f5eedc)
+        : #191b2cf0;
+    out property <color> bg-card: surface == 7 ? (dark-mode ? #202128 : #F8F9FC)
+        : seamless ? (dark-mode ? #1a2234 : #ffffff)
+        : glass ? (dark-mode ? #1b2c47 : #f4f9ff)
+        : acrylic ? (dark-mode ? #262a33 : #fafcfe)
+        : mica ? (dark-mode ? #25382e : #fbfcf4)
+        : metal ? (dark-mode ? #2b323e : #eef2f7)
+        : paper ? (dark-mode ? #363027 : #fcf8ec)
+        : #202338;
+    out property <color> card-fill: surface == 7 ? bg-card
+        : seamless ? transparent
+        : glass ? bg-card.transparentize(dark-mode ? 0.42 : 0.34)
+        : acrylic ? bg-card.transparentize(dark-mode ? 0.24 : 0.22)
+        : mica ? bg-card.transparentize(0.08)
+        : metal ? bg-card.transparentize(0.22)
+        : obsidian ? bg-card.transparentize(0.14)
+        : bg-card;
+    out property <brush> card-brush: surface == 7 ? bg-card
+        : seamless ? transparent
+        : glass ? (dark-mode
+            ? @linear-gradient(135deg, #3d5c8f78 0%, #101d3462 48%, #233c6678 100%)
+            : @linear-gradient(135deg, #ffffffb8 0%, #f0f8ff6e 46%, #e2f2ff94 100%))
+        : acrylic ? (dark-mode
+            ? @linear-gradient(135deg, #2b2f38c2 0%, #20232ab5 55%, #272b33bd 100%)
+            : @linear-gradient(135deg, #ffffffc4 0%, #f8fafcb5 55%, #fcfdfec0 100%))
+        : mica ? (dark-mode
+            ? @linear-gradient(122deg, #253d33ee 0%, #23332be3 46%, #343b2de8 100%)
+            : @linear-gradient(125deg, #fbfdf7eb 0%, #f5f8efca 50%, #fffaf0d9 100%))
+        : metal ? (dark-mode
+            ? @linear-gradient(145deg, #343b48dc 0%, #242a35d8 58%, #1e242fdc 100%)
+            : @linear-gradient(145deg, #f4f7fcd4 0%, #dfe6f0cc 58%, #cfd8e6d4 100%))
+        : paper ? bg-card
+        : @linear-gradient(150deg, #252942e0 0%, #1c1f33e6 100%);
+    out property <brush> sidebar-brush: surface == 7 ? bg-sidebar
+        : seamless ? transparent
+        : glass ? (dark-mode
+            ? @linear-gradient(150deg, #37558572 0%, #0f1c3266 56%, #20375e74 100%)
+            : @linear-gradient(150deg, #ffffffba 0%, #edf6ff6e 56%, #e0f0ff90 100%))
+        : acrylic ? (dark-mode
+            ? @linear-gradient(155deg, #262a33c4 0%, #1d2027b8 100%)
+            : @linear-gradient(155deg, #f9fbfdc8 0%, #eef3f9ba 100%))
+        : mica ? (dark-mode
+            ? @linear-gradient(158deg, #294035f0 0%, #22332be6 100%)
+            : @linear-gradient(158deg, #fcfdf8f0 0%, #f2f5ebdc 100%))
+        : card-brush;
+    out property <color> card-border-color: glass ? (dark-mode ? #ffffff36 : #ffffffdc)
+        : acrylic ? (dark-mode ? #ffffff18 : #0f172a16)
+        : mica ? (dark-mode ? #f4ffe618 : #4868521c)
+        : metal ? (dark-mode ? #ffffff28 : #ffffffb0)
+        : paper ? (dark-mode ? #f8dab52e : #775d3426)
+        : obsidian ? #c9c8ff30
+        : transparent;
+    out property <length> card-border-width: glass ? 1.2px : (surface == 7 || seamless) ? 0px : 1px;
+    out property <color> card-top-highlight: glass ? (dark-mode ? #ffffff68 : #fffffff2)
+        : acrylic ? (dark-mode ? #ffffff22 : #ffffffe6)
+        : metal ? (dark-mode ? #ffffff36 : #ffffffd8)
+        : transparent;
+    out property <color> float-face: dark-mode ? #232f48eb : #fffffff2;
+    out property <color> float-shadow: dark-mode ? #0206125c : #1630611c;
+    out property <brush> nav-active-brush: glass ? card-brush
+        : acrylic ? (dark-mode
+            ? @linear-gradient(130deg, #3c424ecc, #303540b8)
+            : @linear-gradient(130deg, #ffffffeb, #f2f6fbcc))
+        : mica ? accent-primary
+        : seamless ? float-face
+        : accent-soft;
+    out property <color> nav-active-ink: (glass || acrylic || seamless) ? text-primary
+        : mica ? accent-ink
+        : accent-text;
+    out property <color> nav-active-border: glass ? (dark-mode ? #ffffff30 : #ffffffcc)
+        : acrylic ? (dark-mode ? #ffffff1f : #0f172a14)
+        : seamless ? (dark-mode ? #ffffff12 : #1a2d5410)
+        : transparent;
+    out property <color> nav-active-shadow: glass ? (dark-mode ? #0206124d : #14366b20)
+        : acrylic ? (dark-mode ? #00000048 : #0f172a18)
+        : seamless ? float-shadow
+        : mica ? transparent
+        : card-shadow;
+    out property <brush> segment-track-brush: surface == 7 ? bg-control
+        : seamless ? transparent
+        : glass ? card-brush
+        : acrylic ? (dark-mode ? #ffffff12 : #ffffff99)
+        : paper ? bg-control
+        : metal ? (dark-mode ? #14192288 : #b8c3d466)
+        : obsidian ? #101323b8
+        : bg-control;
+    out property <brush> segment-thumb-brush: surface == 7 ? (dark-mode
+            ? @linear-gradient(180deg, #2D303EEB 0%, #21232EEB 100%)
+            : @linear-gradient(180deg, #FFFFFFF0 0%, #F6F7FCD6 100%))
+        : glass ? (dark-mode
+            ? @linear-gradient(135deg, #496a9ea8 0%, #263f6b8c 100%)
+            : @linear-gradient(135deg, #ffffffeb 0%, #ebf5ffcc 100%))
+        : acrylic ? (dark-mode
+            ? @linear-gradient(130deg, #3c424ee0, #303540cc)
+            : @linear-gradient(130deg, #fffffff2, #f2f6fbd8))
+        : mica ? (dark-mode
+            ? @linear-gradient(130deg, #405a4a, #414b39)
+            : @linear-gradient(130deg, #fbfff6, #f9f2df))
+        : metal ? (dark-mode
+            ? @linear-gradient(180deg, #3d4657, #2b3240)
+            : @linear-gradient(180deg, #ffffff, #dce4ef))
+        : paper ? bg-card
+        : obsidian ? @linear-gradient(150deg, #414262, #30344c)
+        : float-face;
+    out property <color> segment-thumb-border: glass ? (dark-mode ? #ffffff55 : #ffffffeb)
+        : acrylic ? (dark-mode ? #ffffff24 : #ffffff)
+        : seamless ? (dark-mode ? #ffffff1f : #1a2d5410)
+        : obsidian ? #c8c6ff48
+        : dark-mode ? #FFFFFF1A : #FFFFFFE6;
+    out property <color> segment-thumb-shadow: glass ? (dark-mode ? #02061252 : #14366b22)
+        : acrylic ? (dark-mode ? #00000045 : #0f172a1a)
+        : seamless ? float-shadow
+        : dark-mode ? #00000073 : #1F243018;
+    out property <color> input-bg: surface == 7 ? bg-control
+        : seamless ? float-face
+        : glass ? (dark-mode ? #15254099 : #ffffff99)
+        : acrylic ? (dark-mode ? #ffffff14 : #ffffffb8)
+        : bg-control;
+    out property <color> surface-edge: glass ? (dark-mode ? #ffffff45 : #ffffffc4) : border-subtle;
+    out property <color> bg-card-hover: surface == 7 ? (dark-mode ? #282A34 : #E6E9F0)
+        : glass ? (dark-mode ? #ffffff18 : #ffffffa8)
+        : acrylic ? (dark-mode ? #ffffff14 : #0f172a0b)
+        : seamless ? (dark-mode ? #ffffff12 : #1a2d540a)
+        : dark-mode ? raised.brighter(0.15) : bg-canvas.darker(0.04);
+    out property <color> bg-control: surface == 7 ? (dark-mode ? #16171D : #E3E6EE)
+        : glass ? (dark-mode ? #1525408c : #ffffff8c)
+        : acrylic ? (dark-mode ? #ffffff14 : #ffffffb3)
+        : seamless ? (dark-mode ? #ffffff14 : #ffffffd6)
+        : paper ? (dark-mode ? #4a4034 : #e9e1d0)
+        : obsidian ? #2a2e46
+        : dark-mode ? bg-canvas.darker(0.16) : bg-canvas.darker(0.05);
+    out property <color> border-subtle: surface == 7 ? #80809420
+        : glass ? (dark-mode ? #c4deff2e : #173a6b24)
+        : acrylic ? (dark-mode ? #ffffff18 : #0f172a16)
+        : seamless ? (dark-mode ? #c9dbff1c : #1a2d5416)
+        : paper ? (dark-mode ? #f8dab52e : #775d3426)
+        : #80809433;
+    out property <color> border-strong: surface == 7 ? #80809436 : border-subtle;
+    out property <color> text-primary: surface == 7 ? (dark-mode ? #F3F4F6 : #18181B)
+        : glass ? (dark-mode ? #f5f9ff : #0c1c33)
+        : acrylic ? (dark-mode ? #f3f5f8 : #171c24)
+        : mica ? (dark-mode ? #f1f7e9 : #1a322a)
+        : metal ? (dark-mode ? #f5f7fa : #192634)
+        : paper ? (dark-mode ? #fcf0d7 : #423729)
+        : obsidian ? #f3f4f6
+        : (dark-mode ? #f3f6ff : #121e36);
+    out property <color> text-secondary: surface == 7 ? (dark-mode ? #A1A1AE : #52525B)
+        : glass ? (dark-mode ? #ccddf5 : #253b59)
+        : acrylic ? (dark-mode ? #b4bcc8 : #475569)
+        : mica ? (dark-mode ? #cbddcc : #40594b)
+        : metal ? (dark-mode ? #d9e0e8 : #3d4958)
+        : paper ? (dark-mode ? #e2d2b8 : #695742)
+        : obsidian ? #c8cde0
+        : (dark-mode ? #b4c2e0 : #4b5a75);
+    out property <color> text-muted: surface == 7 ? (dark-mode ? #858694 : #676D77) : text-secondary;
     out property <[color]> accent-palette: [#9380ED, #5B9BF8, #4CC38A, #E5A055];
     out property <[color]> accent-ink-palette: [#FFFFFF, #FFFFFF, #17112C, #17112C];
-    out property <color> accent-primary: accent-palette[accent-index];
+    out property <color> accent-primary: surface != 7 ? (tones[tone]) : accent-palette[accent-index];
     out property <color> accent-hover: accent-primary.brighter(0.08);
     out property <color> accent-soft: accent-primary.transparentize(0.84);
-    out property <color> accent-text: dark-mode ? accent-primary.brighter(0.18) : accent-primary.darker(0.37);
+    out property <color> accent-text: surface != 7 ? (accent-primary) : dark-mode ? accent-primary.brighter(0.18) : accent-primary.darker(0.37);
     out property <[brush]> taskbar-previews: [
         @linear-gradient(90deg, #9380ED2E 0%, #5B9BF82E 100%),
         @linear-gradient(90deg, #FFFFFF33 0%, #FFFFFF14 100%),
@@ -60,11 +268,21 @@ export global Theme {
         dark-mode ? #1E1E1C : #F4F2EC,
         transparent
     ];
-    out property <color> visual-card-bg: dark-mode ? #24262F : #FFFFFF;
-    out property <color> visual-card-hover: dark-mode ? #2B2D38 : #F1F3F9;
+    out property <color> visual-card-bg: surface == 7 ? (dark-mode ? #24262F : #FFFFFF)
+        : seamless ? transparent
+        : glass ? (dark-mode ? #1f345488 : #ffffff96)
+        : acrylic ? (dark-mode ? #292d36b8 : #ffffffba)
+        : bg-card;
+    out property <color> visual-card-hover: surface != 7 ? (bg-card-hover) : dark-mode ? #2B2D38 : #F1F3F9;
     out property <color> accent-glow: accent-primary.transparentize(0.76);
-    out property <color> accent-ink: accent-ink-palette[accent-index];
-    out property <color> card-shadow: dark-mode ? #00000054 : #0F172A16;
+    out property <color> accent-ink: surface != 7 ? (dark-mode ? #141923 : #ffffff) : accent-ink-palette[accent-index];
+    out property <color> card-shadow: surface == 7 ? (dark-mode ? #00000054 : #0F172A16)
+        : seamless ? transparent
+        : glass ? (dark-mode ? #0206125c : #12326620)
+        : acrylic ? (dark-mode ? #00000054 : #0f172a16)
+        : paper ? #64471e14
+        : obsidian ? #00000048
+        : #10182119;
     out property <color> groove-shadow: dark-mode ? #00000065 : #0F172A22;
     out property <color> local-scrim: bg-card.with-alpha(0.88);
     out property <duration> local-cycle: 2s;
@@ -134,7 +352,7 @@ export global Theme {
     out property <color> violet-soft: #9380ED29;
     out property <color> violet-text: dark-mode ? #B4A5F8 : #6B57D1;
     out property <color> violet-glow: #9380ED3D;
-    out property <color> bg-subtle: dark-mode ? #282A33 : #ECEFF6;
+    out property <color> bg-subtle: surface != 7 ? bg-card-hover : dark-mode ? #282A33 : #ECEFF6;
     out property <color> border-faint: dark-mode ? #ffffff12 : #00000010;
     out property <color> text-bright: dark-mode ? #F2F4F8 : #181B22;
     out property <color> text-subdued: dark-mode ? #8F95A6 : #636B7E;

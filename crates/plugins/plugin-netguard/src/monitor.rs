@@ -164,7 +164,7 @@ pub fn save_logs(data_dir: Option<&PathBuf>, store: &BlockedLogStore) -> io::Res
     }
     let tmp = path.with_extension("json.tmp");
     let data = serde_json::to_string_pretty(store)
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+        .map_err(io::Error::other)?;
     fs::write(&tmp, data)?;
     fs::rename(tmp, path)?;
     Ok(())
@@ -223,6 +223,7 @@ struct HelperStatus {
 }
 
 /// 主进程侧的提权监控控制器
+#[derive(Default)]
 pub struct MonitorController {
     active: bool,
     stop_flag_path: Option<PathBuf>,
@@ -238,20 +239,6 @@ pub struct MonitorController {
 #[cfg(windows)]
 unsafe impl Send for MonitorController {}
 
-impl Default for MonitorController {
-    fn default() -> Self {
-        Self {
-            active: false,
-            stop_flag_path: None,
-            events_path: None,
-            status_path: None,
-            read_offset: 0,
-            partial_line: String::new(),
-            #[cfg(windows)]
-            helper_process: None,
-        }
-    }
-}
 
 impl MonitorController {
     pub fn is_active(&self) -> bool {
@@ -1003,10 +990,9 @@ fn extract_event_data(xml: &str, name: &str) -> Option<String> {
     let double = format!("Name=\"{name}\">");
     let start = if let Some(i) = xml.find(&single) {
         i + single.len()
-    } else if let Some(i) = xml.find(&double) {
-        i + double.len()
     } else {
-        return None;
+        let i = xml.find(&double)?;
+        i + double.len()
     };
     let end = xml[start..].find("</Data>")? + start;
     Some(xml_unescape(xml[start..end].trim()))

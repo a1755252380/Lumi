@@ -59,8 +59,18 @@ enum HostNotify {
     Overlay(rpc::PanelOverlay),
     RenderPanel(rpc::PanelView),
     RefreshSlots,
+    StandaloneClosed,
     PushNotice { title: String, detail: String },
 }
+
+enum UiLaunch {
+    OpenStandalone(Option<AnchorPayload>),
+    Embed(rpc::PanelEmbed),
+    OpenPanel(Option<AnchorPayload>),
+    Shutdown,
+}
+
+type UiSlot = Arc<Mutex<Option<slint::Weak<NetGuardWindow>>>>;
 
 struct SharedState {
     data_dir: Option<PathBuf>,
@@ -115,42 +125,10 @@ fn main() -> io::Result<()> {
         native: native_view::NativePanelState::default(),
     }));
 
-    // 创建无边框 Slint 窗口（默认隐藏，收到 panel.embed 或 open_panel 时显示）
-    let ui = NetGuardWindow::new()
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("创建窗口失败: {e}")))?;
-    ui.set_default_allow_minutes(initial_config.default_allow_minutes as i32);
-
-    // 拦截关闭事件仅隐藏窗口，避免进程退出触发宿主重试
-    let ui_weak_close = ui.as_weak();
-    ui.window().on_close_requested(move || {
-        if let Some(win) = ui_weak_close.upgrade() {
-            EMBED_CTRL.with(|c| c.borrow().detach(&win));
-        }
-        CloseRequestResponse::HideWindow
-    });
-
-    // 自定义无边框标题栏拖动与关闭按钮
-    {
-        let ui_weak = ui.as_weak();
-        ui.on_drag_window(move || {
-            if let Some(win) = ui_weak.upgrade() {
-                let is_emb = EMBED_CTRL.with(|c| c.borrow().is_embedded());
-                if !is_emb {
-                    embed::start_window_drag(&win);
-                }
-            }
-        });
-    }
-    {
-        let ui_weak = ui.as_weak();
-        ui.on_close_standalone(move || {
-            if let Some(win) = ui_weak.upgrade() {
-                let _ = win.hide();
-            }
-        });
-    }
-
+    let ui_slot: UiSlot = Arc::new(Mutex::new(None));
+    let latest_dark = Arc::new(Mutex::new(None::<bool>));
     let (notify_tx, notify_rx) = mpsc::channel::<HostNotify>();
+    let (launch_tx, launch_rx) = mpsc::channel::<UiLaunch>();
 
     // 若宿主原生面板当前活跃，则构建并推送最新视图快照。
     let push_native_view = {
@@ -165,9 +143,9 @@ fn main() -> io::Result<()> {
         }
     };
 
-    // 可重置单次定时器：2.4 秒后自动隐藏 Toast（Timer 仅在主线程访问）
+    // 可重置单次定时器：2.4 秒后自动隐藏 Toast（未创建 Slint 窗口时仅更新原生面板视图）
     let show_toast = {
-        let ui_weak = ui.as_weak();
+        let ui_slot = Arc::clone(&ui_slot);
         let shared = Arc::clone(&shared);
         let push_native = push_native_view.clone();
         move |msg: String| {
@@ -177,62 +155,51 @@ fn main() -> io::Result<()> {
                 g.native.toast_message = msg.clone();
             }
             push_native();
-            let ui_weak = ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(win) = ui_weak.upgrade() {
-                    win.set_toast_text(SharedString::from(msg));
-                    win.set_toast_visible(true);
-                    let w2 = win.as_weak();
-                    TOAST_TIMER.with(|t| {
-                        t.start(TimerMode::SingleShot, Duration::from_millis(2400), move || {
-                            if let Some(w) = w2.upgrade() {
-                                w.set_toast_visible(false);
-                            }
+            if let Some(ui_weak) = ui_slot.lock().unwrap().clone() {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = ui_weak.upgrade() {
+                        win.set_toast_text(SharedString::from(msg));
+                        win.set_toast_visible(true);
+                        let w2 = win.as_weak();
+                        TOAST_TIMER.with(|t| {
+                            t.start(TimerMode::SingleShot, Duration::from_millis(2400), move || {
+                                if let Some(w) = w2.upgrade() {
+                                    w.set_toast_visible(false);
+                                }
+                            });
                         });
-                    });
-                }
-            });
+                    }
+                });
+            }
         }
     };
 
-    // 仅嵌入时才上报，脱离窗口后仍发关闭通知，防止宿主一直等待。
-    let overlay_tx = notify_tx.clone();
-    let panel = ui.as_weak();
-    let busy_shared = Arc::clone(&shared);
-    let busy_push_native = push_native_view.clone();
-    let sequence = std::cell::Cell::new(0u64);
-    let active_overlay = std::cell::Cell::new(None);
-    ui.on_report_busy(move |busy| {
-        {
-            let mut g = busy_shared.lock().unwrap();
-            g.native.busy = busy;
+    let set_busy_state = {
+        let ui_slot = Arc::clone(&ui_slot);
+        let shared = Arc::clone(&shared);
+        let push_native = push_native_view.clone();
+        move |busy: bool| {
+            {
+                let mut g = shared.lock().unwrap();
+                g.native.busy = busy;
+            }
+            push_native();
+            if let Some(ui_weak) = ui_slot.lock().unwrap().clone() {
+                set_busy(&ui_weak, busy);
+            }
         }
-        busy_push_native();
-        if busy && panel.upgrade().is_some_and(|win| win.get_embedded()) {
-            sequence.set(sequence.get() + 1);
-            active_overlay.set(Some(sequence.get()));
-            let _ = overlay_tx.send(HostNotify::Overlay(rpc::PanelOverlay {
-                token: sequence.get(),
-                kind: rpc::OverlayKind::Loading,
-                message: "正在处理应用规则…".into(),
-            }));
-        } else if !busy {
-            let Some(token) = active_overlay.take() else { return };
-            let _ = overlay_tx.send(HostNotify::Overlay(rpc::PanelOverlay {
-                token,
-                kind: rpc::OverlayKind::Close,
-                message: String::new(),
-            }));
-        }
-    });
+    };
 
-    // 刷新 UI 列表与拦截日志辅助闭包
+    // 刷新 UI 列表与拦截日志辅助闭包（未创建 Slint 窗口时跳过 Slint 事件循环调用）
     let sync_ui_list = {
-        let ui_weak = ui.as_weak();
+        let ui_slot = Arc::clone(&ui_slot);
         let shared = Arc::clone(&shared);
         let push_native = push_native_view.clone();
         move || {
             push_native();
+            let Some(ui_weak) = ui_slot.lock().unwrap().clone() else {
+                return;
+            };
             let (items, log_items, allow_mins, mon_active, total_blocked, filter_name) = {
                 let guard = shared.lock().unwrap();
                 let now = now_epoch_secs();
@@ -271,7 +238,6 @@ fn main() -> io::Result<()> {
                     filter_label,
                 )
             };
-            let ui_weak = ui_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(win) = ui_weak.upgrade() {
                     win.set_default_allow_minutes(allow_mins);
@@ -285,26 +251,13 @@ fn main() -> io::Result<()> {
         }
     };
 
-    sync_ui_list();
-
-    // 启动时自动重锁已过期的临时放行
-    {
-        let shared_boot = Arc::clone(&shared);
-        let notify_boot = notify_tx.clone();
-        let sync_boot = sync_ui_list.clone();
-        thread::spawn(move || {
-            relock_expired_rules(&shared_boot, &notify_boot, false);
-            sync_boot();
-        });
-    }
-
-    // 绑定 UI 回调：浏览 EXE
-    {
-        let ui_weak = ui.as_weak();
+    // 统一业务动作闭包：原生面板（纯 Headless）与 Slint 窗口共享，无需提前初始化 Slint
+    let do_browse_exe = {
+        let ui_slot = Arc::clone(&ui_slot);
         let shared = Arc::clone(&shared);
         let push_native = push_native_view.clone();
-        ui.on_browse_exe(move || {
-            let ui_weak = ui_weak.clone();
+        move || {
+            let ui_slot = Arc::clone(&ui_slot);
             let shared = Arc::clone(&shared);
             let push_native = push_native.clone();
             thread::spawn(move || {
@@ -320,37 +273,40 @@ fn main() -> io::Result<()> {
                         g.native.patch_values.insert("exe_path".into(), p.clone());
                     }
                     push_native();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(win) = ui_weak.upgrade() {
-                            win.set_input_exe_path(SharedString::from(p));
-                        }
-                    });
+                    if let Some(ui_weak) = ui_slot.lock().unwrap().clone() {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = ui_weak.upgrade() {
+                                win.set_input_exe_path(SharedString::from(p));
+                            }
+                        });
+                    }
                 }
             });
-        });
-    }
+        }
+    };
 
-    // 绑定 UI 回调：添加并断网
-    {
-        let ui_weak = ui.as_weak();
+    let do_add_rule = {
+        let ui_slot = Arc::clone(&ui_slot);
         let shared = Arc::clone(&shared);
         let notify_tx = notify_tx.clone();
         let sync_ui = sync_ui_list.clone();
         let toast = show_toast.clone();
-        ui.on_add_rule(move |exe_path, repo, version| {
+        let busy = set_busy_state.clone();
+        move |exe_path: String, repo: String, version: String| {
             let exe = exe_path.trim().trim_matches('"').to_string();
             let repo_str = repo.trim().to_string();
             let ver_str = version.trim().to_string();
             if exe.is_empty() {
                 return;
             }
-            let ui_weak = ui_weak.clone();
+            let ui_slot = Arc::clone(&ui_slot);
             let shared = Arc::clone(&shared);
             let notify_tx = notify_tx.clone();
             let sync_ui = sync_ui.clone();
             let toast = toast.clone();
+            let busy = busy.clone();
 
-            set_busy(&ui_weak, true);
+            busy(true);
             thread::spawn(move || {
                 let path = PathBuf::from(&exe);
                 let name = path
@@ -415,41 +371,38 @@ fn main() -> io::Result<()> {
                             g.native.patch_values.insert("current_version".into(), String::new());
                         }
                         sync_ui();
-                        let _ = slint::invoke_from_event_loop({
-                            let ui_weak = ui_weak.clone();
-                            move || {
+                        if let Some(ui_weak) = ui_slot.lock().unwrap().clone() {
+                            let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(win) = ui_weak.upgrade() {
                                     win.set_input_exe_path(SharedString::new());
                                     win.set_input_github_repo(SharedString::new());
                                     win.set_input_current_version(SharedString::new());
                                 }
-                            }
-                        });
+                            });
+                        }
                         toast(format!("已阻止 {name} 联网"));
                     }
                     Err(e) => toast(format!("断网失败: {e}")),
                 }
-                set_busy(&ui_weak, false);
+                busy(false);
             });
-        });
-    }
+        }
+    };
 
-    // 绑定 UI 回调：临时放行
-    {
-        let ui_weak = ui.as_weak();
+    let do_temp_allow = {
         let shared = Arc::clone(&shared);
         let notify_tx = notify_tx.clone();
         let sync_ui = sync_ui_list.clone();
         let toast = show_toast.clone();
-        ui.on_temp_allow(move |app_id| {
-            let id = app_id.to_string();
-            let ui_weak = ui_weak.clone();
+        let busy = set_busy_state.clone();
+        move |id: String| {
             let shared = Arc::clone(&shared);
             let notify_tx = notify_tx.clone();
             let sync_ui = sync_ui.clone();
             let toast = toast.clone();
+            let busy = busy.clone();
 
-            set_busy(&ui_weak, true);
+            busy(true);
             thread::spawn(move || {
                 let target = {
                     let g = shared.lock().unwrap();
@@ -483,27 +436,25 @@ fn main() -> io::Result<()> {
                         Err(e) => toast(format!("放行失败: {e}")),
                     }
                 }
-                set_busy(&ui_weak, false);
+                busy(false);
             });
-        });
-    }
+        }
+    };
 
-    // 绑定 UI 回调：单个重锁
-    {
-        let ui_weak = ui.as_weak();
+    let do_relock_rule = {
         let shared = Arc::clone(&shared);
         let notify_tx = notify_tx.clone();
         let sync_ui = sync_ui_list.clone();
         let toast = show_toast.clone();
-        ui.on_relock_rule(move |app_id| {
-            let id = app_id.to_string();
-            let ui_weak = ui_weak.clone();
+        let busy = set_busy_state.clone();
+        move |id: String| {
             let shared = Arc::clone(&shared);
             let notify_tx = notify_tx.clone();
             let sync_ui = sync_ui.clone();
             let toast = toast.clone();
+            let busy = busy.clone();
 
-            set_busy(&ui_weak, true);
+            busy(true);
             thread::spawn(move || {
                 let target = {
                     let g = shared.lock().unwrap();
@@ -531,26 +482,25 @@ fn main() -> io::Result<()> {
                         Err(e) => toast(format!("重锁失败: {e}")),
                     }
                 }
-                set_busy(&ui_weak, false);
+                busy(false);
             });
-        });
-    }
+        }
+    };
 
-    // 绑定 UI 回调：全部重锁
-    {
-        let ui_weak = ui.as_weak();
+    let do_relock_all = {
         let shared = Arc::clone(&shared);
         let notify_tx = notify_tx.clone();
         let sync_ui = sync_ui_list.clone();
         let toast = show_toast.clone();
-        ui.on_relock_all(move || {
-            let ui_weak = ui_weak.clone();
+        let busy = set_busy_state.clone();
+        move || {
             let shared = Arc::clone(&shared);
             let notify_tx = notify_tx.clone();
             let sync_ui = sync_ui.clone();
             let toast = toast.clone();
+            let busy = busy.clone();
 
-            set_busy(&ui_weak, true);
+            busy(true);
             thread::spawn(move || {
                 match relock_all_active(&shared, &notify_tx) {
                     Ok(0) => toast("当前没有处于临时放行状态的程序".to_string()),
@@ -560,27 +510,25 @@ fn main() -> io::Result<()> {
                     }
                     Err(e) => toast(format!("批量重锁失败: {e}")),
                 }
-                set_busy(&ui_weak, false);
+                busy(false);
             });
-        });
-    }
+        }
+    };
 
-    // 绑定 UI 回调：移除托管
-    {
-        let ui_weak = ui.as_weak();
+    let do_remove_rule = {
         let shared = Arc::clone(&shared);
         let notify_tx = notify_tx.clone();
         let sync_ui = sync_ui_list.clone();
         let toast = show_toast.clone();
-        ui.on_remove_rule(move |app_id| {
-            let id = app_id.to_string();
-            let ui_weak = ui_weak.clone();
+        let busy = set_busy_state.clone();
+        move |id: String| {
             let shared = Arc::clone(&shared);
             let notify_tx = notify_tx.clone();
             let sync_ui = sync_ui.clone();
             let toast = toast.clone();
+            let busy = busy.clone();
 
-            set_busy(&ui_weak, true);
+            busy(true);
             thread::spawn(move || {
                 let target = {
                     let g = shared.lock().unwrap();
@@ -604,51 +552,48 @@ fn main() -> io::Result<()> {
                         Err(e) => toast(format!("移除失败: {e}")),
                     }
                 }
-                set_busy(&ui_weak, false);
+                busy(false);
             });
-        });
-    }
+        }
+    };
 
-    // 绑定 UI 回调：检查单个更新
-    {
-        let ui_weak = ui.as_weak();
+    let do_check_update = {
         let shared = Arc::clone(&shared);
         let notify_tx = notify_tx.clone();
         let sync_ui = sync_ui_list.clone();
         let toast = show_toast.clone();
-        ui.on_check_update(move |app_id| {
-            let id = app_id.to_string();
-            let ui_weak = ui_weak.clone();
+        let busy = set_busy_state.clone();
+        move |id: String| {
             let shared = Arc::clone(&shared);
             let notify_tx = notify_tx.clone();
             let sync_ui = sync_ui.clone();
             let toast = toast.clone();
+            let busy = busy.clone();
 
-            set_busy(&ui_weak, true);
+            busy(true);
             thread::spawn(move || {
                 let msg = check_single_github_update(&shared, &notify_tx, &id);
                 sync_ui();
                 toast(msg);
-                set_busy(&ui_weak, false);
+                busy(false);
             });
-        });
-    }
+        }
+    };
 
-    // 绑定 UI 回调：检查全部更新
-    {
-        let ui_weak = ui.as_weak();
+    let do_check_all_updates = {
         let shared = Arc::clone(&shared);
         let notify_tx = notify_tx.clone();
         let sync_ui = sync_ui_list.clone();
         let toast = show_toast.clone();
-        ui.on_check_all_updates(move || {
-            let ui_weak = ui_weak.clone();
+        let busy = set_busy_state.clone();
+        move || {
             let shared = Arc::clone(&shared);
             let notify_tx = notify_tx.clone();
             let sync_ui = sync_ui.clone();
             let toast = toast.clone();
+            let busy = busy.clone();
 
-            set_busy(&ui_weak, true);
+            busy(true);
             thread::spawn(move || {
                 let ids: Vec<String> = {
                     let g = shared.lock().unwrap();
@@ -668,32 +613,23 @@ fn main() -> io::Result<()> {
                     sync_ui();
                     toast(format!("已完成 {} 个开源项目的更新检查", ids.len()));
                 }
-                set_busy(&ui_weak, false);
+                busy(false);
             });
-        });
-    }
-
-    // 绑定 UI 回调：打开 GitHub Release 下载页
-    ui.on_open_release_url(move |url| {
-        let u = url.to_string();
-        if u.starts_with("https://") || u.starts_with("http://") {
-            let _ = open_url_in_browser(&u);
         }
-    });
+    };
 
-    // 绑定 UI 回调：开关禁网程序请求监控
-    {
-        let ui_weak = ui.as_weak();
+    let do_toggle_monitor = {
         let shared = Arc::clone(&shared);
         let sync_ui = sync_ui_list.clone();
         let toast = show_toast.clone();
-        ui.on_toggle_monitor(move || {
-            let ui_weak = ui_weak.clone();
+        let busy = set_busy_state.clone();
+        move || {
             let shared = Arc::clone(&shared);
             let sync_ui = sync_ui.clone();
             let toast = toast.clone();
+            let busy = busy.clone();
 
-            set_busy(&ui_weak, true);
+            busy(true);
             thread::spawn(move || {
                 let is_active = shared.lock().unwrap().monitor.is_active();
                 if is_active {
@@ -718,51 +654,49 @@ fn main() -> io::Result<()> {
                         }
                     }
                 }
-                set_busy(&ui_weak, false);
+                busy(false);
             });
-        });
-    }
+        }
+    };
 
-    // 绑定 UI 回调：按程序筛选并跳转拦截记录页
-    {
-        let ui_weak = ui.as_weak();
+    let do_view_app_logs = {
+        let ui_slot = Arc::clone(&ui_slot);
         let shared = Arc::clone(&shared);
         let sync_ui = sync_ui_list.clone();
-        ui.on_view_app_logs(move |app_id| {
+        move |id: String| {
             {
                 let mut g = shared.lock().unwrap();
-                g.log_filter_app_id = app_id.to_string();
+                g.log_filter_app_id = id;
                 g.native.tab = 1;
             }
             sync_ui();
-            let ui_weak = ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(win) = ui_weak.upgrade() {
-                    win.set_active_tab(1);
-                }
-            });
-        });
-    }
+            if let Some(ui_weak) = ui_slot.lock().unwrap().clone() {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = ui_weak.upgrade() {
+                        win.set_active_tab(1);
+                    }
+                });
+            }
+        }
+    };
 
-    // 绑定 UI 回调：取消程序筛选，查看全部禁网程序记录
-    {
+    let do_clear_log_filter = {
         let shared = Arc::clone(&shared);
         let sync_ui = sync_ui_list.clone();
-        ui.on_clear_log_filter(move || {
+        move || {
             {
                 let mut g = shared.lock().unwrap();
                 g.log_filter_app_id.clear();
             }
             sync_ui();
-        });
-    }
+        }
+    };
 
-    // 绑定 UI 回调：清空拦截记录（若已筛选某程序则仅清空该程序记录）
-    {
+    let do_clear_logs = {
         let shared = Arc::clone(&shared);
         let sync_ui = sync_ui_list.clone();
         let toast = show_toast.clone();
-        ui.on_clear_logs(move || {
+        move || {
             let cleared_scope = {
                 let mut g = shared.lock().unwrap();
                 let filter_id = g.log_filter_app_id.clone();
@@ -778,14 +712,39 @@ fn main() -> io::Result<()> {
             };
             sync_ui();
             toast(cleared_scope);
+        }
+    };
+
+    // 启动时自动重锁已过期的临时放行
+    {
+        let shared_boot = Arc::clone(&shared);
+        let notify_boot = notify_tx.clone();
+        let sync_boot = sync_ui_list.clone();
+        thread::spawn(move || {
+            relock_expired_rules(&shared_boot, &notify_boot, false);
+            sync_boot();
         });
     }
 
-    // 后台 IPC 与定时调度线程
-    let ui_weak_ipc = ui.as_weak();
+    // 后台 IPC 与定时调度线程（在创建 Slint 窗口前启动；原生面板模式全程 Headless）
+    let ui_slot_ipc = Arc::clone(&ui_slot);
+    let latest_dark_ipc = Arc::clone(&latest_dark);
     let shared_ipc = Arc::clone(&shared);
     let sync_ipc = sync_ui_list.clone();
     let notify_tx_ipc = notify_tx.clone();
+    let launch_tx_ipc = launch_tx.clone();
+    let act_browse = do_browse_exe.clone();
+    let act_add = do_add_rule.clone();
+    let act_temp = do_temp_allow.clone();
+    let act_relock = do_relock_rule.clone();
+    let act_relock_all = do_relock_all.clone();
+    let act_remove = do_remove_rule.clone();
+    let act_check = do_check_update.clone();
+    let act_check_all = do_check_all_updates.clone();
+    let act_monitor = do_toggle_monitor.clone();
+    let act_view_logs = do_view_app_logs.clone();
+    let act_clear_filter = do_clear_log_filter.clone();
+    let act_clear_logs = do_clear_logs.clone();
 
     thread::spawn(move || {
         let mut revision = initial_revision;
@@ -806,6 +765,9 @@ fn main() -> io::Result<()> {
                     }
                     HostNotify::RefreshSlots => {
                         let _ = push_slots(&mut client, &shared_ipc, &mut temp_slot_active);
+                    }
+                    HostNotify::StandaloneClosed => {
+                        let _ = client.notify(rpc::PANEL_STANDALONE_CLOSED, json!({}));
                     }
                     HostNotify::PushNotice { title, detail } => {
                         let _ = client.notify(
@@ -851,7 +813,13 @@ fn main() -> io::Result<()> {
                     continue;
                 }
                 Ok(frame) => frame,
-                Err(_) => break,
+                Err(_) => {
+                    let _ = launch_tx_ipc.send(UiLaunch::Shutdown);
+                    if ui_slot_ipc.lock().unwrap().is_some() {
+                        let _ = slint::quit_event_loop();
+                    }
+                    break;
+                }
             };
 
             let Message::Call(msg) = frame else {
@@ -871,13 +839,15 @@ fn main() -> io::Result<()> {
                     if let Some(id) = msg.id {
                         let _ = client.reply(id, Value::Null);
                     }
-                    let ui_w = ui_weak_ipc.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(win) = ui_w.upgrade() {
-                            EMBED_CTRL.with(|c| c.borrow().detach(&win));
-                        }
-                        let _ = slint::quit_event_loop();
-                    });
+                    let _ = launch_tx_ipc.send(UiLaunch::Shutdown);
+                    if let Some(ui_w) = ui_slot_ipc.lock().unwrap().clone() {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = ui_w.upgrade() {
+                                EMBED_CTRL.with(|c| c.borrow().detach(&win));
+                            }
+                            let _ = slint::quit_event_loop();
+                        });
+                    }
                     break;
                 }
                 rpc::CONFIG_APPLY => {
@@ -956,70 +926,70 @@ fn main() -> io::Result<()> {
                                         let _ = open_url_in_browser(&url);
                                     }
                                 }
-                                _ => {
-                                    let ui_w = ui_weak_ipc.clone();
-                                    let _ = slint::invoke_from_event_loop(move || {
-                                        let Some(win) = ui_w.upgrade() else { return };
-                                        match ev.action.as_str() {
-                                            "browse_exe" => win.invoke_browse_exe(),
-                                            "add_rule" => {
-                                                let exe = ev.inputs.get("exe_path").cloned().unwrap_or_default();
-                                                let repo = ev.inputs.get("github_repo").cloned().unwrap_or_default();
-                                                let ver = ev.inputs.get("current_version").cloned().unwrap_or_default();
-                                                win.invoke_add_rule(exe.into(), repo.into(), ver.into());
-                                            }
-                                            "temp_allow" => win.invoke_temp_allow(ev.target_id.into()),
-                                            "relock_rule" => win.invoke_relock_rule(ev.target_id.into()),
-                                            "relock_all" => win.invoke_relock_all(),
-                                            "remove_rule" => win.invoke_remove_rule(ev.target_id.into()),
-                                            "check_update" => win.invoke_check_update(ev.target_id.into()),
-                                            "check_all_updates" => win.invoke_check_all_updates(),
-                                            "toggle_monitor" => win.invoke_toggle_monitor(),
-                                            "view_app_logs" => win.invoke_view_app_logs(ev.target_id.into()),
-                                            "clear_log_filter" => win.invoke_clear_log_filter(),
-                                            "clear_logs" => win.invoke_clear_logs(),
-                                            _ => {}
-                                        }
-                                    });
+                                "browse_exe" => act_browse(),
+                                "add_rule" => {
+                                    let exe = ev.inputs.get("exe_path").cloned().unwrap_or_default();
+                                    let repo = ev.inputs.get("github_repo").cloned().unwrap_or_default();
+                                    let ver = ev.inputs.get("current_version").cloned().unwrap_or_default();
+                                    act_add(exe, repo, ver);
                                 }
+                                "temp_allow" => act_temp(ev.target_id),
+                                "relock_rule" => act_relock(ev.target_id),
+                                "relock_all" => act_relock_all(),
+                                "remove_rule" => act_remove(ev.target_id),
+                                "check_update" => act_check(ev.target_id),
+                                "check_all_updates" => act_check_all(),
+                                "toggle_monitor" => act_monitor(),
+                                "view_app_logs" => act_view_logs(ev.target_id),
+                                "clear_log_filter" => act_clear_filter(),
+                                "clear_logs" => act_clear_logs(),
+                                _ => {}
                             }
                         }
                     }
                 }
                 rpc::PANEL_OPEN_STANDALONE => {
                     let anchor = shared_ipc.lock().ok().and_then(|g| g.anchor.clone());
-                    let ui_w = ui_weak_ipc.clone();
-                    sync_ipc();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(win) = ui_w.upgrade() {
-                            EMBED_CTRL.with(|c| c.borrow().detach(&win));
-                            win.set_embedded(false);
-                            if let Some(a) = anchor {
-                                position_near_anchor(&win, &a);
-                            }
-                            let _ = win.show();
-                        }
-                    });
-                }
-                rpc::PANEL_EMBED => {
-                    if let Ok(req) = serde_json::from_value::<rpc::PanelEmbed>(msg.params) {
-                        let ui_w = ui_weak_ipc.clone();
+                    if let Some(ui_w) = ui_slot_ipc.lock().unwrap().clone() {
                         sync_ipc();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(win) = ui_w.upgrade() {
-                                win.set_dark_mode(req.dark_mode);
-                                win.set_accent_index(req.accent_index.clamp(0, 3));
-                                if req.visible && req.parent_hwnd != 0 {
-                                    win.set_embedded(true);
-                                    EMBED_CTRL.with(|c| {
-                                        c.borrow().attach(&win, req, move |win| win.set_embedded(false));
-                                    });
-                                } else {
-                                    win.set_embedded(false);
-                                    EMBED_CTRL.with(|c| c.borrow().detach(&win));
+                                EMBED_CTRL.with(|c| c.borrow().detach(&win));
+                                win.set_embedded(false);
+                                if let Some(a) = anchor {
+                                    position_near_anchor(&win, &a);
                                 }
+                                lumi_sdk::apply_panel_surface!(win, false);
+                                let _ = win.show();
                             }
                         });
+                    } else {
+                        let _ = launch_tx_ipc.send(UiLaunch::OpenStandalone(anchor));
+                    }
+                }
+                rpc::PANEL_EMBED => {
+                    if let Ok(req) = serde_json::from_value::<rpc::PanelEmbed>(msg.params) {
+                        if let Some(ui_w) = ui_slot_ipc.lock().unwrap().clone() {
+                            sync_ipc();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = ui_w.upgrade() {
+                                    if req.visible && req.parent_hwnd != 0 {
+                                        win.set_dark_mode(req.dark_mode);
+                                        win.set_accent_index(req.accent_index.clamp(0, 3));
+                                        win.set_embedded(true);
+                                        lumi_sdk::apply_panel_surface!(win, true);
+                                        EMBED_CTRL.with(|c| {
+                                            c.borrow().attach(&win, req, move |win| win.set_embedded(false));
+                                        });
+                                    } else {
+                                        win.set_embedded(false);
+                                        EMBED_CTRL.with(|c| c.borrow().detach(&win));
+                                    }
+                                }
+                            });
+                        } else if req.visible && req.parent_hwnd != 0 {
+                            let _ = launch_tx_ipc.send(UiLaunch::Embed(req));
+                        }
                     }
                 }
                 rpc::SIDECAR_ANCHOR => {
@@ -1028,25 +998,38 @@ fn main() -> io::Result<()> {
                         g.anchor = anchor.clone();
                     }
                     if let Some(a) = anchor {
-                        let ui_w = ui_weak_ipc.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(win) = ui_w.upgrade() {
-                                let is_emb = EMBED_CTRL.with(|c| c.borrow().is_embedded());
-                                if !is_emb && win.window().is_visible() {
-                                    position_near_anchor(&win, &a);
+                        if let Some(ui_w) = ui_slot_ipc.lock().unwrap().clone() {
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = ui_w.upgrade() {
+                                    let is_emb = EMBED_CTRL.with(|c| c.borrow().is_embedded());
+                                    if !is_emb && win.window().is_visible() {
+                                        position_near_anchor(&win, &a);
+                                    }
                                 }
+                            });
+                        }
+                    }
+                }
+                lumi_sdk::surface::CHANGED => {
+                    let changes = lumi_sdk::surface::CURRENT.accept(msg.params);
+                    if let Some(weak) = ui_slot_ipc.lock().unwrap().clone() {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = weak.upgrade().filter(|w| changes.affects(w.get_embedded())) {
+                                lumi_sdk::apply_panel_surface!(win, win.get_embedded());
                             }
                         });
                     }
                 }
                 rpc::THEME_CHANGED => {
                     if let Ok(theme) = serde_json::from_value::<ThemeChangedPayload>(msg.params) {
-                        let ui_w = ui_weak_ipc.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(win) = ui_w.upgrade() {
-                                win.set_dark_mode(!theme.light);
-                            }
-                        });
+                        *latest_dark_ipc.lock().unwrap() = Some(!theme.light);
+                        if let Some(ui_w) = ui_slot_ipc.lock().unwrap().clone() {
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = ui_w.upgrade() {
+                                    win.set_dark_mode(!theme.light);
+                                }
+                            });
+                        }
                     }
                 }
                 ACTION_INVOKE => {
@@ -1055,21 +1038,25 @@ fn main() -> io::Result<()> {
                         Ok(action) => match action.action.as_str() {
                             "open_panel" => {
                                 let anchor = shared_ipc.lock().ok().and_then(|g| g.anchor.clone());
-                                let ui_w = ui_weak_ipc.clone();
-                                sync_ipc();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(win) = ui_w.upgrade() {
-                                        let brought_host = EMBED_CTRL.with(|c| c.borrow().bring_host_to_front());
-                                        if !brought_host {
-                                            win.set_embedded(false);
-                                            EMBED_CTRL.with(|c| c.borrow().detach(&win));
-                                            if let Some(a) = anchor {
-                                                position_near_anchor(&win, &a);
+                                if let Some(ui_w) = ui_slot_ipc.lock().unwrap().clone() {
+                                    sync_ipc();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(win) = ui_w.upgrade() {
+                                            let brought_host = EMBED_CTRL.with(|c| c.borrow().bring_host_to_front());
+                                            if !brought_host {
+                                                win.set_embedded(false);
+                                                EMBED_CTRL.with(|c| c.borrow().detach(&win));
+                                                if let Some(a) = anchor {
+                                                    position_near_anchor(&win, &a);
+                                                }
+                                                lumi_sdk::apply_panel_surface!(win, false);
+                                                let _ = win.show();
                                             }
-                                            let _ = win.show();
                                         }
-                                    }
-                                });
+                                    });
+                                } else {
+                                    let _ = launch_tx_ipc.send(UiLaunch::OpenPanel(anchor));
+                                }
                                 if let Some(id) = msg.id {
                                     let _ = client.reply(id, Value::Null);
                                 }
@@ -1104,9 +1091,139 @@ fn main() -> io::Result<()> {
         }
     });
 
-    // 运行 Slint 主事件循环（窗口默认隐藏，保持常驻直到 plugin.shutdown）
+    // 主线程在收到显式打开独立窗/嵌入面板指令前保持纯 Headless 阻塞，绝不创建 Slint 窗口。
+    let first_launch = match launch_rx.recv() {
+        Ok(UiLaunch::Shutdown) | Err(_) => return Ok(()),
+        Ok(cmd) => cmd,
+    };
+
+    let ui = NetGuardWindow::new()
+        .map_err(|e| io::Error::other(format!("创建窗口失败: {e}")))?;
+    ui.set_default_allow_minutes(shared.lock().unwrap().config.default_allow_minutes as i32);
+    if let Some(dark) = *latest_dark.lock().unwrap() {
+        ui.set_dark_mode(dark);
+    }
+
+    // 拦截关闭事件仅隐藏窗口并通知宿主启动闲置回收倒计时
+    {
+        let ui_weak_close = ui.as_weak();
+        let notify_close = notify_tx.clone();
+        ui.window().on_close_requested(move || {
+            if let Some(win) = ui_weak_close.upgrade() {
+                let was_standalone = !win.get_embedded();
+                EMBED_CTRL.with(|c| c.borrow().detach(&win));
+                if was_standalone {
+                    let _ = notify_close.send(HostNotify::StandaloneClosed);
+                }
+            }
+            CloseRequestResponse::HideWindow
+        });
+    }
+
+    // 自定义无边框标题栏拖动与关闭按钮
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_drag_window(move || {
+            if let Some(win) = ui_weak.upgrade() {
+                let is_emb = EMBED_CTRL.with(|c| c.borrow().is_embedded());
+                if !is_emb {
+                    embed::start_window_drag(&win);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let notify_close = notify_tx.clone();
+        ui.on_close_standalone(move || {
+            if let Some(win) = ui_weak.upgrade() {
+                let _ = win.hide();
+                let _ = notify_close.send(HostNotify::StandaloneClosed);
+            }
+        });
+    }
+
+    // 仅嵌入时才上报，脱离窗口后仍发关闭通知，防止宿主一直等待。
+    {
+        let overlay_tx = notify_tx.clone();
+        let panel = ui.as_weak();
+        let busy_shared = Arc::clone(&shared);
+        let busy_push_native = push_native_view.clone();
+        let sequence = std::cell::Cell::new(0u64);
+        let active_overlay = std::cell::Cell::new(None);
+        ui.on_report_busy(move |busy| {
+            {
+                let mut g = busy_shared.lock().unwrap();
+                g.native.busy = busy;
+            }
+            busy_push_native();
+            if busy && panel.upgrade().is_some_and(|win| win.get_embedded()) {
+                sequence.set(sequence.get() + 1);
+                active_overlay.set(Some(sequence.get()));
+                let _ = overlay_tx.send(HostNotify::Overlay(rpc::PanelOverlay {
+                    token: sequence.get(),
+                    kind: rpc::OverlayKind::Loading,
+                    message: "正在处理应用规则…".into(),
+                }));
+            } else if !busy {
+                let Some(token) = active_overlay.take() else { return };
+                let _ = overlay_tx.send(HostNotify::Overlay(rpc::PanelOverlay {
+                    token,
+                    kind: rpc::OverlayKind::Close,
+                    message: String::new(),
+                }));
+            }
+        });
+    }
+
+    // 绑定 Slint UI 回调至共享业务动作
+    ui.on_browse_exe(do_browse_exe);
+    ui.on_add_rule(move |exe, repo, ver| do_add_rule(exe.into(), repo.into(), ver.into()));
+    ui.on_temp_allow(move |id| do_temp_allow(id.into()));
+    ui.on_relock_rule(move |id| do_relock_rule(id.into()));
+    ui.on_relock_all(do_relock_all);
+    ui.on_remove_rule(move |id| do_remove_rule(id.into()));
+    ui.on_check_update(move |id| do_check_update(id.into()));
+    ui.on_check_all_updates(do_check_all_updates);
+    ui.on_open_release_url(move |url| {
+        let u = url.to_string();
+        if u.starts_with("https://") || u.starts_with("http://") {
+            let _ = open_url_in_browser(&u);
+        }
+    });
+    ui.on_toggle_monitor(do_toggle_monitor);
+    ui.on_view_app_logs(move |id| do_view_app_logs(id.into()));
+    ui.on_clear_log_filter(do_clear_log_filter);
+    ui.on_clear_logs(do_clear_logs);
+
+    *ui_slot.lock().unwrap() = Some(ui.as_weak());
+    sync_ui_list();
+
+    match first_launch {
+        UiLaunch::OpenStandalone(anchor) | UiLaunch::OpenPanel(anchor) => {
+            ui.set_embedded(false);
+            if let Some(a) = anchor {
+                position_near_anchor(&ui, &a);
+            }
+            lumi_sdk::apply_panel_surface!(ui, false);
+            let _ = ui.show();
+        }
+        UiLaunch::Embed(req) => {
+            ui.set_dark_mode(req.dark_mode);
+            ui.set_accent_index(req.accent_index.clamp(0, 3));
+            if req.visible && req.parent_hwnd != 0 {
+                ui.set_embedded(true);
+                lumi_sdk::apply_panel_surface!(ui, true);
+                EMBED_CTRL.with(|c| {
+                    c.borrow().attach(&ui, req, move |win| win.set_embedded(false));
+                });
+            }
+        }
+        UiLaunch::Shutdown => return Ok(()),
+    }
+
     slint::run_event_loop_until_quit()
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("事件循环异常: {e}")))
+        .map_err(|e| io::Error::other(format!("事件循环异常: {e}")))
 }
 
 fn push_slots(
@@ -1206,12 +1323,11 @@ fn relock_expired_rules(
         let mut rules = Vec::new();
         let mut names = Vec::new();
         for app in &g.store.apps {
-            if app.state == RuleState::TempAllowed {
-                if app.allow_until.map(|u| now >= u).unwrap_or(true) {
+            if app.state == RuleState::TempAllowed
+                && app.allow_until.map(|u| now >= u).unwrap_or(true) {
                     rules.push(app.rule_name.clone());
                     names.push(app.name.clone());
                 }
-            }
         }
         (g.config.rule_group_name.clone(), rules, names)
     };

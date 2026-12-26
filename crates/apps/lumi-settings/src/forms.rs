@@ -6,6 +6,8 @@ pub(super) enum Form {
     Desktop,
     WidgetSwitch,
     Appearance,
+    Material,
+    SettingsBackground,
     Channel,
     Mail,
     Persona,
@@ -159,6 +161,11 @@ impl Controller {
                 s.set_form_busy(false);
                 let Some(saved) = saved else {
                     s.set_form_error("保存失败，已保留输入。请检查配置文件后重试。".into());
+                    if matches!(form, Form::Material | Form::SettingsBackground) {
+                        ctl.material_pending.take();
+                        s.set_form_error(Default::default());
+                        ctl.status(&ui, "保存失败，草稿已保留。请检查配置后重试。");
+                    }
                     if matches!(form, Form::Quota) {
                         ctl.quota.borrow_mut().finish_save(false);
                         ctl.sync_quota(&ui, false);
@@ -180,6 +187,8 @@ impl Controller {
                 };
                 match form {
                     Form::Desktop | Form::WidgetSwitch => {}
+                    Form::Material => ctl.finish_material(&ui),
+                    Form::SettingsBackground => {}
                     Form::Channel => restore_channel(&s),
                     Form::Quota => ctl.quota.borrow_mut().finish_save(true),
                     Form::Appearance => s.set_appearance_open(false),
@@ -202,7 +211,13 @@ impl Controller {
                 ctl.state.borrow_mut().file.finish_commit(saved, submitted);
                 s.set_save_failed(false);
                 ctl.render(&ui);
-                ctl.status(&ui, "已保存");
+                if matches!(form, Form::Material) { ctl.sync_frame_timer(&ui); }
+                if matches!(form, Form::SettingsBackground) {
+                    let has_bg = !ctl.state.borrow().file.config.general.settings_background_image.is_empty();
+                    ctl.status(&ui, if has_bg { "已应用自定义背景照片" } else { "已恢复默认背景" });
+                } else {
+                    ctl.status(&ui, "已保存");
+                }
                 if matches!(form, Form::Desktop) {
                     ctl.end_desktop(&ui, true);
                     return;
@@ -211,6 +226,10 @@ impl Controller {
                     return;
                 }
                 ui.invoke_form_finished(true);
+                if matches!(form, Form::Persona) && s.get_history_memory() {
+                    s.set_history_memory(false);
+                    s.invoke_pa_action("import".into(), 0);
+                }
             });
     }
 }

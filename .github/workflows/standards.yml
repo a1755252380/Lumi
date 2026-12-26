@@ -1,0 +1,31 @@
+name: Project standards
+
+on:
+  push:
+    branches: [main]
+    paths: &inputs
+      - 'AGENTS.md'
+      - 'docs/**/*.md'
+      - 'build/EMOJI_SCRIPT_IMPORT_GUIDE.md'
+      - 'scripts/check_standards.ps1'
+      - 'scripts/import_bubble_copy.ps1'
+      - 'crates/modules/lumi-island/src/copy_engine.rs'
+      - 'crates/modules/lumi-island/tests/fixtures/bubble_copy_lengths.json'
+      - '.github/workflows/standards.yml'
+      - '.github/workflows/ci.yml'
+  pull_request:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  standards:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check documentation references and bubble import samples
+        shell: pwsh
+        run: ./scripts/check_standards.ps1

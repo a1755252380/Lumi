@@ -17,6 +17,7 @@ use lumi_sdk::{
 };
 
 pub(crate) struct SlotHub {
+    pub(crate) surfaces: crate::surface::Publisher,
     pub(crate) persona: crate::persona::Bindings,
     pub(crate) sidecar_anchor: Mutex<Option<lumi_sdk::rpc::SidecarAnchor>>,
     sessions: Mutex<BTreeMap<String, Source>>,
@@ -51,6 +52,7 @@ impl SlotHub {
     pub fn new(changed: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         Self {
             sessions: Default::default(),
+            surfaces: Default::default(),
             persona: Default::default(),
             sidecar_anchor: Mutex::new(None),
             order: Default::default(),
@@ -202,7 +204,7 @@ impl SlotHub {
                 .map(|action| &action.id),
             None => item.spec.action.as_ref(),
         };
-        chosen.is_some_and(|action| {
+        let sent = chosen.is_some_and(|action| {
             source
                 .actions
                 .try_send(SlotAction {
@@ -210,7 +212,17 @@ impl SlotHub {
                     action: action.clone(),
                 })
                 .is_ok()
-        })
+        });
+        #[cfg(windows)]
+        if sent {
+            // 将用户点击灵动岛卡片获得的前台许可交接给插件进程，减少置前被拦截。
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+                    windows::Win32::UI::WindowsAndMessaging::ASFW_ANY,
+                );
+            }
+        }
+        sent
     }
 }
 

@@ -72,6 +72,16 @@ struct ThemeChangedPayload {
     light: bool,
 }
 
+type UiHandles = Arc<Mutex<Option<(Weak<MoyuPreviewWindow>, Weak<LivePreviewWindow>)>>>;
+
+enum UiLaunch {
+    Embed(rpc::PanelEmbed),
+    OpenStandalone,
+    OpenPanel,
+    ToggleLivePreview,
+    Shutdown,
+}
+
 enum WorkerCommand {
     UpdateConfig(MoyuConfig),
     SetRoi(NormalizedRoi),
@@ -117,10 +127,8 @@ fn run_plugin(
     standalone: bool,
 ) -> io::Result<()> {
     let initial_roi = NormalizedRoi::load(data_dir.as_deref());
-    let ui = MoyuPreviewWindow::new()
-        .map_err(|e| io::Error::other(format!("创建摸鱼搭子预览窗失败: {e}")))?;
-    let live_ui = LivePreviewWindow::new()
-        .map_err(|e| io::Error::other(format!("创建摸鱼搭子实时预览窗失败: {e}")))?;
+    let ui_handles: UiHandles = Arc::new(Mutex::new(None));
+    let latest_dark = Arc::new(Mutex::new(None::<bool>));
 
     let preview_visible = Arc::new(AtomicBool::new(standalone));
     let live_preview_visible = Arc::new(AtomicBool::new(false));
@@ -128,8 +136,121 @@ fn run_plugin(
     let shutdown_flag = Arc::new(AtomicBool::new(false));
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCommand>();
     let (slot_tx, slot_rx) = mpsc::channel::<SlotPushPayload>();
+    let (launch_tx, launch_rx) = mpsc::channel::<UiLaunch>();
 
-    // 关闭预览窗仅隐藏（独立运行模式除外），确保后台持续望风
+    let show_toast = {
+        let ui_handles = Arc::clone(&ui_handles);
+        move |msg: String| {
+            let Some((ui_weak, _)) = ui_handles.lock().unwrap().clone() else {
+                return;
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(win) = ui_weak.upgrade() {
+                    win.set_toast_text(SharedString::from(msg));
+                    win.set_toast_visible(true);
+                    let w2 = win.as_weak();
+                    TOAST_TIMER.with(|timer| {
+                        timer.stop();
+                        timer.start(
+                            TimerMode::SingleShot,
+                            Duration::from_millis(2400),
+                            move || {
+                                if let Some(w) = w2.upgrade() {
+                                    w.set_toast_visible(false);
+                                }
+                            },
+                        );
+                    });
+                }
+            });
+        }
+    };
+
+    // 启动后台望风工作线程（采集 + ONNX + 状态机 + 全局热键 + Win32 执行器）
+    let worker_handle = {
+        let handles = Arc::clone(&ui_handles);
+        let vis = Arc::clone(&preview_visible);
+        let live_vis = Arc::clone(&live_preview_visible);
+        let stop = Arc::clone(&shutdown_flag);
+        let toast = show_toast.clone();
+        let worker_data_dir = data_dir.clone();
+        thread::Builder::new()
+            .name("moyu-buddy-worker".into())
+            .spawn(move || {
+                run_guard_worker(
+                    worker_data_dir,
+                    initial_config,
+                    initial_roi,
+                    cmd_rx,
+                    slot_tx,
+                    handles,
+                    vis,
+                    live_vis,
+                    stop,
+                    toast,
+                );
+            })?
+    };
+
+    // 若由 Lumi 宿主托管，启动 RPC 监听与槽位同步线程（在创建 Slint 窗口前启动）
+    let rpc_handle = if let Some(client) = client {
+        let tx = cmd_tx.clone();
+        let vis = Arc::clone(&preview_visible);
+        let live_vis = Arc::clone(&live_preview_visible);
+        let stop = Arc::clone(&shutdown_flag);
+        let handles = Arc::clone(&ui_handles);
+        let dark = Arc::clone(&latest_dark);
+        let ltx = launch_tx.clone();
+        let closed_flag = Arc::clone(&standalone_closed);
+        Some(
+            thread::Builder::new()
+                .name("moyu-buddy-rpc".into())
+                .spawn(move || {
+                    run_rpc_loop(
+                        client,
+                        slot_rx,
+                        tx,
+                        handles,
+                        dark,
+                        ltx,
+                        (vis, live_vis, closed_flag),
+                        stop,
+                    );
+                })?,
+        )
+    } else {
+        drop(slot_rx);
+        None
+    };
+
+    // 非独立调试模式下：收到显式打开/嵌入指令前保持纯 Headless，绝不创建 Slint 窗口。
+    let first_launch = if standalone {
+        None
+    } else {
+        match launch_rx.recv() {
+            Ok(UiLaunch::Shutdown) | Err(_) => {
+                shutdown_flag.store(true, Ordering::Release);
+                let _ = cmd_tx.send(WorkerCommand::Shutdown);
+                let _ = worker_handle.join();
+                if let Some(handle) = rpc_handle {
+                    let _ = handle.join();
+                }
+                return Ok(());
+            }
+            Ok(cmd) => Some(cmd),
+        }
+    };
+
+    let ui = MoyuPreviewWindow::new()
+        .map_err(|e| io::Error::other(format!("创建摸鱼搭子预览窗失败: {e}")))?;
+    let live_ui = LivePreviewWindow::new()
+        .map_err(|e| io::Error::other(format!("创建摸鱼搭子实时预览窗失败: {e}")))?;
+    if let Some(dark) = *latest_dark.lock().unwrap() {
+        ui.set_dark_mode(dark);
+        live_ui.set_dark_mode(dark);
+    }
+
+    // 关闭预览窗仅隐藏（独立运行模式除外），通知宿主启动 15 秒闲置回收倒计时
     {
         let vis = Arc::clone(&preview_visible);
         let closed_flag = Arc::clone(&standalone_closed);
@@ -156,32 +277,6 @@ fn run_plugin(
             }
         });
     }
-
-    let show_toast = {
-        let ui_weak = ui.as_weak();
-        move |msg: String| {
-            let ui_weak = ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(win) = ui_weak.upgrade() {
-                    win.set_toast_text(SharedString::from(msg));
-                    win.set_toast_visible(true);
-                    let w2 = win.as_weak();
-                    TOAST_TIMER.with(|timer| {
-                        timer.stop();
-                        timer.start(
-                            TimerMode::SingleShot,
-                            Duration::from_millis(2400),
-                            move || {
-                                if let Some(w) = w2.upgrade() {
-                                    w.set_toast_visible(false);
-                                }
-                            },
-                        );
-                    });
-                }
-            });
-        }
-    };
 
     {
         let tx = cmd_tx.clone();
@@ -232,10 +327,12 @@ fn run_plugin(
     }
     {
         let vis = Arc::clone(&preview_visible);
+        let closed_flag = Arc::clone(&standalone_closed);
         let ui_weak = ui.as_weak();
         ui.on_hide_preview(move || {
             vis.store(false, Ordering::Release);
             if let Some(win) = ui_weak.upgrade() {
+                let was_standalone = !win.get_embedded();
                 TOAST_TIMER.with(|timer| timer.stop());
                 win.set_toast_visible(false);
                 win.invoke_close_archive();
@@ -246,6 +343,9 @@ fn run_plugin(
                 win.set_hud_detail(SharedString::default());
                 win.set_face_overlays(ModelRc::new(VecModel::from(Vec::<FaceOverlay>::new())));
                 let _ = win.hide();
+                if was_standalone {
+                    closed_flag.store(true, Ordering::Release);
+                }
             }
         });
     }
@@ -303,6 +403,7 @@ fn run_plugin(
             }
             if let Some(win) = live_weak.upgrade() {
                 if next {
+                    lumi_sdk::apply_panel_surface!(win, false);
                     let _ = win.show();
                     embed::set_always_on_top(&win, win.get_pinned());
                 } else {
@@ -314,68 +415,53 @@ fn run_plugin(
         });
     }
 
-    // 启动后台望风工作线程（采集 + ONNX + 状态机 + 全局热键 + Win32 执行器）
-    let worker_handle = {
-        let ui_weak = ui.as_weak();
-        let live_weak = live_ui.as_weak();
-        let vis = Arc::clone(&preview_visible);
-        let live_vis = Arc::clone(&live_preview_visible);
-        let stop = Arc::clone(&shutdown_flag);
-        let toast = show_toast.clone();
-        thread::Builder::new()
-            .name("moyu-buddy-worker".into())
-            .spawn(move || {
-                run_guard_worker(
-                    data_dir,
-                    initial_config,
-                    initial_roi,
-                    cmd_rx,
-                    slot_tx,
-                    ui_weak,
-                    live_weak,
-                    vis,
-                    live_vis,
-                    stop,
-                    toast,
-                );
-            })?
-    };
-
-    // 若由 Lumi 宿主托管，启动 RPC 监听与槽位同步线程
-    let rpc_handle = if let Some(client) = client {
-        let tx = cmd_tx.clone();
-        let vis = Arc::clone(&preview_visible);
-        let live_vis = Arc::clone(&live_preview_visible);
-        let stop = Arc::clone(&shutdown_flag);
-        let ui_weak = ui.as_weak();
-        let live_weak = live_ui.as_weak();
-        Some(
-            thread::Builder::new()
-                .name("moyu-buddy-rpc".into())
-                .spawn(move || {
-                    let closed_flag = Arc::clone(&standalone_closed);
-                    run_rpc_loop(
-                        client,
-                        slot_rx,
-                        tx,
-                        ui_weak,
-                        live_weak,
-                        (vis, live_vis, closed_flag),
-                        stop,
-                    );
-                })?,
-        )
-    } else {
-        drop(slot_rx);
-        None
-    };
+    *ui_handles.lock().unwrap() = Some((ui.as_weak(), live_ui.as_weak()));
+    lumi_sdk::apply_panel_surface!(live_ui, false);
+    let _ = cmd_tx.send(WorkerCommand::Identity("refresh".into(), 0));
 
     if standalone {
         ui.show()
             .map_err(|e| io::Error::other(format!("显示预览窗失败: {e}")))?;
+    } else if let Some(cmd) = first_launch {
+        match cmd {
+            UiLaunch::Embed(req) => {
+                if lumi_sdk::surface::CURRENT.get(false).is_none() {
+                    live_ui.set_dark_mode(req.dark_mode);
+                    live_ui.set_accent_index(req.accent_index.clamp(0, 3));
+                }
+                ui.set_dark_mode(req.dark_mode);
+                ui.set_accent_index(req.accent_index.clamp(0, 3));
+                if req.visible && req.parent_hwnd != 0 {
+                    preview_visible.store(true, Ordering::Release);
+                    ui.set_embedded(true);
+                    lumi_sdk::apply_panel_surface!(ui, true);
+                    let vis = Arc::clone(&preview_visible);
+                    EMBED_CTRL.with(|c| {
+                        c.borrow().attach(&ui, req, move |win| {
+                            win.set_embedded(false);
+                            vis.store(false, Ordering::Release);
+                        });
+                    });
+                }
+            }
+            UiLaunch::OpenStandalone | UiLaunch::OpenPanel => {
+                preview_visible.store(true, Ordering::Release);
+                ui.set_embedded(false);
+                lumi_sdk::apply_panel_surface!(ui, false);
+                let _ = ui.show();
+            }
+            UiLaunch::ToggleLivePreview => {
+                live_preview_visible.store(true, Ordering::Release);
+                ui.set_live_preview_open(true);
+                lumi_sdk::apply_panel_surface!(live_ui, false);
+                let _ = live_ui.show();
+                embed::set_always_on_top(&live_ui, live_ui.get_pinned());
+            }
+            UiLaunch::Shutdown => {}
+        }
     }
 
-    // 运行 Slint 主事件循环（窗口隐藏时处于纯事件等待，几乎零占用）
+    // 运行 Slint 主事件循环
     let _ = slint::run_event_loop_until_quit();
 
     shutdown_flag.store(true, Ordering::Release);
@@ -387,12 +473,14 @@ fn run_plugin(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_rpc_loop(
     mut client: Client,
     slot_rx: Receiver<SlotPushPayload>,
     cmd_tx: Sender<WorkerCommand>,
-    ui_weak: Weak<MoyuPreviewWindow>,
-    live_weak: Weak<LivePreviewWindow>,
+    ui_handles: UiHandles,
+    latest_dark: Arc<Mutex<Option<bool>>>,
+    launch_tx: Sender<UiLaunch>,
     (preview_visible, live_preview_visible, standalone_closed): (
         Arc<AtomicBool>,
         Arc<AtomicBool>,
@@ -480,7 +568,13 @@ fn run_rpc_loop(
         let frame = match client.receive(Duration::from_millis(60)) {
             Err(err) if err.kind() == io::ErrorKind::TimedOut => continue,
             Ok(msg) => msg,
-            Err(_) => break,
+            Err(_) => {
+                let _ = launch_tx.send(UiLaunch::Shutdown);
+                if ui_handles.lock().unwrap().is_some() {
+                    let _ = slint::quit_event_loop();
+                }
+                break;
+            }
         };
 
         let Message::Call(call) = frame else { continue };
@@ -492,83 +586,110 @@ fn run_rpc_loop(
                 if let Some(id) = req_id {
                     let _ = client.reply(id, Value::Null);
                 }
-                let ui_w = ui_weak.clone();
-                let live_w = live_weak.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(live) = live_w.upgrade() {
-                        let _ = live.hide();
-                    }
-                    if let Some(win) = ui_w.upgrade() {
-                        EMBED_CTRL.with(|c| c.borrow().detach(&win));
-                    }
-                    let _ = slint::quit_event_loop();
-                });
+                let _ = launch_tx.send(UiLaunch::Shutdown);
+                if let Some((ui_w, live_w)) = ui_handles.lock().unwrap().clone() {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(live) = live_w.upgrade() {
+                            let _ = live.hide();
+                        }
+                        if let Some(win) = ui_w.upgrade() {
+                            EMBED_CTRL.with(|c| c.borrow().detach(&win));
+                        }
+                        let _ = slint::quit_event_loop();
+                    });
+                }
                 shutdown_flag.store(true, Ordering::Release);
                 let _ = cmd_tx.send(WorkerCommand::Shutdown);
                 return;
             }
             rpc::PANEL_EMBED => {
                 if let Ok(req) = serde_json::from_value::<rpc::PanelEmbed>(call.params) {
-                    let ui_w = ui_weak.clone();
-                    let live_w = live_weak.clone();
-                    let vis = Arc::clone(&preview_visible);
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(live) = live_w.upgrade() {
-                            live.set_dark_mode(req.dark_mode);
-                            live.set_accent_index(req.accent_index.clamp(0, 3));
-                        }
-                        if let Some(win) = ui_w.upgrade() {
-                            win.set_dark_mode(req.dark_mode);
-                            win.set_accent_index(req.accent_index.clamp(0, 3));
-                            if req.visible && req.parent_hwnd != 0 {
-                                vis.store(true, Ordering::Release);
-                                win.set_embedded(true);
-                                EMBED_CTRL.with(|c| {
-                                    c.borrow().attach(&win, req, move |win| {
-                                        win.set_embedded(false);
-                                        vis.store(false, Ordering::Release);
-                                    });
-                                });
-                            } else {
-                                vis.store(false, Ordering::Release);
-                                TOAST_TIMER.with(|timer| timer.stop());
-                                win.set_toast_visible(false);
-                                win.invoke_close_archive();
-                                win.set_person_image(Image::default());
-                                win.set_preview_frame(Image::default());
-                                win.set_has_frame(false);
-                                win.set_embedded(false);
-                                EMBED_CTRL.with(|c| c.borrow().detach(&win));
+                    if let Some((ui_w, live_w)) = ui_handles.lock().unwrap().clone() {
+                        let vis = Arc::clone(&preview_visible);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if lumi_sdk::surface::CURRENT.get(false).is_none()
+                                && let Some(live) = live_w.upgrade()
+                            {
+                                live.set_dark_mode(req.dark_mode);
+                                live.set_accent_index(req.accent_index.clamp(0, 3));
                             }
+                            if let Some(win) = ui_w.upgrade() {
+                                if req.visible && req.parent_hwnd != 0 {
+                                    win.set_dark_mode(req.dark_mode);
+                                    win.set_accent_index(req.accent_index.clamp(0, 3));
+                                    vis.store(true, Ordering::Release);
+                                    win.set_embedded(true);
+                                    lumi_sdk::apply_panel_surface!(win, true);
+                                    EMBED_CTRL.with(|c| {
+                                        c.borrow().attach(&win, req, move |win| {
+                                            win.set_embedded(false);
+                                            vis.store(false, Ordering::Release);
+                                        });
+                                    });
+                                } else {
+                                    vis.store(false, Ordering::Release);
+                                    TOAST_TIMER.with(|timer| timer.stop());
+                                    win.set_toast_visible(false);
+                                    win.invoke_close_archive();
+                                    win.set_person_image(Image::default());
+                                    win.set_preview_frame(Image::default());
+                                    win.set_has_frame(false);
+                                    win.set_embedded(false);
+                                    EMBED_CTRL.with(|c| c.borrow().detach(&win));
+                                }
+                            }
+                        });
+                    } else if req.visible && req.parent_hwnd != 0 {
+                        let _ = launch_tx.send(UiLaunch::Embed(req));
+                    }
+                }
+                Ok(())
+            }
+            rpc::PANEL_OPEN_STANDALONE => {
+                if let Some((ui_weak, _)) = ui_handles.lock().unwrap().clone() {
+                    preview_visible.store(true, Ordering::Release);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = ui_weak.upgrade() {
+                            EMBED_CTRL.with(|c| c.borrow().detach(&win));
+                            win.set_embedded(false);
+                            lumi_sdk::apply_panel_surface!(win, false);
+                            let _ = win.show();
+                        }
+                    });
+                } else {
+                    let _ = launch_tx.send(UiLaunch::OpenStandalone);
+                }
+                Ok(())
+            }
+            lumi_sdk::surface::CHANGED => {
+                let changes = lumi_sdk::surface::CURRENT.accept(call.params);
+                if (changes.embedded || changes.standalone)
+                    && let Some((panel, live)) = ui_handles.lock().unwrap().clone()
+                {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = panel.upgrade().filter(|w| changes.affects(w.get_embedded())) {
+                            lumi_sdk::apply_panel_surface!(win, win.get_embedded());
+                        }
+                        if let Some(win) = live.upgrade().filter(|_| changes.standalone) {
+                            lumi_sdk::apply_panel_surface!(win, false);
                         }
                     });
                 }
                 Ok(())
             }
-            rpc::PANEL_OPEN_STANDALONE => {
-                preview_visible.store(true, Ordering::Release);
-                let ui_weak = ui_weak.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(win) = ui_weak.upgrade() {
-                        EMBED_CTRL.with(|c| c.borrow().detach(&win));
-                        win.set_embedded(false);
-                        let _ = win.show();
-                    }
-                });
-                Ok(())
-            }
             rpc::THEME_CHANGED => {
                 if let Ok(theme) = serde_json::from_value::<ThemeChangedPayload>(call.params) {
-                    let ui_w = ui_weak.clone();
-                    let live_w = live_weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(live) = live_w.upgrade() {
-                            live.set_dark_mode(!theme.light);
-                        }
-                        if let Some(win) = ui_w.upgrade() {
-                            win.set_dark_mode(!theme.light);
-                        }
-                    });
+                    *latest_dark.lock().unwrap() = Some(!theme.light);
+                    if let Some((ui_w, live_w)) = ui_handles.lock().unwrap().clone() {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(live) = live_w.upgrade() {
+                                live.set_dark_mode(!theme.light);
+                            }
+                            if let Some(win) = ui_w.upgrade() {
+                                win.set_dark_mode(!theme.light);
+                            }
+                        });
+                    }
                 }
                 Ok(())
             }
@@ -586,39 +707,46 @@ fn run_rpc_loop(
                 .map_err(io::Error::from)
                 .map(|action| match action.action.as_str() {
                     "open_panel" | "open_preview" => {
-                        preview_visible.store(true, Ordering::Release);
-                        let ui_weak = ui_weak.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(win) = ui_weak.upgrade() {
-                                let brought_host = EMBED_CTRL.with(|c| c.borrow().bring_host_to_front());
-                                if !brought_host {
-                                    win.set_embedded(false);
-                                    EMBED_CTRL.with(|c| c.borrow().detach(&win));
-                                    let _ = win.show();
+                        if let Some((ui_weak, _)) = ui_handles.lock().unwrap().clone() {
+                            preview_visible.store(true, Ordering::Release);
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = ui_weak.upgrade() {
+                                    let brought_host = EMBED_CTRL.with(|c| c.borrow().bring_host_to_front());
+                                    if !brought_host {
+                                        win.set_embedded(false);
+                                        EMBED_CTRL.with(|c| c.borrow().detach(&win));
+                                        lumi_sdk::apply_panel_surface!(win, false);
+                                        let _ = win.show();
+                                    }
                                 }
-                            }
-                        });
+                            });
+                        } else {
+                            let _ = launch_tx.send(UiLaunch::OpenPanel);
+                        }
                     }
                     "toggle_live_preview" => {
-                        let next = !live_preview_visible.load(Ordering::Acquire);
-                        live_preview_visible.store(next, Ordering::Release);
-                        let live_w = live_weak.clone();
-                        let main_w = ui_weak.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(main) = main_w.upgrade() {
-                                main.set_live_preview_open(next);
-                            }
-                            if let Some(win) = live_w.upgrade() {
-                                if next {
-                                    let _ = win.show();
-                                    embed::set_always_on_top(&win, win.get_pinned());
-                                } else {
-                                    win.set_preview_frame(Image::default());
-                                    win.set_has_frame(false);
-                                    let _ = win.hide();
+                        if let Some((main_w, live_w)) = ui_handles.lock().unwrap().clone() {
+                            let next = !live_preview_visible.load(Ordering::Acquire);
+                            live_preview_visible.store(next, Ordering::Release);
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(main) = main_w.upgrade() {
+                                    main.set_live_preview_open(next);
                                 }
-                            }
-                        });
+                                if let Some(win) = live_w.upgrade() {
+                                    if next {
+                                        lumi_sdk::apply_panel_surface!(win, false);
+                                        let _ = win.show();
+                                        embed::set_always_on_top(&win, win.get_pinned());
+                                    } else {
+                                        win.set_preview_frame(Image::default());
+                                        win.set_has_frame(false);
+                                        let _ = win.hide();
+                                    }
+                                }
+                            });
+                        } else {
+                            let _ = launch_tx.send(UiLaunch::ToggleLivePreview);
+                        }
                     }
                     "toggle_pause" => {
                         let _ = cmd_tx.send(WorkerCommand::TogglePause);
@@ -674,8 +802,7 @@ fn run_guard_worker(
     mut roi: NormalizedRoi,
     cmd_rx: Receiver<WorkerCommand>,
     slot_tx: Sender<SlotPushPayload>,
-    ui_weak: Weak<MoyuPreviewWindow>,
-    live_weak: Weak<LivePreviewWindow>,
+    ui_handles: UiHandles,
     preview_visible: Arc<AtomicBool>,
     live_preview_visible: Arc<AtomicBool>,
     shutdown_flag: Arc<AtomicBool>,
@@ -705,7 +832,7 @@ fn run_guard_worker(
     let identity_ready =
         |c: &MoyuConfig, backend: &str| c.identity_enabled && backend == "ONNX人脸";
     push_archive_snapshot(
-        &ui_weak,
+        &ui_handles,
         identity.archive_snapshot(),
         identity_ready(&cfg, detector.backend_name),
         cfg.archive_enabled,
@@ -731,7 +858,7 @@ fn run_guard_worker(
                         show_toast(msg.into());
                     }
                     push_archive_snapshot(
-                        &ui_weak,
+                        &ui_handles,
                         identity.archive_snapshot(),
                         identity_ready(&cfg, detector.backend_name),
                         cfg.archive_enabled,
@@ -745,7 +872,7 @@ fn run_guard_worker(
                 WorkerCommand::UpdateConfig(next_cfg) => {
                     identity.suspend(!next_cfg.identity_enabled || !next_cfg.archive_enabled);
                     push_archive_snapshot(
-                        &ui_weak,
+                        &ui_handles,
                         identity.archive_snapshot(),
                         identity_ready(&next_cfg, detector.backend_name),
                         next_cfg.archive_enabled,
@@ -854,7 +981,7 @@ fn run_guard_worker(
             if identity.archive_rev() != last_archive_rev {
                 last_archive_rev = identity.archive_rev();
                 push_archive_snapshot(
-                    &ui_weak,
+                    &ui_handles,
                     identity.archive_snapshot(),
                     identity_ready(&cfg, detector.backend_name),
                     cfg.archive_enabled,
@@ -865,8 +992,7 @@ fn run_guard_worker(
             if !unavailable {
                 unavailable = true;
                 show_unavailable(
-                    &ui_weak,
-                    &live_weak,
+                    &ui_handles,
                     sm.state == GuardState::Paused,
                     if cfg.enabled {
                         "已暂停"
@@ -918,7 +1044,7 @@ fn run_guard_worker(
                 detector.reset_motion();
                 sm.interrupted();
                 unavailable = true;
-                show_unavailable(&ui_weak, &live_weak, false, msg);
+                show_unavailable(&ui_handles, false, msg);
             } else {
                 camera_busy = false;
             }
@@ -942,8 +1068,7 @@ fn run_guard_worker(
                     retry_delay = (retry_delay * 2).min(Duration::from_secs(30));
                     if !camera_busy || !unavailable {
                         show_unavailable(
-                            &ui_weak,
-                            &live_weak,
+                            &ui_handles,
                             false,
                             "共享摄像头不可用 · 稍后自动重试",
                         );
@@ -1145,8 +1270,12 @@ fn run_guard_worker(
                     };
                     let is_paused = sm.state == GuardState::Paused;
                     let is_triggered = sm.state == GuardState::Triggered;
-                    let ui_weak = ui_weak.clone();
-                    let live_weak = live_weak.clone();
+                    let Some((ui_weak, live_weak)) = ui_handles.lock().unwrap().clone() else {
+                        if let Ok(mut busy) = ui_busy.lock() {
+                            *busy = false;
+                        }
+                        continue;
+                    };
                     let ui_busy_clone = Arc::clone(&ui_busy);
 
                     let _ = slint::invoke_from_event_loop(move || {
@@ -1285,12 +1414,14 @@ fn run_guard_worker(
 }
 
 fn push_archive_snapshot(
-    ui: &Weak<MoyuPreviewWindow>,
+    handles: &UiHandles,
     snap: ArchiveSnapshot,
     identity_enabled: bool,
     archive_enabled: bool,
 ) {
-    let ui = ui.clone();
+    let Some((ui, _)) = handles.lock().unwrap().clone() else {
+        return;
+    };
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(win) = ui.upgrade() {
             win.set_identity_enabled(identity_enabled);
@@ -1356,13 +1487,13 @@ fn apply_archive_snapshot(win: &MoyuPreviewWindow, snap: ArchiveSnapshot) {
 }
 
 fn show_unavailable(
-    ui: &Weak<MoyuPreviewWindow>,
-    live_ui: &Weak<LivePreviewWindow>,
+    handles: &UiHandles,
     paused: bool,
     status: &'static str,
 ) {
-    let ui = ui.clone();
-    let live_ui = live_ui.clone();
+    let Some((ui, live_ui)) = handles.lock().unwrap().clone() else {
+        return;
+    };
     let (face_key, face_desc) = reaction_cn_label(AmbientReaction::Sleepy);
     let accent = reaction_accent(AmbientReaction::Sleepy);
     let _ = slint::invoke_from_event_loop(move || {

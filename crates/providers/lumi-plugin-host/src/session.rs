@@ -255,7 +255,7 @@ fn supervise(
     while !stop.load(Relaxed) {
         publish(status, "starting", "");
         let started = Instant::now();
-        let (result, exited) = match launch(candidate, login.pending(window.elapsed())) {
+        let (result, exited, clean_exit) = match launch(candidate, login.pending(window.elapsed())) {
             Ok((mut child, mut pipe, initial)) => {
                 let connection = ai.map(Gate::connect);
                 let result = serve(
@@ -273,14 +273,19 @@ fn supervise(
                     host_events,
                 );
                 drop(connection);
+                let clean_exit = !candidate.manifest.autostart && child.exit_code() == Some(0);
                 let exited = child.wait(Duration::ZERO) || child.terminate();
-                (result, exited)
+                (result, exited, clean_exit)
             }
-            Err(error) => (Err(error), true),
+            Err(error) => (Err(error), true, false),
         };
         if !exited {
             publish(status, "failed", "process exit could not be confirmed");
             return false;
+        }
+        if clean_exit {
+            publish(status, "stopped", "");
+            return true;
         }
         if stop.load(Relaxed) {
             publish(
@@ -318,6 +323,23 @@ fn launch(candidate: &Candidate, login: bool) -> io::Result<(Child, Pipe, Plugin
     let pipe = Pipe::listen(&name)?;
     let child = Child::spawn(&candidate.executable, &name, login)?;
     Ok((child, pipe, config))
+}
+
+// 壁纸由整个桌面共享。保留最新的应用结果和主题提示，按最后到达的顺序处理。
+fn publish_wallpaper(events: &Mutex<VecDeque<HostPluginEvent>>, event: HostPluginEvent) {
+    let mut queue = events.lock().unwrap();
+    // 应用结果可省略亮度，合并时保留前一个结果提供的最新主题。
+    let mut event = event;
+    if let HostPluginEvent::WallpaperApplied { light, .. } = &mut event
+        && light.is_none()
+        && let Some(HostPluginEvent::WallpaperApplied {
+            light: previous, ..
+        }) = queue.back()
+    {
+        *light = *previous;
+    }
+    queue.retain(|old| std::mem::discriminant(old) != std::mem::discriminant(&event));
+    queue.push_back(event);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -414,6 +436,9 @@ fn serve(
     let mut bytes = 0;
     let receives_anchor = candidate.manifest.kind == lumi_sdk::PluginKind::Sidecar
         && candidate.manifest.capabilities.iter().any(|value| value == "sidecar-anchor");
+    let receives_surfaces = candidate.manifest.capabilities.iter()
+        .any(|cap| cap == lumi_sdk::surface::CAPABILITY);
+    let mut sent_surface = 0;
     let mut sent_anchor = None;
     let mut persona = crate::persona::Subscription::default();
     // 有界队列让慢插件对工作线程施加背压。写管道前再次核对授权，丢弃已排队的旧结果。
@@ -427,6 +452,10 @@ fn serve(
                 continue;
             }
             pipe.send(&reply, WRITE)?;
+        }
+        // 每次连接从零开始，首个挂载或独立打开命令前优先下发当前完整样式。
+        if receives_surfaces && let Some(update) = slots.surfaces.changed(&mut sent_surface) {
+            pipe.send(&update, WRITE)?;
         }
         while let Some((method, params)) = notifications.lock().unwrap().pop_front() {
             pipe.send(&Message::call(None, method, params), WRITE)?;
@@ -602,12 +631,12 @@ fn serve(
                                 serde_json::from_value::<WallpaperThemeHint>(call.params)
                                     .map_err(io::Error::from)
                                     .map(|hint| {
-                                        host_events
-                                            .lock()
-                                            .unwrap()
-                                            .push_back(HostPluginEvent::WallpaperThemeHint {
+                                        publish_wallpaper(
+                                            host_events,
+                                            HostPluginEvent::WallpaperThemeHint {
                                                 light: hint.light,
-                                            });
+                                            },
+                                        );
                                         slots.wake();
                                     })
                             }
@@ -615,14 +644,14 @@ fn serve(
                                 serde_json::from_value::<WallpaperApplied>(call.params)
                                     .map_err(io::Error::from)
                                     .map(|applied| {
-                                        host_events
-                                            .lock()
-                                            .unwrap()
-                                            .push_back(HostPluginEvent::WallpaperApplied {
+                                        publish_wallpaper(
+                                            host_events,
+                                            HostPluginEvent::WallpaperApplied {
                                                 id: applied.id,
                                                 title: applied.title,
                                                 light: applied.light,
-                                            });
+                                            },
+                                        );
                                         slots.wake();
                                     })
                             }
@@ -961,4 +990,38 @@ fn panel_view_skips_unchanged_revision_and_clears_when_stopped() {
     let stopped = worker.panel_view(4);
     assert_eq!(stopped["running"], false);
     assert!(stopped["view"].is_null());
+}
+
+#[test]
+fn wallpaper_burst_keeps_only_current_theme_and_application() {
+    let events = Mutex::new(VecDeque::new());
+    for i in 0..10000 {
+        publish_wallpaper(
+            &events,
+            HostPluginEvent::WallpaperThemeHint { light: Some(true) },
+        );
+        publish_wallpaper(
+            &events,
+            HostPluginEvent::WallpaperApplied {
+                id: None,
+                title: i.to_string(),
+                light: Some(false),
+            },
+        );
+    }
+    publish_wallpaper(
+        &events,
+        HostPluginEvent::WallpaperApplied {
+            id: None,
+            title: "last".into(),
+            light: None,
+        },
+    );
+    let mut queue = events.lock().unwrap();
+    assert_eq!(queue.len(), 2);
+    assert!(
+        matches!(queue.pop_back(), Some(HostPluginEvent::WallpaperApplied {
+        light: Some(false), title, ..
+    }) if title == "last")
+    );
 }

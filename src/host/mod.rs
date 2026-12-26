@@ -4,8 +4,12 @@ pub mod crash;
 pub mod hooks;
 pub mod hotkeys;
 pub mod instance;
+pub(crate) mod mailbox;
 pub mod monitor;
+#[cfg(debug_assertions)]
+pub(crate) mod resources;
 pub mod panels;
+pub mod slint_loop;
 pub mod tray;
 pub mod window;
 

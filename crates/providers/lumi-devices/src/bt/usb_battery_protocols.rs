@@ -101,12 +101,14 @@ fn haute_4ds_status_rejects_empty_controller_and_other_reports() {
     assert_eq!(parse_haute_4ds(&reply), None);
 }
 
+type BatteryReading = (u8, Option<bool>);
+
 fn read_vendor_collection(
     instance: &str,
     page: u16,
     report_len: usize,
-    read: fn(&mut Handle) -> Option<(u8, Option<bool>)>,
-) -> Option<(u8, Option<bool>)> {
+    read: fn(&mut Handle) -> Option<BatteryReading>,
+) -> Option<BatteryReading> {
     let candidates: Vec<_> = usb_hid::collections(instance)
         .into_iter()
         .filter(|collection| {
@@ -251,11 +253,10 @@ fn read_hidpp(handle: &mut Handle) -> Option<(u8, Option<bool>)> {
         if Instant::now() >= deadline {
             break;
         }
-        if let Some(current) = read_hidpp_slot(handle, deadline, slot) {
-            if reading.replace(current).is_some() {
+        if let Some(current) = read_hidpp_slot(handle, deadline, slot)
+            && reading.replace(current).is_some() {
                 return None;
             }
-        }
     }
     reading
 }

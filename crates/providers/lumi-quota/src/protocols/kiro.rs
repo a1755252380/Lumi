@@ -251,8 +251,7 @@ fn parse(source: &QuotaSource, v: &Value, now: i64) -> Result<Vec<QuotaSnapshot>
     if v["overageConfiguration"]["overageStatus"]
         .as_str()
         .is_some_and(|s| s.eq_ignore_ascii_case("ENABLED"))
-    {
-        if !credit["overageCapWithPrecision"].is_null() || !credit["overageCap"].is_null() {
+        && (!credit["overageCapWithPrecision"].is_null() || !credit["overageCap"].is_null()) {
             let cap = amount_field(credit, "overageCapWithPrecision", "overageCap")?;
             if cap > 0.0 {
                 let left = (cap - overage).max(0.0);
@@ -264,7 +263,6 @@ fn parse(source: &QuotaSource, v: &Value, now: i64) -> Result<Vec<QuotaSnapshot>
                 ));
             }
         }
-    }
     Ok(items)
 }
 
@@ -293,9 +291,9 @@ pub(crate) fn query(
         ],
         cancelled,
     )?;
-    Ok(parse(
+    parse(
         source,
         &value,
         now().ok_or("系统时间无效")?.timestamp(),
-    )?)
+    )
 }

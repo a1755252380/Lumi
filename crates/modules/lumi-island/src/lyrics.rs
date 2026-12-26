@@ -12,6 +12,8 @@ use std::{
 
 use serde_json::Value;
 
+pub use lumi_core::lyrics::{LyricFormat, LyricsLine, SharedLyrics, TimedSpan};
+
 use crate::music::{
     bodian, http, kugou_cache, kuwo, soda_cache,
 };
@@ -62,6 +64,8 @@ impl LyricQuery {
 pub struct LyricTimeline {
     timed: Vec<(f32, Arc<str>)>,
     plain: Vec<String>,
+    rich_lines: Vec<LyricsLine>,
+    format: LyricFormat,
 }
 
 impl LyricTimeline {
@@ -112,7 +116,48 @@ impl LyricTimeline {
         if !timed.is_empty() {
             plain = Vec::new();
         }
-        (!timed.is_empty() || !plain.is_empty()).then_some(Self { timed, plain })
+        if timed.is_empty() && plain.is_empty() {
+            return None;
+        }
+        let (rich_lines, format) = if !timed.is_empty() {
+            (
+                timed
+                    .iter()
+                    .map(|(t, text)| LyricsLine {
+                        t: *t,
+                        text: text.as_ref().to_owned(),
+                        spans: Vec::new(),
+                        translation: None,
+                        bg_vocal: None,
+                        is_duet: false,
+                        is_interlude: false,
+                    })
+                    .collect(),
+                LyricFormat::LineSynced,
+            )
+        } else {
+            (
+                plain
+                    .iter()
+                    .map(|text| LyricsLine {
+                        t: 0.0,
+                        text: text.clone(),
+                        spans: Vec::new(),
+                        translation: None,
+                        bg_vocal: None,
+                        is_duet: false,
+                        is_interlude: false,
+                    })
+                    .collect(),
+                LyricFormat::Plain,
+            )
+        };
+        Some(Self {
+            timed,
+            plain,
+            rich_lines,
+            format,
+        })
     }
 
     pub fn from_lyrics(lyrics: &Lyrics) -> Option<Self> {
@@ -120,16 +165,31 @@ impl LyricTimeline {
             return None;
         }
         if lyrics.synced {
-            let mut timed: Vec<(f32, Arc<str>)> = lyrics
+            let mut rich_lines: Vec<LyricsLine> = lyrics
                 .lines
                 .iter()
-                .filter(|line| !line.text.trim().is_empty())
+                .filter(|line| line.is_interlude || !line.text.trim().is_empty())
+                .cloned()
+                .collect();
+            rich_lines.sort_by(|a, b| a.t.total_cmp(&b.t));
+            let mut timed: Vec<(f32, Arc<str>)> = rich_lines
+                .iter()
+                .filter(|line| !line.is_interlude && !line.text.trim().is_empty())
                 .map(|line| (line.t, Arc::from(line.text.trim())))
                 .collect();
             timed.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let format = if matches!(lyrics.format, LyricFormat::WordSynced)
+                || rich_lines.iter().any(|l| !l.spans.is_empty())
+            {
+                LyricFormat::WordSynced
+            } else {
+                LyricFormat::LineSynced
+            };
             (!timed.is_empty()).then_some(Self {
                 timed,
                 plain: Vec::new(),
+                rich_lines,
+                format,
             })
         } else {
             let plain: Vec<String> = lyrics
@@ -138,11 +198,35 @@ impl LyricTimeline {
                 .map(|line| line.text.trim().to_owned())
                 .filter(|text| !text.is_empty())
                 .collect();
+            let rich_lines: Vec<LyricsLine> = plain
+                .iter()
+                .map(|text| LyricsLine {
+                    t: 0.0,
+                    text: text.clone(),
+                    spans: Vec::new(),
+                    translation: None,
+                    bg_vocal: None,
+                    is_duet: false,
+                    is_interlude: false,
+                })
+                .collect();
             (!plain.is_empty()).then_some(Self {
                 timed: Vec::new(),
                 plain,
+                rich_lines,
+                format: LyricFormat::Plain,
             })
         }
+    }
+
+    /// 导出给桌面歌词栏/桌面小组件共享的富歌词快照。
+    pub fn to_shared(&self, title: &str, artist: &str) -> Arc<SharedLyrics> {
+        Arc::new(SharedLyrics {
+            title: title.to_owned(),
+            artist: artist.to_owned(),
+            lines: self.rich_lines.clone(),
+            format: self.format,
+        })
     }
 
     pub fn is_synced(&self) -> bool {
@@ -238,26 +322,11 @@ fn timestamp(tag: &str) -> Option<f32> {
     (seconds < 60).then_some(minutes as f32 * 60.0 + f32::from(seconds) + fraction_secs)
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct LyricsLine {
-    pub t: f32,
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) spans: Vec<TimedSpan>,
-}
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub(crate) struct TimedSpan {
-    pub from: usize,
-    pub to: usize,
-    pub start_ms: u32,
-    pub end_ms: u32,
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct Lyrics {
     pub lines: Vec<LyricsLine>,
     pub synced: bool,
+    pub format: LyricFormat,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -419,12 +488,28 @@ pub(crate) fn parse_lrc_without_file_offset(raw: &str) -> Lyrics {
                 t,
                 text: body.to_string(),
                 spans: Vec::new(),
+                translation: None,
+                bg_vocal: None,
+                is_duet: false,
+                is_interlude: false,
             });
         }
     }
     lines.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
     let synced = !lines.is_empty();
-    Lyrics { lines, synced }
+    let mut lyrics = Lyrics {
+        lines,
+        synced,
+        format: if synced {
+            LyricFormat::LineSynced
+        } else {
+            LyricFormat::Plain
+        },
+    };
+    if synced {
+        enrich_lyrics(&mut lyrics);
+    }
+    lyrics
 }
 
 pub fn from_plain(raw: &str) -> Lyrics {
@@ -441,11 +526,167 @@ pub fn from_plain(raw: &str) -> Lyrics {
             t: 0.0,
             text: l.trim().to_string(),
             spans: Vec::new(),
+            translation: None,
+            bg_vocal: None,
+            is_duet: false,
+            is_interlude: false,
         })
         .collect();
     Lyrics {
         lines,
         synced: false,
+        format: LyricFormat::Plain,
+    }
+}
+
+/// 根据原始文本与逐字标签正则构建单行文本与 `TimedSpan`（自动裁剪首尾空白并修正 UTF-8 字节边界）。
+fn build_word_spans(
+    body: &str,
+    word_tag: &regex::Regex,
+    base_ms: u32,
+    relative: bool,
+) -> (String, Vec<TimedSpan>) {
+    let mut text = String::with_capacity(body.len());
+    let mut spans = Vec::new();
+    let mut matches = word_tag.captures_iter(body).peekable();
+    while let Some(cap) = matches.next() {
+        let Some(tag_match) = cap.get(0) else {
+            continue;
+        };
+        let seg_start = tag_match.end();
+        let seg_end = matches
+            .peek()
+            .and_then(|next| next.get(0))
+            .map_or(body.len(), |m| m.start());
+        let segment = &body[seg_start..seg_end];
+        let (Ok(raw_start), Ok(dur)) = (cap[1].parse::<u32>(), cap[2].parse::<u32>()) else {
+            text.push_str(segment);
+            continue;
+        };
+        let from = text.len();
+        text.push_str(segment);
+        let to = text.len();
+        if to > from {
+            let start_ms = if relative {
+                base_ms.saturating_add(raw_start)
+            } else {
+                raw_start
+            };
+            let end_ms = start_ms.saturating_add(dur);
+            spans.push(TimedSpan {
+                from,
+                to,
+                start_ms,
+                end_ms,
+            });
+        }
+    }
+    let trim_start = text.len() - text.trim_start().len();
+    let trimmed = text.trim().to_owned();
+    let trim_end = trim_start + trimmed.len();
+    if trim_start > 0 || trim_end < text.len() {
+        let mut adjusted = Vec::with_capacity(spans.len());
+        for span in spans {
+            let from = span.from.max(trim_start).min(trim_end);
+            let to = span.to.max(trim_start).min(trim_end);
+            if to > from {
+                let rel_from = from - trim_start;
+                let rel_to = to - trim_start;
+                if trimmed.is_char_boundary(rel_from) && trimmed.is_char_boundary(rel_to) {
+                    adjusted.push(TimedSpan {
+                        from: rel_from,
+                        to: rel_to,
+                        start_ms: span.start_ms,
+                        end_ms: span.end_ms,
+                    });
+                }
+            }
+        }
+        return (trimmed, adjusted);
+    }
+    (trimmed, spans)
+}
+
+/// 对唱标记与同时间戳括号和声提取（保持主行文本可读）。
+fn enrich_lyrics(lyrics: &mut Lyrics) {
+    let mut out = Vec::with_capacity(lyrics.lines.len());
+    for mut line in lyrics.lines.drain(..) {
+        if line.is_interlude {
+            out.push(line);
+            continue;
+        }
+        let trimmed = line.text.trim();
+        let is_bg = ((trimmed.starts_with('(') && trimmed.ends_with(')'))
+            || (trimmed.starts_with('（') && trimmed.ends_with('）')))
+            && trimmed.len() >= 3;
+        if is_bg
+            && let Some(prev) = out.last_mut()
+            && !prev.is_interlude
+            && (line.t - prev.t).abs() < 0.05
+            && prev.bg_vocal.is_none()
+        {
+            let inner = trimmed
+                .trim_start_matches(['(', '（'])
+                .trim_end_matches([')', '）'])
+                .trim();
+            if !inner.is_empty() {
+                prev.bg_vocal = Some(inner.to_owned());
+                continue;
+            }
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("[duet]")
+            .or_else(|| trimmed.strip_prefix("v2:"))
+            .or_else(|| trimmed.strip_prefix("V2:"))
+        {
+            let cleaned = rest.trim();
+            if !cleaned.is_empty() {
+                line.is_duet = true;
+                let removed = line.text.len() - line.text.trim_start().len()
+                    + (trimmed.len() - cleaned.len());
+                if removed > 0 && line.spans.is_empty() {
+                    line.text = cleaned.to_owned();
+                } else if trimmed.starts_with("[duet]") {
+                    line.text = cleaned.to_owned();
+                    line.spans.clear();
+                }
+            }
+        } else if trimmed.starts_with("女:")
+            || trimmed.starts_with("女：")
+            || trimmed.starts_with("男:")
+            || trimmed.starts_with("男：")
+        {
+            line.is_duet = true;
+        }
+        out.push(line);
+    }
+    lyrics.lines = out;
+}
+
+/// 将双语译文按时间戳对齐合并至主歌词（容差 `<= 0.35s`）。
+fn merge_translations(lyrics: &mut Lyrics, trans: &Lyrics) {
+    if !lyrics.synced || !trans.synced {
+        return;
+    }
+    let candidates: Vec<&LyricsLine> = trans
+        .lines
+        .iter()
+        .filter(|l| !l.is_interlude && !l.text.trim().is_empty() && !is_credit(&l.text))
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    for line in &mut lyrics.lines {
+        if line.is_interlude || line.text.trim().is_empty() || line.translation.is_some() {
+            continue;
+        }
+        if let Some(best) = candidates
+            .iter()
+            .filter(|c| (c.t - line.t).abs() <= 0.35)
+            .min_by(|a, b| (a.t - line.t).abs().total_cmp(&(b.t - line.t).abs()))
+        {
+            line.translation = Some(best.text.trim().to_owned());
+        }
     }
 }
 
@@ -458,6 +699,7 @@ pub(crate) fn parse_krc(raw: &str) -> Lyrics {
     let line_tag = LINE_TAG.get_or_init(|| regex::Regex::new(r"^\[(\d+),(\d+)\]").unwrap());
     let word_tag = WORD_TAG.get_or_init(|| regex::Regex::new(r"<(\d+),(\d+),\d+>").unwrap());
     let mut timed = Vec::new();
+    let mut any_span = false;
     for line in raw.lines() {
         let Some(c) = line_tag.captures(line) else {
             continue;
@@ -469,38 +711,149 @@ pub(crate) fn parse_krc(raw: &str) -> Lyrics {
             continue;
         };
         let body = &line[c.get(0).unwrap().end()..];
-        let text = word_tag.replace_all(body, "");
-        let trimmed = text.trim();
+        let (trimmed, spans) = if word_tag.is_match(body) {
+            build_word_spans(body, word_tag, start, true)
+        } else {
+            (body.trim().to_owned(), Vec::new())
+        };
         if trimmed.len() > MAX_LINE_TEXT {
             return Lyrics::default();
         }
-        timed.push((start, end, trimmed.to_owned()));
+        any_span |= !spans.is_empty();
+        timed.push((start, end, trimmed, spans));
     }
     if timed.is_empty() {
         return parse_lrc_without_file_offset(raw);
     }
     timed.sort_by_key(|(start, ..)| *start);
     let mut lines = Vec::with_capacity(timed.len());
-    for (i, (start, end, text)) in timed.iter().enumerate() {
+    for (i, (start, end, text, spans)) in timed.iter().enumerate() {
         lines.push(LyricsLine {
             t: *start as f32 / 1000.0,
             text: text.clone(),
-            spans: Vec::new(),
+            spans: spans.clone(),
+            translation: None,
+            bg_vocal: None,
+            is_duet: false,
+            is_interlude: false,
         });
-        if let Some((next_start, ..)) = timed.get(i + 1) {
-            if next_start.saturating_sub(*end) > 3000 {
-                lines.push(LyricsLine {
-                    t: *end as f32 / 1000.0,
-                    text: String::new(),
-                    spans: Vec::new(),
-                });
-            }
+        if let Some((next_start, ..)) = timed.get(i + 1)
+            && next_start.saturating_sub(*end) > 3500
+        {
+            lines.push(LyricsLine {
+                t: *end as f32 / 1000.0,
+                text: String::new(),
+                spans: Vec::new(),
+                translation: None,
+                bg_vocal: None,
+                is_duet: false,
+                is_interlude: true,
+            });
         }
     }
-    Lyrics {
-        synced: lines.iter().any(|line| !line.text.is_empty()),
+    let synced = lines.iter().any(|line| !line.text.is_empty());
+    let mut lyrics = Lyrics {
         lines,
+        synced,
+        format: if synced && any_span {
+            LyricFormat::WordSynced
+        } else if synced {
+            LyricFormat::LineSynced
+        } else {
+            LyricFormat::Plain
+        },
+    };
+    if synced {
+        enrich_lyrics(&mut lyrics);
     }
+    lyrics
+}
+
+/// 解析网易云 YRC 逐字歌词（词时间戳已是距曲目开头的绝对毫秒数）。
+pub(crate) fn parse_yrc(raw: &str) -> Lyrics {
+    if raw.len() > MAX_TEXT || raw.lines().count() > MAX_LINES / 2 {
+        return Lyrics::default();
+    }
+    static LINE_TAG: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static WORD_TAG: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let line_tag = LINE_TAG.get_or_init(|| regex::Regex::new(r"^\[(\d+),(\d+)\]").unwrap());
+    let word_tag = WORD_TAG.get_or_init(|| regex::Regex::new(r"\((\d+),(\d+),\d+\)").unwrap());
+    let mut timed = Vec::new();
+    let mut any_span = false;
+    for line in raw.trim_start_matches('\u{feff}').lines() {
+        let trimmed_line = line.trim();
+        if trimmed_line.is_empty() || trimmed_line.starts_with('{') {
+            continue;
+        }
+        let Some(c) = line_tag.captures(trimmed_line) else {
+            continue;
+        };
+        let (Ok(start), Ok(length)) = (c[1].parse::<u32>(), c[2].parse::<u32>()) else {
+            continue;
+        };
+        let Some(end) = start.checked_add(length).filter(|end| *end <= 86_400_000) else {
+            continue;
+        };
+        let body = &trimmed_line[c.get(0).unwrap().end()..];
+        let (trimmed, spans) = if word_tag.is_match(body) {
+            build_word_spans(body, word_tag, start, false)
+        } else {
+            (body.trim().to_owned(), Vec::new())
+        };
+        if trimmed.len() > MAX_LINE_TEXT {
+            return Lyrics::default();
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        any_span |= !spans.is_empty();
+        timed.push((start, end, trimmed, spans));
+    }
+    if timed.is_empty() {
+        return Lyrics::default();
+    }
+    timed.sort_by_key(|(start, ..)| *start);
+    let mut lines = Vec::with_capacity(timed.len());
+    for (i, (start, end, text, spans)) in timed.iter().enumerate() {
+        lines.push(LyricsLine {
+            t: *start as f32 / 1000.0,
+            text: text.clone(),
+            spans: spans.clone(),
+            translation: None,
+            bg_vocal: None,
+            is_duet: false,
+            is_interlude: false,
+        });
+        if let Some((next_start, ..)) = timed.get(i + 1)
+            && next_start.saturating_sub(*end) > 3500
+        {
+            lines.push(LyricsLine {
+                t: *end as f32 / 1000.0,
+                text: String::new(),
+                spans: Vec::new(),
+                translation: None,
+                bg_vocal: None,
+                is_duet: false,
+                is_interlude: true,
+            });
+        }
+    }
+    let synced = lines.iter().any(|line| !line.text.is_empty());
+    let mut lyrics = Lyrics {
+        lines,
+        synced,
+        format: if synced && any_span {
+            LyricFormat::WordSynced
+        } else if synced {
+            LyricFormat::LineSynced
+        } else {
+            LyricFormat::Plain
+        },
+    };
+    if synced {
+        enrich_lyrics(&mut lyrics);
+    }
+    lyrics
 }
 
 pub fn is_soda(source: &str) -> bool {
@@ -741,9 +1094,37 @@ fn write_negative(path: &Path, plain: Option<&Lyrics>) {
     let _ = lumi_core::config::AppConfig::atomic_write(&negative_path(path), raw.as_bytes());
 }
 
+fn rich_cache_path(path: &Path) -> PathBuf {
+    path.with_extension("rich.json")
+}
+
 fn read_cache(path: &Path) -> Option<Lyrics> {
     if cfg!(test) {
         return None;
+    }
+    let rich_path = rich_cache_path(path);
+    if let Ok(file) = std::fs::File::open(&rich_path)
+        && let Ok(meta) = file.metadata()
+        && meta.len() <= (4 * MAX_TEXT) as u64
+    {
+        let mut raw = String::new();
+        if file
+            .take((4 * MAX_TEXT + 1) as u64)
+            .read_to_string(&mut raw)
+            .is_ok()
+            && let Ok(shared) = serde_json::from_str::<SharedLyrics>(&raw)
+            && !shared.lines.is_empty()
+        {
+            let synced = shared.is_synced();
+            let lyrics = Lyrics {
+                lines: shared.lines,
+                synced,
+                format: shared.format,
+            };
+            if lyrics.synced && lyrics.lines.iter().any(|l| !l.text.is_empty()) {
+                return Some(lyrics);
+            }
+        }
     }
     let file = std::fs::File::open(path).ok()?;
     if file.metadata().ok()?.len() > (MAX_TEXT * 2) as u64 {
@@ -764,6 +1145,7 @@ fn write_cache(path: &Path, lyrics: &Lyrics) {
     let raw = lyrics
         .lines
         .iter()
+        .filter(|line| !line.is_interlude)
         .map(|line| {
             let ms = (f64::from(line.t) * 1000.0).round() as u64;
             format!(
@@ -776,6 +1158,17 @@ fn write_cache(path: &Path, lyrics: &Lyrics) {
         })
         .collect::<String>();
     let _ = lumi_core::config::AppConfig::atomic_write(path, raw.as_bytes());
+    let shared = SharedLyrics {
+        title: String::new(),
+        artist: String::new(),
+        lines: lyrics.lines.clone(),
+        format: lyrics.format,
+    };
+    if shared.has_rich_metadata()
+        && let Ok(json) = serde_json::to_vec(&shared)
+    {
+        let _ = lumi_core::config::AppConfig::atomic_write(&rich_cache_path(path), &json);
+    }
 }
 
 // ---- 在线歌词来源：网易云 / QQ 音乐 / LRCLIB ----
@@ -870,7 +1263,7 @@ fn request_json(url: &str, referer: &str, retry: bool) -> Result<Value, FetchErr
 
 fn fetch_netease_song(base: &str, id: u64) -> Result<Lyrics, FetchError> {
     let result = request_json(
-        &format!("{base}/api/song/lyric?id={id}&lv=-1&kv=-1&tv=-1"),
+        &format!("{base}/api/song/lyric?id={id}&lv=-1&kv=-1&tv=-1&yv=-1"),
         base,
         false,
     )?;
@@ -882,12 +1275,30 @@ fn fetch_netease_song(base: &str, id: u64) -> Result<Lyrics, FetchError> {
     {
         return Err(FetchError::NotFound);
     }
-    let raw = result
-        .pointer("/lrc/lyric")
+    let mut lyrics = result
+        .pointer("/yrc/lyric")
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
-        .ok_or(FetchError::NotFound)?;
-    Ok(lyrics_from_text(raw))
+        .map(parse_yrc)
+        .filter(|l| l.synced);
+    if lyrics.is_none() {
+        let raw = result
+            .pointer("/lrc/lyric")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(FetchError::NotFound)?;
+        lyrics = Some(lyrics_from_text(raw));
+    }
+    let mut lyrics = lyrics.ok_or(FetchError::NotFound)?;
+    if let Some(trans_raw) = result
+        .pointer("/tlyric/lyric")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        let trans = parse_lrc(trans_raw);
+        merge_translations(&mut lyrics, &trans);
+    }
+    Ok(lyrics)
 }
 
 fn fetch_netease(base: &str, track: &str, artist: &str, duration: f64) -> Result<Lyrics, FetchError> {
@@ -996,7 +1407,11 @@ fn fetch_qqmusic(base: &str, track: &str, artist: &str, duration: f64) -> Result
             continue;
         }
         if let Some(raw) = result["lyric"].as_str().filter(|raw| !raw.trim().is_empty()) {
-            let lyrics = lyrics_from_text(raw);
+            let mut lyrics = lyrics_from_text(raw);
+            if let Some(trans_raw) = result["trans"].as_str().filter(|s| !s.trim().is_empty()) {
+                let trans = parse_lrc(trans_raw);
+                merge_translations(&mut lyrics, &trans);
+            }
             if lyrics.synced {
                 return Ok(lyrics);
             }
@@ -1698,5 +2113,52 @@ mod tests {
         let romaji = parse_lrc("[00:01.00]kimi no na wa yume no naka de itsumo matteru yo\n[00:05.00]ashita mo mata aeru you ni negatteru");
         assert!(romanized("君の名は", &romaji));
         assert!(!romanized("Shape of You", &romaji));
+    }
+
+    #[test]
+    fn krc_keeps_word_spans_and_marks_interlude() {
+        let lyrics = parse_krc("[1000,2000]<0,500,0>第<500,500,0>一<1000,1000,0>句\n[8000,1500]<0,500,0>第二句");
+        assert_eq!(lyrics.format, LyricFormat::WordSynced);
+        assert_eq!(lyrics.lines[0].text, "第一句");
+        assert_eq!(lyrics.lines[0].spans.len(), 3);
+        let first = &lyrics.lines[0].spans[0];
+        assert_eq!(&lyrics.lines[0].text[first.from..first.to], "第");
+        assert_eq!((first.start_ms, first.end_ms), (1000, 1500));
+        let last = &lyrics.lines[0].spans[2];
+        assert_eq!(&lyrics.lines[0].text[last.from..last.to], "句");
+        assert_eq!((last.start_ms, last.end_ms), (2000, 3000));
+        assert!(lyrics.lines[1].is_interlude);
+        assert_eq!(lyrics.lines[2].text, "第二句");
+    }
+
+    #[test]
+    fn yrc_parses_absolute_word_spans_and_merges_translations() {
+        let yrc = "{\"t\":0,\"c\":[{\"tx\":\"作词\"}]}\n[1000,2000](1000,400,0)星(1400,600,0)轨\n[7000,1000](7000,500,0)微光";
+        let mut lyrics = parse_yrc(yrc);
+        assert_eq!(lyrics.format, LyricFormat::WordSynced);
+        assert_eq!(lyrics.lines[0].text, "星轨");
+        assert_eq!(lyrics.lines[0].spans.len(), 2);
+        assert_eq!(&lyrics.lines[0].text[lyrics.lines[0].spans[0].from..lyrics.lines[0].spans[0].to], "星");
+        assert_eq!((lyrics.lines[0].spans[1].start_ms, lyrics.lines[0].spans[1].end_ms), (1400, 2000));
+        assert!(lyrics.lines[1].is_interlude);
+
+        let trans = parse_lrc("[00:01.05]Starlight\n[00:07.10]Faint glow");
+        merge_translations(&mut lyrics, &trans);
+        assert_eq!(lyrics.lines[0].translation.as_deref(), Some("Starlight"));
+        assert_eq!(lyrics.lines[2].translation.as_deref(), Some("Faint glow"));
+
+        let timeline = LyricTimeline::from_lyrics(&lyrics).unwrap();
+        let shared = timeline.to_shared("星轨微光", "Lumi");
+        assert_eq!(shared.format, LyricFormat::WordSynced);
+        assert_eq!(shared.lines[0].translation.as_deref(), Some("Starlight"));
+    }
+
+    #[test]
+    fn enrich_extracts_bg_vocal_and_duet_flag() {
+        let lyrics = parse_lrc("[00:01.00]主旋律\n[00:01.02]（轻声和声）\n[00:04.00][duet]对唱句");
+        assert_eq!(lyrics.lines.len(), 2);
+        assert_eq!(lyrics.lines[0].bg_vocal.as_deref(), Some("轻声和声"));
+        assert!(lyrics.lines[1].is_duet);
+        assert_eq!(lyrics.lines[1].text, "对唱句");
     }
 }

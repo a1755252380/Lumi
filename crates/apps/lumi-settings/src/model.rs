@@ -49,19 +49,19 @@ pub enum Change {
     DockDisplay(Option<String>),
     DockEdgeHint(bool),
     Theme(usize),
+    Material(materials::Delta),
+    SettingsBackgroundImage(String),
     SettingsAccent(usize),
     Appearance(usize, usize),
-    ApplyThemeScoped {
-        preset_id: String,
-        scope: lumi_core::theme_bundle::ThemeApplyScope,
+    DesktopEdit {
+        widgets: Box<lumi_core::config::DesktopWidgets>,
+        extras: Option<Box<(crate::widget_edit::WidgetExtras, crate::widget_edit::WidgetExtras)>>,
     },
-    SaveCustomTheme,
-    RestoreThemeSnapshot(Box<lumi_core::theme_bundle::ThemeUndoSnapshot>),
-    ApplyThemeBundle(Box<lumi_core::theme_bundle::ThemeBundle>),
-    DesktopEdit(Box<lumi_core::config::DesktopWidgets>),
     ToggleQuickWidget { kind: usize, on: bool },
     ToggleOsdTakeover(bool),
     SpectrumColor([u8; 3]),
+    LyricsOffset(i32),
+    LyricsResetLayout,
     AddQuotaSource(QuotaSource),
     RemoveQuotaSource(usize),
     Weather(lumi_core::config::Weather),
@@ -140,6 +140,12 @@ impl Edit {
                     && (choices.enabled)(config, dock, choice)
                 {
                     (choices.write)(config, dock, choice);
+                    if tab == crate::pages::LYRICS_TAB
+                        && TABS[tab].rows[row].title == "挂载层级"
+                        && config.lyrics.layer == "background"
+                    {
+                        config.lyrics.hover_dodge = false;
+                    }
                 }
             }
             Change::Hotkey {
@@ -182,24 +188,21 @@ impl Edit {
             Change::StandbySlots { side, ref icons } => config.island.standby_icons[side].clone_from(icons),
             Change::DeviceOrder(ref order) => config.devices.device_order.clone_from(order),
             Change::Theme(index) => config.general.settings_theme = THEMES[index].into(),
+            Change::Material(ref delta) => delta.apply(config),
+            Change::SettingsBackgroundImage(ref path) => {
+                config.general.settings_background_image.clone_from(path);
+            }
             Change::SettingsAccent(index) => config.general.settings_accent = SETTINGS_ACCENTS[index].into(),
             Change::Appearance(mode, accent) => {
                 config.general.settings_theme = THEMES[mode].into();
                 config.general.settings_accent = SETTINGS_ACCENTS[accent].into();
             }
-            Change::ApplyThemeScoped { ref preset_id, scope } => {
-                let _ = lumi_core::theme_bundle::apply_preset_scoped(config, preset_id, scope);
+            Change::DesktopEdit { ref widgets, ref extras } => {
+                config.widgets.clone_from(widgets);
+                if let Some(pair) = extras.as_deref() {
+                    let _ = crate::widget_edit::merge_extras(&pair.0, &pair.1, config);
+                }
             }
-            Change::SaveCustomTheme => {
-                lumi_core::theme_bundle::save_custom_theme(config);
-            }
-            Change::RestoreThemeSnapshot(ref snapshot) => {
-                lumi_core::theme_bundle::restore_theme_snapshot(config, snapshot);
-            }
-            Change::ApplyThemeBundle(ref bundle) => {
-                lumi_core::theme_bundle::apply_bundle(config, bundle);
-            }
-            Change::DesktopEdit(ref draft) => config.widgets.clone_from(draft),
             Change::ToggleQuickWidget { kind, on } => {
                 if kind == lumi_core::desktop_layout::COUNT {
                     config.widgets.enabled = on;
@@ -215,6 +218,12 @@ impl Edit {
             Change::SpectrumColor(rgb) => {
                 config.visualizer.color_rgb = Some(rgb);
                 config.visualizer.sync_album_color = false;
+            }
+            Change::LyricsOffset(delta) => {
+                config.lyrics.offset_ms = (config.lyrics.offset_ms + delta).clamp(-10_000, 10_000);
+            }
+            Change::LyricsResetLayout => {
+                config.lyrics.reset_default_layout();
             }
             Change::AddQuotaSource(ref source) => {
                 config.quota.enabled = true;
@@ -289,6 +298,9 @@ impl Edit {
 }
 
 
+#[path = "materials.rs"]
+pub mod materials;
+
 pub const THEMES: [&str; 3] = ["system", "light", "dark"];
 pub const SETTINGS_ACCENTS: [&str; 4] = ["violet", "blue", "green", "amber"];
 
@@ -355,11 +367,39 @@ impl ConfigFile {
         let changed = match AppConfig::load(path) {
             Ok(disk) => {
                 // 先按字段检查冲突，再重放其他模块编辑，避免整份草稿覆盖并发修改。
-                let widgets = if self.edits.iter().any(|e| matches!(e.change, Change::DesktopEdit(_))) {
-                    Some(crate::widget_edit::merge(&self.persisted.widgets,&self.config.widgets,&disk.widgets)?)
-                } else { None };
+                let desktop_edit = self
+                    .edits
+                    .iter()
+                    .find_map(|e| match &e.change {
+                        Change::DesktopEdit { widgets, extras } => Some((widgets, extras)),
+                        _ => None,
+                    });
+                let merged_widgets = if desktop_edit.is_some() {
+                    Some(crate::widget_edit::merge(
+                        &self.persisted.widgets,
+                        &self.config.widgets,
+                        &disk.widgets,
+                    )?)
+                } else {
+                    None
+                };
+                let pending_extras = desktop_edit.and_then(|(_, ex)| ex.as_deref().cloned());
+                if self.edits.iter().any(|edit| matches!(edit.change, Change::Material(_))) {
+                    let mut latest = disk.clone();
+                    for edit in &self.edits {
+                        if let Change::Material(delta) = &edit.change && !delta.matches(&latest) {
+                            return Err("主题相关设置已被修改，请刷新后重试".into());
+                        }
+                        edit.apply(&mut latest);
+                    }
+                }
                 let changed = self.accept_external(disk);
-                if let Some(merged) = widgets { self.config.widgets = merged; }
+                if let Some(merged) = merged_widgets {
+                    self.config.widgets = merged;
+                }
+                if let Some((base_ex, draft_ex)) = pending_extras {
+                    crate::widget_edit::merge_extras(&base_ex, &draft_ex, &mut self.config)?;
+                }
                 changed
             }
             Err(error) if error.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotFound) => false,
@@ -427,29 +467,30 @@ mod tests {
         config.widgets.enabled = false;
         config.widgets.clock_enabled = false;
         let before_theme = config.general.settings_theme.clone();
-        let snapshot = lumi_core::theme_bundle::capture_theme_snapshot(&config);
-
-        Edit::new(
-            &config,
-            0,
-            Change::ApplyThemeScoped {
-                preset_id: "cyber_neon".into(),
-                scope: lumi_core::theme_bundle::ThemeApplyScope {
-                    app: true,
-                    island: false,
-                    dock: true,
-                    widget: false,
-                },
+        let draft = materials::Draft {
+            preset: Some("cyber_neon".into()),
+            scope: lumi_core::theme_bundle::ThemeApplyScope {
+                app: true,
+                island: false,
+                dock: true,
+                widget: false,
+                atmosphere: false,
+                taskbar_appearance: false,
+                apply_layout: false,
+                apply_hide_desktop_icons: false,
             },
-        )
-        .apply(&mut config);
+            ..Default::default()
+        };
+        let mut delta = materials::Delta::between(&config, &draft.preview(&config), false);
+        Edit::new(&config, 0, Change::Material(delta.clone())).apply(&mut config);
 
         assert_eq!(config.general.settings_theme, "dark");
         assert_eq!(config.island.material_skin, "default");
         assert_eq!(config.taskbar.desktop_mode, "acrylic");
         assert!(!config.widgets.enabled);
 
-        Edit::new(&config, 0, Change::RestoreThemeSnapshot(Box::new(snapshot))).apply(&mut config);
+        delta.reverse = true;
+        Edit::new(&config, 0, Change::Material(delta)).apply(&mut config);
         assert_eq!(config.general.settings_theme, before_theme);
 
         Edit::new(&config, 0, Change::ToggleQuickWidget { kind: 0, on: true }).apply(&mut config);

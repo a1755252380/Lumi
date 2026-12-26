@@ -18,7 +18,7 @@ use lumi_sdk::{
     valid_id,
 };
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
@@ -31,6 +31,15 @@ use crate::{
 const IO: Duration = Duration::from_millis(500);
 /// 插件目录或开发映射变更后的防抖等待时间，避免文件写入未完成时重复重载。
 const AUTO_RELOAD_DEBOUNCE: Duration = Duration::from_millis(300);
+/// 非后台常驻型插件在关闭窗口或切离面板后的闲置缓冲时间，超时后优雅退出释放图形内存。
+const IDLE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// 持久化的插件启停偏好，区分“已安装”与“用户手动停用”。
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct PluginStateFile {
+    disabled: BTreeSet<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostPluginEvent {
@@ -60,19 +69,35 @@ impl DevHost {
     pub fn start_with_slots(
         changed: impl Fn() -> bool + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        Self::start_at_with_slots(data_root()?, &management_name()?, changed)
+        Self::start_at_with_slots(data_root()?, &management_name()?, changed, None)
     }
 
     pub fn start_at(root: PathBuf, endpoint: &str) -> io::Result<Self> {
-        Self::start_at_with_slots(root, endpoint, || true)
+        Self::start_at_with_slots(root, endpoint, || true, None)
+    }
+
+    /// 启动管理线程前准备样式，确保登录自启插件首帧也能读取。
+    pub fn start_with_theme(
+        changed: impl Fn() -> bool + Send + Sync + 'static,
+        config: &lumi_core::config::AppConfig,
+    ) -> io::Result<Self> {
+        Self::start_at_with_slots(data_root()?, &management_name()?, changed, Some(config))
+    }
+
+    pub fn sync_surfaces(&self, config: &lumi_core::config::AppConfig) {
+        self.slots.surfaces.update(config, lumi_core::theme::is_apps_light_theme());
     }
 
     fn start_at_with_slots(
         root: PathBuf,
         endpoint: &str,
         changed: impl Fn() -> bool + Send + Sync + 'static,
+        initial: Option<&lumi_core::config::AppConfig>,
     ) -> io::Result<Self> {
         let slots = Arc::new(SlotHub::new(changed));
+        if let Some(config) = initial {
+            slots.surfaces.update(config, lumi_core::theme::is_apps_light_theme());
+        }
         let manager_slots = Arc::clone(&slots);
         let broadcasts = Arc::new(Mutex::new(VecDeque::new()));
         let manager_broadcasts = Arc::clone(&broadcasts);
@@ -164,6 +189,7 @@ struct Manager {
     root: PathBuf,
     entries: BTreeMap<String, Entry>,
     unconfirmed: BTreeSet<String>,
+    state: PluginStateFile,
     diagnostic: String,
     slots: Arc<SlotHub>,
     order: SlotOrder,
@@ -177,17 +203,38 @@ struct Entry {
     candidate: Candidate,
     worker: Option<Worker>,
     error: Option<String>,
+    idle_deadline: Option<Instant>,
+    last_standalone_closed_seq: u64,
+    panel_embedded: bool,
+    native_mounted: bool,
 }
 
 impl Entry {
+    fn new(candidate: Candidate) -> Self {
+        Self {
+            candidate,
+            worker: None,
+            error: None,
+            idle_deadline: None,
+            last_standalone_closed_seq: 0,
+            panel_embedded: false,
+            native_mounted: false,
+        }
+    }
+
     fn start(
         &mut self,
         root: &Path,
         slots: &Arc<SlotHub>,
         host_events: &Arc<Mutex<VecDeque<HostPluginEvent>>>,
     ) {
-        if self.worker.is_some() {
-            return;
+        if let Some(worker) = &self.worker {
+            if worker.status().state == "stopped" {
+                let _ = self.stop();
+            } else {
+                self.idle_deadline = None;
+                return;
+            }
         }
         match Worker::start(
             root,
@@ -198,15 +245,30 @@ impl Entry {
             Ok(worker) => {
                 self.worker = Some(worker);
                 self.error = None;
+                self.idle_deadline = None;
+                self.last_standalone_closed_seq = 0;
             }
             Err(error) => self.error = Some(error.to_string()),
         }
     }
 
     fn stop(&mut self) -> io::Result<String> {
+        self.idle_deadline = None;
+        self.panel_embedded = false;
+        self.native_mounted = false;
         self.worker
             .take()
             .map_or_else(|| Ok(String::new()), Worker::join)
+    }
+
+    fn schedule_idle_shutdown(&mut self) {
+        if !self.candidate.manifest.autostart
+            && self.worker.is_some()
+            && !self.panel_embedded
+            && !self.native_mounted
+        {
+            self.idle_deadline = Some(Instant::now() + IDLE_SHUTDOWN_TIMEOUT);
+        }
     }
 }
 
@@ -226,6 +288,8 @@ impl Manager {
     ) -> Self {
         let order = read_json::<SlotOrder>(&root.join("slot-order.json"), 32 * 1024)
             .unwrap_or_default();
+        let state = read_json::<PluginStateFile>(&root.join("plugin-state.json"), 32 * 1024)
+            .unwrap_or_default();
         slots.set_order(order.clone());
         let pending_scan = Arc::new(Mutex::new(None));
         let watcher = watch_plugin_root(&root, Arc::clone(&pending_scan));
@@ -233,6 +297,7 @@ impl Manager {
             root,
             entries: BTreeMap::new(),
             unconfirmed: BTreeSet::new(),
+            state,
             diagnostic: String::new(),
             slots,
             order,
@@ -243,6 +308,73 @@ impl Manager {
         };
         let _ = manager.reload(None);
         manager
+    }
+
+    fn save_state(&self) {
+        let _ = write_config(&self.root.join("plugin-state.json"), &self.state, true);
+    }
+
+    /// 决定某插件在宿主启动/扫描时是否自动拉起：
+    /// - 用户手动停用的插件不自启；
+    /// - 序曲（startup）仅在 `--lumi-login` 开机登录场景按需拉起；
+    /// - 其余插件仅当 `manifest.autostart == true` 时自动启动。
+    fn should_autostart(&self, id: &str, candidate: &Candidate) -> bool {
+        if self.state.disabled.contains(id) {
+            return false;
+        }
+        if id == "startup" && std::env::args_os().any(|a| a == "--lumi-login") {
+            return true;
+        }
+        candidate.manifest.autostart
+    }
+
+    /// 按需拉起指定插件并取消其闲置回收倒计时。
+    fn ensure_started(&mut self, id: &str) -> bool {
+        if self.unconfirmed.contains(id) {
+            return false;
+        }
+        if self.state.disabled.remove(id) {
+            self.save_state();
+        }
+        let Some(entry) = self.entries.get_mut(id) else {
+            return false;
+        };
+        entry.start(&self.root, &self.slots, &self.host_events);
+        entry.worker.is_some()
+    }
+
+    /// 监控按需启动型插件的独立窗口关闭事件与 15 秒闲置超时，到期后优雅退出释放内存。
+    fn flush_idle_shutdowns(&mut self) {
+        let now = Instant::now();
+        let mut to_stop = Vec::new();
+        for (id, entry) in &mut self.entries {
+            let Some(worker) = &entry.worker else {
+                continue;
+            };
+            let status = worker.status();
+            if status.state == "stopped" {
+                // 插件已主动正常退出（例如序曲完成开机队列后自退），及时回收句柄。
+                to_stop.push(id.clone());
+                continue;
+            }
+            if entry.candidate.manifest.autostart {
+                continue;
+            }
+            let closed_seq = worker.standalone_closed_seq();
+            if closed_seq > entry.last_standalone_closed_seq {
+                entry.last_standalone_closed_seq = closed_seq;
+                entry.schedule_idle_shutdown();
+            }
+            if entry.idle_deadline.is_some_and(|deadline| now >= deadline)
+                && !entry.panel_embedded
+                && !entry.native_mounted
+            {
+                to_stop.push(id.clone());
+            }
+        }
+        for id in to_stop {
+            let _ = self.stop(&id);
+        }
     }
 
     fn flush_auto_reload(&mut self) {
@@ -264,6 +396,10 @@ impl Manager {
         let pending: Vec<_> = self.broadcasts.lock().unwrap().drain(..).collect();
         for (method, params) in pending {
             for entry in self.entries.values() {
+                if method == rpc::THEME_CHANGED && entry.candidate.manifest.capabilities.iter()
+                    .any(|cap| cap == lumi_sdk::surface::CAPABILITY) {
+                    continue;
+                }
                 if let Some(worker) = &entry.worker {
                     worker.notify(&method, params.clone());
                 }
@@ -274,6 +410,7 @@ impl Manager {
     fn run(mut self, mut pipe: Pipe, cancelled: &AtomicBool) {
         while !cancelled.load(Relaxed) {
             self.flush_auto_reload();
+            self.flush_idle_shutdowns();
             self.flush_broadcasts();
             match pipe.accept(Duration::from_millis(100)) {
                 Ok(pid) => {
@@ -320,28 +457,62 @@ impl Manager {
                 Ok(list)
             }
             "extensions.reload" => {
-                self.reload(Some(request_id(&params)?))?;
+                let id = request_id(&params)?.to_owned();
+                if self.state.disabled.remove(&id) {
+                    self.save_state();
+                }
+                self.reload(Some(&id))?;
                 Ok(self.list())
             }
             "extensions.stop" => {
-                let id = request_id(&params)?;
-                if !self.entries.contains_key(id) {
+                let id = request_id(&params)?.to_owned();
+                if !self.entries.contains_key(&id) {
                     return Err(invalid("unknown plugin"));
                 }
-                self.check_startup_release(id)?;
-                ai_policy::forget(&self.root, id)?;
-                self.stop(id)?;
+                self.check_startup_release(&id)?;
+                self.stop(&id)?;
+                if self.state.disabled.insert(id) {
+                    self.save_state();
+                }
                 Ok(self.list())
             }
             "extensions.open_panel" => {
-                let id = request_id(&params)?;
-                let slot_id = params["slot"].as_str().unwrap_or("panel");
-                let ok = self
+                let id = request_id(&params)?.to_owned();
+                let slot_id = params["slot"].as_str().unwrap_or("panel").to_owned();
+                let mut ok = self
                     .slots
                     .preview_snapshot()
                     .into_iter()
                     .find(|item| item.key.plugin_id == id && item.spec.id == slot_id)
                     .is_some_and(|item| self.slots.action(&item.key, None));
+                if ok {
+                    if let Some(entry) = self.entries.get_mut(&id) {
+                        entry.idle_deadline = None;
+                    }
+                } else {
+                    let declared = self.entries.get(&id).is_some_and(|entry| {
+                        entry.candidate.manifest.slots.iter().any(|slot| {
+                            slot.id == slot_id && slot.action.as_deref() == Some("open_panel")
+                        })
+                    });
+                    if declared && self.ensure_started(&id)
+                        && let Some(worker) = self.entries.get(&id).and_then(|e| e.worker.as_ref()) {
+                            let state = worker.status().state;
+                            if matches!(state, "starting" | "running") {
+                                worker.notify(
+                                    lumi_sdk::slots::ACTION_INVOKE,
+                                    json!(lumi_sdk::slots::SlotAction {
+                                        address: lumi_sdk::slots::SlotAddress {
+                                            slot_id,
+                                            item_id: "main".into(),
+                                        },
+                                        action: "open_panel".into(),
+                                    }),
+                                );
+                                ok = true;
+                            }
+                        }
+                }
                 Ok(json!({"ok": ok}))
             }
             "extensions.widgets_snapshot" => {
@@ -414,28 +585,31 @@ impl Manager {
                 Ok(json!({"ok": ok}))
             }
             "extensions.open_standalone" => {
-                let id = request_id(&params)?;
-                let (ok, closed_seq) = self
-                    .entries
-                    .get(id)
-                    .filter(|entry| {
-                        entry
-                            .candidate
-                            .manifest
-                            .capabilities
-                            .iter()
-                            .any(|cap| cap == lumi_sdk::rpc::STANDALONE_WINDOW_CAPABILITY)
-                    })
-                    .and_then(|entry| entry.worker.as_ref())
-                    .map_or((false, 0), |worker| {
-                        if worker.status().state == "running" {
-                            let seq = worker.standalone_closed_seq();
-                            worker.notify(lumi_sdk::rpc::PANEL_OPEN_STANDALONE, json!({}));
-                            (true, seq)
-                        } else {
-                            (false, 0)
-                        }
-                    });
+                let id = request_id(&params)?.to_owned();
+                let eligible = self.entries.get(&id).is_some_and(|entry| {
+                    entry
+                        .candidate
+                        .manifest
+                        .capabilities
+                        .iter()
+                        .any(|cap| cap == lumi_sdk::rpc::STANDALONE_WINDOW_CAPABILITY)
+                });
+                let (ok, closed_seq) = if eligible && self.ensure_started(&id) {
+                    self.entries
+                        .get(&id)
+                        .and_then(|entry| entry.worker.as_ref())
+                        .map_or((false, 0), |worker| {
+                            if matches!(worker.status().state, "starting" | "running") {
+                                let seq = worker.standalone_closed_seq();
+                                worker.notify(lumi_sdk::rpc::PANEL_OPEN_STANDALONE, json!({}));
+                                (true, seq)
+                            } else {
+                                (false, 0)
+                            }
+                        })
+                } else {
+                    (false, 0)
+                };
                 Ok(json!({"ok": ok, "closed_seq": closed_seq}))
             }
             "extensions.standalone_status" => {
@@ -446,7 +620,7 @@ impl Manager {
                     .and_then(|entry| entry.worker.as_ref())
                     .map_or((false, 0), |worker| {
                         (
-                            worker.status().state == "running",
+                            matches!(worker.status().state, "starting" | "running"),
                             worker.standalone_closed_seq(),
                         )
                     });
@@ -459,46 +633,92 @@ impl Manager {
                 Ok(json!(entry.worker.as_ref().and_then(|worker| worker.overlay(answer))))
             }
             "extensions.embed_panel" => {
-                let id = request_id(&params)?;
+                let id = request_id(&params)?.to_owned();
                 let embed: lumi_sdk::rpc::PanelEmbed = serde_json::from_value(params["embed"].clone())?;
-                let ok = self
-                    .entries
-                    .get(id)
-                    .and_then(|entry| entry.worker.as_ref())
-                    .is_some_and(|worker| {
-                        if worker.status().state == "running" {
+                let ok = if embed.visible {
+                    if self.ensure_started(&id) {
+                        if let Some(entry) = self.entries.get_mut(&id) {
+                            entry.panel_embedded = true;
+                            entry.idle_deadline = None;
+                            entry.worker.as_ref().is_some_and(|worker| {
+                                if matches!(worker.status().state, "starting" | "running") {
+                                    worker.notify(lumi_sdk::rpc::PANEL_EMBED, json!(embed));
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else if let Some(entry) = self.entries.get_mut(&id) {
+                    entry.panel_embedded = false;
+                    let sent = entry.worker.as_ref().is_some_and(|worker| {
+                        if matches!(worker.status().state, "starting" | "running") {
                             worker.notify(lumi_sdk::rpc::PANEL_EMBED, json!(embed));
                             true
                         } else {
                             false
                         }
                     });
+                    entry.schedule_idle_shutdown();
+                    sent
+                } else {
+                    false
+                };
                 Ok(json!({"ok": ok}))
             }
             "extensions.panel_mount" => {
-                let id = request_id(&params)?;
+                let id = request_id(&params)?.to_owned();
                 let mount: lumi_sdk::rpc::PanelMount =
                     serde_json::from_value(params["mount"].clone())?;
-                let ok = self
-                    .entries
-                    .get(id)
-                    .filter(|entry| {
-                        entry
-                            .candidate
-                            .manifest
-                            .capabilities
-                            .iter()
-                            .any(|cap| cap == lumi_sdk::rpc::NATIVE_PANEL_CAPABILITY)
-                    })
-                    .and_then(|entry| entry.worker.as_ref())
-                    .is_some_and(|worker| {
-                        if worker.status().state == "running" {
+                let eligible = self.entries.get(&id).is_some_and(|entry| {
+                    entry
+                        .candidate
+                        .manifest
+                        .capabilities
+                        .iter()
+                        .any(|cap| cap == lumi_sdk::rpc::NATIVE_PANEL_CAPABILITY)
+                });
+                let ok = if !eligible {
+                    false
+                } else if mount.active {
+                    if self.ensure_started(&id) {
+                        if let Some(entry) = self.entries.get_mut(&id) {
+                            entry.native_mounted = true;
+                            entry.idle_deadline = None;
+                            entry.worker.as_ref().is_some_and(|worker| {
+                                if matches!(worker.status().state, "starting" | "running") {
+                                    worker.notify(lumi_sdk::rpc::PANEL_MOUNT, json!(mount));
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else if let Some(entry) = self.entries.get_mut(&id) {
+                    entry.native_mounted = false;
+                    let sent = entry.worker.as_ref().is_some_and(|worker| {
+                        if matches!(worker.status().state, "starting" | "running") {
                             worker.notify(lumi_sdk::rpc::PANEL_MOUNT, json!(mount));
                             true
                         } else {
                             false
                         }
                     });
+                    entry.schedule_idle_shutdown();
+                    sent
+                } else {
+                    false
+                };
                 Ok(json!({"ok": ok}))
             }
             "extensions.panel_view" => {
@@ -627,6 +847,7 @@ impl Manager {
                     "name": entry.candidate.manifest.name,
                     "version": entry.candidate.manifest.version,
                     "kind": entry.candidate.manifest.kind,
+                    "autostart": entry.candidate.manifest.autostart,
                     "runtime": entry.candidate.manifest.runtime,
                     "icon": entry.candidate.manifest.icon,
                     "summary": entry.candidate.manifest.summary,
@@ -700,7 +921,7 @@ impl Manager {
             if !candidates.contains_key(id) && !self.entries.contains_key(id) {
                 return Err(invalid("unknown plugin"));
             }
-            self.replace(id, candidates.remove(id))?;
+            self.replace(id, candidates.remove(id), true)?;
             return Ok(1);
         }
         let mut reloaded = 0usize;
@@ -729,7 +950,7 @@ impl Manager {
             }
         }
         for id in removed {
-            self.replace(&id, None)?;
+            self.replace(&id, None, false)?;
             reloaded += 1;
         }
         // 登录首轮先派发序曲，仍走相同的配置校验和进程管理流程。
@@ -745,7 +966,7 @@ impl Manager {
                     continue;
                 }
                 if entry.worker.is_some() {
-                    match self.replace(&id, Some(candidate)) {
+                    match self.replace(&id, Some(candidate), true) {
                         Ok(()) => reloaded += 1,
                         Err(error) => {
                             if self.diagnostic.is_empty() {
@@ -754,18 +975,15 @@ impl Manager {
                         }
                     }
                 } else {
-                    // 用户手动停止的插件仅同步新版元数据与路径，不擅自重新拉起进程。
+                    // 未运行的插件（用户手动停止或按需待命）仅同步新版元数据与路径，不擅自拉起进程。
                     entry.candidate = candidate;
                     entry.error = None;
                     reloaded += 1;
                 }
             } else {
-                let mut entry = Entry {
-                    candidate,
-                    worker: None,
-                    error: None,
-                };
-                if !self.unconfirmed.contains(&id) {
+                let autostart = self.should_autostart(&id, &candidate);
+                let mut entry = Entry::new(candidate);
+                if autostart && !self.unconfirmed.contains(&id) {
                     entry.start(&self.root, &self.slots, &self.host_events);
                 }
                 self.entries.insert(id, entry);
@@ -775,7 +993,7 @@ impl Manager {
         Ok(reloaded)
     }
 
-    fn replace(&mut self, id: &str, candidate: Option<Candidate>) -> io::Result<()> {
+    fn replace(&mut self, id: &str, candidate: Option<Candidate>, force_start: bool) -> io::Result<()> {
         if self.unconfirmed.contains(id) {
             return Err(invalid("previous plugin exit could not be confirmed"));
         }
@@ -789,18 +1007,14 @@ impl Manager {
         {
             candidate.effective_config()?;
         }
-        if self.entries.get(id).is_some_and(|old| Some(&old.candidate) != candidate.as_ref()) {
-            ai_policy::forget(&self.root,id)?;
-        }
         self.stop(id)?;
         self.entries.remove(id);
         if let Some(candidate) = candidate {
-            let mut entry = Entry {
-                candidate,
-                worker: None,
-                error: None,
-            };
-            entry.start(&self.root, &self.slots, &self.host_events);
+            let start = force_start || self.should_autostart(id, &candidate);
+            let mut entry = Entry::new(candidate);
+            if start {
+                entry.start(&self.root, &self.slots, &self.host_events);
+            }
             self.entries.insert(id.to_owned(), entry);
         }
         Ok(())
@@ -906,18 +1120,21 @@ impl Manager {
     }
 
     fn install_staged_plugin(&mut self, id: &str, staging: &std::path::Path) -> io::Result<Value> {
-        if let Err(err) = ai_policy::forget(&self.root,id).and_then(|_| self.stop(id)) {
+        if let Err(err) = self.stop(id) {
             let _ = std::fs::remove_dir_all(staging);
             return Err(err);
         }
 
         let root = self.root.clone();
         let swap_res = store::atomic_swap(&root, id, staging, || {
-            self.reload(Some(id)).map(|_| ())
+            let mut candidates = load_candidates(&self.root)?;
+            self.replace(id, candidates.remove(id), false)
         });
         if let Err(err) = swap_res {
             let _ = std::fs::remove_dir_all(staging);
-            let _ = self.reload(Some(id));
+            if let Ok(mut candidates) = load_candidates(&self.root) {
+                let _ = self.replace(id, candidates.remove(id), false);
+            }
             return Err(err);
         }
         let mut list = self.list();
@@ -960,8 +1177,11 @@ impl Manager {
             return Err(error);
         }
         self.slots.remove_plugin(&id);
+        if self.state.disabled.remove(&id) {
+            self.save_state();
+        }
         store::uninstall_plugin_dir(&self.root, &id)?;
-        let _ = self.reload(Some(&id));
+        let _ = self.replace(&id, None, false);
         Ok(self.list())
     }
 

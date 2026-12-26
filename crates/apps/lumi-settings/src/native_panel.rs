@@ -45,7 +45,6 @@ fn active_native_plugin(ui: &SettingsCenter) -> Option<String> {
     let plugin = ext.get_active_plugin();
     (ui.global::<Settings>().get_page() == PLUGIN_SETTINGS_TAB as i32
         && ext.get_plugin_tab() == 0
-        && plugin.running
         && plugin.native_panel
         && ui.window().is_visible()
         && !crate::native::is_minimized(ui.window()))
@@ -58,6 +57,7 @@ enum Job {
     Event { id: String, event: PanelEvent },
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Reply {
     View {
         id: String,
@@ -115,9 +115,11 @@ impl PanelState {
     }
 }
 
+pub(super) type StatusCallback = Rc<dyn Fn(&SettingsCenter, &str)>;
+
 pub(super) fn bind(
     ui: &SettingsCenter,
-    status: Rc<dyn Fn(&SettingsCenter, &str)>,
+    status: StatusCallback,
 ) -> Timer {
     let (tx, rx) = mpsc::channel::<Job>();
     let (reply_tx, reply_rx) = mpsc::channel::<Reply>();

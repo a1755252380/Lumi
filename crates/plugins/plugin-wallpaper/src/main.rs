@@ -117,6 +117,7 @@ enum Outgoing {
     SlotUpsert(SlotUpdate),
     SlotRemove(SlotAddress),
     ThemeHint(Option<bool>),
+    StandaloneClosed,
     WallpaperApplied {
         id: Option<String>,
         title: String,
@@ -475,6 +476,15 @@ impl SidecarState {
     }
 }
 
+// 壁纸窗口有自己的明暗偏好，黑曜强制深色以保留文字对比度。
+fn sync_surface(ui: &AppWindow, override_light: Option<bool>) {
+    if let Some(style) = lumi_sdk::surface::CURRENT.get(false) {
+        let dark = style.material == lumi_sdk::surface::Material::Obsidian
+            || override_light.map_or(style.dark, |light| !light);
+        ui.invoke_apply_surface(style.material as i32, style.tone_index(), dark);
+    }
+}
+
 fn main() -> io::Result<()> {
     let _com = UiComApartment::enter();
 
@@ -484,8 +494,235 @@ fn main() -> io::Result<()> {
     let ready = client.ready()?;
     client.receive(Duration::from_secs(3))?.result(ready)?;
 
+    let (out_tx, out_rx) = mpsc::channel::<Outgoing>();
+
+    // Channel from IPC thread to main / Slint UI thread.
+    enum UiCommand {
+        OpenPanel,
+        Anchor(Option<SidecarAnchor>),
+        HidePanel,
+        NextWallpaper,
+        PauseWe,
+        MuteWe,
+        ApplyConfig(WallpaperConfig),
+        SurfaceChanged,
+        ThemeChanged(bool),
+        MediaPlaying(bool),
+        Shutdown,
+    }
+
+    let (cmd_tx, cmd_rx) = mpsc::channel::<UiCommand>();
+    let ipc_thread = thread::Builder::new()
+        .name("wallpaper-ipc".into())
+        .spawn(move || {
+            let flush_outgoing = |client: &mut Client| -> io::Result<()> {
+                for item in out_rx.try_iter() {
+                    match item {
+                        Outgoing::SlotUpsert(update) => {
+                            client.notify(SLOT_UPSERT, serde_json::to_value(update)?)?;
+                        }
+                        Outgoing::SlotRemove(address) => {
+                            client.notify(SLOT_REMOVE, serde_json::to_value(address)?)?;
+                        }
+                        Outgoing::ThemeHint(light) => {
+                            client.notify(
+                                rpc::WALLPAPER_THEME_HINT,
+                                serde_json::to_value(WallpaperThemeHint { light })?,
+                            )?;
+                        }
+                        Outgoing::StandaloneClosed => {
+                            client.notify(rpc::PANEL_STANDALONE_CLOSED, serde_json::json!({}))?;
+                        }
+                        Outgoing::WallpaperApplied { id, title, light } => {
+                            client.notify(
+                                rpc::WALLPAPER_APPLIED,
+                                serde_json::to_value(WallpaperApplied { id, title, light })?,
+                            )?;
+                        }
+                    }
+                }
+                Ok(())
+            };
+
+            loop {
+                if flush_outgoing(&mut client).is_err() {
+                    break;
+                }
+                let frame = match client.receive(Duration::from_millis(60)) {
+                    Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
+                    Ok(frame) => frame,
+                    Err(_) => break,
+                };
+                let Message::Call(call) = frame else { continue };
+                match call.method.as_str() {
+                    rpc::SIDECAR_ANCHOR => {
+                        if let Ok(anchor) = serde_json::from_value::<Option<SidecarAnchor>>(call.params) {
+                            let _ = cmd_tx.send(UiCommand::Anchor(anchor));
+                        }
+                    }
+                    lumi_sdk::surface::CHANGED => {
+                        if lumi_sdk::surface::CURRENT.accept(call.params).standalone {
+                            let _ = cmd_tx.send(UiCommand::SurfaceChanged);
+                        }
+                    }
+                    rpc::THEME_CHANGED => {
+                        if let Ok(event) = serde_json::from_value::<ThemeChanged>(call.params) {
+                            let _ = cmd_tx.send(UiCommand::ThemeChanged(event.light));
+                        }
+                        if let Some(id) = call.id {
+                            let _ = client.reply(id, Value::Null);
+                        }
+                    }
+                    rpc::MEDIA_STATE => {
+                        if let Ok(event) = serde_json::from_value::<MediaState>(call.params) {
+                            let _ = cmd_tx.send(UiCommand::MediaPlaying(event.playing));
+                        }
+                        if let Some(id) = call.id {
+                            let _ = client.reply(id, Value::Null);
+                        }
+                    }
+                    rpc::PING => {
+                        if let Some(id) = call.id {
+                            let _ = client.reply(id, Value::Null);
+                        }
+                    }
+                    rpc::SHUTDOWN => {
+                        if let Some(id) = call.id {
+                            let _ = client.reply(id, Value::Null);
+                        }
+                        break;
+                    }
+                    rpc::CONFIG_APPLY => {
+                        let parsed = serde_json::from_value::<PluginConfig>(call.params)
+                            .map_err(io::Error::from)
+                            .and_then(|payload| {
+                                Ok((payload.revision, WallpaperConfig::from_payload(payload)?))
+                            });
+                        match parsed {
+                            Ok((next_rev, next)) => {
+                                if next_rev > revision {
+                                    revision = next_rev;
+                                    let _ = cmd_tx.send(UiCommand::ApplyConfig(next));
+                                }
+                                if let Some(id) = call.id {
+                                    let _ = client.reply(id, Value::Null);
+                                }
+                            }
+                            Err(error) => {
+                                if let Some(id) = call.id {
+                                    let _ = client.reject(id, -32602, &error.to_string());
+                                }
+                            }
+                        }
+                    }
+                    rpc::PANEL_OPEN_STANDALONE => {
+                        let _ = cmd_tx.send(UiCommand::OpenPanel);
+                    }
+                    ACTION_INVOKE => {
+                        let action = serde_json::from_value::<SlotAction>(call.params);
+                        let handled = match action.as_ref().map(|a| a.action.as_str()) {
+                            Ok("open_panel") => cmd_tx.send(UiCommand::OpenPanel).is_ok(),
+                            Ok("hide_panel") => cmd_tx.send(UiCommand::HidePanel).is_ok(),
+                            Ok("next") => cmd_tx.send(UiCommand::NextWallpaper).is_ok(),
+                            Ok("pause") => cmd_tx.send(UiCommand::PauseWe).is_ok(),
+                            Ok("mute") => cmd_tx.send(UiCommand::MuteWe).is_ok(),
+                            _ => false,
+                        };
+                        if let Some(id) = call.id {
+                            if handled {
+                                let _ = client.reply(id, Value::Null);
+                            } else {
+                                let _ = client.reject(id, -32602, "unknown wallpaper action");
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some(id) = call.id {
+                            let _ = client.reject(id, -32601, "unknown wallpaper method");
+                        }
+                    }
+                }
+            }
+            let _ = cmd_tx.send(UiCommand::Shutdown);
+            let _ = slint::quit_event_loop();
+        })?;
+
+    let state = Rc::new(RefCell::new(SidecarState::new(initial_config.clone())));
+
+    // 首次发布插槽（不做全图解码、不创建 Slint 窗口）
+    {
+        let mut s = state.borrow_mut();
+        let we_running = s.manager.refresh_we_status();
+        publish_panel_slot(&out_tx, &s.config, we_running, None);
+    }
+
+    // 延迟创建 Slint 窗口：收到显式 OpenPanel 指令前保持纯 Headless 等待，
+    // 绝不初始化 Slint/GPU 上下文，也不触发全图壁纸解码。
+    let mut initial_anchor: Option<SidecarAnchor> = None;
+    let mut latest_theme: Option<bool> = None;
+    let mut should_open = false;
+    while let Ok(cmd) = cmd_rx.recv() {
+        match cmd {
+            UiCommand::OpenPanel => {
+                should_open = true;
+                break;
+            }
+            UiCommand::Anchor(next) => {
+                initial_anchor = next;
+            }
+            UiCommand::HidePanel => {}
+            UiCommand::ApplyConfig(next) => {
+                let mut s = state.borrow_mut();
+                s.manager.update_dirs(next.we_dir(), next.native_dir());
+                s.manager.set_include_we_builtins(next.include_we_builtins);
+                s.config = next;
+                let we_running = s.manager.refresh_we_status();
+                publish_panel_slot(&out_tx, &s.config, we_running, s.active_title.as_deref());
+            }
+            UiCommand::SurfaceChanged => {}
+            UiCommand::ThemeChanged(light) => {
+                latest_theme = Some(light);
+            }
+            UiCommand::MediaPlaying(playing) => {
+                state.borrow_mut().music_playing = playing;
+            }
+            UiCommand::NextWallpaper => {
+                let mut s = state.borrow_mut();
+                if s.manager.refresh_we_status() {
+                    let _ = s.manager.we_next_on(None);
+                }
+            }
+            UiCommand::PauseWe => {
+                let s = state.borrow();
+                let _ = s.manager.we_set_paused(true);
+            }
+            UiCommand::MuteWe => {
+                let mut s = state.borrow_mut();
+                let next = !s.we_muted;
+                if s.manager.we_set_muted(next).is_ok() {
+                    s.manual_mute = next;
+                    s.we_muted = next;
+                }
+            }
+            UiCommand::Shutdown => {
+                let _ = ipc_thread.join();
+                return Ok(());
+            }
+        }
+    }
+    if !should_open {
+        let _ = ipc_thread.join();
+        return Ok(());
+    }
+
     let ui = AppWindow::new().map_err(io::Error::other)?;
-    ui.window().on_close_requested(|| CloseRequestResponse::HideWindow);
+    {
+        let close_tx = out_tx.clone();
+        ui.window().on_close_requested(move || {
+            let _ = close_tx.send(Outgoing::StandaloneClosed);
+            CloseRequestResponse::HideWindow
+        });
+    }
 
     let feedback = Timer::default();
     let clear_feedback = ui.as_weak();
@@ -503,15 +740,17 @@ fn main() -> io::Result<()> {
         );
     });
 
-    let initial_light = initial_config
-        .theme_override_bool()
-        .unwrap_or_else(is_apps_light_theme);
-    ui.set_is_light(initial_light);
-    ui.set_auto_mute_on_music(initial_config.auto_mute_on_music);
-    ui.set_auto_theme_from_wallpaper(initial_config.auto_theme_from_wallpaper);
-
-    let (out_tx, out_rx) = mpsc::channel::<Outgoing>();
-    let state = Rc::new(RefCell::new(SidecarState::new(initial_config.clone())));
+    {
+        let cfg = state.borrow().config.clone();
+        let initial_light = cfg
+            .theme_override_bool()
+            .or(latest_theme)
+            .unwrap_or_else(is_apps_light_theme);
+        ui.set_is_light(initial_light);
+        sync_surface(&ui, cfg.theme_override_bool());
+        ui.set_auto_mute_on_music(cfg.auto_mute_on_music);
+        ui.set_auto_theme_from_wallpaper(cfg.auto_theme_from_wallpaper);
+    }
 
     let current_target = {
         let state = state.clone();
@@ -602,18 +841,13 @@ fn main() -> io::Result<()> {
         }
     };
 
-    // Publish initial slot card without showing the window.
+    // 窗口已按需创建：立即定位、加载壁纸列表并显示
     {
-        let mut s = state.borrow_mut();
-        let we_running = s.manager.refresh_we_status();
-        if s.config.enabled && s.config.auto_theme_from_wallpaper && s.config.theme_override_bool().is_none()
-            && let Some(luma) = WallpaperManager::current_native_luma()
-        {
-            let light = luma > LUMA_LIGHT_THRESHOLD;
-            ui.set_is_light(light);
-            let _ = out_tx.send(Outgoing::ThemeHint(Some(light)));
-        }
-        publish_panel_slot(&out_tx, &s.config, we_running, None);
+        let opener = unsafe { GetForegroundWindow() };
+        position_window(&ui, opener, initial_anchor);
+        sync_ui_list();
+        let _ = ui.show();
+        focus_panel_window();
     }
 
     ui.on_select_target(update_active.clone());
@@ -701,7 +935,7 @@ fn main() -> io::Result<()> {
             } else {
                 None
             };
-            if let Some(is_light) = light {
+            if let Some(is_light) = light && lumi_sdk::surface::CURRENT.get(false).is_none() {
                 ui.set_is_light(is_light);
             }
             let _ = out_tx.send(Outgoing::WallpaperApplied {
@@ -855,6 +1089,7 @@ fn main() -> io::Result<()> {
                 if !next {
                     let sys_light = is_apps_light_theme();
                     ui.set_is_light(sys_light);
+                    sync_surface(&ui, s.config.theme_override_bool());
                     let _ = out_tx.send(Outgoing::ThemeHint(None));
                 }
                 ui.invoke_report_status(
@@ -871,33 +1106,19 @@ fn main() -> io::Result<()> {
 
     {
         let sync_ui_list = sync_ui_list.clone();
-        ui.on_refresh_list(move || sync_ui_list());
+        ui.on_refresh_list(sync_ui_list);
     }
 
-    // Channel from IPC thread to Slint UI event loop.
-    enum UiCommand {
-        OpenPanel,
-        Anchor(Option<SidecarAnchor>),
-        HidePanel,
-        NextWallpaper,
-        PauseWe,
-        MuteWe,
-        ApplyConfig(WallpaperConfig),
-        ThemeChanged(bool),
-        MediaPlaying(bool),
-    }
-
-    let (cmd_tx, cmd_rx) = mpsc::channel::<UiCommand>();
     let cmd_timer = Timer::default();
     {
         let ui_weak = ui.as_weak();
         let state = state.clone();
         let sync_ui_list = sync_ui_list.clone();
         let out_tx = out_tx.clone();
-        let mut anchor = None;
-        let mut had_focus = false;
-        let mut was_down = false;
-        let mut opened_at: Option<Instant> = None;
+        let mut anchor = initial_anchor;
+        let mut had_focus = same_process(unsafe { GetForegroundWindow() });
+        let mut was_down = pointer_down();
+        let mut opened_at: Option<Instant> = Some(Instant::now());
         cmd_timer.start(TimerMode::Repeated, Duration::from_millis(32), move || {
             let Some(ui) = ui_weak.upgrade() else { return };
             let mut opened_this_tick = false;
@@ -922,11 +1143,15 @@ fn main() -> io::Result<()> {
                                 position_window(&ui, unsafe { GetForegroundWindow() }, anchor);
                             } else if was_anchored {
                                 let _ = ui.hide();
+                                let _ = out_tx.send(Outgoing::StandaloneClosed);
                             }
                         }
                     }
                     UiCommand::HidePanel => {
-                        let _ = ui.hide();
+                        if ui.window().is_visible() {
+                            let _ = ui.hide();
+                            let _ = out_tx.send(Outgoing::StandaloneClosed);
+                        }
                     }
                     UiCommand::NextWallpaper => {
                         if state.borrow().entries.is_empty() {
@@ -944,8 +1169,9 @@ fn main() -> io::Result<()> {
                         s.manager.update_dirs(next.we_dir(), next.native_dir());
                         s.manager.set_include_we_builtins(next.include_we_builtins);
                         s.config = next.clone();
-                        if !next.enabled {
+                        if !next.enabled && ui.window().is_visible() {
                             let _ = ui.hide();
+                            let _ = out_tx.send(Outgoing::StandaloneClosed);
                         }
                         ui.set_auto_mute_on_music(next.auto_mute_on_music);
                         ui.set_auto_theme_from_wallpaper(next.auto_theme_from_wallpaper);
@@ -955,6 +1181,7 @@ fn main() -> io::Result<()> {
                         } else if !next.auto_theme_from_wallpaper {
                             let _ = out_tx.send(Outgoing::ThemeHint(None));
                         }
+                        sync_surface(&ui, next.theme_override_bool());
                         s.sync_mute(&ui);
                         let we_running = s.manager.refresh_we_status();
                         publish_panel_slot(&out_tx, &s.config, we_running, s.active_title.as_deref());
@@ -962,6 +1189,9 @@ fn main() -> io::Result<()> {
                         if list_changed {
                             sync_ui_list();
                         }
+                    }
+                    UiCommand::SurfaceChanged => {
+                        sync_surface(&ui, state.borrow().config.theme_override_bool());
                     }
                     UiCommand::ThemeChanged(light) => {
                         if state.borrow().config.theme_override_bool().is_none() {
@@ -973,156 +1203,35 @@ fn main() -> io::Result<()> {
                         s.music_playing = playing;
                         s.sync_mute(&ui);
                     }
+                    UiCommand::Shutdown => {
+                        let _ = slint::quit_event_loop();
+                        return;
+                    }
                 }
             }
             if ui.window().is_visible() {
                 let focused = same_process(unsafe { GetForegroundWindow() });
                 let down = pointer_down();
                 let allow_focus_loss = opened_at
-                    .map_or(true, |instant| instant.elapsed() >= OPEN_FOCUS_GRACE);
+                    .is_none_or(|instant| instant.elapsed() >= OPEN_FOCUS_GRACE);
                 if !opened_this_tick
                     && should_hide_panel(
                         had_focus,
                         focused,
                         down && !was_down,
                         allow_focus_loss,
-                        || pointer_over_panel_process(),
+                        pointer_over_panel_process,
                     )
                 {
                     let _ = ui.hide();
                     opened_at = None;
+                    let _ = out_tx.send(Outgoing::StandaloneClosed);
                 }
                 had_focus = focused;
                 was_down = down;
             }
         });
     }
-
-    let ipc_thread = thread::Builder::new()
-        .name("wallpaper-ipc".into())
-        .spawn(move || {
-            let flush_outgoing = |client: &mut Client| -> io::Result<()> {
-                for item in out_rx.try_iter() {
-                    match item {
-                        Outgoing::SlotUpsert(update) => {
-                            client.notify(SLOT_UPSERT, serde_json::to_value(update)?)?;
-                        }
-                        Outgoing::SlotRemove(address) => {
-                            client.notify(SLOT_REMOVE, serde_json::to_value(address)?)?;
-                        }
-                        Outgoing::ThemeHint(light) => {
-                            client.notify(
-                                rpc::WALLPAPER_THEME_HINT,
-                                serde_json::to_value(WallpaperThemeHint { light })?,
-                            )?;
-                        }
-                        Outgoing::WallpaperApplied { id, title, light } => {
-                            client.notify(
-                                rpc::WALLPAPER_APPLIED,
-                                serde_json::to_value(WallpaperApplied { id, title, light })?,
-                            )?;
-                        }
-                    }
-                }
-                Ok(())
-            };
-
-            loop {
-                if flush_outgoing(&mut client).is_err() {
-                    break;
-                }
-                let frame = match client.receive(Duration::from_millis(60)) {
-                    Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
-                    Ok(frame) => frame,
-                    Err(_) => break,
-                };
-                let Message::Call(call) = frame else { continue };
-                match call.method.as_str() {
-                    rpc::SIDECAR_ANCHOR => {
-                        if let Ok(anchor) = serde_json::from_value::<Option<SidecarAnchor>>(call.params) {
-                            let _ = cmd_tx.send(UiCommand::Anchor(anchor));
-                        }
-                    }
-                    rpc::THEME_CHANGED => {
-                        if let Ok(event) = serde_json::from_value::<ThemeChanged>(call.params) {
-                            let _ = cmd_tx.send(UiCommand::ThemeChanged(event.light));
-                        }
-                        if let Some(id) = call.id {
-                            let _ = client.reply(id, Value::Null);
-                        }
-                    }
-                    rpc::MEDIA_STATE => {
-                        if let Ok(event) = serde_json::from_value::<MediaState>(call.params) {
-                            let _ = cmd_tx.send(UiCommand::MediaPlaying(event.playing));
-                        }
-                        if let Some(id) = call.id {
-                            let _ = client.reply(id, Value::Null);
-                        }
-                    }
-                    rpc::PING => {
-                        if let Some(id) = call.id {
-                            let _ = client.reply(id, Value::Null);
-                        }
-                    }
-                    rpc::SHUTDOWN => {
-                        if let Some(id) = call.id {
-                            let _ = client.reply(id, Value::Null);
-                        }
-                        break;
-                    }
-                    rpc::CONFIG_APPLY => {
-                        let parsed = serde_json::from_value::<PluginConfig>(call.params)
-                            .map_err(io::Error::from)
-                            .and_then(|payload| {
-                                Ok((payload.revision, WallpaperConfig::from_payload(payload)?))
-                            });
-                        match parsed {
-                            Ok((next_rev, next)) => {
-                                if next_rev > revision {
-                                    revision = next_rev;
-                                    let _ = cmd_tx.send(UiCommand::ApplyConfig(next));
-                                }
-                                if let Some(id) = call.id {
-                                    let _ = client.reply(id, Value::Null);
-                                }
-                            }
-                            Err(error) => {
-                                if let Some(id) = call.id {
-                                    let _ = client.reject(id, -32602, &error.to_string());
-                                }
-                            }
-                        }
-                    }
-                    rpc::PANEL_OPEN_STANDALONE => {
-                        let _ = cmd_tx.send(UiCommand::OpenPanel);
-                    }
-                    ACTION_INVOKE => {
-                        let action = serde_json::from_value::<SlotAction>(call.params);
-                        let handled = match action.as_ref().map(|a| a.action.as_str()) {
-                            Ok("open_panel") => cmd_tx.send(UiCommand::OpenPanel).is_ok(),
-                            Ok("hide_panel") => cmd_tx.send(UiCommand::HidePanel).is_ok(),
-                            Ok("next") => cmd_tx.send(UiCommand::NextWallpaper).is_ok(),
-                            Ok("pause") => cmd_tx.send(UiCommand::PauseWe).is_ok(),
-                            Ok("mute") => cmd_tx.send(UiCommand::MuteWe).is_ok(),
-                            _ => false,
-                        };
-                        if let Some(id) = call.id {
-                            if handled {
-                                let _ = client.reply(id, Value::Null);
-                            } else {
-                                let _ = client.reject(id, -32602, "unknown wallpaper action");
-                            }
-                        }
-                    }
-                    _ => {
-                        if let Some(id) = call.id {
-                            let _ = client.reject(id, -32601, "unknown wallpaper method");
-                        }
-                    }
-                }
-            }
-            let _ = slint::quit_event_loop();
-        })?;
 
     let run_result = slint::run_event_loop_until_quit().map_err(io::Error::other);
     cmd_timer.stop();

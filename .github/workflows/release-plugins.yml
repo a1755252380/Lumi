@@ -19,6 +19,7 @@ on:
           - notify
           - startup
           - netguard
+          - moyu-buddy
           - tarot
       tag_name:
         description: "Release tag (e.g. plugins-v20261212 or plugins-wallpaper-v1.0.3)"
@@ -234,3 +235,75 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git push --force $authUrl --tags
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        #新增
+        - name: 🚀 Create Gitee Plugin Release and upload assets
+        shell: pwsh
+        env:
+          GITEE_REPO: ${{ vars.GITEE_PLUGINS_REPO || secrets.GITEE_PLUGINS_REPO || vars.GITEE_REPO || secrets.GITEE_REPO }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          if (-not $env:GITEE_REPO -or -not $env:GITEE_TOKEN) {
+            Write-Host "Gitee repo/token not configured, skipping Gitee Plugin Release."
+            exit 0
+          }
+          Write-Host "::add-mask::$($env:GITEE_TOKEN)"
+
+          $cleanUrl = $env:GITEE_REPO.Trim() -replace '\.git$', ''
+          $match = [regex]::Match($cleanUrl, 'gitee\.com/([^/]+)/([^/]+)$')
+          if (-not $match.Success) {
+            throw "Invalid GITEE_REPO format: $env:GITEE_REPO"
+          }
+          $owner = $match.Groups[1].Value
+          $repo  = $match.Groups[2].Value
+          $tag   = $env:TAG_NAME
+
+          $body = "Lumi Plugins ($tag)"
+          if (Test-Path -LiteralPath ".\dist\plugins\release-notes.md") {
+            $body = Get-Content -LiteralPath ".\dist\plugins\release-notes.md" -Raw -Encoding UTF8
+          }
+
+          # 1. 创建或获取已存在的 Gitee Release
+          $releaseId = $null
+          try {
+            $existing = Invoke-RestMethod -Method Get -Uri "https://gitee.com/api/v5/repos/$owner/$repo/releases/tags/$tag?access_token=$($env:GITEE_TOKEN)"
+            $releaseId = $existing.id
+            Write-Host "Gitee Plugin Release for $tag already exists (ID: $releaseId)."
+          } catch {
+            $payload = @{
+              access_token     = $env:GITEE_TOKEN
+              tag_name         = $tag
+              name             = "Lumi Plugins ($tag)"
+              body             = $body
+              target_commitish = $tag
+            } | ConvertTo-Json -Depth 3
+
+            $created = Invoke-RestMethod -Method Post `
+              -Uri "https://gitee.com/api/v5/repos/$owner/$repo/releases" `
+              -ContentType "application/json; charset=utf-8" `
+              -Body ([System.Text.Encoding]::UTF8.GetBytes($payload))
+            $releaseId = $created.id
+            Write-Host "Created Gitee Plugin Release for $tag (ID: $releaseId)."
+          }
+
+          # 2. 收集 dist\plugins 下的 .zip、.sha256、registry.json 和 icons 下的文件
+          $files = @()
+          $files += Get-ChildItem -LiteralPath ".\dist\plugins" -File | Where-Object {
+            $_.Name -like "*.zip" -or $_.Name -like "*.sha256" -or $_.Name -eq "registry.json"
+          }
+          if (Test-Path -LiteralPath ".\dist\plugins\icons") {
+            $files += Get-ChildItem -LiteralPath ".\dist\plugins\icons" -File
+          }
+
+          if ($files.Count -eq 0) {
+            throw "No plugin artifacts found in .\dist\plugins to upload to Gitee."
+          }
+
+          foreach ($file in $files) {
+            Write-Host "Uploading $($file.Name) to Gitee Release..."
+            curl.exe -fsS -X POST "https://gitee.com/api/v5/repos/$owner/$repo/releases/$releaseId/attach_files" `
+              -F "access_token=$($env:GITEE_TOKEN)" `
+              -F "file=@$($file.FullName)"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to upload $($file.Name) to Gitee."
+            }
+          }

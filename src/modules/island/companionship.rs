@@ -52,6 +52,7 @@ pub(super) struct Companion {
     pub story: super::encounters::Story,
     recent: HashMap<String, History>,
     last_ambient: Option<Instant>,
+    temp_muted_until: Option<Instant>,
     feedback_target: Option<(String, BubbleIntent, bool)>,
     active_entries: u8,
     last_touch_claim: Option<(Entry, Instant)>,
@@ -241,7 +242,11 @@ impl Companion {
         self.muted_with_activity(cfg, event, 0, 0, now)
     }
 
-    /// 结合连续忙碌状态与忽略退避判断是否应静默主动气泡。
+    pub fn clear_temp_mute(&mut self) {
+        self.temp_muted_until = None;
+    }
+
+    /// 结合打扰程度、连续忙碌状态、临时静音与忽略退避判断是否应静默主动气泡。
     pub fn muted_with_activity(
         &self,
         cfg: &Island,
@@ -250,20 +255,32 @@ impl Companion {
         typing_streak_secs: u32,
         now: Instant,
     ) -> bool {
-        if !Self::enabled(cfg) {
-            return false;
-        }
         let prefs = &cfg.companion_preferences;
+        if !prefs.proactivity.allow_ambient() {
+            return true;
+        }
+        if !Self::enabled(cfg) {
+            if prefs.adaptive && self.temp_muted_until.is_some_and(|until| now < until) {
+                return true;
+            }
+            // 未开启本地互动记忆时，仍尊重用户设定的“忙碌自动降噪”与“最短间隔”。
+            let is_care = care(event);
+            if prefs.busy_mute && typing_streak_secs >= 15 * 60 && !is_care {
+                return true;
+            }
+            return within(self.last_ambient, now, prefs.global_interval_secs());
+        }
         let id = &cfg.bubble_ai.personas.active;
         let h = self.recent.get(id);
-        let busy = if prefs.adaptive {
+        let busy_guard = prefs.busy_mute && prefs.adaptive;
+        let busy = if busy_guard {
             BusyLevel::from_streaks(active_streak_secs, typing_streak_secs)
         } else {
             BusyLevel::None
         };
         let is_care = care(event);
-        // 连续专注打字 15 分钟以上时，直接静默与工作无关的纯闲聊主动气泡，减少打扰。
-        if prefs.adaptive && typing_streak_secs >= 15 * 60 && !is_care {
+        // 连续专注打字 15 分钟以上且开启忙碌降噪时，静默与工作无关的纯闲聊主动气泡。
+        if busy_guard && typing_streak_secs >= 15 * 60 && !is_care {
             return true;
         }
         let base_interval = prefs.interval(id);
@@ -275,9 +292,12 @@ impl Companion {
         let skips = h
             .filter(|v| prefs.adaptive && within(v.dismissed, now, 1800.max(base_interval * 2)))
             .map_or(0, |v| v.skips);
+        // 活跃 / 粘人档下自然消失不再额外加倍惩罚，仅右键挥走才触发安静期。
+        let penalize_passive_ignore = !prefs.proactivity.allow_daydream_bubble();
         let ambient_backoff = h
             .filter(|v| {
                 prefs.adaptive
+                    && penalize_passive_ignore
                     && v.ambient_ignores >= 2
                     && within(v.last_ambient_ignore, now, 7200)
             })
@@ -313,12 +333,12 @@ impl Companion {
 
     pub fn shown(&mut self, cfg: &Island, event: Option<&BubbleIntent>, now: Instant) {
         self.feedback_target = None;
-        if !Self::enabled(cfg) {
-            return;
-        }
         if let Some(event) = event {
-            let id = &cfg.bubble_ai.personas.active;
             self.last_ambient = Some(now);
+            if !Self::enabled(cfg) {
+                return;
+            }
+            let id = &cfg.bubble_ai.personas.active;
             let h = self.recent.entry(id.clone()).or_default();
             h.last_ambient = Some(now);
             if care(event) {
@@ -380,6 +400,7 @@ impl Companion {
     }
 
     pub fn dismiss(&mut self, now: Instant) {
+        self.temp_muted_until = Some(now + std::time::Duration::from_secs(30 * 60));
         if let Some((id, _, _)) = self.feedback_target.take() {
             let h = self.recent.entry(id).or_default();
             h.skips = if within(h.dismissed, now, 1800) {

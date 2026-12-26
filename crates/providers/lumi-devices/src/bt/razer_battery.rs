@@ -232,7 +232,7 @@ fn query_command(dev: &HidDevice, tx_id: u8, cmd_class: u8, cmd_id: u8) -> Query
                 // Busy（通常与雷云并发访问冲突），稍等重读一次
                 thread::sleep(Duration::from_millis(100));
             }
-            0x03 | 0x04 | 0x05 => return QueryResult::Offline,
+            0x03..=0x05 => return QueryResult::Offline,
             _ => return QueryResult::IoError,
         }
     }

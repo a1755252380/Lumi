@@ -71,7 +71,12 @@ impl OffscreenSurface {
                     mapped.bits.add(row * mapped.pitch as usize),
                     stride,
                 );
-                for (bgra, rgba) in input.chunks_exact(4).zip(output.chunks_exact_mut(4)) {
+                for (bgra, rgba) in input
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(output.as_chunks_mut::<4>().0)
+                {
                     rgba.copy_from_slice(&[bgra[2], bgra[1], bgra[0], bgra[3]]);
                 }
             }

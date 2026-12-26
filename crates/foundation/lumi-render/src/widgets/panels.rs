@@ -1,4 +1,5 @@
-//! 原型五张核心信息卡的 1:1 Direct2D 渲染器，桌面运行态与独立编辑器共用同一套绘图与快照。
+//! 桌面组件共用辅助模块（农历/节气/节日徽章、本机 CPU/内存规格读取及历史兼容工具）。
+#![allow(dead_code)]
 
 use std::sync::OnceLock;
 
@@ -6,7 +7,10 @@ use super::*;
 use windows::{
     Win32::{
         Foundation::ERROR_SUCCESS,
-        Graphics::Direct2D::{Common::D2D1_GRADIENT_STOP, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES},
+        Graphics::Direct2D::{
+            Common::{D2D_POINT_2F, D2D1_GRADIENT_STOP},
+            D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+        },
         System::{
             Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW},
             SystemInformation::{GetSystemInfo, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO},
@@ -41,35 +45,68 @@ pub(super) fn fade(mut c: D2D1_COLOR_F, a: f32) -> D2D1_COLOR_F {
     c
 }
 
-/// 严格复原原型五套材质在明暗主题下的正文主墨色。
+/// 复原 7 套物理材质在明暗主题下的正文主墨色。
 pub(super) fn material_ink(material: &str, light: bool) -> D2D1_COLOR_F {
-    rgba(
-        match (material, light) {
-            ("paper", true) => [36, 35, 32],      // #242320
-            ("paper", false) => [230, 226, 216],  // #e6e2d8
-            ("metal", false) => [226, 232, 240],  // #e2e8f0
-            ("metal", true) => [30, 41, 59],      // #1e293b
-            ("mica", false) => [241, 245, 249],   // #f1f5f9
-            ("borderless", false) => [255, 255, 255],
-            (_, true) => [15, 23, 42],            // #0f172a
-            _ => [248, 250, 252],                 // #f8fafc
+    let theme = crate::surface::resolve_surface_theme(
+        material,
+        if light {
+            crate::surface::ThemePolarity::Light
+        } else {
+            crate::surface::ThemePolarity::Dark
         },
-        1.0,
-    )
+        crate::surface::LocalWallpaperSample::fallback(light),
+        65,
+        None,
+    );
+    rgba(theme.ink_rgb, 1.0)
 }
 
 pub(super) fn material_name(material: &str) -> Option<&'static str> {
-    match material {
-        "glass" | "liquid" => Some("流体毛玻璃"),
+    match lumi_core::config::normalize_surface_material_key(material) {
+        "liquid_glass" => Some("液态玻璃"),
+        "acrylic" => Some("Win11 亚克力"),
         "mica" => Some("哑光云母"),
         "metal" => Some("阳极氧化金属"),
-        "paper" => Some("墨水屏/暖纸"),
+        "paper" => Some("墨水暖纸"),
+        "obsidian" => Some("暗夜黑曜"),
         "borderless" => Some("无界悬浮"),
         _ => None,
     }
 }
 
-/// 1:1 复原原型 `.sub-surface` 次级质感（含阳极金属 CNC 内凹阴影+底唇高光、无界半透无描边）。
+/// 嵌套次级卡片绘制（按外层容器与圆角自动同心计算内圆角，零圆角失衡）。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_nested_sub_surface(
+    c: &Canvas,
+    outer_bounds: D2D_RECT_F,
+    outer_radius: f32,
+    inner_bounds: D2D_RECT_F,
+    material: &str,
+    light: bool,
+    alpha_scale: f32,
+) -> Result<f32> {
+    let theme = crate::surface::resolve_surface_theme(
+        material,
+        if light {
+            crate::surface::ThemePolarity::Light
+        } else {
+            crate::surface::ThemePolarity::Dark
+        },
+        crate::surface::LocalWallpaperSample::fallback(light),
+        65,
+        None,
+    );
+    crate::surface::draw_nested_sub_surface(
+        c,
+        outer_bounds,
+        outer_radius,
+        inner_bounds,
+        &theme,
+        alpha_scale,
+    )
+}
+
+/// 1:1 复原原型 `.sub-surface` 次级质感（使用同源 G2 超椭圆次级表面）。
 pub(super) fn draw_sub_surface(
     c: &Canvas,
     b: D2D_RECT_F,
@@ -78,92 +115,22 @@ pub(super) fn draw_sub_surface(
     light: bool,
     alpha_scale: f32,
 ) -> Result<()> {
-    let a = alpha_scale.clamp(0.0, 1.0);
-    if a <= 0.005 {
-        return Ok(());
-    }
-    let rr = rounded(b, radius);
-    match (material, light) {
-        ("metal", false) => {
-            // background: rgba(0, 0, 0, 0.28);
-            // box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.55), 0 1px 0 rgba(255, 255, 255, 0.08);
-            // border: 1px solid rgba(0, 0, 0, 0.35);
-            let lip = rounded(rect(b.left, b.top + 1.0, b.right, b.bottom + 1.0), radius);
-            c.stroke_round_rect(lip, rgba([255, 255, 255], 0.08 * a), 1.0)?;
-            c.solid_round_rect(rr, rgba([0, 0, 0], 0.28 * a))?;
-            let h = (b.bottom - b.top).max(10.0);
-            let top_band = (5.0 / h).clamp(0.06, 0.40);
-            c.linear_round_rect(
-                rr,
-                D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: point((b.left + b.right) * 0.5, b.top),
-                    endPoint: point((b.left + b.right) * 0.5, b.bottom),
-                },
-                &[
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: rgba([0, 0, 0], 0.52 * a),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: top_band,
-                        color: rgba([0, 0, 0], 0.0),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: rgba([0, 0, 0], 0.0),
-                    },
-                ],
-            )?;
-            c.stroke_round_rect(rr, rgba([0, 0, 0], 0.35 * a), 1.0)
-        }
-        ("metal", true) => {
-            // background: rgba(255, 255, 255, 0.42);
-            // box-shadow: inset 0 2px 4px rgba(15, 23, 42, 0.14), 0 1px 0 rgba(255, 255, 255, 0.8);
-            // border: 1px solid rgba(15, 23, 42, 0.12);
-            let lip = rounded(rect(b.left, b.top + 1.0, b.right, b.bottom + 1.0), radius);
-            c.stroke_round_rect(lip, rgba([255, 255, 255], 0.80 * a), 1.0)?;
-            c.solid_round_rect(rr, rgba([255, 255, 255], 0.42 * a))?;
-            let h = (b.bottom - b.top).max(10.0);
-            let top_band = (5.0 / h).clamp(0.06, 0.40);
-            c.linear_round_rect(
-                rr,
-                D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: point((b.left + b.right) * 0.5, b.top),
-                    endPoint: point((b.left + b.right) * 0.5, b.bottom),
-                },
-                &[
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: rgba([15, 23, 42], 0.14 * a),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: top_band,
-                        color: rgba([15, 23, 42], 0.0),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: rgba([15, 23, 42], 0.0),
-                    },
-                ],
-            )?;
-            c.stroke_round_rect(rr, rgba([15, 23, 42], 0.12 * a), 1.0)
-        }
-        ("borderless", _) => {
-            // background: rgba(128, 128, 128, 0.12); border-color: transparent;
-            c.solid_round_rect(rr, rgba([128, 128, 128], 0.13 * a))
-        }
-        (_, true) => {
-            c.solid_round_rect(rr, rgba([15, 23, 42], 0.05 * a))?;
-            c.stroke_round_rect(rr, rgba([15, 23, 42], 0.06 * a), 1.0)
-        }
-        _ => {
-            c.solid_round_rect(rr, rgba([255, 255, 255], 0.08 * a))?;
-            c.stroke_round_rect(rr, rgba([255, 255, 255], 0.08 * a), 1.0)
-        }
-    }
+    let theme = crate::surface::resolve_surface_theme(
+        material,
+        if light {
+            crate::surface::ThemePolarity::Light
+        } else {
+            crate::surface::ThemePolarity::Dark
+        },
+        crate::surface::LocalWallpaperSample::fallback(light),
+        65,
+        None,
+    );
+    crate::surface::draw_sub_surface_with_radius(c, b, radius, &theme, alpha_scale)
 }
 
 /// 绘制右上角材质徽标（静默环境态下 `opacity: 0 -> 1` 且 `translateY(4px -> 0)` 平滑上浮）。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_material_badge(
     c: &Canvas,
     right_edge: f32,
@@ -201,8 +168,8 @@ struct Panel<'a, 'b> {
     c: &'a Canvas<'b>,
     w: f32,
     h: f32,
-    light: bool,
-    surface: Surface<'a>,
+    outer_radius: f32,
+    theme: crate::surface::SurfaceTheme,
     ink: D2D1_COLOR_F,
     muted: D2D1_COLOR_F,
 }
@@ -220,24 +187,25 @@ impl<'a, 'b> Panel<'a, 'b> {
         ambient: bool,
     ) -> Result<Self> {
         let [w, h] = size;
-        draw_glass_card(c, rect(0., 0., w, h), 28., light, s)?;
-        let ink = material_ink(s.material, light);
-        let muted = fade(ink, 0.75);
+        let outer_radius = 28.0;
+        let theme = draw_glass_card(c, rect(0., 0., w, h), outer_radius, light, s)?;
+        let ink = rgba(theme.ink_rgb, 1.0);
+        let muted = fade(ink, theme.muted_alpha);
 
-        // 左上角 `.led-dot` 指示灯（金属模式专属荧光绿光晕 + 白芯高光）
+        // 左上角 `.led-dot` 指示灯（暖纸单色契约采用纯墨圆点，金属保留荧光绿光晕）
         let dot = point(25.5, 28.0);
-        if s.material == "metal" {
+        if theme.material == "metal" {
             c.radial_ellipse(
                 dot,
                 8.5,
                 8.5,
-                rgba([52, 211, 153], 0.62),
-                rgba([52, 211, 153], 0.0),
+                rgba(theme.accent.ok, 0.62),
+                rgba(theme.accent.ok, 0.0),
             )?;
-            c.fill_circle(dot, 3.5, rgba([52, 211, 153], 1.0))?;
+            c.fill_circle(dot, 3.5, rgba(theme.accent.ok, 1.0))?;
             c.fill_circle(dot, 1.25, rgba([255, 255, 255], 0.92))?;
         } else {
-            c.fill_circle(dot, 3.5, rgba([16, 185, 129], 0.95))?;
+            c.fill_circle(dot, 3.5, rgba(theme.accent.ok, 0.95))?;
         }
 
         c.label_left(title, rect(37., 18., w - 102., 38.), 12., muted)?;
@@ -251,15 +219,15 @@ impl<'a, 'b> Panel<'a, 'b> {
             }
         }
 
-        draw_material_badge(c, w - 22., 18., s.material, light, ink, ambient, s.hover)?;
+        draw_material_badge(c, w - 22., 18., s.material, theme.is_light, ink, ambient, s.hover)?;
 
-        // 底部分割线：`border-t border-current/10`（10% 细腻分割线）
+        // 底部分割线：按材质契约 hairline_alpha 与线宽（暖纸 0.75px）
         if with_divider {
             c.stroke_line(
                 point(22., h - 41.),
                 point(w - 22., h - 41.),
-                1.,
-                fade(ink, 0.10),
+                if theme.material == "paper" { 0.75 } else { 1.0 },
+                fade(ink, theme.hairline_alpha),
             )?;
         }
 
@@ -267,15 +235,24 @@ impl<'a, 'b> Panel<'a, 'b> {
             c,
             w,
             h,
-            light,
-            surface: s,
+            outer_radius,
+            theme,
             ink,
             muted,
         })
     }
 
-    fn sub_box(&self, b: D2D_RECT_F, radius: f32) -> Result<()> {
-        draw_sub_surface(self.c, b, radius, self.surface.material, self.light, 1.0)
+    /// 嵌套圆角卡片严格按外层圆角与内边距同心计算内圆角，保证双圆角曲率中心一致。
+    fn sub_box(&self, b: D2D_RECT_F, _legacy_radius: f32) -> Result<()> {
+        crate::surface::draw_nested_sub_surface(
+            self.c,
+            rect(0., 0., self.w, self.h),
+            self.outer_radius,
+            b,
+            &self.theme,
+            1.0,
+        )?;
+        Ok(())
     }
 
     fn footer(&self, left: &str, right: &str, mono: bool) -> Result<()> {
@@ -370,7 +347,7 @@ pub(super) fn clock(
         },
         None,
         cfg.clock_show_date,
-        cfg.ambient,
+        cfg.effective_ambient(0),
     )?;
 
     c.with_font_family(
@@ -450,14 +427,46 @@ pub(super) fn draw(
                 "系统硬件监控",
                 (!cpu_tag.is_empty()).then_some(cpu_tag),
                 true,
-                cfg.ambient,
+                cfg.effective_ambient(2),
             )?;
             // 采集器没有 GPU 与温度时保留仪表位置并显示破折号，绝不伪造传感器数值。
             for (j, (name, v, rgb)) in [
-                ("CPU", data.cpu, [56, 189, 248]),
-                ("GPU", f32::NAN, [167, 139, 250]),
-                ("内存", data.mem, [52, 211, 153]),
-                ("核心温度", f32::NAN, [251, 146, 60]),
+                (
+                    "CPU",
+                    data.cpu,
+                    if p.theme.allow_neon_gradient {
+                        [56, 189, 248]
+                    } else {
+                        p.theme.accent.primary
+                    },
+                ),
+                (
+                    "GPU",
+                    f32::NAN,
+                    if p.theme.allow_neon_gradient {
+                        [167, 139, 250]
+                    } else {
+                        p.theme.accent.secondary
+                    },
+                ),
+                (
+                    "内存",
+                    data.mem,
+                    if p.theme.allow_neon_gradient {
+                        [52, 211, 153]
+                    } else {
+                        p.theme.accent.ok
+                    },
+                ),
+                (
+                    "核心温度",
+                    f32::NAN,
+                    if p.theme.allow_neon_gradient {
+                        [251, 146, 60]
+                    } else {
+                        p.theme.accent.warn
+                    },
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -477,7 +486,7 @@ pub(super) fn draw(
                 "倒计时与便签",
                 None,
                 false,
-                cfg.ambient,
+                cfg.effective_ambient(3),
             )?;
             let w = p.w;
             let raw_title = cfg.countdown_title.trim();
@@ -576,7 +585,7 @@ pub(super) fn draw(
                 &header,
                 None,
                 true,
-                cfg.ambient,
+                cfg.effective_ambient(5),
             )?;
             let w = p.w;
             let Some(a) = data.weather else {
@@ -623,32 +632,42 @@ pub(super) fn draw(
                 p.ink,
             )?;
 
-            // 底栏左侧：原型同款橙粉横向渐变描边胶囊 + 右侧等宽日落时间
+            // 底栏左侧：按材质契约绘制（暖纸纯单色印刷胶囊，其余材质保留渐变描边胶囊）+ 右侧等宽日落时间
             let sunrise_text = format!(
                 "🌅 日出 {}",
                 if a.sunrise.is_empty() { "—" } else { &a.sunrise }
             );
             let pill_w = (c.label_width(&sunrise_text, 11.0).unwrap_or(88.0) + 20.0).clamp(96.0, 146.0);
             let pill = rect(22., p.h - 35., 22. + pill_w, p.h - 12.);
-            let pill_rr = rounded(pill, 11.5);
-            c.linear_round_rect(
-                pill_rr,
-                D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: point(pill.left, pill.top),
-                    endPoint: point(pill.right, pill.top),
-                },
-                &[
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: rgba([249, 115, 22], 0.26),
+            if p.theme.allow_neon_gradient {
+                let pill_r = crate::surface::concentric_inner_radius(
+                    rect(0., 0., p.w, p.h),
+                    p.outer_radius,
+                    pill,
+                    6.0,
+                );
+                let pill_rr = rounded(pill, pill_r);
+                c.linear_round_rect(
+                    pill_rr,
+                    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: point(pill.left, pill.top),
+                        endPoint: point(pill.right, pill.top),
                     },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: rgba([236, 72, 153], 0.26),
-                    },
-                ],
-            )?;
-            c.stroke_round_rect(pill_rr, rgba([251, 146, 60], 0.34), 1.0)?;
+                    &[
+                        D2D1_GRADIENT_STOP {
+                            position: 0.0,
+                            color: rgba([249, 115, 22], 0.26),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.0,
+                            color: rgba([236, 72, 153], 0.26),
+                        },
+                    ],
+                )?;
+                c.stroke_round_rect(pill_rr, rgba([251, 146, 60], 0.34), 1.0)?;
+            } else {
+                p.sub_box(pill, 10.0)?;
+            }
             c.label(&sunrise_text, pill, 10.8, fade(p.ink, 0.92))?;
 
             let sunset_text = format!(
@@ -674,7 +693,7 @@ pub(super) fn draw(
                 "外设电量",
                 None,
                 true,
-                cfg.ambient,
+                cfg.effective_ambient(6),
             )?;
             let w = p.w;
             let mut count = 0;
@@ -866,7 +885,7 @@ fn draw_weather_illustration(
 }
 
 /// 读取一次本机处理器型号简称（仅查询内存注册表并静态缓存，零重复系统调用）。
-fn short_cpu_label() -> &'static str {
+pub(super) fn short_cpu_label() -> &'static str {
     static LABEL: OnceLock<String> = OnceLock::new();
     LABEL.get_or_init(|| {
         let mut buf = [0u16; 128];
@@ -921,7 +940,7 @@ fn compact_cpu_name(raw: &str) -> String {
     }
 }
 
-fn hardware_footer_meta(cpu: f32, mem: f32) -> (String, String) {
+pub(super) fn hardware_footer_meta(cpu: f32, mem: f32) -> (String, String) {
     static CORES: OnceLock<u32> = OnceLock::new();
     let cores = *CORES.get_or_init(|| {
         let mut info = SYSTEM_INFO::default();
@@ -1076,7 +1095,7 @@ fn solar_term_note(year: i32, month: u32, day: u32) -> Option<String> {
     let base = ((month - 1) * 2) as usize;
     for idx in [base, base + 1] {
         let (name, c_val) = TERMS[idx];
-        let leap_corr = ((year % 100 - if idx < 4 { 1 } else { 0 }) / 4) as i32;
+        let leap_corr = (year % 100 - if idx < 4 { 1 } else { 0 }) / 4;
         let term_day = (y * 0.2422 + c_val).floor() as i32 - leap_corr;
         let d = day as i32;
         if d == term_day {
@@ -1089,7 +1108,7 @@ fn solar_term_note(year: i32, month: u32, day: u32) -> Option<String> {
     None
 }
 
-fn upcoming_festival_badge(year: i32, month: u32, day: u32) -> String {
+pub(super) fn upcoming_festival_badge(year: i32, month: u32, day: u32) -> String {
     let today = civil_to_days(year, month, day);
     // 优先展示距元旦（<= 45 天时）或最近春节/元旦倒计时
     let ny_days = civil_to_days(year + 1, 1, 1) - today;

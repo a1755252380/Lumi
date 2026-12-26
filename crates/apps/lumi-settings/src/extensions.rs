@@ -86,6 +86,8 @@ struct Entry {
     #[serde(default)]
     kind: String,
     #[serde(default)]
+    autostart: bool,
+    #[serde(default)]
     runtime: Option<String>,
     #[serde(default)]
     icon: Option<PluginIconSpec>,
@@ -307,7 +309,7 @@ fn shift_hours_text(start: &str, end: &str, unpaid: u64) -> String {
     };
     let duration = shift_minutes(start, end) - unpaid;
     let mut label = format!("{} 小时", duration / 60);
-    if duration % 60 != 0 {
+    if !duration.is_multiple_of(60) {
         label.push_str(&format!(" {} 分钟", duration % 60));
     }
     if end <= start {
@@ -652,6 +654,7 @@ fn build_installed_entries(entries: Vec<Entry>) -> Vec<ExtensionEntry> {
                 "starting" => ("启动中", true),
                 "retrying" => ("等待重试", true),
                 "failed" => ("启动失败", false),
+                _ if !entry.autostart => ("按需待命", false),
                 _ => ("已停止", false),
             };
             let is_dev = entry.source == "dev";
@@ -938,7 +941,7 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
     let draft = Rc::new(RefCell::new(None::<Draft>));
     let detached_plugins = Rc::new(RefCell::new(BTreeMap::<String, u64>::new()));
     let status = Rc::new(status);
-    let native_status: Rc<dyn Fn(&SettingsCenter, &str)> = status.clone();
+    let native_status: crate::native_panel::StatusCallback = status.clone();
     let native_panel_timer = crate::native_panel::bind(ui, native_status);
     let global = ui.global::<Extensions>();
     global.set_clock_hours(model((0..24).map(|hour| format!("{hour:02}").into()).collect()));
@@ -1172,7 +1175,7 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
         let params = match operation.as_str() {
             "open_panel" if !id.is_empty() && id == global.get_feature_id() => {
                 let active = global.get_active_plugin();
-                if active.id != id || !active.running || active.panel_slot.is_empty() { return; }
+                if active.id != id || active.panel_slot.is_empty() { return; }
                 json!({"id": id.as_str(), "slot": active.panel_slot.as_str()})
             }
             "open_standalone" if !id.is_empty() => {
@@ -1730,7 +1733,6 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
             && !active.native_panel
             && !is_detached
             && ext.get_plugin_tab() == 0
-            && active.running
             && !ui.get_panel_covered()
             && ui.window().is_visible()
             && !crate::native::is_minimized(ui.window());
@@ -1781,11 +1783,10 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                     accent_index: 0,
                 };
                 let _ = embed_tx.send((prev_id.clone(), detach));
-                if let Ok(mut slot) = EMBEDDED_PLUGIN.lock() {
-                    if slot.as_deref() == Some(prev_id.as_str()) {
+                if let Ok(mut slot) = EMBEDDED_PLUGIN.lock()
+                    && slot.as_deref() == Some(prev_id.as_str()) {
                         *slot = None;
                     }
-                }
             }
         }
         if let Some((next_id, next_embed)) = &desired {

@@ -105,6 +105,7 @@ component ExpressionGrid inherits Rectangle {
 export component FieldRow inherits VerticalLayout {
     in property <int> index;
     in property <bool> divided: true;
+    in property <bool> enabled: true;
     in property <bool> dropdown: false;
     in property <int> grid-columns;
     in property <bool> as-switch: false;
@@ -167,6 +168,7 @@ export component FieldRow inherits VerticalLayout {
             }
         }
         if field.kind == 0 || root.as-switch: JellyToggle {
+            enabled: root.enabled;
             checked: root.as-switch ? field.value == 0 : field.on;
             label: root.title;
             changed(on) => { Settings.edit(root.index, root.as-switch ? (on ? 0 : 1) : (on ? 1 : 0)); }

@@ -34,7 +34,7 @@ pub fn try_load_local_card_image(card: &TarotCard, cache_dir: Option<&PathBuf>) 
     if let Some((w, h, rgba)) = try_load_local_rgba(card, cache_dir) {
         let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
         let pixels: Vec<Rgba8Pixel> = rgba
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .map(|c| Rgba8Pixel::new(c[0], c[1], c[2], c[3]))
             .collect();
         buf.make_mut_slice().copy_from_slice(&pixels);
@@ -139,8 +139,7 @@ pub fn render_fallback_image(card: &TarotCard, dark_mode: bool) -> Image {
                         staff || tip
                     }
                     "cups" => {
-                        let bowl = dy >= -48.0
-                            && dy <= 12.0
+                        let bowl = (-48.0..=12.0).contains(&dy)
                             && ((dx / 46.0).powi(2) + ((dy + 48.0) / 60.0).powi(2) - 1.0).abs()
                                 < 0.09;
                         let rim = (dy + 48.0).abs() < 2.0 && dx.abs() <= 46.0;
@@ -151,7 +150,7 @@ pub fn render_fallback_image(card: &TarotCard, dark_mode: bool) -> Image {
                     "swords" => {
                         let blade = dx.abs() < 5.0 && dy > -80.0 && dy < 38.0 && dx.abs() > 2.2;
                         let guard = (dy - 38.0).abs() < 2.5 && dx.abs() <= 38.0;
-                        let hilt = dx.abs() < 2.5 && dy >= 38.0 && dy <= 76.0;
+                        let hilt = dx.abs() < 2.5 && (38.0..=76.0).contains(&dy);
                         let pommel = ((dx * dx + (dy - 82.0).powi(2)).sqrt() - 7.0).abs() < 2.0;
                         blade || guard || hilt || pommel
                     }

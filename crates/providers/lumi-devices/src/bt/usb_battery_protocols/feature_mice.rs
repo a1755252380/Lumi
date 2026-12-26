@@ -38,9 +38,7 @@ pub(super) fn read_report_83(instance: &str) -> Option<(u8, Option<bool>)> {
             break;
         }
         thread::sleep(Duration::from_millis(50));
-        let Some(reply) = handle.get_feature(0, deadline) else {
-            return None;
-        };
+        let reply = handle.get_feature(0, deadline)?;
         if let Some(reading) = parse_report_83(&reply) {
             return Some(reading);
         }

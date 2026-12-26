@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"
+  />
+  <title>Lumi 设置中心 · 材质预览（请勿填写真实凭据）</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="focus-v1/focus.css" />
+  <body>
+    <link rel="stylesheet" href="materials-v1.css">
+    <div id="lab" role="region" aria-label="材质预览">
+      <strong>微光 · 材质预览</strong>
+      <label>方案 <select id="finish"><option>分层磨砂</option><option>柔雾云母</option><option>清透玻璃</option><option>细腻哑光</option></select></label>
+      <label>壁纸 <select id="paper"><option>海湾</option><option>暮霞</option><option>黑白条纹</option></select></label>
+      <button id="mode">切换深浅色</button>
+      <button id="compare" aria-pressed="false">查看原版</button>
+      <button id="resetLab">重置材质</button>
+      <small>离线模拟 · 请勿输入真实凭据</small>
+      <div id="tune"></div>
+    </div>
+    <aside></aside>
+    <main>
+      <header></header>
+      <article></article>
+    </main>
+    <dialog></dialog>
+    <output role="status" hidden></output>
+    <script src="catalog.js"></script>
+    <script src="controls.js"></script>
+    <script src="desktop.js"></script>
+    <script src="services.js"></script>
+    <script src="personal.js"></script>
+    <script src="widget-launcher.js"></script><script src="app.js"></script>
+    <script src="focus-v1/focus.js"></script>
+  <script src="materials-v1.js"></script></body>
+</html>
+
+

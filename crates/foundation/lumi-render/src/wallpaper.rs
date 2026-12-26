@@ -167,11 +167,10 @@ fn detect_live_wallpaper_uncached() -> bool {
     }
 }
 
-/// 在当前 `Canvas` 上将预烘焙壁纸折射底图绘制到指定圆角矩形中。
-/// 返回 `Ok(true)` 表示已成功填充光学折射壁纸底图，`Ok(false)` 表示无可用静态壁纸。
-pub(crate) fn fill_refracted_wallpaper(
+/// 在当前 `Canvas` 上将预烘焙壁纸折射底图精确填充到任意 G2 超椭圆路径几何中。
+pub(crate) fn fill_refracted_wallpaper_geometry(
     canvas: &Canvas,
-    shape: windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT,
+    geo: &windows::Win32::Graphics::Direct2D::ID2D1Geometry,
     viewport: WallpaperViewport,
     light: bool,
     mica: bool,
@@ -190,7 +189,7 @@ pub(crate) fn fill_refracted_wallpaper(
         (true, true) => 3,
     };
     let bitmap = canvas.wallpaper_bitmap(&baked, variant)?;
-    canvas.draw_wallpaper_brush(&bitmap, shape, viewport, alpha)?;
+    canvas.draw_wallpaper_brush_geometry(&bitmap, geo, viewport, alpha)?;
     Ok(true)
 }
 
@@ -213,26 +212,94 @@ pub fn contrast_generation(size:[f32;2])->u64{
 }
 pub const LOADING_GENERATION:u64=u64::MAX;
 
-pub(crate) fn light_background(vp:WallpaperViewport,dimensions:[f32;2])->Option<bool>{
-    let image=Arc::clone(state().lock().ok()?.baked.as_ref()?);
-    Some(sample_light(&image,vp,dimensions))
+/// 采样卡片正下方 9×9 局部壁纸网格，返回中位数/P10/P90 WCAG 亮度、高频纹理复杂度、综合干扰度与环境主色。
+pub fn sample_local_wallpaper(
+    vp: WallpaperViewport,
+    dimensions: [f32; 2],
+) -> Option<crate::surface::LocalWallpaperSample> {
+    let image = Arc::clone(state().lock().ok()?.baked.as_ref()?);
+    Some(sample_local_from_baked(&image, vp, dimensions))
 }
-fn sample_light(image:&BakedWallpaper,vp:WallpaperViewport,dimensions:[f32;2])->bool{
-    // 采样局部 5×5 网格，用中位数避免单个高光导致整块文字翻色。
-    let mut values=[0.;25];
-    for (idx,out) in values.iter_mut().enumerate(){
-        let coordinate=|axis:usize,n:usize,span:u32|{
-            let dip=vp.card_origin[axis]+dimensions[axis]*vp.card_scale*(n as f32+0.5)/5.;
-            ((dip/vp.monitor_size[axis].max(1.)*span as f32) as usize).min(span as usize-1)
-        };
-        let x=coordinate(0,idx%5,image.width);
-        let y=coordinate(1,idx/5,image.height);
-        let start=4*(y*image.width as usize+x);
-        let p=&image.variants[0][start..start+3];
-        *out=0.2126*p[2] as f32+0.7152*p[1] as f32+0.0722*p[0] as f32;
+
+/// 静态壁纸首帧采样：若预烘焙缓存尚未建立，立即触发 `acquire_baked` 确保第 1 帧即可获得真实干扰度与双端亮度。
+pub(crate) fn sample_local_wallpaper_or_bake(
+    vp: WallpaperViewport,
+    dimensions: [f32; 2],
+) -> Option<crate::surface::LocalWallpaperSample> {
+    let image = acquire_baked(vp.monitor_size)?;
+    Some(sample_local_from_baked(&image, vp, dimensions))
+}
+
+fn sample_local_from_baked(
+    image: &BakedWallpaper,
+    vp: WallpaperViewport,
+    dimensions: [f32; 2],
+) -> crate::surface::LocalWallpaperSample {
+    const GRID: usize = 9;
+    const COUNT: usize = GRID * GRID;
+    let mut grid = [0.0f32; COUNT];
+    let mut r_sum = 0u32;
+    let mut g_sum = 0u32;
+    let mut b_sum = 0u32;
+    let coordinate = |axis: usize, n: usize, span: u32| {
+        let dip = vp.card_origin[axis]
+            + dimensions[axis] * vp.card_scale * (n as f32 + 0.5) / GRID as f32;
+        ((dip / vp.monitor_size[axis].max(1.0) * span as f32).max(0.0) as usize)
+            .min(span.saturating_sub(1) as usize)
+    };
+    for (idx, out) in grid.iter_mut().enumerate() {
+        let x = coordinate(0, idx % GRID, image.width);
+        let y = coordinate(1, idx / GRID, image.height);
+        let start = 4 * (y * image.width as usize + x);
+        let p = &image.variants[0][start..start + 3];
+        let rgb = [p[2], p[1], p[0]];
+        r_sum += u32::from(rgb[0]);
+        g_sum += u32::from(rgb[1]);
+        b_sum += u32::from(rgb[2]);
+        *out = crate::surface::relative_luminance(rgb);
     }
-    values.sort_by(f32::total_cmp);
-    values[12]>=132.
+    // 统计全部 4-邻接边（72 水平 + 72 垂直）的亮度差均值，识别树叶/建筑等高频杂乱纹理。
+    let mut edge_sum = 0.0f32;
+    let mut edge_count = 0u32;
+    for y in 0..GRID {
+        for x in 0..GRID {
+            let cur = grid[y * GRID + x];
+            if x + 1 < GRID {
+                edge_sum += (cur - grid[y * GRID + x + 1]).abs();
+                edge_count += 1;
+            }
+            if y + 1 < GRID {
+                edge_sum += (cur - grid[(y + 1) * GRID + x]).abs();
+                edge_count += 1;
+            }
+        }
+    }
+    let edge_complexity = if edge_count > 0 {
+        edge_sum / edge_count as f32
+    } else {
+        0.0
+    };
+    let mut sorted = grid;
+    sorted.sort_by(f32::total_cmp);
+    let luma_p10 = sorted[8];
+    let luma = sorted[40];
+    let luma_p90 = sorted[72];
+    let luma_spread = (luma_p90 - luma_p10).clamp(0.0, 1.0);
+    let clutter_score = crate::surface::compute_clutter_score(luma_spread, edge_complexity);
+    crate::surface::LocalWallpaperSample {
+        luma,
+        is_light: luma >= 0.42,
+        tint_rgb: [
+            (r_sum / COUNT as u32) as u8,
+            (g_sum / COUNT as u32) as u8,
+            (b_sum / COUNT as u32) as u8,
+        ],
+        luma_p10,
+        luma_p90,
+        luma_spread,
+        edge_complexity,
+        clutter_score,
+    }
 }
 
 fn acquire_baked(monitor_size: [f32; 2]) -> Option<Arc<BakedWallpaper>> {
@@ -433,7 +500,7 @@ fn boxes_for_gauss(sigma: f32, n: usize) -> [usize; 3] {
     let nf = n as f32;
     let w_ideal = ((12.0 * sigma * sigma / nf) + 1.0).sqrt();
     let mut wl = w_ideal.floor() as usize;
-    if wl % 2 == 0 {
+    if wl.is_multiple_of(2) {
         wl = wl.saturating_sub(1);
     }
     wl = wl.max(1);
@@ -579,10 +646,67 @@ mod tests {
 #[test]
 fn widget_wallpaper_uses_local_region(){
  let mut pixels=vec![0;100*40*4];
- for row in pixels.chunks_exact_mut(400){row[200..].fill(255);}
+ for row in pixels.as_chunks_mut::<400>().0{row[200..].fill(255);}
  let image=BakedWallpaper{width:100,height:40,generation:1,variants:[pixels,vec![],vec![],vec![]]};
  let mut vp=WallpaperViewport{monitor_size:[1000.,400.],card_origin:[10.,10.],card_scale:1.};
- assert!(!sample_light(&image,vp,[300.,180.]));
+ let dark = sample_local_from_baked(&image,vp,[300.,180.]);
+ assert!(!dark.is_light && dark.tint_rgb == [0, 0, 0]);
+ assert!(dark.luma_spread < 1e-4 && dark.edge_complexity < 1e-4 && dark.clutter_score < 1e-4);
  vp.card_origin[0]=600.;
- assert!(sample_light(&image,vp,[300.,180.]));
+ let bright = sample_local_from_baked(&image,vp,[300.,180.]);
+ assert!(bright.is_light && bright.tint_rgb == [255, 255, 255]);
+ assert!(bright.luma_spread < 1e-4 && bright.edge_complexity < 1e-4 && bright.clutter_score < 1e-4);
+}
+
+#[test]
+fn widget_wallpaper_detects_bimodal_and_high_frequency_clutter() {
+    let w = 90usize;
+    let h = 90usize;
+    // 1. 高频棋盘格纹理（模拟暗红树叶 + 亮蓝天交错）
+    let mut checker = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y * w + x) * 4;
+            let cell = ((x / 10) + (y / 10)) % 2;
+            let (b, g, r) = if cell == 0 { (24, 18, 52) } else { (235, 224, 198) };
+            checker[idx..idx + 4].copy_from_slice(&[b, g, r, 255]);
+        }
+    }
+    let checker_img = BakedWallpaper {
+        width: w as u32,
+        height: h as u32,
+        generation: 1,
+        variants: [checker, vec![], vec![], vec![]],
+    };
+    let vp = WallpaperViewport {
+        monitor_size: [900.0, 900.0],
+        card_origin: [0.0, 0.0],
+        card_scale: 1.0,
+    };
+    let cs = sample_local_from_baked(&checker_img, vp, [900.0, 900.0]);
+    assert!(cs.luma_spread > 0.65, "spread={}", cs.luma_spread);
+    assert!(cs.edge_complexity > 0.50, "edge={}", cs.edge_complexity);
+    assert!(cs.clutter_score > 0.75, "clutter={}", cs.clutter_score);
+
+    // 2. 低频双峰分界（左半全暗 / 右半全亮）
+    let mut split = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y * w + x) * 4;
+            let v = if x < w / 2 { 10 } else { 248 };
+            split[idx..idx + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let split_img = BakedWallpaper {
+        width: w as u32,
+        height: h as u32,
+        generation: 2,
+        variants: [split, vec![], vec![], vec![]],
+    };
+    let sp = sample_local_from_baked(&split_img, vp, [900.0, 900.0]);
+    assert!(sp.luma_p10 < 0.05, "p10={}", sp.luma_p10);
+    assert!(sp.luma_p90 > 0.90, "p90={}", sp.luma_p90);
+    assert!(sp.luma_spread > 0.85, "spread={}", sp.luma_spread);
+    assert!(sp.edge_complexity < cs.edge_complexity);
+    assert!(sp.clutter_score > 0.75, "clutter={}", sp.clutter_score);
 }

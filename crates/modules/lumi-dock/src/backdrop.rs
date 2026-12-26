@@ -7,6 +7,7 @@ pub(super) fn sync(
     frame: &RevealFrame,
     light: bool,
     strength: u32,
+    unified_material: &str,
 ) -> Result<bool> {
     if frame.alpha < 0.85 {
         return Ok(false);
@@ -14,7 +15,7 @@ pub(super) fn sync(
     let dpi = bar.window.dpi();
     let shapes: Vec<_> = bar
         .layout
-        .blur_shapes()?
+        .blur_shapes(unified_material)?
         .into_iter()
         .map(|shape| pixels(shape, frame.origin, frame.scale, dpi))
         .filter(|r| r[2] > r[0] && r[3] > r[1])
@@ -39,8 +40,10 @@ mod tests {
         use super::super::{DockBarConfig, DockEdge, DropQueue, HWND, primary_monitor, topology};
         let displays = topology();
         let monitor = primary_monitor(&displays).unwrap();
-        let mut config = DockBarConfig::default();
-        config.edge = DockEdge::Right;
+        let mut config = DockBarConfig {
+            edge: DockEdge::Right,
+            ..Default::default()
+        };
         config.containers[0].pin("sample.exe".into());
         config.containers[0].real_backdrop_blur = true;
         let mut bar =
@@ -49,7 +52,7 @@ mod tests {
         bar.update_window_bounds().unwrap();
         bar.show_at_layer().unwrap();
         let frame = bar.frame();
-        assert!(sync(&mut bar, &frame, false, 60).unwrap());
+        assert!(sync(&mut bar, &frame, false, 60, "liquid_glass").unwrap());
         let layer = bar.backdrop.as_ref().unwrap();
         let hwnd = layer.window.hwnd();
         let [x, y, right, bottom, _] = layer.regions()[0];

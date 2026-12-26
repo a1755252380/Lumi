@@ -6,13 +6,16 @@ use std::{
 
 use chrono::Timelike;
 use lumi_core::ai::{AiOptions, AiService};
-use lumi_core::config::{BUBBLE_AI_PRESETS, BubbleAi, RobotCompanionStyle};
+use lumi_core::config::{AppConfig, BUBBLE_AI_PRESETS, BubbleAi, RobotCompanionStyle};
 use lumi_island::sanitize_bubble_copy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-const POOL_CACHE_PATH: &str = "config/cache/bubble-pool.json";
 use lumi_core::persona::pool_key as bucket_key;
 const POOL_TTL_SECS: u64 = 7 * 24 * 3600;
+
+fn pool_cache_path() -> PathBuf {
+    AppConfig::data_dir().join("cache").join("bubble-pool.json")
+}
 const TEST_TIMEOUT_MS: i32 = 15_000;
 // 推理/思考模型的内部思考 token 会计入 max_tokens，过小（如 16）会直接触发 finish_reason=length 截断；
 // 非推理模型仍只回复“OK”，不会增加实际 token 消耗。
@@ -126,7 +129,7 @@ pub fn fetch_models(config: &BubbleAi) -> Result<Vec<String>, String> {
 /// 只读取当前人格 匹配的未过期文案，供设置中心抽屉快速查看与预览。
 pub fn load_pool_rows(ai: &BubbleAi, style: RobotCompanionStyle) -> Vec<crate::BubblePoolRow> {
     let suffix = bucket_key("", style, &ai.pool_identity(""));
-    let path = PathBuf::from(POOL_CACHE_PATH);
+    let path = pool_cache_path();
     let Some(disk) = load_pool_disk(&path) else {
         return Vec::new();
     };
@@ -243,7 +246,7 @@ pub fn manual_refill(config: &BubbleAi, style: RobotCompanionStyle) -> Result<St
     let options = AiOptions::new(lumi_core::ai_usage::UsageKind::L2, 1400, REFILL_TIMEOUT_MS);
     let parsed = service.generate_json(&system_prompt, &user_prompt, options)?;
 
-    let path = PathBuf::from(POOL_CACHE_PATH);
+    let path = pool_cache_path();
     let mut disk = load_pool_disk(&path).unwrap_or_default();
     let now = now_epoch_secs();
     let expires_at = now + POOL_TTL_SECS;

@@ -2,7 +2,7 @@ use std::{
     fs::File,
     io::{BufReader, Cursor, Read},
     os::windows::{ffi::OsStringExt, io::AsRawHandle},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 
@@ -33,7 +33,7 @@ pub(crate) fn load(assets: &Path, icon: &IconRef) -> Option<Arc<ArtworkBitmap>> 
     } as usize;
     if len == 0
         || len >= buffer.len()
-        || PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len])) != path
+        || std::ffi::OsString::from_wide(&buffer[..len]) != path
     {
         return None;
     }
@@ -66,7 +66,7 @@ pub(crate) fn load(assets: &Path, icon: &IconRef) -> Option<Arc<ArtworkBitmap>> 
     let image = reader.decode().ok()?.into_rgba8();
     let (width, height) = image.dimensions();
     let mut pixels = image.into_raw();
-    for rgba in pixels.chunks_exact_mut(4) {
+    for rgba in pixels.as_chunks_mut::<4>().0 {
         let [r, g, b, a] = [rgba[0], rgba[1], rgba[2], rgba[3]];
         let premultiply = |channel| ((u16::from(channel) * u16::from(a) + 127) / 255) as u8;
         rgba.copy_from_slice(&[premultiply(b), premultiply(g), premultiply(r), a]);

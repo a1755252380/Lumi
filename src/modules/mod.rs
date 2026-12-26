@@ -5,8 +5,8 @@ pub mod mail;
 pub mod chat;
 pub mod desktop_aesthetics;
 pub mod desktop_widgets;
+pub mod lyrics;
 pub mod workspace_panel;
-#[allow(unused_imports)]
 #[allow(unused_imports)]
 pub mod taskbar;
 pub mod visualizer;

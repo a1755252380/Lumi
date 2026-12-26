@@ -73,24 +73,36 @@ fn isolates_child_audio() -> Result<()> {
         }
         return Ok(());
     }
+    struct ChildGuard(Option<std::process::Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
     let _com = ComApartment::initialize()?;
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--ignored",
-            "--exact",
-            "loopback::live_test::isolates_child_audio",
-        ])
-        .env(KEY, "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child_guard = ChildGuard(Some(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "loopback::live_test::isolates_child_audio",
+            ])
+            .env(KEY, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    ));
+    let child_id = child_guard.0.as_ref().unwrap().id();
     let control = Control {
         wake: Event::new()?,
         stop: AtomicBool::new(false),
         reconnect: AtomicBool::new(false),
     };
-    let stream = AudioStream::application(child.id(), &control)?;
+    let stream = AudioStream::application(child_id, &control)?;
     let mut analyzer = SpectrumAnalyzer::default();
     let mut measure = || -> Result<(usize, f32)> {
         let until = Instant::now() + Duration::from_millis(600);
@@ -109,9 +121,17 @@ fn isolates_child_audio() -> Result<()> {
     let other = thread::spawn(|| play(880.0));
     let background = measure()?;
     other.join().unwrap();
-    child.stdin.take().unwrap().write_all(&[1]).unwrap();
+    child_guard
+        .0
+        .as_mut()
+        .unwrap()
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&[1])
+        .unwrap();
     let target = measure()?;
-    assert!(child.wait().unwrap().success());
+    assert!(child_guard.0.take().unwrap().wait().unwrap().success());
     println!("background={background:?}, target={target:?}");
     assert_eq!(background.1, 0.0);
     assert!((28..=30).contains(&target.0) && target.1 > 0.08);

@@ -409,7 +409,7 @@ fn step_and_sync_table_rows_ui(win: &MainWindow, state: &mut AppState) -> bool {
     let mut hovered_item: Option<TableCardItem> = None;
     let mut any_moving = elapsed_ms < 950.0;
 
-    for r in 0..3 {
+    for (r, row_items) in rows.iter_mut().enumerate() {
         for c in 0..cols {
             let deck_idx = r * cols + c;
             let drawn = state.drawn_indices.contains(&deck_idx);
@@ -468,16 +468,15 @@ fn step_and_sync_table_rows_ui(win: &MainWindow, state: &mut AppState) -> bool {
             if is_hovered {
                 hovered_item = Some(item.clone());
             }
-            rows[r].push(item);
+            row_items.push(item);
         }
     }
 
-    for r in 0..3 {
-        let model = &state.row_models[r];
+    for (model, row_items) in state.row_models.iter().zip(rows.iter_mut()) {
         if model.row_count() != cols {
-            model.set_vec(std::mem::take(&mut rows[r]));
+            model.set_vec(std::mem::take(row_items));
         } else {
-            for (c, item) in rows[r].drain(..).enumerate() {
+            for (c, item) in row_items.drain(..).enumerate() {
                 model.set_row_data(c, item);
             }
         }
@@ -758,7 +757,7 @@ fn spawn_card_image_fetch(
 
 fn bytemuck_rgba_slice(bytes: &[u8]) -> Vec<Rgba8Pixel> {
     bytes
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .map(|c| Rgba8Pixel::new(c[0], c[1], c[2], c[3]))
         .collect()
 }
@@ -766,6 +765,44 @@ fn bytemuck_rgba_slice(bytes: &[u8]) -> Vec<Rgba8Pixel> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ipc = spawn_ipc_bridge();
     let host_connected = ipc.connected;
+
+    // 延迟创建 Slint 窗口：在宿主模式下收到显式打开/嵌入指令前，保持纯 Headless 等待，
+    // 绝不初始化 Slint 图形上下文，避免后台静置占用 30+ MB 内存。
+    let mut initial_cfg: Option<TarotConfig> = None;
+    let mut initial_data_dir: Option<PathBuf> = None;
+    let mut initial_light: Option<bool> = None;
+    let mut first_show_cmd: Option<HostToUi> = None;
+
+    if host_connected {
+        while let Ok(msg) = ipc.rx_from_host.recv() {
+            match msg {
+                HostToUi::Init { config, data_dir } => {
+                    initial_cfg = Some(config);
+                    initial_data_dir = data_dir;
+                }
+                HostToUi::ApplyConfig(config) => {
+                    initial_cfg = Some(config);
+                }
+                HostToUi::SurfaceChanged(_) => {}
+                HostToUi::ThemeChanged { light } => {
+                    initial_light = Some(light);
+                }
+                HostToUi::PanelEmbed(embed) if !embed.visible || embed.parent_hwnd == 0 => {}
+                cmd @ (HostToUi::OpenPanel
+                | HostToUi::OpenStandalone
+                | HostToUi::PanelEmbed(_)) => {
+                    first_show_cmd = Some(cmd);
+                    break;
+                }
+                HostToUi::Shutdown => return Ok(()),
+                HostToUi::AiDelta(..) | HostToUi::AiResult(..) => {}
+            }
+        }
+        if first_show_cmd.is_none() {
+            return Ok(());
+        }
+    }
+
     let rx_from_host = Rc::new(RefCell::new(ipc.rx_from_host));
     let tx_to_host = Rc::new(ipc.tx_to_host);
 
@@ -774,6 +811,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Rc::new(RefCell::new(AppState::new(host_connected, lunar.name)));
     let embed_ctrl = Rc::new(RefCell::new(EmbedController::default()));
     let (tx_img, rx_img) = mpsc::channel::<LoadedCardImage>();
+
+    // 应用 Headless 期间缓存的初始配置与主题
+    if let Some(light) = initial_light {
+        win.set_dark_mode(!light);
+    }
+    if let Some(config) = initial_cfg {
+        let mut s = state.borrow_mut();
+        s.cache_dir = initial_data_dir.map(|d| d.join("card-cache"));
+        s.spread = SpreadKind::from_key(&config.default_spread);
+        win.set_enable_dust(config.enable_dust);
+        s.config = config;
+    }
 
     // Bind persistent table row models once so TouchAreas are never recreated during 60fps animations
     {
@@ -788,7 +837,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     win.set_lunar_name(SharedString::from(lunar.name));
     win.set_poetic_quote(SharedString::from(lunar.poetic_quote));
     win.set_ai_available(host_connected && state.borrow().config.use_host_ai);
-    sync_rec_chips(&win, SpreadKind::Single);
+    sync_rec_chips(&win, state.borrow().spread);
+
+    // 立即执行触发窗口创建的首条显示/嵌入指令
+    if let Some(cmd) = first_show_cmd {
+        match cmd {
+            HostToUi::OpenPanel | HostToUi::OpenStandalone => {
+                win.set_embedded(false);
+                lumi_sdk::apply_panel_surface!(win, false);
+                let _ = win.show();
+            }
+            HostToUi::PanelEmbed(embed)
+                if embed.visible && embed.parent_hwnd != 0 => {
+                    win.set_dark_mode(embed.dark_mode);
+                    win.set_embedded(true);
+                    lumi_sdk::apply_panel_surface!(win, true);
+                    embed_ctrl
+                        .borrow()
+                        .attach(&win, embed, |win_ref| win_ref.set_embedded(false));
+                }
+            _ => {}
+        }
+    }
 
     // Handle window close (Alt+F4 / taskbar / titlebar close) per Lumi spec §3.4
     {
@@ -1097,6 +1167,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         s.config = config;
                         show_toast(&w, &mut s, "配置已实时应用");
                     }
+                    HostToUi::SurfaceChanged(changes) => {
+                        if !changes.affects(w.get_embedded()) {
+                            continue;
+                        }
+                        lumi_sdk::apply_panel_surface!(w, w.get_embedded());
+                        let s = st.borrow();
+                        if !s.drawn_slots.is_empty() {
+                            sync_slots_ui(&w, &s);
+                        }
+                    }
                     HostToUi::ThemeChanged { light } => {
                         w.set_dark_mode(!light);
                         let s = st.borrow();
@@ -1109,6 +1189,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if !ec.bring_host_to_front() {
                             ec.detach(&w);
                             w.set_embedded(false);
+                            lumi_sdk::apply_panel_surface!(w, false);
                             let _ = w.show();
                         }
                     }
@@ -1116,12 +1197,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let ec = embed_c.borrow();
                         ec.detach(&w);
                         w.set_embedded(false);
+                        lumi_sdk::apply_panel_surface!(w, false);
                         let _ = w.show();
                     }
                     HostToUi::PanelEmbed(embed) => {
                         let ec = embed_c.borrow();
                         if embed.visible && embed.parent_hwnd != 0 {
                             w.set_embedded(true);
+                            lumi_sdk::apply_panel_surface!(w, true);
                             ec.attach(&w, embed, |win_ref| win_ref.set_embedded(false));
                         } else {
                             ec.detach(&w);
@@ -1135,6 +1218,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         return;
                     }
                 }
+            }
+
+            // 窗口隐藏期间跳过全部 60fps 粒子、星盘与动画更新，避免空转分配与重绘
+            if !w.window().is_visible() {
+                return;
             }
 
             let now = Instant::now();
@@ -1425,7 +1513,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             // 8. 在线正文按宿主增量显示，只有本地解读使用逐字动画。
             if s.ai_streaming {
-                let blink = ((now.duration_since(s.app_start).as_millis() / 420) % 2) == 0;
+                let blink = (now.duration_since(s.app_start).as_millis() / 420).is_multiple_of(2);
                 w.set_cursor_blink(blink);
 
                 if !s.online

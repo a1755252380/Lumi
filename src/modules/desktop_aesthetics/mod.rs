@@ -30,6 +30,7 @@ const ICON_RECHECK_STEADY_INTERVAL: Duration = Duration::from_secs(5);
 /// - 一键隐藏 Windows 原生桌面图标（关闭或进程退出时自动恢复可见性，确保随时可逆）
 /// - 按昼夜时段自动切换深浅外观感知
 /// - 系统音量/亮度/大小写 OSD 状态联动
+#[derive(Default)]
 pub struct DesktopAestheticsModule {
     want_hide_icons: bool,
     icons_hidden_by_lumi: bool,
@@ -42,21 +43,6 @@ pub struct DesktopAestheticsModule {
     last_osd_summary: Option<String>,
 }
 
-impl Default for DesktopAestheticsModule {
-    fn default() -> Self {
-        Self {
-            want_hide_icons: false,
-            icons_hidden_by_lumi: false,
-            last_icon_check: None,
-            icon_recheck_burst_until: None,
-            auto_day_night: false,
-            last_day_mode: None,
-            last_day_check: None,
-            osd_takeover: false,
-            last_osd_summary: None,
-        }
-    }
-}
 
 impl DesktopAestheticsModule {
     fn icon_recheck_interval(&self, now: Instant) -> Duration {

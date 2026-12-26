@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lumi 下一代桌面组件视觉样板 · Phase 0 Studio</title>
+  <link rel="stylesheet" href="studio.css" />
+</head>
+<body>
+  <div class="studio-root">
+    <header class="topbar">
+      <div class="tb-brand">
+        <span>Lumi Widgets Studio</span>
+        <span class="tb-pill" id="preset-badge">液态极简白</span>
+      </div>
+
+      <div class="tb-group">
+        <span class="tb-label">壁纸</span>
+        <select id="sel-wallpaper" class="tb-select" aria-label="切换测试壁纸"></select>
+        <div class="tb-seg" role="group" aria-label="明暗模式">
+          <button type="button" class="tb-btn" data-theme-mode="auto">自动</button>
+          <button type="button" class="tb-btn" data-theme-mode="light">浅色</button>
+          <button type="button" class="tb-btn" data-theme-mode="dark">深色</button>
+        </div>
+      </div>
+
+      <div class="tb-group">
+        <span class="tb-label">8套官方主题</span>
+        <select id="sel-preset" class="tb-select" aria-label="一键切换官方主题"></select>
+        <label class="tb-check">
+          <input type="checkbox" id="chk-apply-layout" />
+          同步布局
+        </label>
+        <button type="button" id="btn-apply-preset" class="tb-btn is-active">一键应用</button>
+        <button type="button" id="btn-restore-default" class="tb-btn is-warn" disabled>恢复该主题默认</button>
+        <button type="button" id="btn-undo" class="tb-btn" disabled>撤销</button>
+      </div>
+
+      <div class="tb-group">
+        <span class="tb-label">全局材质</span>
+        <select id="sel-material" class="tb-select" aria-label="切换全局统一材质"></select>
+        <label class="tb-slider-wrap" title="调节液态玻璃与亚克力的通透度与折射强度（0% 轻雾 ～ 100% 晶莹通透）">
+          <span>玻璃感</span>
+          <input type="range" id="rng-glass-intensity" min="0" max="100" value="65" />
+          <span id="lbl-glass-intensity" style="min-width:30px">65%</span>
+        </label>
+        <select id="sel-dock-mat" class="tb-select" aria-label="Dock材质同步或独立"></select>
+        <select id="sel-dock-edge" class="tb-select" aria-label="Dock停靠边">
+          <option value="bottom">Dock 底部</option>
+          <option value="left">Dock 左侧</option>
+          <option value="right">Dock 右侧</option>
+        </select>
+      </div>
+
+      <div class="tb-group">
+        <button type="button" id="btn-widget-drawer" class="tb-btn">管理9款组件</button>
+        <label class="tb-check">
+          <input type="checkbox" id="chk-reduced-motion" />
+          减少动效
+        </label>
+        <a class="tb-btn" href="../settings/theme-widgets-v2.html" style="text-decoration:none">打开设置中心 v2 原型</a>
+      </div>
+    </header>
+
+    <main class="stage-wrap" id="stage">
+      <canvas id="wallpaper-canvas" width="960" height="540"></canvas>
+      <canvas id="particles-canvas" width="960" height="540"></canvas>
+
+      <div class="desktop-icons" id="desktop-icons" aria-label="模拟桌面原生图标">
+        <div class="d-icon"><div class="d-icon-box">PC</div><span>此电脑</span></div>
+        <div class="d-icon"><div class="d-icon-box">DOC</div><span>工作区</span></div>
+        <div class="d-icon"><div class="d-icon-box">BIN</div><span>回收站</span></div>
+      </div>
+
+      <div class="widgets-layer" id="widgets-layer"></div>
+      <div class="dock-layer" id="dock-layer"></div>
+      <div class="taskbar-preview" id="taskbar-preview"></div>
+
+      <aside class="inspector is-hidden" id="inspector" aria-label="组件属性与开关浮窗"></aside>
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    </main>
+  </div>
+
+  <script src="materials.js"></script>
+  <script src="icons.js"></script>
+  <script src="presets.js"></script>
+  <script src="widgets.js"></script>
+  <script src="dock.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

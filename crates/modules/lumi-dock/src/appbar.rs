@@ -250,7 +250,7 @@ fn screen_rect_to_client(lv: HWND, rect: RECT) -> Option<RECT> {
 }
 
 fn read_desktop_icons(lv: HWND, remote: &RemoteBuffer) -> Option<(Vec<DesktopIcon>, (i32, i32))> {
-    let count = send_lv(lv, LVM_GETITEMCOUNT, WPARAM(0), LPARAM(0))? as usize;
+    let count = send_lv(lv, LVM_GETITEMCOUNT, WPARAM(0), LPARAM(0))?;
     let count = count.min(MAX_ICONS);
     let spacing_raw = send_lv(lv, LVM_GETITEMSPACING, WPARAM(0), LPARAM(0)).unwrap_or(0) as u32;
     let spacing_x = ((spacing_raw & 0xFFFF) as i16 as i32).max(48);

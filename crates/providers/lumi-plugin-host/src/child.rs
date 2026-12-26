@@ -21,10 +21,10 @@ use windows::{
             },
             Threading::{
                 CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-                EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, InitializeProcThreadAttributeList,
-                LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-                PROCESS_INFORMATION, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
-                WaitForSingleObject,
+                EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
+                InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken,
+                PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, STARTUPINFOEXW, STARTUPINFOW,
+                UpdateProcThreadAttribute, WaitForSingleObject,
             },
         },
     },
@@ -157,6 +157,16 @@ impl Child {
     pub fn wait(&self, timeout: Duration) -> bool {
         (unsafe { WaitForSingleObject(raw(&self.process), timeout.as_millis() as u32) })
             == WAIT_OBJECT_0
+    }
+
+    /// 返回已退出子进程的退出码；仍在运行或查询失败时返回 `None`。
+    pub fn exit_code(&self) -> Option<u32> {
+        if !self.wait(Duration::ZERO) {
+            return None;
+        }
+        let mut code = 0u32;
+        unsafe { GetExitCodeProcess(raw(&self.process), &mut code).ok()? };
+        Some(code)
     }
 
     pub fn terminate(&mut self) -> bool {

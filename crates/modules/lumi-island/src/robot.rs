@@ -22,7 +22,7 @@ pub enum GestureOverride {
     Explicit(crate::motion::Gesture),
 }
 
-/// 表情旁轻量微特效枚举（对齐 `docs/TIMELINE_SPEC.md` 3.4 节）。
+/// 表情旁轻量微特效枚举（对齐 `docs/features/TIMELINE_SPEC.md` 3.4 节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RobotFx {
     Question,

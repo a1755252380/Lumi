@@ -10,7 +10,7 @@ use lumi_core::{
 use slint::{ComponentHandle, PhysicalPosition, PhysicalSize};
 use std::{
     cell::RefCell,
-    sync::{Mutex, OnceLock, mpsc},
+    sync::{Mutex, mpsc},
     time::Instant,
 };
 use windows::Win32::{
@@ -56,24 +56,7 @@ thread_local! {static UI:RefCell<Option<SpectrumTools>>=const {RefCell::new(None
 
 fn publish(update: Option<Update>) {
     *NEXT.lock().unwrap() = update;
-    static START: OnceLock<()> = OnceLock::new();
-    START.get_or_init(|| {
-        std::thread::spawn(|| {
-            if let Err(e) = slint::BackendSelector::new()
-                .backend_name("winit".into())
-                .select()
-            {
-                eprintln!("频谱工具栏初始化失败: {e}");
-                return;
-            }
-            // 在事件循环启动后再创建/显示窗口，确保 window_handle() 可立即应用无边框与工具窗样式。
-            let _ = slint::invoke_from_event_loop(refresh);
-            if let Err(e) = slint::run_event_loop_until_quit() {
-                eprintln!("频谱工具栏退出: {e}");
-            }
-        });
-    });
-    let _ = slint::invoke_from_event_loop(refresh);
+    crate::host::slint_loop::invoke(refresh);
 }
 fn refresh() {
     UI.with_borrow_mut(|slot| {
@@ -334,7 +317,7 @@ impl Drop for Editor {
     }
 }
 
-fn toolbar(p: SpectrumPlacement, open: bool) -> RECT {
+fn toolbar(p: &SpectrumPlacement, open: bool) -> RECT {
     let px = |x| to_pixels(x, p.dpi);
     let area = p.work;
     let max_w = (area.right - area.left).max(1);
@@ -400,7 +383,7 @@ impl Editor {
     }
     pub fn poll(
         &mut self,
-        p: SpectrumPlacement,
+        p: &SpectrumPlacement,
         hwnd: Option<HWND>,
         v: &Visualizer,
         light: bool,
@@ -544,7 +527,7 @@ impl Editor {
     }
 }
 
-fn apply(v: &mut Visualizer, p: SpectrumPlacement, key: &str, n: i32) {
+fn apply(v: &mut Visualizer, p: &SpectrumPlacement, key: &str, n: i32) {
     let scale = 96. / p.dpi as f32;
     let (w, h) = dimensions(p.bounds);
     let (aw, ah) = dimensions(p.work);
@@ -738,7 +721,7 @@ mod tests {
             v.position = Some(xy);
             let p = placement(&v);
             for open in [false, true] {
-                let r = toolbar(p, open);
+                let r = toolbar(&p, open);
                 assert!(r.left >= p.work.left && r.right <= p.work.right);
                 assert!(r.top >= p.work.top && r.bottom <= p.work.bottom);
                 if open {
@@ -758,16 +741,16 @@ mod tests {
         };
         let p = placement(&v);
         for i in (0..9).cycle().take(100) {
-            apply(&mut v, p, "style", i);
+            apply(&mut v, &p, "style", i);
             assert_eq!(v.spectrum_style(), Visualizer::SPECTRUM_STYLES[i as usize]);
         }
-        apply(&mut v, p, "full", 0);
+        apply(&mut v, &p, "full", 0);
         assert_eq!(dimensions(placement(&v).bounds).0, 1920);
-        apply(&mut v, p, "full", 0);
+        apply(&mut v, &p, "full", 0);
         assert_eq!(placement(&v).bounds, p.bounds);
-        apply(&mut v, p, "lock", 0);
+        apply(&mut v, &p, "lock", 0);
         assert!(v.can_edit_layout());
-        apply(&mut v, p, "lock", 0);
+        apply(&mut v, &p, "lock", 0);
         assert!(!v.can_edit_layout());
         assert_eq!(v.bar_count, 256);
         assert_eq!(placement(&v).bounds, p.bounds);

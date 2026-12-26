@@ -1,4 +1,4 @@
-import { IconButton, ActionPill, QuietButton, SettingInput, Theme } from "@aether-ui";
+import { IconButton, ActionPill, QuietButton, SettingInput, JellyToggle, Theme } from "@aether-ui";
 import { ScrollView } from "std-widgets.slint";
 
 export struct MemoryRow { body: string, source: string }
@@ -20,6 +20,47 @@ component Note inherits Text {
     font-size: 12.5px;
     color: Theme.dark-mode ? #9CA0AA : #5E626E;
     wrap: word-wrap;
+}
+
+component MemSwitchRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    spacing: 12px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            font-size: 13px;
+            font-weight: 500;
+            color: Theme.dark-mode ? #F3F4F6 : #141417;
+            overflow: elide;
+        }
+        if root.subtitle != "": Text {
+            text: root.subtitle;
+            font-size: 11.5px;
+            color: Theme.dark-mode ? #9CA0AA : #5E626E;
+            overflow: elide;
+        }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        JellyToggle {
+            label: root.title;
+            checked: root.checked;
+            enabled: root.enabled;
+            changed(v) => { root.toggled(v); }
+        }
+    }
 }
 
 /// Lumi 标志性三点机器人吉祥物（idle 眨眼 / typing 跳跃呼吸 / happy 害羞眯眼；同步灵动岛表情时显示对应表情）
@@ -261,6 +302,9 @@ export component CompanionChatView inherits Rectangle {
     private property <length> ctx-y: 0px;
     private property <bool> toast-visible: false;
     private property <bool> near-bottom: true;
+    private property <bool> plan-form-open: false;
+    private property <bool> advanced-open: false;
+    private property <bool> archives-open: false;
 
     function confirm-memory(op: string, i: int) {
         root.confirm-op = op;
@@ -287,7 +331,12 @@ export component CompanionChatView inherits Rectangle {
     private property <bool> watch-managing: ChatState.managing;
     changed watch-managing => {
         root.close-ctx();
-        if !ChatState.managing { input.focus(); }
+        if !ChatState.managing {
+            root.plan-form-open = false;
+            root.advanced-open = false;
+            root.archives-open = false;
+            input.focus();
+        }
     }
     private property <bool> watch-search-open: ChatState.search-open;
     changed watch-search-open => {
@@ -415,7 +464,7 @@ export component CompanionChatView inherits Rectangle {
                             overflow: elide;
                         }
                         Text {
-                            text: ChatState.pending && !ChatState.ready ? "正在加载…" : ChatState.pending ? "正在输入..." : ChatState.managing ? "记忆与本地资料" : ChatState.status-text;
+                            text: ChatState.pending && !ChatState.ready ? "正在加载…" : !ChatState.ready ? "未配置模型" : ChatState.pending ? "正在输入..." : ChatState.managing ? "记忆设置" : ChatState.status-text;
                             font-size: 11px;
                             color: ChatState.pending || ChatState.status-text == "正在输入..." ? root.accent-c : root.fg-secondary;
                             overflow: elide;
@@ -634,15 +683,15 @@ export component CompanionChatView inherits Rectangle {
                 padding: 14px;
                 spacing: 8px;
                 Note {
-                    text: root.confirm-op == "history" ? (ChatState.history-on ? "关闭保存并删除本人格所有已保存的会话？长期记忆与约定保留。" : "结束当前临时会话？旧对话将清空，从下轮开始保存。")
-                        : root.confirm-op == "plan-clear" ? "清空当前人格的全部约定？聊天记录和长期记忆仍保留。"
-                        : root.confirm-op == "plan-delete" ? "删除这条约定？聊天原文仍保留。"
-                        : root.confirm-op == "wipe-history" ? "删除本人格的当前会话和全部归档？长期记忆与约定保留。"
-                        : root.confirm-op == "remove-thread" ? "永久删除这份归档？"
-                        : root.confirm-op == "discard" ? "放弃未提交的编辑并返回？"
-                        : root.confirm-op == "private" ? (ChatState.temporary ? "结束当前临时聊天并恢复已保存的会话？未保存内容会清空。" : "开始临时聊天？未保存的对话和输入将清空，已保存的会话保留。")
-                        : root.confirm-op == "wipe-facts" ? "忘记全部记忆？约定和聊天原文仍保留，已发送内容无法撤回。"
-                        : "忘记所选记忆？聊天原文仍保留，已发送内容无法撤回。";
+                    text: root.confirm-op == "history" ? (ChatState.history-on ? "关闭并删除已保存的聊天记录？" : "清空当前对话并开始保存记录？")
+                        : root.confirm-op == "plan-clear" ? "清空全部约定？"
+                        : root.confirm-op == "plan-delete" ? "删除这条约定？"
+                        : root.confirm-op == "wipe-history" ? "清空当前会话与全部归档？"
+                        : root.confirm-op == "remove-thread" ? "删除这份归档？"
+                        : root.confirm-op == "discard" ? "放弃未保存的编辑？"
+                        : root.confirm-op == "private" ? (ChatState.temporary ? "退出临时聊天并恢复已保存会话？" : "进入临时聊天？未保存内容将清空。")
+                        : root.confirm-op == "wipe-facts" ? "忘记全部记忆？"
+                        : "忘记这条记忆？";
                 }
                 HorizontalLayout {
                     spacing: 8px;
@@ -694,57 +743,8 @@ export component CompanionChatView inherits Rectangle {
                         spacing: 12px;
                         property <bool> unlocked: !root.plan-dirty && !ChatState.saving && root.confirm-op == "" && ChatState.memory-input == "" && ChatState.editing < 0;
 
-                        if !ChatState.temporary: VerticalLayout {
-                            spacing: Theme.item-gap;
-                            Text { text: "私人约定 · " + ChatState.persona; overflow: elide; color: Theme.text-primary; font-size: Theme.body-size; }
-                            Note { text: "仅在聊天窗口关心你。按本机时间填写，例如 2027-01-15 18:00。约定单独加密保存，不自动发送。回访后点「稍后」可延后 1 小时。"; }
-                            HorizontalLayout {
-                                spacing: Theme.item-gap;
-                                QuietButton { horizontal-stretch: 1; label: ChatState.plans-paused ? "恢复回访" : "暂停回访"; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-pause", -1); } }
-                                QuietButton { horizontal-stretch: 1; label: ChatState.plans-suggest ? "关闭日期建议" : "开启日期建议"; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-suggest", -1); } }
-                                if ChatState.plans.length > 0: QuietButton { horizontal-stretch: 1; label: "清空约定"; enabled: controls.unlocked; activated => { root.confirm-memory("plan-clear", -1); } }
-                            }
-                            if ChatState.plan-hint != "": QuietButton { label: "从最近的消息填写约定"; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-hint",-1); } }
-                            HorizontalLayout {
-                                spacing: Theme.item-gap;
-                                Note { width: Theme.row-height * 2; text: "事项"; vertical-alignment: center; }
-                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "事项"; placeholder-text: "例如，面试"; enabled: !ChatState.saving && ChatState.memory-input == ""; text <=> ChatState.plan-topic; }
-                            }
-                            HorizontalLayout {
-                                spacing: Theme.item-gap;
-                                Note { width: Theme.row-height * 2; text: "事项时间"; vertical-alignment: center; }
-                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "事项时间"; placeholder-text: "年-月-日 时:分"; enabled: !ChatState.saving && ChatState.memory-input == ""; text <=> ChatState.plan-event; }
-                            }
-                            HorizontalLayout {
-                                spacing: Theme.item-gap;
-                                Note { width: Theme.row-height * 2; text: "提前鼓劲"; vertical-alignment: center; }
-                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "提前鼓劲"; placeholder-text: "可选，留空不提醒"; enabled: !ChatState.saving && ChatState.memory-input == ""; text <=> ChatState.plan-cheer; }
-                            }
-                            HorizontalLayout {
-                                spacing: Theme.item-gap;
-                                Note { width: Theme.row-height * 2; text: "回访时间"; vertical-alignment: center; }
-                                SettingInput { horizontal-stretch: 1; width: parent.width - Theme.row-height * 2 - Theme.item-gap; input-label: "回访时间"; placeholder-text: "年-月-日 时:分"; enabled: !ChatState.saving && ChatState.memory-input == ""; text <=> ChatState.plan-follow; }
-                            }
-                            HorizontalLayout {
-                                spacing: Theme.item-gap;
-                                QuietButton { horizontal-stretch: 1; label: ChatState.plan-index < 0 ? "确认约定" : "确认改期"; primary: true; enabled: root.plan-dirty && !ChatState.saving && root.confirm-op == ""; activated => { ChatState.memory-action("plan-save",ChatState.plan-index); } }
-                                QuietButton { horizontal-stretch: 1; label: "取消"; enabled: !ChatState.saving; activated => { ChatState.reset-plan(); } }
-                            }
-                            for row[i] in ChatState.plans: VerticalLayout {
-                                spacing: Theme.item-gap;
-                                Note { text: row; }
-                                HorizontalLayout {
-                                    spacing: Theme.item-gap;
-                                    QuietButton { horizontal-stretch: 1; label: "聊聊"; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-talk",i); } }
-                                    QuietButton { horizontal-stretch: 1; label: "稍后"; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-later",i); } }
-                                    QuietButton { horizontal-stretch: 1; label: "改期"; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-edit",i); } }
-                                    QuietButton { horizontal-stretch: 1; label: "结束"; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-end",i); } }
-                                    QuietButton { horizontal-stretch: 1; label: "删除"; enabled: controls.unlocked; activated => { root.confirm-memory("plan-delete",i); } }
-                                }
-                            }
-                        }
-                        // Channel & Persona info card
-                        Rectangle {
+                        // 1. 长期记忆
+                        if !ChatState.temporary: Rectangle {
                             border-radius: 14px;
                             background: root.bubble-ai-bg;
                             drop-shadow-color: root.bubble-shadow;
@@ -752,13 +752,125 @@ export component CompanionChatView inherits Rectangle {
                             drop-shadow-offset-y: 2px;
                             VerticalLayout {
                                 padding: 14px;
-                                spacing: 4px;
-                                Text { text: "当前人格与渠道"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
-                                Note { text: ChatState.channel; }
+                                spacing: 10px;
+
+                                MemSwitchRow {
+                                    title: ChatState.memories.length > 0 ? "长期记忆 · " + ChatState.memories.length + " 条" : "长期记忆";
+                                    subtitle: "仅手动确认后记录";
+                                    checked: ChatState.memory-on;
+                                    enabled: controls.unlocked;
+                                    toggled => { ChatState.memory-action("enable", -1); }
+                                }
+
+                                if ChatState.memory-on: VerticalLayout {
+                                    spacing: 10px;
+
+                                    Rectangle { height: 1px; background: root.divider-bg; }
+
+                                    // 添加 / 编辑记忆
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        SettingInput {
+                                            horizontal-stretch: 1;
+                                            input-label: "记忆内容";
+                                            placeholder-text: ChatState.editing < 0 ? "添加记忆，例如：桌宠叫栗子 #桌宠" : "编辑记忆";
+                                            enabled: !root.plan-dirty && !ChatState.saving && root.confirm-op == "";
+                                            text <=> ChatState.memory-input;
+                                            accepted => {
+                                                if ChatState.memory-input != "" && !ChatState.saving && root.confirm-op == "" && (ChatState.editing < 0 || ChatState.memory-input != ChatState.memories[ChatState.editing].body) {
+                                                    ChatState.memory-action(ChatState.editing < 0 ? "add" : "edit", ChatState.editing);
+                                                }
+                                            }
+                                        }
+                                        QuietButton {
+                                            height: 34px;
+                                            label: ChatState.editing < 0 ? "记住" : "保存";
+                                            primary: true;
+                                            enabled: ChatState.memory-input != "" && !ChatState.saving && root.confirm-op == "" && (ChatState.editing < 0 || ChatState.memory-input != ChatState.memories[ChatState.editing].body);
+                                            activated => { ChatState.memory-action(ChatState.editing < 0 ? "add" : "edit", ChatState.editing); }
+                                        }
+                                        if ChatState.editing >= 0 || ChatState.memory-input != "": QuietButton {
+                                            height: 34px;
+                                            label: "取消";
+                                            ghost: true;
+                                            enabled: !ChatState.saving && root.confirm-op == "";
+                                            activated => { ChatState.memory-input = ""; ChatState.editing = -1; }
+                                        }
+                                    }
+
+                                    // 待确认的本地记忆建议
+                                    if ChatState.suggestions.length > 0: VerticalLayout {
+                                        spacing: 6px;
+                                        for sug[i] in ChatState.suggestions: Rectangle {
+                                            border-radius: 10px;
+                                            background: root.surface-bg;
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 8px;
+                                                padding-top: 6px;
+                                                padding-bottom: 6px;
+                                                spacing: 6px;
+                                                Note { text: sug; color: root.fg-primary; horizontal-stretch: 1; vertical-alignment: center; }
+                                                QuietButton { height: 26px; label: "记住"; primary: true; enabled: controls.unlocked; activated => { ChatState.memory-action("accept-suggestion", i); } }
+                                                QuietButton { height: 26px; label: "忽略"; ghost: true; enabled: controls.unlocked; activated => { ChatState.memory-action("dismiss-suggestion", i); } }
+                                            }
+                                        }
+                                    }
+
+                                    // 已保存记忆列表
+                                    if ChatState.memories.length > 0: VerticalLayout {
+                                        spacing: 6px;
+                                        for item[i] in ChatState.memories: Rectangle {
+                                            border-radius: 10px;
+                                            background: root.surface-bg;
+                                            VerticalLayout {
+                                                padding: 10px;
+                                                spacing: 4px;
+                                                Note { text: item.body; color: root.fg-primary; }
+                                                HorizontalLayout {
+                                                    spacing: 4px;
+                                                    Note { text: item.source; font-size: 11px; horizontal-stretch: 1; vertical-alignment: center; }
+                                                    QuietButton { height: 26px; label: "编辑"; ghost: true; enabled: controls.unlocked; activated => { ChatState.editing = i; ChatState.memory-input = item.body; mem-scroll.content-y = 0px; } }
+                                                    QuietButton { height: 26px; label: "忘记"; ghost: true; danger: true; enabled: controls.unlocked; activated => { root.confirm-memory("forget", i); } }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle { height: 1px; background: root.divider-bg; }
+
+                                    MemSwitchRow {
+                                        title: "发送相关记忆";
+                                        subtitle: "匹配时先预览";
+                                        checked: ChatState.share-on;
+                                        enabled: controls.unlocked;
+                                        toggled => { ChatState.memory-action("share", -1); }
+                                    }
+
+                                    MemSwitchRow {
+                                        title: "本地记忆建议";
+                                        subtitle: "仅本机提取";
+                                        checked: ChatState.suggest-on;
+                                        enabled: controls.unlocked;
+                                        toggled => { ChatState.memory-action("suggest-toggle", -1); }
+                                    }
+
+                                    if ChatState.memories.length > 0: HorizontalLayout {
+                                        alignment: end;
+                                        QuietButton {
+                                            height: 28px;
+                                            label: "忘记全部记忆";
+                                            ghost: true;
+                                            danger: true;
+                                            enabled: controls.unlocked;
+                                            activated => { root.confirm-memory("wipe-facts", -1); }
+                                        }
+                                    }
+                                }
                             }
                         }
 
-                        // History card
+                        // 2. 历史与隐私
                         Rectangle {
                             border-radius: 14px;
                             background: root.bubble-ai-bg;
@@ -768,196 +880,366 @@ export component CompanionChatView inherits Rectangle {
                             VerticalLayout {
                                 padding: 14px;
                                 spacing: 10px;
-                                Text { text: "本地历史 · 当前 Windows 账户加密"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
-                                Note { text: "启用后从下一条回复起保存，重开恢复最近 100 轮。新会话会保留最近 12 份归档。"; }
+
                                 HorizontalLayout {
-                                    spacing: 8px;
-                                    QuietButton {
+                                    spacing: 10px;
+                                    VerticalLayout {
                                         horizontal-stretch: 1;
-                                        label: ChatState.history-on ? "关闭并删除历史" : "开启历史保存";
-                                        enabled: controls.unlocked && !ChatState.temporary;
-                                        activated => {
-                                            if ChatState.history-on || ChatState.lines.length > 0 { root.confirm-memory("history", -1); }
-                                            else { ChatState.memory-action("history", -1); }
-                                        }
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: "保存聊天记录"; font-size: 13px; font-weight: 500; color: root.fg-primary; }
+                                        Text { text: "本机加密保存"; font-size: 11.5px; color: root.fg-secondary; }
                                     }
-                                    if ChatState.history-on: QuietButton {
-                                        horizontal-stretch: 1;
-                                        label: "清空历史";
-                                        enabled: controls.unlocked && !ChatState.temporary;
+                                    if ChatState.history-on && !ChatState.temporary: QuietButton {
+                                        y: (parent.height - self.height) / 2;
+                                        height: 28px;
+                                        label: "清空";
+                                        ghost: true;
+                                        enabled: controls.unlocked;
                                         activated => { root.confirm-memory("wipe-history", -1); }
                                     }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        JellyToggle {
+                                            label: "保存聊天记录";
+                                            checked: ChatState.history-on;
+                                            enabled: controls.unlocked && !ChatState.temporary;
+                                            changed => {
+                                                if ChatState.history-on || ChatState.lines.length > 0 { root.confirm-memory("history", -1); }
+                                                else { ChatState.memory-action("history", -1); }
+                                            }
+                                        }
+                                    }
                                 }
-                                if ChatState.history-on || ChatState.memory-on || ChatState.plans.length > 0 || ChatState.plans-suggest: QuietButton {
-                                    label: ChatState.temporary ? "退出临时聊天" : "进入临时聊天 · 不读写历史和记忆";
-                                    enabled: controls.unlocked;
-                                    activated => {
-                                        if ChatState.temporary || ChatState.draft != "" || (!ChatState.history-on && ChatState.lines.length > 0) { root.confirm-memory("private", -1); }
-                                        else { ChatState.memory-action("private", -1); }
+
+                                if ChatState.history-on || ChatState.memory-on || ChatState.plans.length > 0 || ChatState.plans-suggest || ChatState.temporary: VerticalLayout {
+                                    spacing: 10px;
+                                    Rectangle { height: 1px; background: root.divider-bg; }
+                                    MemSwitchRow {
+                                        title: "临时聊天";
+                                        subtitle: "不读写历史与记忆";
+                                        checked: ChatState.temporary;
+                                        enabled: controls.unlocked;
+                                        toggled => {
+                                            if ChatState.temporary || ChatState.draft != "" || (!ChatState.history-on && ChatState.lines.length > 0) { root.confirm-memory("private", -1); }
+                                            else { ChatState.memory-action("private", -1); }
+                                        }
+                                    }
+                                }
+
+                                if !ChatState.temporary && ChatState.archives.length > 0: VerticalLayout {
+                                    spacing: 8px;
+                                    Rectangle { height: 1px; background: root.divider-bg; }
+                                    Rectangle {
+                                        height: 28px;
+                                        border-radius: 8px;
+                                        background: arch-touch.has-hover ? root.hover-bg : transparent;
+                                        HorizontalLayout {
+                                            padding-left: 4px;
+                                            padding-right: 4px;
+                                            spacing: 8px;
+                                            Text { text: "会话归档 · " + ChatState.archives.length + " 份"; font-size: 12.5px; font-weight: 500; color: root.fg-primary; horizontal-stretch: 1; vertical-alignment: center; }
+                                            Text { text: root.archives-open ? "▾" : "▸"; font-size: 12px; color: root.fg-secondary; vertical-alignment: center; }
+                                        }
+                                        arch-touch := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.archives-open = !root.archives-open; }
+                                        }
+                                    }
+                                    if root.archives-open: VerticalLayout {
+                                        spacing: 6px;
+                                        for title[i] in ChatState.archives: HorizontalLayout {
+                                            spacing: 6px;
+                                            QuietButton { horizontal-stretch: 1; height: 28px; label: title; activated => { ChatState.memory-action("view", i); } }
+                                            QuietButton { height: 28px; label: "删除"; ghost: true; danger: true; enabled: controls.unlocked; activated => { root.confirm-memory("remove-thread", i); } }
+                                        }
+                                        if ChatState.archive-body != "": Rectangle {
+                                            border-radius: 10px;
+                                            background: root.surface-bg;
+                                            VerticalLayout {
+                                                padding: 10px;
+                                                Note { text: ChatState.archive-body; color: root.fg-primary; }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        if !ChatState.temporary: VerticalLayout {
-                            spacing: 12px;
+                        // 3. 约定提醒（表单按需展开）
+                        if !ChatState.temporary: Rectangle {
+                            border-radius: 14px;
+                            background: root.bubble-ai-bg;
+                            drop-shadow-color: root.bubble-shadow;
+                            drop-shadow-blur: 8px;
+                            drop-shadow-offset-y: 2px;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
 
-                            // Long-term memory card
-                            Rectangle {
-                                border-radius: 14px;
-                                background: root.bubble-ai-bg;
-                                drop-shadow-color: root.bubble-shadow;
-                                drop-shadow-blur: 8px;
-                                drop-shadow-offset-y: 2px;
-                                VerticalLayout {
-                                    padding: 14px;
-                                    spacing: 10px;
-                                    Text { text: "长期记忆 · 仅手动记录"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
-                                    Note { text: "开启后可在本机添加记忆。允许发送后，每次匹配到相关记忆都会先显示预览。修改、忘记或切换授权后，较早的问答仅供本地查看。"; }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        QuietButton {
-                                            horizontal-stretch: 1;
-                                            label: ChatState.memory-on ? "暂停记忆" : "开启记忆";
-                                            enabled: controls.unlocked;
-                                            activated => { ChatState.memory-action("enable", -1); }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: ChatState.plans.length > 0 ? "约定提醒 · " + ChatState.plans.length + " 项" : "约定提醒";
+                                            font-size: 13px;
+                                            font-weight: 500;
+                                            color: root.fg-primary;
                                         }
-                                        if ChatState.memory-on: QuietButton {
-                                            horizontal-stretch: 1;
-                                            label: ChatState.share-on ? "停止发送记忆" : "允许发送相关记忆";
-                                            enabled: controls.unlocked;
-                                            activated => { ChatState.memory-action("share", -1); }
+                                        if ChatState.plans-paused: Text {
+                                            text: "已暂停回访";
+                                            font-size: 11.5px;
+                                            color: root.fg-secondary;
                                         }
                                     }
-                                    if ChatState.memory-on: VerticalLayout {
-                                        spacing: 8px;
-                                        HorizontalLayout {
-                                            spacing: 8px;
-                                            Note { text: "可选记忆建议 · 仅本地提取，需手动确认"; horizontal-stretch: 1; vertical-alignment: center; }
-                                            QuietButton { width: 84px; label: ChatState.suggest-on ? "关闭建议" : "开启建议"; enabled: controls.unlocked; activated => { ChatState.memory-action("suggest-toggle", -1); } }
-                                        }
-                                        for sug[i] in ChatState.suggestions: HorizontalLayout {
-                                            spacing: 6px;
-                                            Note { text: sug; color: root.fg-primary; horizontal-stretch: 1; vertical-alignment: center; }
-                                            QuietButton { width: 52px; label: "记住"; primary: true; enabled: controls.unlocked; activated => { ChatState.memory-action("accept-suggestion", i); } }
-                                            QuietButton { width: 52px; label: "忽略"; enabled: controls.unlocked; activated => { ChatState.memory-action("dismiss-suggestion", i); } }
-                                        }
-                                        Note { text: ChatState.editing < 0 ? "新记忆" : "编辑记忆"; }
-                                        SettingInput { input-label: "记忆内容"; placeholder-text: "例如，桌宠原型叫栗子 #桌宠"; enabled: !root.plan-dirty && !ChatState.saving && root.confirm-op == ""; text <=> ChatState.memory-input; }
-                                        HorizontalLayout {
-                                            spacing: 8px;
-                                            QuietButton {
-                                                horizontal-stretch: 1;
-                                                label: ChatState.editing < 0 ? "记住" : "保存修改";
-                                                primary: true;
-                                                enabled: ChatState.memory-input != "" && !ChatState.saving && root.confirm-op == "" && (ChatState.editing < 0 || ChatState.memory-input != ChatState.memories[ChatState.editing].body);
-                                                activated => { ChatState.memory-action(ChatState.editing < 0 ? "add" : "edit", ChatState.editing); }
+                                    if ChatState.plans.length > 0 || ChatState.plans-paused: QuietButton {
+                                        y: (parent.height - self.height) / 2;
+                                        height: 28px;
+                                        label: ChatState.plans-paused ? "恢复" : "暂停";
+                                        ghost: true;
+                                        enabled: controls.unlocked;
+                                        activated => { ChatState.memory-action("plan-pause", -1); }
+                                    }
+                                    QuietButton {
+                                        y: (parent.height - self.height) / 2;
+                                        height: 28px;
+                                        label: root.plan-form-open || root.plan-dirty || ChatState.plan-index >= 0 ? "收起" : "+ 新建";
+                                        enabled: !ChatState.saving && root.confirm-op == "";
+                                        activated => {
+                                            if root.plan-form-open || root.plan-dirty || ChatState.plan-index >= 0 {
+                                                ChatState.reset-plan();
+                                                root.plan-form-open = false;
+                                            } else {
+                                                root.plan-form-open = true;
                                             }
-                                            QuietButton { horizontal-stretch: 1; label: "取消"; enabled: !ChatState.saving && root.confirm-op == ""; activated => { ChatState.memory-input = ""; ChatState.editing = -1; } }
-                                            if ChatState.memories.length > 0: QuietButton { horizontal-stretch: 1; label: "全部忘记"; enabled: controls.unlocked; danger: true; activated => { root.confirm-memory("wipe-facts", -1); } }
                                         }
-                                        for item[i] in ChatState.memories: Rectangle {
+                                    }
+                                }
+
+                                if ChatState.plan-hint != "": QuietButton {
+                                    height: 28px;
+                                    label: "从最近消息填入约定";
+                                    enabled: controls.unlocked;
+                                    activated => {
+                                        root.plan-form-open = true;
+                                        ChatState.memory-action("plan-hint", -1);
+                                    }
+                                }
+
+                                if root.plan-form-open || root.plan-dirty || ChatState.plan-index >= 0: VerticalLayout {
+                                    spacing: 8px;
+                                    Rectangle { height: 1px; background: root.divider-bg; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Note { width: 58px; text: "事项"; vertical-alignment: center; }
+                                        SettingInput { horizontal-stretch: 1; input-label: "事项"; placeholder-text: "例如，面试"; enabled: !ChatState.saving && ChatState.memory-input == ""; text <=> ChatState.plan-topic; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Note { width: 58px; text: "事项时间"; vertical-alignment: center; }
+                                        SettingInput { horizontal-stretch: 1; input-label: "事项时间"; placeholder-text: "YYYY-MM-DD HH:MM"; enabled: !ChatState.saving && ChatState.memory-input == ""; text <=> ChatState.plan-event; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Note { width: 58px; text: "提前鼓劲"; vertical-alignment: center; }
+                                        SettingInput { horizontal-stretch: 1; input-label: "提前鼓劲"; placeholder-text: "可选，留空不提醒"; enabled: !ChatState.saving && ChatState.memory-input == ""; text <=> ChatState.plan-cheer; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Note { width: 58px; text: "回访时间"; vertical-alignment: center; }
+                                        SettingInput { horizontal-stretch: 1; input-label: "回访时间"; placeholder-text: "YYYY-MM-DD HH:MM"; enabled: !ChatState.saving && ChatState.memory-input == ""; text <=> ChatState.plan-follow; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: end;
+                                        QuietButton {
+                                            height: 30px;
+                                            label: "取消";
+                                            ghost: true;
+                                            enabled: !ChatState.saving;
+                                            activated => { ChatState.reset-plan(); root.plan-form-open = false; }
+                                        }
+                                        QuietButton {
+                                            height: 30px;
+                                            label: ChatState.plan-index < 0 ? "确认约定" : "保存改期";
+                                            primary: true;
+                                            enabled: root.plan-dirty && !ChatState.saving && root.confirm-op == "";
+                                            activated => { ChatState.memory-action("plan-save", ChatState.plan-index); root.plan-form-open = false; }
+                                        }
+                                    }
+                                }
+
+                                if ChatState.plans.length > 0: VerticalLayout {
+                                    spacing: 6px;
+                                    for row[i] in ChatState.plans: Rectangle {
+                                        border-radius: 10px;
+                                        background: root.surface-bg;
+                                        VerticalLayout {
+                                            padding: 10px;
+                                            spacing: 6px;
+                                            Note { text: row; color: root.fg-primary; }
+                                            HorizontalLayout {
+                                                spacing: 4px;
+                                                QuietButton { height: 26px; label: "聊聊"; ghost: true; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-talk", i); } }
+                                                QuietButton { height: 26px; label: "稍后"; ghost: true; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-later", i); } }
+                                                QuietButton { height: 26px; label: "改期"; ghost: true; enabled: controls.unlocked; activated => { root.plan-form-open = true; ChatState.memory-action("plan-edit", i); } }
+                                                QuietButton { height: 26px; label: "结束"; ghost: true; enabled: controls.unlocked; activated => { ChatState.memory-action("plan-end", i); } }
+                                                QuietButton { height: 26px; label: "删除"; ghost: true; danger: true; enabled: controls.unlocked; activated => { root.confirm-memory("plan-delete", i); } }
+                                            }
+                                        }
+                                    }
+                                    if ChatState.plans.length > 1: HorizontalLayout {
+                                        alignment: end;
+                                        QuietButton { height: 28px; label: "清空约定"; ghost: true; danger: true; enabled: controls.unlocked; activated => { root.confirm-memory("plan-clear", -1); } }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 4. 高级设置（默认折叠：长对话压缩、防出戏/语感、日期建议、用量预算、当前渠道）
+                        if !ChatState.temporary: Rectangle {
+                            border-radius: 14px;
+                            background: root.bubble-ai-bg;
+                            drop-shadow-color: root.bubble-shadow;
+                            drop-shadow-blur: 8px;
+                            drop-shadow-offset-y: 2px;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+
+                                Rectangle {
+                                    height: 26px;
+                                    border-radius: 8px;
+                                    background: adv-touch.has-hover ? root.hover-bg : transparent;
+                                    HorizontalLayout {
+                                        padding-left: 2px;
+                                        padding-right: 2px;
+                                        spacing: 8px;
+                                        Text { text: "高级设置"; font-size: 13px; font-weight: 500; color: root.fg-primary; horizontal-stretch: 1; vertical-alignment: center; }
+                                        Text {
+                                            text: (ChatState.voice-sample-count > 0 ? "语感 " + ChatState.voice-sample-count + " 条 · " : "") + ChatState.budget-label;
+                                            font-size: 11.5px;
+                                            color: root.fg-secondary;
+                                            vertical-alignment: center;
+                                        }
+                                        Text { text: root.advanced-open ? "▾" : "▸"; font-size: 12px; color: root.fg-secondary; vertical-alignment: center; }
+                                    }
+                                    adv-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.advanced-open = !root.advanced-open; }
+                                    }
+                                }
+
+                                if root.advanced-open: VerticalLayout {
+                                    spacing: 10px;
+
+                                    Rectangle { height: 1px; background: root.divider-bg; }
+
+                                    MemSwitchRow {
+                                        title: "长对话压缩";
+                                        checked: ChatState.summary-on;
+                                        enabled: controls.unlocked;
+                                        toggled => { ChatState.memory-action("summary-toggle", -1); }
+                                    }
+
+                                    if ChatState.summary-on: VerticalLayout {
+                                        spacing: 8px;
+                                        MemSwitchRow {
+                                            title: "模型滚动摘要";
+                                            subtitle: "关闭则本地提取";
+                                            checked: ChatState.model-summary-on;
+                                            enabled: controls.unlocked;
+                                            toggled => { ChatState.memory-action("summary-model-toggle", -1); }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Note { text: ChatState.summary-info != "" ? ChatState.summary-info : "暂无摘要"; font-size: 11.5px; horizontal-stretch: 1; vertical-alignment: center; }
+                                            QuietButton { height: 28px; label: "立即整理"; enabled: controls.unlocked; activated => { ChatState.memory-action("summarize", -1); } }
+                                            if ChatState.summary-body != "": QuietButton { height: 28px; label: "清除"; ghost: true; enabled: controls.unlocked; activated => { ChatState.memory-action("summary-clear", -1); } }
+                                        }
+                                        if ChatState.summary-body != "": Rectangle {
                                             border-radius: 10px;
                                             background: root.surface-bg;
                                             VerticalLayout {
                                                 padding: 10px;
-                                                spacing: 4px;
-                                                Note { text: item.body; color: root.fg-primary; }
-                                                HorizontalLayout {
-                                                    spacing: 6px;
-                                                    Note { text: item.source; font-size: 11px; horizontal-stretch: 1; vertical-alignment: center; }
-                                                    QuietButton { width: 52px; height: 26px; label: "编辑"; enabled: controls.unlocked; activated => { ChatState.editing = i; ChatState.memory-input = item.body; mem-scroll.content-y = 0px; } }
-                                                    QuietButton { width: 52px; height: 26px; label: "忘记"; enabled: controls.unlocked; activated => { root.confirm-memory("forget", i); } }
-                                                }
+                                                Note { text: ChatState.summary-body; color: root.fg-primary; }
                                             }
                                         }
                                     }
-                                }
-                            }
 
-                            // Archives card
-                            if ChatState.archives.length > 0: Rectangle {
-                                border-radius: 14px;
-                                background: root.bubble-ai-bg;
-                                drop-shadow-color: root.bubble-shadow;
-                                drop-shadow-blur: 8px;
-                                drop-shadow-offset-y: 2px;
-                                VerticalLayout {
-                                    padding: 14px;
-                                    spacing: 8px;
-                                    Text { text: "会话归档 · 仅本地查看"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
-                                    for title[i] in ChatState.archives: HorizontalLayout {
-                                        spacing: 8px;
-                                        QuietButton { horizontal-stretch: 1; label: title; activated => { ChatState.memory-action("view", i); } }
-                                        QuietButton { width: 58px; label: "删除"; enabled: controls.unlocked; activated => { root.confirm-memory("remove-thread", i); } }
+                                    Rectangle { height: 1px; background: root.divider-bg; }
+
+                                    MemSwitchRow {
+                                        title: "防出戏纠偏";
+                                        subtitle: "自动过滤 AI 腔";
+                                        checked: ChatState.ooc-retry-on;
+                                        enabled: controls.unlocked;
+                                        toggled => { ChatState.memory-action("ooc-retry-toggle", -1); }
                                     }
-                                    if ChatState.archive-body != "": Note { text: ChatState.archive-body; color: root.fg-primary; }
-                                }
-                            }
 
-                            // Rolling summary card
-                            Rectangle {
-                                border-radius: 14px;
-                                background: root.bubble-ai-bg;
-                                drop-shadow-color: root.bubble-shadow;
-                                drop-shadow-blur: 8px;
-                                drop-shadow-offset-y: 2px;
-                                VerticalLayout {
-                                    padding: 14px;
-                                    spacing: 8px;
-                                    Text { text: "长对话压缩 · 优先本地提取"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
-                                    Note { text: "仅处理未归纳的较早对话片段，保留来源范围与版本。摘要失败时继续发送最近几轮，绝不默默重发全部历史。"; }
                                     HorizontalLayout {
                                         spacing: 8px;
-                                        QuietButton { horizontal-stretch: 1; label: ChatState.summary-on ? "关闭长对话压缩" : "开启长对话压缩"; enabled: controls.unlocked; activated => { ChatState.memory-action("summary-toggle", -1); } }
-                                        if ChatState.summary-on: QuietButton { horizontal-stretch: 1; label: ChatState.model-summary-on ? "改用本地提取" : "授权模型滚动摘要"; enabled: controls.unlocked; activated => { ChatState.memory-action("summary-model-toggle", -1); } }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 2px;
+                                            Text { text: "语感样本"; font-size: 13px; font-weight: 500; color: root.fg-primary; }
+                                            Text {
+                                                text: ChatState.voice-sample-count > 0 ? "已收录 " + ChatState.voice-sample-count + " 条" : "点击回复「像 TA」收录";
+                                                font-size: 11.5px;
+                                                color: root.fg-secondary;
+                                            }
+                                        }
+                                        if ChatState.voice-sample-count > 0: QuietButton {
+                                            y: (parent.height - self.height) / 2;
+                                            height: 28px;
+                                            label: "清空";
+                                            ghost: true;
+                                            enabled: controls.unlocked;
+                                            activated => { ChatState.memory-action("voice-clear", -1); }
+                                        }
                                     }
-                                    if ChatState.summary-on: HorizontalLayout {
-                                        spacing: 8px;
-                                        QuietButton { horizontal-stretch: 1; label: ChatState.model-summary-on ? "整理未归纳对话（模型）" : "整理未归纳对话（本地）"; enabled: controls.unlocked; activated => { ChatState.memory-action("summarize", -1); } }
-                                        if ChatState.summary-body != "": QuietButton { horizontal-stretch: 1; label: "清除摘要"; enabled: controls.unlocked; activated => { ChatState.memory-action("summary-clear", -1); } }
-                                    }
-                                    if ChatState.summary-info != "": Note { text: ChatState.summary-info; }
-                                    if ChatState.summary-body != "": Note { text: ChatState.summary-body; color: root.fg-primary; }
-                                }
-                            }
 
-                            // Cross-model voice consistency & Anti-OOC guard card
-                            Rectangle {
-                                border-radius: 14px;
-                                background: root.bubble-ai-bg;
-                                drop-shadow-color: root.bubble-shadow;
-                                drop-shadow-blur: 8px;
-                                drop-shadow-offset-y: 2px;
-                                VerticalLayout {
-                                    padding: 14px;
-                                    spacing: 8px;
-                                    Text { text: "跨模型语感与防出戏"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
-                                    Note { text: ChatState.voice-sample-count > 0
-                                        ? "已收录 " + ChatState.voice-sample-count + " 条真实语感锚点。切换任意模型时都会自动无感热切，并带入这些原话锁住 TA 的语气。"
-                                        : "在任意回复上点击「像 TA」，或从聊天记录导入人格，即可沉淀真实语感锚点；换模型也能保持同一个人。"; }
+                                    Rectangle { height: 1px; background: root.divider-bg; }
+
+                                    MemSwitchRow {
+                                        title: "自动识别日期";
+                                        subtitle: "聊天中提及时建议约定";
+                                        checked: ChatState.plans-suggest;
+                                        enabled: controls.unlocked;
+                                        toggled => { ChatState.memory-action("plan-suggest", -1); }
+                                    }
+
+                                    Rectangle { height: 1px; background: root.divider-bg; }
+
                                     HorizontalLayout {
                                         spacing: 8px;
-                                        QuietButton { horizontal-stretch: 1; label: ChatState.ooc-retry-on ? "防出戏纠偏：开启" : "防出戏纠偏：关闭"; enabled: controls.unlocked; activated => { ChatState.memory-action("ooc-retry-toggle", -1); } }
-                                        if ChatState.voice-sample-count > 0: QuietButton { horizontal-stretch: 1; label: "清空语感样本"; enabled: controls.unlocked; activated => { ChatState.memory-action("voice-clear", -1); } }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 2px;
+                                            Text { text: "本次用量"; font-size: 13px; font-weight: 500; color: root.fg-primary; }
+                                            Text { text: ChatState.usage-report != "" ? ChatState.usage-report : "0 Token"; font-size: 11.5px; color: root.fg-secondary; }
+                                        }
+                                        QuietButton {
+                                            y: (parent.height - self.height) / 2;
+                                            height: 28px;
+                                            label: ChatState.budget-label;
+                                            enabled: controls.unlocked;
+                                            activated => { ChatState.memory-action("budget-cycle", -1); }
+                                        }
                                     }
-                                    Note { text: "开启防出戏纠偏后，若新模型偶发吐出 AI 客服腔、分点说教或禁语，会自动静默重生成一次再展示。"; }
-                                }
-                            }
 
-                            // Usage & budget card
-                            Rectangle {
-                                border-radius: 14px;
-                                background: root.bubble-ai-bg;
-                                drop-shadow-color: root.bubble-shadow;
-                                drop-shadow-blur: 8px;
-                                drop-shadow-offset-y: 2px;
-                                VerticalLayout {
-                                    padding: 14px;
-                                    spacing: 8px;
-                                    Text { text: "用量与预算 · 仅当前进程"; font-size: 12.5px; font-weight: 600; color: root.fg-primary; }
-                                    if ChatState.usage-report != "": Note { text: ChatState.usage-report; }
-                                    QuietButton { label: ChatState.budget-label; enabled: controls.unlocked; activated => { ChatState.memory-action("budget-cycle", -1); } }
+                                    Rectangle { height: 1px; background: root.divider-bg; }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "当前渠道"; font-size: 12.5px; color: root.fg-secondary; vertical-alignment: center; }
+                                        Text { text: ChatState.channel; font-size: 12px; color: root.fg-muted; horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                    }
                                 }
                             }
                         }
@@ -977,6 +1259,55 @@ export component CompanionChatView inherits Rectangle {
             // Background click closes context menu
             TouchArea {
                 clicked => { root.close-ctx(); }
+            }
+
+            if !ChatState.pending && !ChatState.ready: VerticalLayout {
+                padding: 28px;
+                alignment: center;
+                spacing: 12px;
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 48px;
+                        height: 48px;
+                        border-radius: 16px;
+                        background: root.bubble-ai-bg;
+                        drop-shadow-color: root.bubble-shadow;
+                        drop-shadow-blur: 14px;
+                        drop-shadow-offset-y: 4px;
+                        LumiMascot {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            state: "idle";
+                            synced-face: ChatState.island-face;
+                            has-synced-face: ChatState.has-island-face;
+                        }
+                    }
+                }
+                Text {
+                    text: "暂未配置 AI 模型";
+                    horizontal-alignment: center;
+                    color: root.fg-primary;
+                    font-size: 15px;
+                    font-weight: 600;
+                }
+                Note {
+                    horizontal-alignment: center;
+                    text: ChatState.problem != "" ? ChatState.problem : "请先在「AI 调度」配置渠道、模型与 API Key，保存后即可使用陪伴聊天";
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    QuietButton {
+                        label: "前往配置模型";
+                        emphasized: true;
+                        activated => { ChatState.action("open-ai-settings"); }
+                    }
+                    QuietButton {
+                        label: "重新检测";
+                        activated => { ChatState.action("reload"); }
+                    }
+                }
             }
 
             if ChatState.lines.length == 0 && !ChatState.pending && ChatState.ready: VerticalLayout {
@@ -1017,6 +1348,7 @@ export component CompanionChatView inherits Rectangle {
             }
 
             area := ScrollView {
+                visible: ChatState.ready;
                 width: parent.width;
                 height: parent.height;
                 content-width: self.visible-width;
@@ -1321,13 +1653,12 @@ export component CompanionChatView inherits Rectangle {
             QuietButton { width: Theme.row-height * 2.5; label: "查看约定"; activated => { ChatState.managing = true; ChatState.action("close-archive"); } }
             QuietButton { width: Theme.row-height * 1.6; label: "收起"; activated => { ChatState.plan-notice = ""; ChatState.plan-hint = ""; } }
         }
-        if ChatState.problem != "": Rectangle {
+        if ChatState.ready && ChatState.problem != "": Rectangle {
             background: root.surface-bg;
             HorizontalLayout {
                 padding-left: 14px; padding-right: 14px; padding-top: 7px; padding-bottom: 7px;
                 spacing: 8px;
                 Text { text: ChatState.problem; font-size: 11.5px; color: #F87171; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
-                if !ChatState.ready: QuietButton { width: 72px; height: 26px; label: "重新加载"; activated => { ChatState.action("reload"); } }
             }
         }
 
@@ -1503,7 +1834,7 @@ export component CompanionChatView inherits Rectangle {
                         single-line: false;
                         horizontal-alignment: left;
                         vertical-alignment: top;
-                        enabled: !ChatState.managing && !ChatState.pending && !root.confirming;
+                        enabled: ChatState.ready && !ChatState.managing && !ChatState.pending && !root.confirming;
                         accessible-label: "输入消息";
                         key-pressed(event) => {
                             if event.text == Key.Escape {
@@ -1521,7 +1852,7 @@ export component CompanionChatView inherits Rectangle {
                         }
                         if self.text == "": Text {
                             x: 0px; y: 0px;
-                            text: "发消息给 " + ChatState.persona + "... Enter 发送，Shift+Enter 换行";
+                            text: !ChatState.ready ? "请先在「AI 调度」配置模型后再使用陪伴聊天" : "发消息给 " + ChatState.persona + "... Enter 发送，Shift+Enter 换行";
                             font-size: 13px;
                             color: root.fg-muted;
                             wrap: word-wrap;

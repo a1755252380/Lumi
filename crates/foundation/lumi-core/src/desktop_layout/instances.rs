@@ -101,6 +101,7 @@ impl DesktopWidgets {
         let x = &self.instances[i - COUNT];
         let mut cfg = Self {
             material: self.material.clone(),
+            theme_mode: self.theme_mode.clone(),
             ambient: self.ambient,
             adaptive_ink: self.adaptive_ink,
             clock_style: x.clock_style.clone(),
@@ -199,8 +200,43 @@ mod tests {
         let decoded: DesktopWidgets = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(decoded, cfg);
         assert!(decoded.projected(i).clock_show_seconds);
+
+        // 复制实例支持独立的 size_class 与 style_variant，并在 projected(i) 中保持一致
+        let mut sized = DesktopWidgets::default();
+        sized.cards[0].size_class = Some(super::super::WidgetSizeClass::Wide);
+        sized.cards[0].style_variant = Some("swiss_analog".into());
+        let dup = sized.duplicate(0).unwrap();
+        assert_eq!(sized.effective_size_class(dup), super::super::WidgetSizeClass::Wide);
+        assert_eq!(sized.effective_style_variant(dup), "swiss_analog");
+        assert_eq!(
+            sized.projected(dup).effective_size_class(0),
+            super::super::WidgetSizeClass::Wide
+        );
+        assert_eq!(sized.projected(dup).effective_style_variant(0), "swiss_analog");
+
         let areas = super::super::layout_slots(&cfg, [1200., 760.], &[], cfg.slots());
         assert!(areas[0].w == 0. && areas[i].w > 0.);
+
+        // 单卡片静默环境态覆写：None 跟随全局、Some 覆盖、TOML 省略 None、副本保留覆写
+        let mut amb_cfg = DesktopWidgets::default();
+        assert!(!amb_cfg.effective_ambient(0));
+        amb_cfg.ambient = true;
+        assert!(amb_cfg.effective_ambient(0));
+        amb_cfg.cards[0].ambient = Some(false);
+        assert!(!amb_cfg.effective_ambient(0));
+        assert!(amb_cfg.effective_ambient(1));
+        amb_cfg.ambient = false;
+        amb_cfg.cards[1].ambient = Some(true);
+        assert!(amb_cfg.effective_ambient(1));
+        let amb_toml = toml::to_string(&amb_cfg).unwrap();
+        let amb_decoded: DesktopWidgets = toml::from_str(&amb_toml).unwrap();
+        assert_eq!(amb_decoded.cards[0].ambient, Some(false));
+        assert_eq!(amb_decoded.cards[1].ambient, Some(true));
+        assert_eq!(amb_decoded.cards[2].ambient, None);
+        let amb_dup = amb_cfg.duplicate(1).unwrap();
+        assert!(amb_cfg.effective_ambient(amb_dup));
+        assert!(amb_cfg.projected(amb_dup).effective_ambient(1));
+
         for k in 1..COUNT {
             cfg.duplicate(k).unwrap();
         }

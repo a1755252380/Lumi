@@ -1,6 +1,5 @@
 use std::{
     cell::RefCell,
-    collections::HashMap,
     io,
     rc::Rc,
     sync::{
@@ -14,7 +13,7 @@ use std::{
 
 use lumi_core::config::{AppConfig, MailAccount};
 use lumi_mail::{
-    MailImage, MailLink,
+    MailLink,
     inbox::{self, Entry, Inbox, MessageBody},
     privacy,
 };
@@ -29,6 +28,9 @@ use windows::{
     },
     core::{PCWSTR, w},
 };
+
+mod work;
+use work::{Cache, Jobs};
 
 const TOAST_DURATION: Duration = Duration::from_millis(2400);
 const TEMP_REVEAL_DURATION: Duration = Duration::from_secs(15);
@@ -668,10 +670,24 @@ struct DecodedImage {
 }
 
 enum Reply {
-    List { seq: u64, result: io::Result<Inbox> },
-    Body { seq: u64, key: String, result: io::Result<MessageBody> },
-    Images { seq: u64, key: String, images: Vec<DecodedImage> },
-    Action { result: io::Result<String>, reload_list: bool },
+    List {
+        seq: u64,
+        result: io::Result<Inbox>,
+    },
+    Body {
+        seq: u64,
+        key: String,
+        result: io::Result<MessageBody>,
+    },
+    Images {
+        seq: u64,
+        key: String,
+        images: Arc<[DecodedImage]>,
+    },
+    Action {
+        result: io::Result<String>,
+        reload_list: bool,
+    },
 }
 
 struct State {
@@ -683,12 +699,12 @@ struct State {
     sync_actions: bool,
     list_gen: u64,
     body_gen: u64,
-    body_cache: HashMap<String, MessageBody>,
-    image_cache: HashMap<String, Vec<DecodedImage>>,
-    current_body: Option<MessageBody>,
-    current_images: Vec<DecodedImage>,
+    body_cache: Cache<Arc<MessageBody>>,
+    image_cache: Cache<Arc<[DecodedImage]>>,
+    current_body: Option<Arc<MessageBody>>,
+    current_images: Arc<[DecodedImage]>,
     otp_masked: bool,
-    tx: mpsc::Sender<Reply>,
+    jobs: Jobs,
 }
 
 impl State {
@@ -717,15 +733,6 @@ fn read_sync_actions() -> bool {
         .ok()
         .and_then(|path| AppConfig::load(&path).ok())
         .is_some_and(|cfg| cfg.mail.sync_actions)
-}
-
-fn spawn_job(tx: &mpsc::Sender<Reply>, job: impl FnOnce() -> Reply + Send + 'static) {
-    let tx = tx.clone();
-    let _ = thread::Builder::new()
-        .name("lumi-mail-inbox".into())
-        .spawn(move || {
-            let _ = tx.send(job());
-        });
 }
 
 fn show_toast(ui: &MailWindow, timer: &Timer, message: impl Into<SharedString>) {
@@ -815,34 +822,69 @@ fn apply_images_to_ui(ui: &MailWindow, images: &[DecodedImage]) {
     ui.set_detail_images(Rc::new(VecModel::from_iter(views)).into());
 }
 
-fn spawn_image_load(
-    tx: &mpsc::Sender<Reply>,
-    seq: u64,
+// 详情最大展示尺寸为 240×128 DIP，预留三倍缩放。解码前限制原始尺寸和分配。
+fn thumbnail(bytes: &[u8]) -> Option<image::RgbaImage> {
+    let mut reader = image::ImageReader::new(io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    if image.width() <= 20 || image.height() <= 20 {
+        return None;
+    }
+    Some(if image.width() > 720 || image.height() > 384 {
+        image.thumbnail(720, 384).into_rgba8()
+    } else {
+        image.into_rgba8()
+    })
+}
+
+fn display_body(
+    ui: &MailWindow,
+    st: &mut State,
     key: String,
-    images: Vec<MailImage>,
+    body: Arc<MessageBody>,
     use_proxy: bool,
 ) {
-    if images.is_empty() {
+    let cached = st.image_cache.get(&key);
+    let load = cached.is_none() && !body.images.is_empty();
+    st.current_images = cached.unwrap_or_default();
+    st.current_body = Some(body.clone());
+    ui.set_loading_body(false);
+    apply_body_to_ui(ui, st);
+    if !load {
         return;
     }
-    spawn_job(tx, move || {
+    let seq = st.body_gen;
+    let generation = st.jobs.generation.clone();
+    st.jobs.images.submit(move || {
         let mut decoded = Vec::new();
-        for img in &images {
+        let mut remaining = 16 * 1024 * 1024;
+        for img in &body.images {
+            if generation.load(Ordering::Acquire) != seq {
+                break;
+            }
             let Some(bytes) = inbox::fetch_image_bytes(img, use_proxy) else {
                 continue;
             };
-            let Ok(dyn_img) = image::load_from_memory(&bytes) else {
+            if generation.load(Ordering::Acquire) != seq {
+                break;
+            }
+            let Some(rgba) = thumbnail(&bytes) else {
                 continue;
             };
-            let rgba = dyn_img.to_rgba8();
-            let (w, h) = rgba.dimensions();
-            // 过滤 20x20 以下的无意义小图标或未写尺寸属性的追踪像素
-            if w <= 20 || h <= 20 {
-                continue;
+            if rgba.len() > remaining {
+                break;
             }
+            remaining -= rgba.len();
+            let (width, height) = rgba.dimensions();
             decoded.push(DecodedImage {
-                width: w,
-                height: h,
+                width,
+                height,
                 rgba: rgba.into_raw(),
                 alt: img.alt.clone(),
             });
@@ -850,7 +892,7 @@ fn spawn_image_load(
         Reply::Images {
             seq,
             key,
-            images: decoded,
+            images: decoded.into(),
         }
     });
 }
@@ -897,7 +939,8 @@ fn apply_body_to_ui(ui: &MailWindow, state: &State) {
 fn clear_selection(ui: &MailWindow, state: &mut State) {
     state.selected_entry = None;
     state.current_body = None;
-    state.current_images.clear();
+    state.body_gen = state.jobs.cancel_detail();
+    state.current_images = Arc::default();
     state.otp_masked = false;
     ui.set_selected_entry(-1);
     ui.set_has_selection(false);
@@ -918,13 +961,16 @@ fn refresh_list(ui: &MailWindow, state: &mut State) {
     ui.set_sync_actions(state.sync_actions);
     ui.set_loading_list(true);
     rebuild_list_view(ui, state);
-    spawn_job(&state.tx, move || Reply::List {
+    state.jobs.list.submit(move || Reply::List {
         seq,
         result: inbox::list(&account),
     });
 }
 
 fn select_account(ui: &MailWindow, state: &mut State, selected: Option<usize>) {
+    state.list_gen = state.list_gen.wrapping_add(1);
+    state.body_cache.clear();
+    state.image_cache.clear();
     state.selected_account = selected.filter(|&idx| idx < state.accounts.len());
     ui.set_account_index(state.selected_account.map_or(-1, |idx| idx as i32));
     ui.set_has_webmail(
@@ -1019,7 +1065,8 @@ fn show() -> Result<(), slint::PlatformError> {
         };
         ui.global::<Theme>().set_accent_index(accent_idx);
     }
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(4);
+    let jobs = Jobs::new(tx).map_err(|e| slint::PlatformError::Other(e.to_string()))?;
     let state = Rc::new(RefCell::new(State {
         accounts: Vec::new(),
         selected_account: None,
@@ -1029,12 +1076,12 @@ fn show() -> Result<(), slint::PlatformError> {
         sync_actions: read_sync_actions(),
         list_gen: 0,
         body_gen: 0,
-        body_cache: HashMap::new(),
-        image_cache: HashMap::new(),
+        body_cache: Cache::new(32, 16 * 1024 * 1024),
+        image_cache: Cache::new(32, 32 * 1024 * 1024),
         current_body: None,
-        current_images: Vec::new(),
+        current_images: Arc::default(),
         otp_masked: false,
-        tx,
+        jobs,
     }));
     let toast_timer = Rc::new(Timer::default());
     let reveal_timer = Rc::new(Timer::default());
@@ -1083,8 +1130,9 @@ fn show() -> Result<(), slint::PlatformError> {
             }
             rebuild_list_view(&ui, &st);
             show_toast(&ui, &toast, "正在标记全部已读…");
-            spawn_job(&st.tx, move || Reply::Action {
-                result: inbox::mark_all_seen(&account, &entries, sync).map(|()| "已全部标为已读".into()),
+            st.jobs.action(move || Reply::Action {
+                result: inbox::mark_all_seen(&account, &entries, sync)
+                    .map(|()| "已全部标为已读".into()),
                 reload_list: false,
             });
         });
@@ -1131,43 +1179,24 @@ fn show() -> Result<(), slint::PlatformError> {
                 let acc = account.clone();
                 let ent = entry.clone();
                 let sync = st.sync_actions;
-                spawn_job(&st.tx, move || Reply::Action {
+                st.jobs.action(move || Reply::Action {
                     result: inbox::set_seen(&acc, &ent, true, sync).map(|()| String::new()),
                     reload_list: false,
                 });
             }
 
-            if let Some(cached) = st.body_cache.get(&entry.state_key).cloned() {
-                st.body_gen = st.body_gen.wrapping_add(1);
-                let seq = st.body_gen;
-                st.current_body = Some(cached.clone());
-                st.current_images = st
-                    .image_cache
-                    .get(&entry.state_key)
-                    .cloned()
-                    .unwrap_or_default();
-                ui.set_loading_body(false);
-                apply_body_to_ui(&ui, &st);
-                if !st.image_cache.contains_key(&entry.state_key) && !cached.images.is_empty() {
-                    spawn_image_load(
-                        &st.tx,
-                        seq,
-                        entry.state_key.clone(),
-                        cached.images,
-                        account.use_proxy,
-                    );
-                }
+            st.body_gen = st.jobs.cancel_detail();
+            let seq = st.body_gen;
+            if let Some(cached) = st.body_cache.get(&entry.state_key) {
+                display_body(&ui, &mut st, entry.state_key, cached, account.use_proxy);
                 return;
             }
-
             st.current_body = None;
-            st.current_images.clear();
-            st.body_gen = st.body_gen.wrapping_add(1);
-            let seq = st.body_gen;
+            st.current_images = Arc::default();
             let key = entry.state_key.clone();
             ui.set_loading_body(true);
             apply_body_to_ui(&ui, &st);
-            spawn_job(&st.tx, move || Reply::Body {
+            st.jobs.body.submit(move || Reply::Body {
                 seq,
                 key,
                 result: inbox::body(&account, &entry),
@@ -1194,7 +1223,7 @@ fn show() -> Result<(), slint::PlatformError> {
             ui.set_detail_unread(!new_seen);
             rebuild_list_view(&ui, &st);
             let sync = st.sync_actions;
-            spawn_job(&st.tx, move || Reply::Action {
+            st.jobs.action(move || Reply::Action {
                 result: inbox::set_seen(&account, &cloned, new_seen, sync).map(|()| {
                     if new_seen {
                         "已标为已读".into()
@@ -1227,7 +1256,7 @@ fn show() -> Result<(), slint::PlatformError> {
             let sync = st.sync_actions;
             clear_selection(&ui, &mut st);
             rebuild_list_view(&ui, &st);
-            spawn_job(&st.tx, move || Reply::Action {
+            st.jobs.action(move || Reply::Action {
                 result: if was_trashed {
                     inbox::restore_from_trash(&cloned).map(|()| "已从回收站恢复".into())
                 } else {
@@ -1340,7 +1369,11 @@ fn show() -> Result<(), slint::PlatformError> {
     poll_timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
         let Some(ui) = weak.upgrade() else { return };
         let mut st = state.borrow_mut();
-        while let Ok(reply) = rx.try_recv() {
+        if st.jobs.busy.replace(false) {
+            show_toast(&ui, &toast_ref, "操作队列已满，请稍后重试");
+            refresh_list(&ui, &mut st);
+        }
+        for reply in rx.try_iter().take(4) {
             match reply {
                 Reply::List { seq, result } => {
                     if seq != st.list_gen {
@@ -1367,25 +1400,32 @@ fn show() -> Result<(), slint::PlatformError> {
                         Ok(body) => {
                             if let Some(sel) = st.selected_entry
                                 && let Some(entry) = st.entries.get_mut(sel)
+                                && entry.state_key == key
                                 && entry.otp_hint.is_none()
                                 && body.otp_code.is_some()
                             {
                                 entry.otp_hint = body.otp_code.clone();
                                 rebuild_list_view(&ui, &st);
                             }
-                            let images_to_load = body.images.clone();
                             let use_proxy = st.current_account().is_some_and(|a| a.use_proxy);
-                            st.body_cache.insert(key.clone(), body.clone());
-                            st.current_body = Some(body);
-                            st.current_images = st
-                                .image_cache
-                                .get(&key)
-                                .cloned()
-                                .unwrap_or_default();
-                            apply_body_to_ui(&ui, &st);
-                            if !st.image_cache.contains_key(&key) && !images_to_load.is_empty() {
-                                spawn_image_load(&st.tx, seq, key, images_to_load, use_proxy);
-                            }
+                            let bytes = body.text.len()
+                                + body
+                                    .images
+                                    .iter()
+                                    .map(|i| {
+                                        i.src.len()
+                                            + i.alt.len()
+                                            + i.inline_bytes.as_ref().map_or(0, Vec::len)
+                                    })
+                                    .sum::<usize>()
+                                + body
+                                    .links
+                                    .iter()
+                                    .map(|l| l.label.len() + l.url.len())
+                                    .sum::<usize>();
+                            let body = Arc::new(body);
+                            st.body_cache.insert(key.clone(), body.clone(), bytes);
+                            display_body(&ui, &mut st, key, body, use_proxy);
                         }
                         Err(error) => {
                             show_toast(&ui, &toast_ref, error.to_string());
@@ -1393,8 +1433,9 @@ fn show() -> Result<(), slint::PlatformError> {
                     }
                 }
                 Reply::Images { seq, key, images } => {
-                    st.image_cache.insert(key, images.clone());
                     if seq == st.body_gen {
+                        let bytes = images.iter().map(|i| i.rgba.len() + i.alt.len()).sum();
+                        st.image_cache.insert(key, images.clone(), bytes);
                         st.current_images = images;
                         apply_images_to_ui(&ui, &st.current_images);
                     }

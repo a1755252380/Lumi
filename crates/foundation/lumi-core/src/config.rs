@@ -7,16 +7,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "dock_reset.rs"]
+mod dock_reset;
+
 pub type ConfigResult<T> = Result<T, Box<dyn Error>>;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppConfig {
+    #[serde(default = "legacy_general")]
     pub general: General,
     pub taskbar: Taskbar,
     pub island: Island,
     pub dock: Dock,
     pub visualizer: Visualizer,
+    #[serde(default)]
+    pub lyrics: DesktopLyrics,
     pub audio: Audio,
     pub devices: Devices,
     pub mail: Mail,
@@ -57,19 +63,12 @@ impl Default for CustomThemeDockStyle {
 /// 自定义主题中单条 Dock 栏的容器样式集合。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
+#[derive(Default)]
 pub struct CustomThemeDockBar {
     pub bar_id: String,
     pub containers: Vec<CustomThemeDockStyle>,
 }
 
-impl Default for CustomThemeDockBar {
-    fn default() -> Self {
-        Self {
-            bar_id: String::new(),
-            containers: Vec::new(),
-        }
-    }
-}
 
 /// 用户自定义主题快照（老版本默认配置或用户自定义的视觉风格）。
 /// 从自定义主题切换至内置主题前自动备份，切换回「自定义主题」时按勾选范围还原。
@@ -84,6 +83,15 @@ pub struct CustomThemeSnapshot {
     pub glass_refraction: bool,
     pub glass_blur_strength: u32,
     pub real_backdrop_blur: bool,
+    pub unified_material: String,
+    pub ambient_particles: String,
+    pub widgets_material: String,
+    pub widgets_ambient: bool,
+    pub widgets_adaptive_ink: bool,
+    pub taskbar_desktop_mode: String,
+    pub taskbar_corner_radius: u32,
+    pub taskbar_accent_tint: bool,
+    pub taskbar_accent_color: String,
     pub dock_bars: Vec<CustomThemeDockBar>,
 }
 
@@ -98,6 +106,15 @@ impl Default for CustomThemeSnapshot {
             glass_refraction: true,
             glass_blur_strength: 62,
             real_backdrop_blur: false,
+            unified_material: "liquid_glass".into(),
+            ambient_particles: "off".into(),
+            widgets_material: "glass".into(),
+            widgets_ambient: false,
+            widgets_adaptive_ink: false,
+            taskbar_desktop_mode: "clear".into(),
+            taskbar_corner_radius: 12,
+            taskbar_accent_tint: false,
+            taskbar_accent_color: "#38BDF8".into(),
             dock_bars: Vec::new(),
         }
     }
@@ -123,8 +140,11 @@ pub struct DesktopAesthetics {
     pub osd_takeover_volume_brightness: bool,
     /// 桌面微氛围粒子：off / auto_weather / rain / snow / sakura / fireflies。
     pub ambient_particles: String,
-    /// 当前激活的一键桌面方案 ID（custom / liquid_glass_light / obsidian_midnight / cyber_neon / forest_cream / macos_studio）。
+    /// 当前激活的一键桌面方案 ID（custom / liquid_glass_light / obsidian_midnight / cyber_neon / forest_cream / macos_studio / warm_paper / anodized_studio / editorial_borderless）。
     pub active_theme_preset: String,
+    /// 全局统一物理材质 ID（liquid_glass / acrylic / mica / metal / paper / obsidian / borderless），
+    /// 供桌面组件与选择 Follow 的 Dock 同步共享。
+    pub unified_material: String,
     /// 用户自定义主题快照（老版本配置 / 用户自定义的视觉风格）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_theme: Option<CustomThemeSnapshot>,
@@ -142,6 +162,7 @@ impl Default for DesktopAesthetics {
             osd_takeover_volume_brightness: false,
             ambient_particles: "off".into(),
             active_theme_preset: "custom".into(),
+            unified_material: "liquid_glass".into(),
             custom_theme: None,
         }
     }
@@ -159,13 +180,14 @@ pub struct DesktopWidgets {
     pub fullscreen_pause: bool,
     /// 艺术桌面时钟开关。
     pub clock_enabled: bool,
-    /// 时钟风格：modern / serif / minimal_typo / flip_card / glass_pill。
+    /// 时钟风格（向后兼容旧配置：modern / serif / minimal_typo / flip_card / glass_pill，
+    /// 也可通过 `cards[0].style_variant` 指定新版变体）。
     pub clock_style: String,
     /// 时钟水平位置百分比（0..=100）。
     pub clock_x_pct: u32,
     /// 时钟垂直位置百分比（0..=100）。
     pub clock_y_pct: u32,
-    /// 时钟缩放百分比（70..=160）。
+    /// 时钟缩放百分比（60..=180）。
     pub clock_scale: u32,
     /// 时钟显示秒数。
     pub clock_show_seconds: bool,
@@ -192,6 +214,12 @@ pub struct DesktopWidgets {
     pub todo_enabled: bool,
     /// 陪伴聊天桌面小组件开关（默认关闭）。
     pub companion_enabled: bool,
+    /// 载体 B：独立桌面歌词组件开关（默认关闭，与 `lyric_card_enabled` 唱片卡片独立）。
+    pub lyrics_widget_enabled: bool,
+    /// 载体 B 专属：是否显示音乐播控栏（默认关闭；载体 A 桌面歌词栏绝不包含播控）。
+    pub lyrics_widget_show_controls: bool,
+    /// 载体 B 复用 `lumi-lyrics` 的 7 式歌词样式 ID。
+    pub lyrics_widget_style: String,
     #[serde(deserialize_with = "crate::desktop_layout::deserialize_cards")]
     pub cards: [crate::desktop_layout::Card; crate::desktop_layout::COUNT],
     #[serde(skip_serializing_if="Vec::is_empty")]
@@ -201,6 +229,9 @@ pub struct DesktopWidgets {
     #[serde(skip_serializing_if="std::ops::Not::not")]
     pub adaptive_ink:bool,
     pub material: String,
+    /// 全局桌面组件外观明暗模式：`""`/`"follow"`（跟随系统/昼夜/壁纸）、`"light"`（白色）、`"dark"`（暗色）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub theme_mode: String,
     /// 静默时降低卡片不透明度，指针靠近恢复；旧配置保持清晰。
     pub ambient: bool,
     pub avoid: bool,
@@ -236,9 +267,13 @@ impl Default for DesktopWidgets {
             battery_enabled: false,
             todo_enabled: false,
             companion_enabled: false,
+            lyrics_widget_enabled: false,
+            lyrics_widget_show_controls: false,
+            lyrics_widget_style: "fluid".into(),
             cards: Default::default(),
             instances:vec![],layouts:vec![],adaptive_ink:false,
             material: "glass".into(),
+            theme_mode: String::new(),
             ambient: false,
             avoid: true,
             todos: Vec::new(),
@@ -303,6 +338,18 @@ impl Salary {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct General {
+    /// 设置中心独立来源只保存在本机，老配置沿用原生界面。
+    #[serde(
+        default = "original_material",
+        skip_serializing_if = "is_original_material"
+    )]
+    pub settings_material: String,
+    /// 部分应用时，窗口跟随方案材质，桌面仍使用原有统一值。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub settings_scheme_material: String,
+    /// 设置中心自定义背景照片路径（仅本机生效，不随主题包导出）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub settings_background_image: String,
     pub settings_theme: String,
     pub settings_accent: String,
     pub settings_animations: bool,
@@ -315,9 +362,27 @@ pub struct General {
     pub follow_system_proxy: bool,
     pub hotkey_open_chat: String,
 }
+fn original_material() -> String {
+    "original".into()
+}
+
+fn is_original_material(value: &str) -> bool {
+    value == "original"
+}
+
+fn legacy_general() -> General {
+    General {
+        settings_material: original_material(),
+        ..General::default()
+    }
+}
+
 impl Default for General {
     fn default() -> Self {
         Self {
+            settings_material: "follow".into(),
+            settings_scheme_material: String::new(),
+            settings_background_image: String::new(),
             settings_theme: "system".into(),
             settings_accent: "violet".into(),
             settings_animations: true,
@@ -959,6 +1024,17 @@ impl BubbleAi {
         Ok(selected)
     }
 
+    /// 检查指定 AI 任务所分配的渠道是否已在配置中填妥地址、模型与 API Key（非阻塞，供 UI 与调度守卫使用）。
+    /// 不访问 Windows 凭据管理器；工作线程实际发起请求时仍以 `AiService::for_task` 为准。
+    pub fn is_task_configured(&self, task: AiTask) -> bool {
+        let Ok(selected) = self.for_task(task) else {
+            return false;
+        };
+        !selected.resolved_base_url().trim().is_empty()
+            && !selected.resolved_model().trim().is_empty()
+            && selected.has_configured_key(selected.preset().id)
+    }
+
     /// 缓存隔离只使用非密钥信息的摘要，不把密钥或地址写入桶名。
     pub fn pool_identity(&self, skill: &str) -> String {
         let id = if self.routes.refill.is_empty() { self.preset().id } else { &self.routes.refill };
@@ -1225,8 +1301,166 @@ fn is_zero_u32(value: &u32) -> bool {
     *value == 0
 }
 
+/// 灵动岛主动打扰程度（5 档）：统一控制主动气泡频率、桌面场景感知、自主心流与 L3 每日额度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProactivityLevel {
+    /// 静默：仅响应摸头、长按、轻戳等手动互动，关闭 L3 与主动冒泡。
+    Silent,
+    /// 克制：仅时间与专注提醒，L3 2 次/天。
+    Restrained,
+    /// 适中（默认）：日常感知开口 + 场景感知，L3 8 次/天。
+    #[default]
+    Balanced,
+    /// 活跃：全面开口 + 发呆碎碎念，L3 18 次/天。
+    Lively,
+    /// 粘人：高频自主心流 + 即时接话，L3 30 次/天。
+    Clingy,
+}
+
+impl ProactivityLevel {
+    pub const ALL: [Self; 5] = [
+        Self::Silent,
+        Self::Restrained,
+        Self::Balanced,
+        Self::Lively,
+        Self::Clingy,
+    ];
+
+    pub fn from_index(index: i32) -> Self {
+        Self::ALL
+            .get(index.max(0) as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn index(self) -> i32 {
+        match self {
+            Self::Silent => 0,
+            Self::Restrained => 1,
+            Self::Balanced => 2,
+            Self::Lively => 3,
+            Self::Clingy => 4,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Silent => "静默",
+            Self::Restrained => "克制",
+            Self::Balanced => "适中",
+            Self::Lively => "活跃",
+            Self::Clingy => "粘人",
+        }
+    }
+
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::Silent => "仅手动交互 · L3 关闭",
+            Self::Restrained => "时间/专注提醒 · L3 2次/天",
+            Self::Balanced => "日常开口 · 场景感知 · L3 8次/天",
+            Self::Lively => "全面开口 · 碎碎念 · L3 18次/天",
+            Self::Clingy => "高频心流 · 即时接话 · L3 30次/天",
+        }
+    }
+
+    pub fn suggested_interval_secs(self) -> u32 {
+        match self {
+            Self::Silent => 300,
+            Self::Restrained => 120,
+            Self::Balanced => 30,
+            Self::Lively => 15,
+            Self::Clingy => 15,
+        }
+    }
+
+    pub fn l3_daily_limit(self) -> u8 {
+        match self {
+            Self::Silent => 0,
+            Self::Restrained => 2,
+            Self::Balanced => 8,
+            Self::Lively => 18,
+            Self::Clingy => 30,
+        }
+    }
+
+    pub fn allow_ambient(self) -> bool {
+        !matches!(self, Self::Silent)
+    }
+
+    pub fn allow_scene_awareness(self) -> bool {
+        matches!(self, Self::Balanced | Self::Lively | Self::Clingy)
+    }
+
+    pub fn allow_daydream_bubble(self) -> bool {
+        matches!(self, Self::Lively | Self::Clingy)
+    }
+
+    /// L1 单事件冷却倍率（数值越小越容易再次触发）。
+    pub fn cooldown_scale(self) -> f32 {
+        match self {
+            Self::Silent => 2.0,
+            Self::Restrained => 1.5,
+            Self::Balanced => 1.0,
+            Self::Lively => 0.55,
+            Self::Clingy => 0.35,
+        }
+    }
+
+    /// L1 开口概率倍率（数值越大越容易开口）。
+    pub fn prob_scale(self) -> f32 {
+        match self {
+            Self::Silent => 0.0,
+            Self::Restrained => 0.75,
+            Self::Balanced => 1.0,
+            Self::Lively => 1.3,
+            Self::Clingy => 1.55,
+        }
+    }
+}
+
+/// 气泡融入陪伴聊天的呈现方式（3 档）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BubbleChatSyncMode {
+    /// 轻量引用：仅底栏引用，回复后入历史。
+    #[default]
+    Quote,
+    /// 融入对话流：直接入流，未读最多保留 2 条。
+    Stream,
+    /// 双模式：碎碎念引用，重点气泡入流。
+    Both,
+}
+
+impl BubbleChatSyncMode {
+    pub const ALL: [Self; 3] = [Self::Quote, Self::Stream, Self::Both];
+
+    pub fn from_index(index: i32) -> Self {
+        Self::ALL
+            .get(index.max(0) as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn index(self) -> i32 {
+        match self {
+            Self::Quote => 0,
+            Self::Stream => 1,
+            Self::Both => 2,
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Quote => "仅底栏引用，回复后入历史",
+            Self::Stream => "直接入流，未读最多保留 2 条",
+            Self::Both => "碎碎念引用，重点气泡入流",
+        }
+    }
+}
+
 /// 只持久化用户选择，不写入互动次数、时间或气泡内容。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CompanionPreferences {
     /// 仅保存开关和行为选择，经历正文另行加密。
@@ -1243,6 +1477,50 @@ pub struct CompanionPreferences {
     pub personal_minutes: std::collections::BTreeMap<String, u16>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub personal_seconds: std::collections::BTreeMap<String, u32>,
+    /// 主动打扰程度（5 档：静默 / 克制 / 适中 / 活跃 / 粘人）。
+    pub proactivity: ProactivityLevel,
+    /// 忙碌时自动降噪（连续打字 / 高活跃期减少非关心气泡）。
+    #[serde(default = "default_true")]
+    pub busy_mute: bool,
+    /// 全屏或系统勿扰模式下自动静音气泡。
+    #[serde(default = "default_true")]
+    pub fullscreen_mute: bool,
+    /// 气泡融入陪伴聊天总开关。
+    #[serde(default = "default_true")]
+    pub chat_sync_enabled: bool,
+    /// 气泡融入陪伴聊天的方式（轻量引用 / 融入对话流 / 双模式）。
+    pub chat_sync_mode: BubbleChatSyncMode,
+    /// 点击陪伴气泡直接拉起融合聊天续聊。
+    #[serde(default = "default_true")]
+    pub click_to_chat: bool,
+    /// 隐私保护：融入聊天的气泡仅内存展示，不写入持久化聊天历史。
+    #[serde(default = "default_true")]
+    pub chat_sync_privacy_guard: bool,
+}
+
+impl Default for CompanionPreferences {
+    fn default() -> Self {
+        Self {
+            lively: false,
+            encounters: false,
+            bonds: false,
+            bond_revision: 0,
+            temperaments: std::collections::BTreeMap::new(),
+            enabled: false,
+            adaptive: false,
+            interval_minutes: 0,
+            interval_seconds: 0,
+            personal_minutes: std::collections::BTreeMap::new(),
+            personal_seconds: std::collections::BTreeMap::new(),
+            proactivity: ProactivityLevel::Balanced,
+            busy_mute: true,
+            fullscreen_mute: true,
+            chat_sync_enabled: true,
+            chat_sync_mode: BubbleChatSyncMode::Quote,
+            click_to_chat: true,
+            chat_sync_privacy_guard: true,
+        }
+    }
 }
 
 impl CompanionPreferences {
@@ -1388,9 +1666,9 @@ impl Visualizer {
     }
 
     pub fn can_edit_layout(&self) -> bool {
-        self.size_mode == SpectrumSizeMode::Standard
+        self.drag_unlocked
+            && self.size_mode == SpectrumSizeMode::Standard
             && self.is_floating()
-            && self.drag_unlocked
             && self.mount != "embedded_only"
     }
 
@@ -1472,6 +1750,142 @@ impl Visualizer {
             "mirror_ribbon" => "symphony_wings",
             style => style,
         }
+    }
+}
+
+/// 载体 A · 桌面歌词栏配置（悬浮置顶 / 桌面背景层双层级同构引擎）。
+/// 纯歌词展示，不包含任何音乐播放控制按钮。
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DesktopLyrics {
+    pub enabled: bool,
+    pub layer: String,
+    pub style: String,
+    pub render_mode: String,
+    pub show_translation: bool,
+    pub align: String,
+    pub font_size: u32,
+    pub opacity: f32,
+    pub anchor: String,
+    pub width_mode: String,
+    pub position: Option<[f32; 2]>,
+    pub size: Option<[f32; 2]>,
+    pub drag_unlocked: bool,
+    pub click_through: bool,
+    pub hover_dodge: bool,
+    pub offset_ms: i32,
+    pub theme_mode: String,
+    pub lit_color_rgb: Option<[u8; 3]>,
+    pub dim_color_rgb: Option<[u8; 3]>,
+    pub pause_fullscreen: bool,
+    pub battery_saver: bool,
+}
+
+impl Default for DesktopLyrics {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            layer: "floating".into(),
+            style: "fluid".into(),
+            render_mode: "yrc".into(),
+            show_translation: true,
+            align: "left".into(),
+            font_size: 23,
+            opacity: 1.0,
+            anchor: "center".into(),
+            width_mode: "standard".into(),
+            position: None,
+            size: None,
+            drag_unlocked: false,
+            click_through: false,
+            hover_dodge: false,
+            offset_ms: 0,
+            theme_mode: "auto".into(),
+            lit_color_rgb: None,
+            dim_color_rgb: None,
+            pause_fullscreen: true,
+            battery_saver: true,
+        }
+    }
+}
+
+impl DesktopLyrics {
+    pub const STYLES: [&'static str; 7] = [
+        "dual",
+        "focus",
+        "fluid",
+        "kinetic",
+        "editorial",
+        "vinyl_ribbon",
+        "cinema",
+    ];
+    pub const CORE_STYLES: [&'static str; 3] = ["dual", "focus", "fluid"];
+    pub const LAYERS: [&'static str; 2] = ["floating", "background"];
+    pub const RENDER_MODES: [&'static str; 2] = ["yrc", "lrc"];
+    pub const ALIGNS: [&'static str; 3] = ["left", "center", "right"];
+    pub const ANCHORS: [&'static str; 4] = ["floating", "above_taskbar", "screen_bottom", "center"];
+    pub const WIDTH_MODES: [&'static str; 3] = ["standard", "half", "full"];
+    pub const THEME_MODES: [&'static str; 3] = ["auto", "dark", "light"];
+
+    pub fn is_floating_anchor(&self) -> bool {
+        self.anchor == "floating"
+    }
+
+    pub fn is_floating_layer(&self) -> bool {
+        self.layer == "floating"
+    }
+
+    pub fn can_edit_layout(&self) -> bool {
+        self.drag_unlocked && self.anchor == "floating" && self.width_mode == "standard"
+    }
+
+    /// 一键恢复默认布局：仅重置位置、尺寸、锚点与宽度，保留用户已选样式、字号与译文偏好。
+    pub fn reset_default_layout(&mut self) {
+        let defaults = Self::default();
+        self.position = defaults.position;
+        self.size = defaults.size;
+        self.anchor = defaults.anchor;
+        self.width_mode = defaults.width_mode;
+    }
+
+    pub fn validate(&self) -> ConfigResult<()> {
+        for (field, value, choices) in [
+            ("layer", &self.layer, &Self::LAYERS[..]),
+            ("style", &self.style, &Self::STYLES[..]),
+            ("render_mode", &self.render_mode, &Self::RENDER_MODES[..]),
+            ("align", &self.align, &Self::ALIGNS[..]),
+            ("anchor", &self.anchor, &Self::ANCHORS[..]),
+            ("width_mode", &self.width_mode, &Self::WIDTH_MODES[..]),
+            ("theme_mode", &self.theme_mode, &Self::THEME_MODES[..]),
+        ] {
+            if !choices.contains(&value.as_str()) {
+                return Err(format!("Invalid value for lyrics.{field}: {value}").into());
+            }
+        }
+        if !(16..=38).contains(&self.font_size) {
+            return Err("Invalid value for lyrics.font_size: expected 16..=38".into());
+        }
+        if !self.opacity.is_finite() || !(0.25..=1.0).contains(&self.opacity) {
+            return Err("Invalid value for lyrics.opacity: expected 0.25..=1.0".into());
+        }
+        if !(-10_000..=10_000).contains(&self.offset_ms) {
+            return Err("Invalid value for lyrics.offset_ms: expected -10000..=10000".into());
+        }
+        if self
+            .position
+            .is_some_and(|pos| pos.into_iter().any(|c| !c.is_finite()))
+        {
+            return Err("Invalid value for lyrics.position".into());
+        }
+        if self.size.is_some_and(|[w, h]| {
+            !w.is_finite() || !h.is_finite() || !(190.0..=3840.0).contains(&w) || !(68.0..=2160.0).contains(&h)
+        }) {
+            return Err(
+                "Invalid value for lyrics.size: expected width 190..=3840 and height 68..=2160"
+                    .into(),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -1938,7 +2352,48 @@ pub struct DockBarConfig {
     pub offset: f32,
     pub icon_size: f32,
     pub magnification: f32,
+    /// 可选桌面联动配置：启用后将用户桌面/公共桌面的新增或全部快捷方式与文件动态映射到该 Dock。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_sync: Option<DockDesktopSyncConfig>,
     pub containers: Vec<DockContainerConfig>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockDesktopSyncMode {
+    /// 新增收件箱（默认）：仅显示启用基线之后桌面新增的快捷方式/文件
+    #[default]
+    Inbox,
+    /// 实时镜像：完整同步桌面当前全部有效快捷方式/文件
+    Mirror,
+}
+
+fn default_desktop_sync_max_items() -> u32 {
+    16
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DockDesktopSyncConfig {
+    pub enabled: bool,
+    pub mode: DockDesktopSyncMode,
+    /// 是否同时监听公共桌面（C:\Users\Public\Desktop）
+    #[serde(default = "default_true")]
+    pub include_public_desktop: bool,
+    /// 最大展示动态图标数（1..=24，默认 16）；超出时末尾附带 FolderStack 兜底
+    #[serde(default = "default_desktop_sync_max_items")]
+    pub max_items: u32,
+}
+
+impl Default for DockDesktopSyncConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: DockDesktopSyncMode::Inbox,
+            include_public_desktop: true,
+            max_items: default_desktop_sync_max_items(),
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -1981,14 +2436,33 @@ impl Default for DockBarConfig {
             offset: 8.0,
             icon_size: 40.0,
             magnification: 1.45,
+            desktop_sync: None,
             containers: vec![DockContainerConfig::default()],
         }
+    }
+}
+
+/// 将任意旧版或新版材质名归一化为 7 套物理材质标准 ID（与 widgets-studio 原型 1:1 一致）。
+pub fn normalize_surface_material_key(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "glass" | "liquid" | "liquid_glass" | "apple_glass" | "prism_glass" | "multi_grid" => {
+            "liquid_glass"
+        }
+        "acrylic" | "fluent_acrylic" | "win11_acrylic" => "acrylic",
+        "mica" | "solid" | "frosted_island" | "modular_pills" => "mica",
+        "metal" => "metal",
+        "paper" => "paper",
+        "obsidian" => "obsidian",
+        "borderless" | "clear" | "transparent" | "ambient_aura" => "borderless",
+        _ => "liquid_glass",
     }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DockMaterial {
+    /// 跟随全局主题物理材质（DesktopAesthetics.unified_material）。
+    Follow,
     Transparent,
     AppleGlass,
     #[default]
@@ -1999,20 +2473,39 @@ pub enum DockMaterial {
     AmbientAura,
     MultiGrid,
     LiquidGlass,
+    Acrylic,
     Mica,
     Metal,
     Paper,
+    Obsidian,
     Borderless,
 }
 
 impl DockMaterial {
-    /// 旧预设保留序列化名称和布局语义，在六项选择器中映射到最接近的材质。
+    /// 旧预设保留序列化名称和布局语义，在材质选择器中映射到最接近的标准材质。
     pub fn surface(self) -> Self {
         match self {
             Self::AppleGlass | Self::PrismGlass | Self::MultiGrid => Self::LiquidGlass,
             Self::FrostedIsland | Self::ModularPills => Self::Mica,
             Self::AmbientAura => Self::Borderless,
             other => other,
+        }
+    }
+
+    /// 解析为统一物理材质内核使用的标准材质 ID；`Transparent` 返回 `None`（不绘制底面）。
+    pub fn resolve_surface_key(self, unified_material: &str) -> Option<&'static str> {
+        match self {
+            Self::Transparent => None,
+            Self::Follow => Some(normalize_surface_material_key(unified_material)),
+            Self::LiquidGlass | Self::AppleGlass | Self::PrismGlass | Self::MultiGrid => {
+                Some("liquid_glass")
+            }
+            Self::Acrylic => Some("acrylic"),
+            Self::Mica | Self::FrostedIsland | Self::ModularPills => Some("mica"),
+            Self::Metal => Some("metal"),
+            Self::Paper => Some("paper"),
+            Self::Obsidian => Some("obsidian"),
+            Self::Borderless | Self::AmbientAura => Some("borderless"),
         }
     }
 }
@@ -2288,6 +2781,11 @@ impl Dock {
             }) {
                 return Err(invalid("dock placements").into());
             }
+            if let Some(sync) = &bar.desktop_sync
+                && !(1..=24).contains(&sync.max_items)
+            {
+                return Err(invalid("desktop_sync max_items").into());
+            }
             let mut containers = HashSet::new();
             for container in &bar.containers {
                 if container.id.trim().is_empty()
@@ -2540,6 +3038,11 @@ impl AppConfig {
     }
 
     pub fn save_dock_bar(config_path: &Path, bar: &DockBarConfig) -> ConfigResult<()> {
+        let _guard = dock_reset::access(config_path, true)?;
+        Self::write_dock_bar(config_path, bar)
+    }
+
+    fn write_dock_bar(config_path: &Path, bar: &DockBarConfig) -> ConfigResult<()> {
         Dock::validate_bars(std::slice::from_ref(bar))?;
         let contents = toml::to_string_pretty(bar)?;
         Self::atomic_write(
@@ -2574,13 +3077,14 @@ impl AppConfig {
     fn migrate_inline_docks(&self, path: &Path) -> ConfigResult<()> {
         for bar in &self.dock.bars {
             if !Self::dock_bar_path(path, &bar.id).try_exists()? {
-                Self::save_dock_bar(path, bar)?;
+                Self::write_dock_bar(path, bar)?;
             }
         }
         Ok(())
     }
 
     pub fn add_dock_bar(&mut self, config_path: &Path) -> ConfigResult<String> {
+        let _guard = dock_reset::access(config_path, true)?;
         let mut number = 2;
         let id = loop {
             let id = format!("dock-{number}");
@@ -2599,7 +3103,61 @@ impl AppConfig {
             ..Default::default()
         };
         self.migrate_inline_docks(config_path)?;
-        Self::save_dock_bar(config_path, &bar)?;
+        Self::write_dock_bar(config_path, &bar)?;
+        let mut next = self.clone();
+        next.dock.bar_ids.push(id.clone());
+        next.dock.bars.push(bar);
+        if let Err(error) = next.save_dock_index(config_path) {
+            let _ = fs::remove_file(Self::dock_bar_path(config_path, &id));
+            return Err(error);
+        }
+        next.sync_dock_ids();
+        self.dock = next.dock;
+        Ok(id)
+    }
+
+    /// 返回指定 Dock 栏的桌面联动状态文件（基线快照与忽略列表）路径，独立于 `docks/<id>.toml`。
+    pub fn desktop_sync_state_path(config_path: &Path, bar_id: &str) -> PathBuf {
+        config_path
+            .with_file_name("cache")
+            .join("dock_desktop_sync")
+            .join(format!("{bar_id}.json"))
+    }
+
+    /// 一键新建预设为「右侧贴边 + 自动隐藏 + 桌面新增收件箱」的桌面联动 Dock 栏。
+    pub fn add_desktop_sync_dock_bar(&mut self, config_path: &Path) -> ConfigResult<String> {
+        let _guard = dock_reset::access(config_path, true)?;
+        let mut number = 1;
+        let id = loop {
+            let id = if number == 1 {
+                "desktop-sync".to_owned()
+            } else {
+                format!("desktop-sync-{number}")
+            };
+            if !self.dock.bar_ids.contains(&id)
+                && !self.dock.bars.iter().any(|bar| bar.id == id)
+                && !Self::dock_bar_path(config_path, &id).try_exists()?
+            {
+                break id;
+            }
+            number += 1;
+        };
+        let bar = DockBarConfig {
+            id: id.clone(),
+            edge: DockEdge::Right,
+            hide_mode: DockHideMode::AutoHide,
+            edge_hint: true,
+            position: None,
+            desktop_sync: Some(DockDesktopSyncConfig {
+                enabled: true,
+                mode: DockDesktopSyncMode::Inbox,
+                include_public_desktop: true,
+                max_items: default_desktop_sync_max_items(),
+            }),
+            ..Default::default()
+        };
+        self.migrate_inline_docks(config_path)?;
+        Self::write_dock_bar(config_path, &bar)?;
         let mut next = self.clone();
         next.dock.bar_ids.push(id.clone());
         next.dock.bars.push(bar);
@@ -2613,28 +3171,8 @@ impl AppConfig {
     }
 
     /// Deletes all existing dock bar files and resets `self.dock` to `Dock::default()`.
-    pub fn reset_all_docks(&mut self, config_path: &Path) -> ConfigResult<()> {
-        let docks_dir = config_path.with_file_name("docks");
-        if docks_dir.is_dir() {
-            for entry in fs::read_dir(&docks_dir)? {
-                let path = entry?.path();
-                if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("toml")) {
-                    let _ = fs::remove_file(path);
-                }
-            }
-        }
-        let mut next = self.clone();
-        next.dock = Dock::default();
-        for bar in &next.dock.bars {
-            Self::save_dock_bar(config_path, bar)?;
-        }
-        next.save_dock_index(config_path)?;
-        next.sync_dock_ids();
-        self.dock = next.dock;
-        Ok(())
-    }
-
     pub fn delete_dock_bar(&mut self, config_path: &Path, bar_id: &str) -> ConfigResult<bool> {
+        let _guard = dock_reset::access(config_path, true)?;
         let mut next = self.clone();
         next.dock.bar_ids.retain(|id| id != bar_id);
         next.dock.bars.retain(|bar| bar.id != bar_id);
@@ -2663,6 +3201,7 @@ impl AppConfig {
     }
 
     pub fn save(&self, path: &Path) -> ConfigResult<()> {
+        let _guard = dock_reset::access(path, true)?;
         self.salary.validate()?;
         self.taskbar.validated_rules()?;
         self.dock.validate()?;
@@ -2676,13 +3215,18 @@ impl AppConfig {
                 Err(error) => return Err(error.into()),
             };
             if !unchanged {
-                Self::save_dock_bar(path, bar)?;
+                Self::write_dock_bar(path, bar)?;
             }
         }
         self.save_dock_index(path)
     }
 
     pub fn load(path: &Path) -> ConfigResult<Self> {
+        let _guard = dock_reset::access(path, false)?;
+        Self::load_unlocked(path)
+    }
+
+    fn load_unlocked(path: &Path) -> ConfigResult<Self> {
         let mut config = Self::parse(&Self::read_to_string_retry(path)?)?;
         let legacy = std::mem::take(&mut config.dock.bars);
         if config.dock.bar_ids.is_empty() {
@@ -2733,10 +3277,7 @@ impl AppConfig {
             config.dock.bars = Dock::default().bars;
         }
         // 兼容旧版主题方案写入的别名，避免已有配置文件无法读取或保存。
-        match config.general.settings_theme.as_str() {
-            "auto" => config.general.settings_theme = "system".into(),
-            _ => {}
-        }
+        if config.general.settings_theme.as_str() == "auto" { config.general.settings_theme = "system".into() }
         match config.general.settings_accent.as_str() {
             "sky" => config.general.settings_accent = "blue".into(),
             "mint" => config.general.settings_accent = "green".into(),
@@ -2767,6 +3308,17 @@ impl AppConfig {
             return Err("Invalid value for visualizer.size".into());
         }
         config.dock.validate()?;
+        config.lyrics.validate()?;
+        // 独立卡片另有三种文字动效，不扩展悬浮栏的七个工具条槽位。
+        if !DesktopLyrics::STYLES.contains(&config.widgets.lyrics_widget_style.as_str())
+            && !matches!(config.widgets.lyrics_widget_style.as_str(), "typewriter" | "spotlight" | "staircase")
+        {
+            return Err(format!(
+                "Invalid value for widgets.lyrics_widget_style: {}",
+                config.widgets.lyrics_widget_style
+            )
+            .into());
+        }
         for (field, value, bounds) in [
             ("companion_device_limit", config.island.companion_device_limit, 1..=4),
             ("hover_dwell_ms", config.island.hover_dwell_ms, 0..=2000),
@@ -2820,7 +3372,6 @@ impl AppConfig {
                 &["click_only", "demote", "hide"],
             ),
             ("visualizer.response", &config.visualizer.response, &["soft", "balanced", "beat"]),
-            ("visualizer.display", &config.visualizer.display, &["island", "primary", "secondary"]),
             (
                 "visualizer.mount",
                 &config.visualizer.mount,
@@ -2909,6 +3460,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_background_image_defaults_omits_empty_and_roundtrips() {
+        let defaults = AppConfig::default();
+        assert!(defaults.general.settings_background_image.is_empty());
+        let serialized_default = toml::to_string(&defaults).unwrap();
+        assert!(!serialized_default.contains("settings_background_image"));
+
+        let legacy = AppConfig::parse("[general]\nsettings_theme = 'light'\n").unwrap();
+        assert!(legacy.general.settings_background_image.is_empty());
+
+        let mut custom = AppConfig::default();
+        custom.general.settings_background_image = r"C:\Users\Demo\Pictures\wall.png".into();
+        let serialized = toml::to_string(&custom).unwrap();
+        assert!(serialized.contains("settings_background_image"));
+        let parsed = AppConfig::parse(&serialized).unwrap();
+        assert_eq!(
+            parsed.general.settings_background_image,
+            custom.general.settings_background_image
+        );
+    }
+
+    #[test]
     fn taskbar_legacy_defaults_and_validated_rules_roundtrip() {
         let mut config = AppConfig::parse("[taskbar]\ndesktop_mode='blur'\nmaximized_mode='normal'").unwrap();
         assert!(config.taskbar.smart_scenes && !config.taskbar.custom_tint);
@@ -2942,9 +3514,11 @@ mod tests {
         assert_eq!(previous.island.expanded_slots, IslandPanelSlot::DEFAULT_ORDER);
         assert_eq!(previous.island.expanded_slot_order()[2], IslandPanelSlot::Weather);
 
-        let mut config = Island::default();
-        config.expanded_slots = vec![IslandPanelSlot::Mail, IslandPanelSlot::Empty];
-        config.standby_icons = [vec![StandbyIcon::Empty, StandbyIcon::Quota], vec![]];
+        let config = Island {
+            expanded_slots: vec![IslandPanelSlot::Mail, IslandPanelSlot::Empty],
+            standby_icons: [vec![StandbyIcon::Empty, StandbyIcon::Quota], vec![]],
+            ..Default::default()
+        };
         let restored: Island = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
         assert_eq!(restored.expanded_slots, config.expanded_slots);
         assert_eq!(restored.expanded_slot_order()[0], IslandPanelSlot::Mail);
@@ -3154,14 +3728,22 @@ pause_fullscreen = false
         let mut cfg = AppConfig::parse("").unwrap();
         assert!(!cfg.island.companion_preferences.enabled);
         let ai = &mut cfg.island.bubble_ai;
+        assert!(!ai.is_task_configured(AiTask::Refill));
+        assert!(!ai.is_task_configured(AiTask::Live));
+        assert!(!ai.is_task_configured(AiTask::Persona));
         ai.api_key = "legacy-test".into();
+        assert!(ai.is_task_configured(AiTask::Refill));
+        assert!(ai.is_task_configured(AiTask::Live));
+        assert!(ai.is_task_configured(AiTask::Persona));
         let original = ai.pool_identity("skill");
         assert_eq!(ai.for_task(AiTask::Live).unwrap().active_profile().api_key, "legacy-test");
         let other = BUBBLE_AI_PRESETS.iter().find(|p| p.id != ai.provider).unwrap().id;
         ai.routes.refill = other.into();
         assert!(ai.for_task(AiTask::Refill).is_err());
+        assert!(!ai.is_task_configured(AiTask::Refill));
         ai.ensure_migrated();
         ai.profiles.entry(other.into()).or_default().api_key = "second-test".into();
+        assert!(ai.is_task_configured(AiTask::Refill));
         assert_eq!(ai.for_task(AiTask::Refill).unwrap().active_profile().api_key, "second-test");
         assert_eq!(ai.for_task(AiTask::Persona).unwrap().active_profile().api_key, "legacy-test");
         assert_ne!(ai.pool_identity("skill"), original);
@@ -3263,10 +3845,10 @@ pause_fullscreen = false
         }
     }
 
-    struct TestConfigDir(PathBuf);
+    pub(super) struct TestConfigDir(pub(super) PathBuf);
 
     impl TestConfigDir {
-        fn new(test: &str) -> Self {
+        pub(super) fn new(test: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("lumi-{test}-{}", std::process::id()));
             fs::create_dir(&dir).unwrap();
             Self(dir)
@@ -3584,6 +4166,105 @@ kind = "mini_spectrum"
     }
 
     #[test]
+    fn dock_desktop_sync_config_backward_compatible_and_validated() {
+        let legacy = AppConfig::parse("[dock]\n[[dock.bars]]\nid = 'main'").unwrap();
+        assert_eq!(legacy.dock.bars[0].desktop_sync, None);
+
+        let text = r#"
+[dock]
+[[dock.bars]]
+id = "desktop-sync"
+edge = "right"
+hide_mode = "auto_hide"
+[dock.bars.desktop_sync]
+enabled = true
+mode = "mirror"
+include_public_desktop = false
+max_items = 20
+"#;
+        let parsed = AppConfig::parse(text).unwrap();
+        let sync = parsed.dock.bars[0].desktop_sync.as_ref().unwrap();
+        assert!(sync.enabled);
+        assert_eq!(sync.mode, DockDesktopSyncMode::Mirror);
+        assert!(!sync.include_public_desktop);
+        assert_eq!(sync.max_items, 20);
+        assert_eq!(
+            AppConfig::parse(&toml::to_string_pretty(&parsed).unwrap()).unwrap(),
+            parsed
+        );
+
+        for invalid in [
+            text.replace("max_items = 20", "max_items = 0"),
+            text.replace("max_items = 20", "max_items = 25"),
+            text.replace("mode = \"mirror\"", "mode = \"unknown\""),
+        ] {
+            assert!(AppConfig::parse(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn add_desktop_sync_dock_bar_creates_right_autohide_bar() {
+        let dir = std::env::temp_dir().join(format!(
+            "lumi-core-desktop-sync-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.toml");
+
+        let mut config = AppConfig::default();
+        let id1 = config.add_desktop_sync_dock_bar(&config_path).unwrap();
+        assert_eq!(id1, "desktop-sync");
+        let bar = config.dock.bars.iter().find(|b| b.id == id1).unwrap();
+        assert_eq!(bar.edge, DockEdge::Right);
+        assert_eq!(bar.hide_mode, DockHideMode::AutoHide);
+        assert!(bar.edge_hint);
+        let sync = bar.desktop_sync.as_ref().unwrap();
+        assert!(sync.enabled);
+        assert_eq!(sync.mode, DockDesktopSyncMode::Inbox);
+        assert!(sync.include_public_desktop);
+        assert_eq!(sync.max_items, 16);
+
+        let id2 = config.add_desktop_sync_dock_bar(&config_path).unwrap();
+        assert_eq!(id2, "desktop-sync-2");
+
+        let state_path = AppConfig::desktop_sync_state_path(&config_path, &id1);
+        assert!(state_path.ends_with(Path::new("cache").join("dock_desktop_sync").join("desktop-sync.json")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unified_material_and_dock_follow_backward_compatible() {
+        // 旧配置缺省 unified_material 时自动补齐 liquid_glass，原有显式 Dock 材质不被静默改写
+        let legacy = AppConfig::parse(
+            r#"
+[aesthetics]
+glass_refraction = true
+"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.aesthetics.unified_material, "liquid_glass");
+        assert_eq!(
+            legacy.dock.bars[0].containers[0].material,
+            DockMaterial::ModularPills
+        );
+
+        // 新变体 Follow / Acrylic / Obsidian 正常解析与映射
+        assert_eq!(
+            DockMaterial::Follow.resolve_surface_key("obsidian"),
+            Some("obsidian")
+        );
+        assert_eq!(
+            DockMaterial::Follow.resolve_surface_key("glass"),
+            Some("liquid_glass")
+        );
+        assert_eq!(DockMaterial::Acrylic.resolve_surface_key("metal"), Some("acrylic"));
+        assert_eq!(DockMaterial::Obsidian.resolve_surface_key("paper"), Some("obsidian"));
+        assert_eq!(DockMaterial::Transparent.resolve_surface_key("paper"), None);
+    }
+
+    #[test]
     fn rejects_invalid_values_and_plaintext_fields() {
         assert!(AppConfig::parse("[visualizer]\nbar_count = 256").is_ok());
         assert!(AppConfig::parse("[visualizer]\nbar_count = 257").is_err());
@@ -3614,6 +4295,59 @@ kind = "mini_spectrum"
             "[island]\nfont_family = 'comic_sans'",
             "[island]\nrobot_padding_left = 3",
             "[island]\nrobot_padding_right = 37",
+        ] {
+            assert!(AppConfig::parse(invalid).is_err(), "expected invalid: {invalid}");
+        }
+    }
+
+    #[test]
+    fn desktop_lyrics_defaults_validation_and_layout_reset() {
+        let parsed = AppConfig::parse("").unwrap();
+        assert!(!parsed.lyrics.enabled);
+        assert_eq!(parsed.lyrics.layer, "floating");
+        assert_eq!(parsed.lyrics.style, "fluid");
+        assert_eq!(parsed.lyrics.render_mode, "yrc");
+        assert!(parsed.lyrics.show_translation);
+        assert_eq!(parsed.lyrics.font_size, 23);
+        assert_eq!(parsed.lyrics.anchor, "center");
+        assert_eq!(parsed.lyrics.width_mode, "standard");
+        assert!(!parsed.lyrics.can_edit_layout());
+
+        let mut custom = parsed.lyrics.clone();
+        custom.style = "dual".into();
+        custom.font_size = 30;
+        custom.show_translation = false;
+        custom.position = Some([120.0, 240.0]);
+        custom.size = Some([640.0, 140.0]);
+        custom.anchor = "floating".into();
+        custom.width_mode = "half".into();
+        custom.reset_default_layout();
+        assert_eq!(custom.position, None);
+        assert_eq!(custom.size, None);
+        assert_eq!(custom.anchor, "center");
+        assert_eq!(custom.width_mode, "standard");
+        assert_eq!(custom.style, "dual");
+        assert_eq!(custom.font_size, 30);
+        assert!(!custom.show_translation);
+
+        for invalid in [
+            "[lyrics]\nlayer = 'overlay'",
+            "[lyrics]\nstyle = 'unknown'",
+            "[lyrics]\nrender_mode = 'krc'",
+            "[lyrics]\nalign = 'justify'",
+            "[lyrics]\nanchor = 'top_left'",
+            "[lyrics]\nwidth_mode = 'wide'",
+            "[lyrics]\ntheme_mode = 'sepia'",
+            "[lyrics]\nfont_size = 15",
+            "[lyrics]\nfont_size = 39",
+            "[lyrics]\nopacity = 0.2",
+            "[lyrics]\nopacity = 1.2",
+            "[lyrics]\nopacity = nan",
+            "[lyrics]\noffset_ms = -10001",
+            "[lyrics]\noffset_ms = 10001",
+            "[lyrics]\nposition = [nan, 10.0]",
+            "[lyrics]\nsize = [100.0, 100.0]",
+            "[lyrics]\nsize = [600.0, 50.0]",
         ] {
             assert!(AppConfig::parse(invalid).is_err(), "expected invalid: {invalid}");
         }

@@ -168,7 +168,10 @@ pub(super) fn bind(ui: &SettingsCenter) {
                             }
                             return;
                         };
-                        if rows.iter().any(|v| v["probe"]["pending"] == true) {
+                        if rows.iter().any(|v| v["probe"]["pending"] == true)
+                            || (op == "start"
+                                && rows.iter().any(|v| v["active"] == true && v["ready"] != true))
+                        {
                             let weak = ui.as_weak();
                             slint::Timer::single_shot(
                                 std::time::Duration::from_secs(1),
@@ -200,8 +203,8 @@ pub(super) fn bind(ui: &SettingsCenter) {
                         let message = match op.as_str() {
                             "save" => "插件授权已保存",
                             "revoke" => "已撤销插件授权",
-                            "stop" => "插件已停用，授权已撤销",
-                            "start" => "正在启动插件，请稍后刷新",
+                            "stop" => "插件已停用，已保留 AI 授权",
+                            "start" => "插件已启用，正在启动",
                             _ => return,
                         };
                         s.invoke_notify_status(message.into());

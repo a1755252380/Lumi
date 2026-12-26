@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"
+    />
+    <title>Lumi 设置中心 · 气泡与语言（原型）</title>
+    <link rel="stylesheet" href="bubble-proactivity-v1.css" />
+  </head>
+  <body>
+    <aside class="sidebar" aria-label="设置导航">
+      <div class="brand">
+        <div class="logo" aria-hidden="true"><span></span></div>
+        <div>
+          <div class="brand-name">Lumi</div>
+          <div class="brand-ver">微光 · 原型</div>
+        </div>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-label">默认</div>
+        <button class="nav-item active" type="button" aria-current="page">灵动岛</button>
+        <button class="nav-item" type="button" id="navChatBtn">
+          <span>陪伴聊天</span>
+          <span class="nav-badge" id="chatUnreadBadge" hidden>0</span>
+        </button>
+        <button class="nav-item" type="button">个性化</button>
+        <button class="nav-item" type="button">设备与音频</button>
+        <button class="nav-item" type="button">数据与服务</button>
+        <button class="nav-item" type="button">配置中心</button>
+        <button class="nav-item" type="button">通用与外观</button>
+      </div>
+
+      <div class="sidebar-footer">
+        <button id="themeToggle" class="theme-btn" type="button" aria-pressed="false">浅色</button>
+        <span class="proto-pill">原型 v1.2</span>
+      </div>
+    </aside>
+
+    <main class="content">
+      <header class="page-header">
+        <div>
+          <h1>灵动岛</h1>
+          <div class="segment" role="tablist" aria-label="灵动岛子页面">
+            <button type="button" role="tab" aria-selected="false">布局与外显</button>
+            <button type="button" role="tab" aria-selected="false">展示内容</button>
+            <button type="button" role="tab" aria-selected="false">外观与动效</button>
+            <button type="button" role="tab" aria-selected="false">表情与互动</button>
+            <button type="button" role="tab" aria-selected="true" class="active">气泡与语言</button>
+          </div>
+        </div>
+        <div class="header-meta">
+          <span class="meta-chip">微光 · 活泼</span>
+          <button type="button" class="btn ghost" id="btnResetDemo">重置</button>
+        </div>
+      </header>
+
+      <!-- 顶部实时预览 + 聊天联动 -->
+      <section class="sandbox-grid" aria-label="实时预览">
+        <div class="card stage-card">
+          <div class="stage-head">
+            <div class="stage-title-row">
+              <h2>实时预览</h2>
+              <span class="pill-tag" id="stageStatusTag">适中 · 轻量引用</span>
+            </div>
+            <div class="stage-actions">
+              <button type="button" class="btn xs" id="btnSimPet">摸头</button>
+              <button type="button" class="btn xs" id="btnSimPoke">轻戳</button>
+              <button type="button" class="btn xs" id="btnSimQuietMute" hidden>解除静音</button>
+            </div>
+          </div>
+
+          <div class="wallpaper-stage">
+            <div class="island-wrap">
+              <div
+                class="island-pill"
+                id="islandPill"
+                title="点击轻戳"
+                tabindex="0"
+                role="button"
+                aria-label="模拟灵动岛"
+              >
+                <div class="robot-face" id="robotFace" data-mood="idle">
+                  <span class="eye left"></span>
+                  <span class="eye right"></span>
+                  <span class="mouth"></span>
+                </div>
+                <div class="island-track">
+                  <span>晴天 - 周杰伦</span>
+                  <span class="island-dot" id="islandChatDot" hidden></span>
+                </div>
+              </div>
+
+              <div
+                class="bubble-float"
+                id="bubbleFloat"
+                hidden
+                role="button"
+                tabindex="0"
+                title="左键续聊 · 右键挥走"
+              >
+                <span class="bubble-dot" id="bubbleToneDot"></span>
+                <span class="bubble-text" id="bubbleText"></span>
+                <span class="bubble-source" id="bubbleSource">L2</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="sim-bar">
+            <div class="sim-btns" id="simScenarioBtns">
+              <button type="button" class="btn xs" data-sim="bilibili">刷 B 站</button>
+              <button type="button" class="btn xs" data-sim="meeting_end">会议结束</button>
+              <button type="button" class="btn xs" data-sim="music">切歌</button>
+              <button type="button" class="btn xs" data-sim="typing_done">打字停手</button>
+              <button type="button" class="btn xs" data-sim="daydream">发呆自语</button>
+              <button type="button" class="btn xs" data-sim="focus_care">专注 60m</button>
+              <button type="button" class="btn xs subtle" data-sim="sys_copy">已复制</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card chat-card">
+          <div class="chat-head">
+            <h2>陪伴聊天</h2>
+            <span class="pill-tag soft" id="chatModeLabel">轻量引用</span>
+          </div>
+
+          <div class="chat-messages" id="chatMessages" aria-live="polite"></div>
+
+          <div class="chat-quote-bar" id="chatQuoteBar" hidden>
+            <div class="quote-content">
+              <span class="quote-badge">灵动岛</span>
+              <span class="quote-text" id="chatQuoteText"></span>
+            </div>
+            <div class="quote-actions">
+              <button type="button" class="btn xs primary" id="btnQuoteReply">接话</button>
+              <button type="button" class="btn xs ghost" id="btnQuoteDismiss" aria-label="忽略">×</button>
+            </div>
+          </div>
+
+          <form class="chat-input-row" id="chatForm">
+            <input type="text" id="chatInput" class="chat-input" placeholder="输入测试回复…" autocomplete="off" />
+            <button type="submit" class="btn primary">发送</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- 配置卡 1：主动打扰程度与免打扰规则 -->
+      <section class="card" aria-labelledby="proactivityHeading">
+        <div class="card-body">
+          <div class="row-between">
+            <h2 id="proactivityHeading">主动打扰程度</h2>
+            <span class="summary-inline" id="proactivitySummary">日常开口 · 场景感知 · L3 8次/天</span>
+          </div>
+
+          <div class="jelly-segment five-col" id="proactivitySegment" role="radiogroup" aria-label="主动打扰程度">
+            <button type="button" role="radio" data-level="silent" aria-checked="false">静默</button>
+            <button type="button" role="radio" data-level="restrained" aria-checked="false">克制</button>
+            <button type="button" role="radio" data-level="balanced" aria-checked="true" class="active">适中</button>
+            <button type="button" role="radio" data-level="lively" aria-checked="false">活跃</button>
+            <button type="button" role="radio" data-level="clingy" aria-checked="false">粘人</button>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="slider-block">
+            <div class="row-between">
+              <span class="field-label">主动气泡最短间隔</span>
+              <span class="value-readout" id="intervalReadout">30 秒</span>
+            </div>
+            <input type="range" id="intervalSlider" min="5" max="600" step="5" value="30" />
+            <div class="preset-chips" id="intervalPresets">
+              <button type="button" class="chip" data-val="5">5 秒</button>
+              <button type="button" class="chip" data-val="15">15 秒</button>
+              <button type="button" class="chip active" data-val="30">30 秒</button>
+              <button type="button" class="chip" data-val="60">1 分钟</button>
+              <button type="button" class="chip" data-val="300">5 分钟</button>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="toggle-row">
+            <span class="field-label">忙碌时自动降噪</span>
+            <button
+              type="button"
+              class="switch on"
+              id="busyMuteToggle"
+              role="switch"
+              aria-checked="true"
+              aria-label="忙碌时自动降噪"
+            >
+              <span class="thumb"></span>
+            </button>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="toggle-row">
+            <span class="field-label">全屏 / 勿扰时静音</span>
+            <button
+              type="button"
+              class="switch on"
+              id="fullscreenMuteToggle"
+              role="switch"
+              aria-checked="true"
+              aria-label="全屏与勿扰时静音"
+            >
+              <span class="thumb"></span>
+            </button>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="toggle-row">
+            <span class="field-label">右键关闭后暂时减少打扰</span>
+            <button
+              type="button"
+              class="switch on"
+              id="adaptiveToggle"
+              role="switch"
+              aria-checked="true"
+              aria-label="自适应频率"
+            >
+              <span class="thumb"></span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 配置卡 2：气泡融入陪伴聊天 -->
+      <section class="card" aria-labelledby="chatSyncHeading">
+        <div class="card-body">
+          <div class="toggle-row">
+            <div class="toggle-meta">
+              <h2 id="chatSyncHeading">气泡融入陪伴聊天</h2>
+              <span class="field-sub">按人格隔离 · 自动过滤系统提示</span>
+            </div>
+            <button
+              type="button"
+              class="switch on"
+              id="chatSyncToggle"
+              role="switch"
+              aria-checked="true"
+              aria-label="气泡融入陪伴聊天"
+            >
+              <span class="thumb"></span>
+            </button>
+          </div>
+
+          <div class="sync-details" id="chatSyncDetails">
+            <div class="divider"></div>
+
+            <div class="field-stack">
+              <div class="row-between">
+                <span class="field-label">融入方式</span>
+                <span class="summary-inline" id="syncModeHint">仅底栏引用，回复后入历史</span>
+              </div>
+              <div class="jelly-segment three-col" id="chatSyncModeSegment" role="radiogroup" aria-label="融入方式">
+                <button type="button" role="radio" data-mode="quote" aria-checked="true" class="active">轻量引用</button>
+                <button type="button" role="radio" data-mode="stream" aria-checked="false">融入对话流</button>
+                <button type="button" role="radio" data-mode="both" aria-checked="false">双模式</button>
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="toggle-row">
+              <span class="field-label">点击陪伴气泡直接续聊</span>
+              <button
+                type="button"
+                class="switch on"
+                id="clickToChatToggle"
+                role="switch"
+                aria-checked="true"
+                aria-label="点击气泡续聊"
+              >
+                <span class="thumb"></span>
+              </button>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="toggle-row">
+              <span class="field-label">隐私保护（不写入聊天历史）</span>
+              <button
+                type="button"
+                class="switch on"
+                id="privacyGuardToggle"
+                role="switch"
+                aria-checked="true"
+                aria-label="隐私保护"
+              >
+                <span class="thumb"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 既有配置区占位 -->
+      <section class="card muted-card" aria-label="既有配置">
+        <div class="card-body compact-row">
+          <span class="field-label">本地互动记忆 · AI 文案池与实时生成</span>
+          <div class="existing-pills">
+            <span class="pill-tag soft">L2 已开</span>
+            <span class="pill-tag soft" id="l3QuotaPill">L3 8次/天</span>
+          </div>
+        </div>
+      </section>
+
+      <footer class="proto-footer">离线原型 · 模拟数据，不读写真实配置</footer>
+    </main>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+    <script src="bubble-proactivity-v1.js"></script>
+  </body>
+</html>

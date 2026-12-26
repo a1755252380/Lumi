@@ -15,8 +15,10 @@ export component TitleTabBar inherits Rectangle {
     vertical-stretch: 0;
     horizontal-stretch: 0;
     border-radius: 14px;
-    background: Theme.dark-mode ? #FFFFFF0F : #0F172A0D;
-    drop-shadow-color: Theme.dark-mode ? #00000050 : #0F172A12;
+    border-width: Theme.glass || Theme.acrylic ? 1px : 0px;
+    border-color: Theme.glass ? Theme.card-border-color : Theme.border-subtle;
+    background: Theme.surface != 7 ? Theme.segment-track-brush : (Theme.dark-mode ? #FFFFFF0F : #0F172A0D);
+    drop-shadow-color: Theme.seamless ? transparent : (Theme.dark-mode ? #00000050 : #0F172A12);
     drop-shadow-offset-y: 2px;
     drop-shadow-blur: 8px;
 
@@ -182,7 +184,7 @@ export component TitleTabBar inherits Rectangle {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     color: !option.enabled ? Theme.text-muted.with-alpha(0.55)
-                        : tab-item.active ? #FFFFFF
+                        : tab-item.active ? (Theme.surface == 7 ? #FFFFFF : Theme.accent-ink)
                         : tab-touch.has-hover ? Theme.text-primary
                         : Theme.text-secondary;
                     font-size: 13px;

@@ -76,6 +76,12 @@ pub trait FeatureModule {
         false
     }
 
+    /// Whether the module currently needs periodic idle timer polling.
+    /// Sleeping modules return `false` so the host can stop the idle timer completely.
+    fn wants_idle_tick(&self) -> bool {
+        false
+    }
+
     /// Handle an explicit action targeted at this feature. Return `true` if handled.
     fn on_action(&mut self, _action: &ModuleAction, _ctx: &mut RuntimeContext<'_>) -> bool {
         false

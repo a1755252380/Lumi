@@ -2,14 +2,25 @@ import { Theme } from "theme.slint";
 
 export component SidebarBrand inherits HorizontalLayout {
     in property <string> subtitle;
+    in property <image> icon;
     height: 41px;
     padding-left: 10px;
     spacing: 10px;
-    Rectangle {
-        width: 28px; height: 28px;
-        border-radius: 10px;
-        background: @linear-gradient(135deg, Theme.accent-primary 0%, #5B9BF8 100%);
-        Rectangle { width: 10px; height: 10px; border-radius: 5px; background: #FFFFFF; }
+    VerticalLayout {
+        alignment: center;
+        width: 28px;
+        if root.icon.width > 0: Image {
+            width: 28px;
+            height: 28px;
+            source: root.icon;
+            image-fit: contain;
+        }
+        if root.icon.width == 0: Rectangle {
+            width: 28px; height: 28px;
+            border-radius: 10px;
+            background: Theme.surface != 7 ? Theme.accent-primary : @linear-gradient(135deg, Theme.accent-primary 0%, #5B9BF8 100%);
+            Rectangle { width: 10px; height: 10px; border-radius: 5px; background: Theme.surface != 7 ? Theme.accent-ink : #FFFFFF; }
+        }
     }
     VerticalLayout {
         alignment: center;
@@ -28,11 +39,22 @@ export component SidebarIndicator inherits Rectangle {
     height: 38px;
     y: root.selected * 42px;
     border-radius: 11px;
-    background: Theme.accent-soft;
-    drop-shadow-color: Theme.card-shadow;
-    drop-shadow-blur: 10px;
-    drop-shadow-offset-y: 1px;
+    background: Theme.nav-active-brush;
+    border-width: Theme.glass || Theme.acrylic || Theme.seamless ? 1px : 0px;
+    border-color: Theme.nav-active-border;
+    drop-shadow-color: Theme.nav-active-shadow;
+    drop-shadow-blur: Theme.seamless ? 14px : 10px;
+    drop-shadow-offset-y: Theme.seamless ? 3px : 1px;
     animate y { duration: Theme.anim-duration == 0ms ? 0ms : 380ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+    // Win11 亚克力 Fluent 强调色竖条指示器
+    if Theme.acrylic: Rectangle {
+        x: 3px;
+        y: 9px;
+        width: 3px;
+        height: parent.height - 18px;
+        border-radius: 1.5px;
+        background: Theme.accent-primary;
+    }
 }
 
 export component SidebarItem inherits Rectangle {
@@ -44,16 +66,25 @@ export component SidebarItem inherits Rectangle {
     callback activated;
     height: 38px;
     border-radius: 11px;
-    background: root.show-active-bg && root.active ? Theme.accent-soft
-        : nav-touch.has-hover && !root.active ? Theme.bg-card-hover : transparent;
-    drop-shadow-color: root.show-active-bg && root.active ? Theme.card-shadow : transparent;
-    drop-shadow-blur: 10px;
-    drop-shadow-offset-y: 1px;
+    background: root.show-active-bg && root.active ? Theme.nav-active-brush : transparent;
+    border-width: root.show-active-bg && root.active && (Theme.glass || Theme.acrylic || Theme.seamless) ? 1px : 0px;
+    border-color: Theme.nav-active-border;
+    drop-shadow-color: root.show-active-bg && root.active ? Theme.nav-active-shadow : transparent;
+    drop-shadow-blur: Theme.seamless ? 14px : 10px;
+    drop-shadow-offset-y: Theme.seamless ? 3px : 1px;
     animate background { duration: Theme.anim-duration == 0ms ? 0ms : 140ms; }
     accessible-role: button;
     accessible-label: root.active ? root.label + "，当前页" : root.label;
     accessible-enabled: root.enabled;
-    property <color> ink: root.active ? Theme.accent-text : (nav-touch.has-hover ? Theme.text-primary : Theme.text-muted);
+    property <color> ink: root.active ? Theme.nav-active-ink : Theme.text-muted;
+    if root.show-active-bg && root.active && Theme.acrylic: Rectangle {
+        x: 3px;
+        y: 9px;
+        width: 3px;
+        height: parent.height - 18px;
+        border-radius: 1.5px;
+        background: Theme.accent-primary;
+    }
     Path {
         x: 12px; y: 11px; width: 16px; height: 16px;
         viewbox-width: 24; viewbox-height: 24;

@@ -311,9 +311,9 @@ mod tests {
         let mut companion = Companion::default();
         let mut motion = CompanionMotion::default();
         let t = Instant::now();
-        for step in 0..=15 {
+        for step in 0..=10 {
             let now = t + Duration::from_millis(step * 100);
-            touch.track(Some((5 * (step as i32 - 8).abs(), 0)), now);
+            touch.track(Some((5 * (step as i32 - 5).abs(), 0)), now);
             if step == 0 {
                 continue;
             }
@@ -329,7 +329,7 @@ mod tests {
             };
             let (mood, reaction) = registry.tick(500, &ctx);
             assert!(mood.is_none());
-            if step < 15 {
+            if step < 10 {
                 assert!(reaction.is_none());
                 motion.notice(robot, touch.petting_in_progress(now), now);
                 assert_eq!(robot.current_reaction_expression(), Some(Face::Watching));

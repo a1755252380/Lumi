@@ -117,7 +117,7 @@ fn checksum(id: &str, millis: i64) -> String {
     // The protocol encodes exactly six bytes as eight base64url characters.
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut checksum = String::with_capacity(8 + id.len());
-    for chunk in bytes.chunks_exact(3) {
+    for chunk in bytes.as_chunks::<3>().0 {
         for index in [
             chunk[0] >> 2,
             (chunk[0] & 3) << 4 | chunk[1] >> 4,

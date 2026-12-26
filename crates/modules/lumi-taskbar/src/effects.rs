@@ -59,6 +59,7 @@ fn recover_window(hwnd: HWND) {
 const EFFECT_TIMER: usize = 44;
 const READY: u32 = WM_APP + 53;
 enum Request {
+    Stop,
     Scan,
     Click(u32, POINT, i16, Instant),
     UpdateConfig(Box<Taskbar>),
@@ -105,6 +106,11 @@ struct Content {
 }
 fn inside(r: RECT, p: POINT) -> bool {
     p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
+}
+
+fn hovered_bar(bars: impl IntoIterator<Item = (usize, RECT)>, p: POINT) -> Option<usize> {
+    bars.into_iter()
+        .find_map(|(hwnd, rect)| inside(rect, p).then_some(hwnd))
 }
 impl Content {
     fn blank(&self, p: POINT, rect: RECT) -> bool {
@@ -789,6 +795,7 @@ impl HotCornerState {
 }
 
 struct Worker {
+    handle: Option<std::thread::JoinHandle<()>>,
     alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
     tx: mpsc::SyncSender<Request>,
     rx: mpsc::Receiver<Vec<Bar>>,
@@ -797,12 +804,12 @@ struct Worker {
 impl Worker {
     fn start(host: HWND, c: &Taskbar) -> Option<Self> {
         let (tx, requests) = mpsc::sync_channel(12);
-        let (results, rx) = mpsc::channel();
+        let (results, rx) = mpsc::sync_channel(1);
         let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let active = alive.clone();
         let target = host.0 as usize;
         let mut cfg = c.clone();
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("lumi-taskbar-ui-automation".into())
             .spawn(move || {
                 // SAFETY: 工作线程独占 COM 公寓，先释放所有 UIA 对象再反初始化。
@@ -826,8 +833,12 @@ impl Worker {
                                 break;
                             }
                             match req {
+                                Request::Stop => break,
                                 Request::Scan => {
-                                    if results.send(scan(&ui, &cfg)).is_err() {
+                                    let bars = scan(&ui, &cfg);
+                                    if !active.load(std::sync::atomic::Ordering::Acquire)
+                                        || results.send(bars).is_err()
+                                    {
                                         break;
                                     }
                                     let _ = PostMessageW(hwnd, READY, WPARAM(0), LPARAM(0));
@@ -846,7 +857,46 @@ impl Worker {
             })
             .map_err(|e| eprintln!("任务栏增强线程启动失败：{e}"))
             .ok()?;
-        Some(Self { alive, tx, rx })
+        Some(Self {
+            handle: Some(handle),
+            alive,
+            tx,
+            rx,
+        })
+    }
+}
+
+// UIA 可能仍在等待外部窗口。快速重载时共用一个回收线程，清空后立即退出。
+// 限制等待中的句柄数，极端拥塞或线程创建失败时由系统在线程结束后回收资源。
+fn retire_worker(handle: std::thread::JoinHandle<()>) {
+    type Retired = std::collections::VecDeque<std::thread::JoinHandle<()>>;
+    static WAITING: std::sync::Mutex<Option<Retired>> = std::sync::Mutex::new(None);
+    let mut waiting = WAITING.lock().unwrap();
+    if let Some(queue) = waiting.as_mut() {
+        if queue.len() < 8 {
+            queue.push_back(handle);
+        }
+        return;
+    }
+    *waiting = Some(Retired::new());
+    let result = std::thread::Builder::new()
+        .name("lumi-taskbar-join".into())
+        .spawn(move || {
+            let mut current = handle;
+            loop {
+                let _ = current.join();
+                let mut waiting = WAITING.lock().unwrap();
+                match waiting.as_mut().and_then(Retired::pop_front) {
+                    Some(next) => current = next,
+                    None => {
+                        *waiting = None;
+                        break;
+                    }
+                }
+            }
+        });
+    if result.is_err() {
+        *waiting = None;
     }
 }
 
@@ -854,6 +904,11 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.alive
             .store(false, std::sync::atomic::Ordering::Release);
+        // 钩子可能仍持有发送端。主动唤醒空闲线程，队列满时由 alive 终止下一次接收。
+        let _ = self.tx.try_send(Request::Stop);
+        if let Some(handle) = self.handle.take() {
+            retire_worker(handle);
+        }
     }
 }
 
@@ -869,7 +924,7 @@ pub(super) struct Effects {
     sampler: Option<super::info_widget::MetricsSampler>,
     game_mode_suspend: bool,
     light: bool,
-    hovered_any: bool,
+    hovered_bar: Option<usize>,
     last: Instant,
     pending: bool,
 }
@@ -935,7 +990,7 @@ impl Effects {
             sampler: None,
             game_mode_suspend,
             light,
-            hovered_any: false,
+            hovered_bar: None,
             last: Instant::now(),
             pending: false,
         };
@@ -1063,9 +1118,10 @@ impl Effects {
         self.hot_corners
             .poll(&self.bars, &self.config, p, self.host);
         if self.config.hover_mode != "inherit" {
-            let hovered_now = self.bars.iter().any(|b| inside(b.rect, p));
-            if hovered_now != self.hovered_any {
-                self.hovered_any = hovered_now;
+            // 相邻屏幕底边对齐时，鼠标可直接跨栏，旧屏也需要退出悬停材质。
+            let hovered_now = hovered_bar(self.bars.iter().map(|b| (b.hwnd, b.rect)), p);
+            if hovered_now != self.hovered_bar {
+                self.hovered_bar = hovered_now;
                 let _ =
                     unsafe { PostMessageW(self.host, super::SHELL_REFRESH, WPARAM(0), LPARAM(0)) };
             }
@@ -1128,6 +1184,42 @@ impl Drop for Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shutdown_wakes_worker_while_hook_keeps_sender() {
+        for _ in 0..100 {
+            let worker = Worker::start(HWND::default(), &Taskbar::default()).unwrap();
+            let hook = worker.tx.clone();
+            let alive = std::sync::Arc::downgrade(&worker.alive);
+            drop(worker);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while alive.upgrade().is_some() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(alive.upgrade().is_none());
+            drop(hook);
+        }
+    }
+
+    #[test]
+    fn crossing_adjacent_taskbars_changes_hover_without_a_gap() {
+        let left = RECT {
+            left: -1920,
+            top: 1032,
+            right: 0,
+            bottom: 1080,
+        };
+        let right = RECT {
+            left: 0,
+            right: 1920,
+            ..left
+        };
+        let bars = [(1, left), (2, right)];
+        let at = |x, y| hovered_bar(bars, POINT { x, y });
+        assert_eq!(at(-1, 1040), Some(1));
+        assert_eq!(at(0, 1040), Some(2));
+        assert_eq!(at(0, 1031), None);
+    }
 
     #[test]
     fn restore_window_after_close_or_interruption() {

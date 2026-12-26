@@ -329,6 +329,30 @@ fn weather_smoke(exe: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// 新会话在 ready 后即可收到材质快照，不能把通知误当成下一条请求的应答。
+fn receive_fixture(client: &mut Client, directory: &Path, tag: &str, timeout: Duration) -> io::Result<Message> {
+    loop {
+        let message = client.receive(timeout)?;
+        if let Message::Call(call) = &message {
+            if call.method == lumi_sdk::surface::CHANGED {
+                assert!(tag.starts_with("fixture-1-"));
+                assert!(call.id.is_none());
+                let update: lumi_sdk::surface::Update = serde_json::from_value(call.params.clone())?;
+                assert_eq!(update.standalone.material, lumi_sdk::surface::Material::Metal);
+                fs::write(directory.join(format!("{tag}.surface")), format!("{:?}",update.embedded.material))?;
+                continue;
+            }
+            if call.method == rpc::THEME_CHANGED {
+                assert!(!tag.starts_with("fixture-1-"));
+                let old: rpc::ThemeChanged = serde_json::from_value(call.params.clone())?;
+                fs::write(directory.join(format!("{tag}.legacy")), old.light.to_string())?;
+                continue;
+            }
+        }
+        return Ok(message);
+    }
+}
+
 fn plugin() -> io::Result<()> {
     let exe = std::env::current_exe()?;
     let id = exe
@@ -347,9 +371,9 @@ fn plugin() -> io::Result<()> {
         .unwrap()
         .to_owned();
     let request = client.ready()?;
-    client.receive(WAIT)?.result(request)?;
+    receive_fixture(&mut client, directory, &tag, WAIT)?.result(request)?;
     let request = client.request(rpc::PING, Value::Null)?;
-    client.receive(WAIT)?.result(request)?;
+    receive_fixture(&mut client, directory, &tag, WAIT)?.result(request)?;
     let rejected = client.request(
         SLOT_UPSERT,
         json!({
@@ -357,7 +381,7 @@ fn plugin() -> io::Result<()> {
             "content": {"template":"progress", "title":"unexpected", "detail":"", "fraction":0.5}
         }),
     )?;
-    assert!(client.receive(WAIT)?.result(rejected).is_err());
+    assert!(receive_fixture(&mut client, directory, &tag, WAIT)?.result(rejected).is_err());
     let registered = client.request(
         SLOT_UPSERT,
         json!({
@@ -365,7 +389,7 @@ fn plugin() -> io::Result<()> {
             "content": {"template":"status", "title":id, "detail":initial}
         }),
     )?;
-    client.receive(WAIT)?.result(registered)?;
+    receive_fixture(&mut client, directory, &tag, WAIT)?.result(registered)?;
     if id == "fixture-0" {
         client.notify(rpc::PANEL_OVERLAY, json!({
             "token": pid, "kind": "confirm", "message": "测试确认"
@@ -373,7 +397,7 @@ fn plugin() -> io::Result<()> {
     }
     if id == "fixture-8" || id == "fixture-7" {
         let request = client.request(rpc::PERSONA_CURRENT, Value::Null)?;
-        let result = client.receive(WAIT)?.result(request);
+        let result = receive_fixture(&mut client, directory, &tag, WAIT)?.result(request);
         if id == "fixture-8" {
             assert_eq!(result?, json!({"binding":null,"revision":0}));
         } else {
@@ -386,7 +410,7 @@ fn plugin() -> io::Result<()> {
         if crash.exists() {
             std::process::exit(1);
         }
-        let frame = match client.receive(Duration::from_millis(100)) {
+        let frame = match receive_fixture(&mut client, directory, &tag, Duration::from_millis(100)) {
             Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
             result => result?,
         };
@@ -447,8 +471,9 @@ fn managed_plugins() -> Result<(), Box<dyn std::error::Error>> {
             &manifest,
             serde_json::to_vec(&json!({
                 "manifest_version": 1, "id": id, "name": id, "version": "0.1.0",
-                "kind": if index==8 {"sidecar"} else {"data"},
-                "capabilities": if index==8 {vec![rpc::PERSONA_BINDING]} else {vec![]},
+                "kind": if index==8 || index==1 {"sidecar"} else {"data"},
+                "autostart": true,
+                "capabilities": if index==8 {vec![rpc::PERSONA_BINDING]} else if index==1 {vec![lumi_sdk::surface::CAPABILITY]} else {vec![]},
                 "entry": filename, "protocol": {"min": 1, "max": 1},
                 "settings_schema": [{"key": "label", "label": "Label", "type": "text", "default": "first"}],
                 "slots": [
@@ -496,6 +521,18 @@ fn managed_plugins() -> Result<(), Box<dyn std::error::Error>> {
     // 真正的命名管道订阅和撤权，等待 ready 文件避免与握手首个请求竞态。
     wait_until(|| marker(directory, "fixture-8", "ready", "first"));
     let mut config = lumi_core::config::AppConfig::default();
+    config.aesthetics.unified_material = "metal".into();
+    config.general.settings_material = "paper".into();
+    host.sync_surfaces(&config);
+    host.broadcast_theme(true);
+    let themed = wait_until(|| marker(directory, "fixture-1", "surface", "Paper"));
+    wait_until(|| marker(directory, "fixture-0", "legacy", "true"));
+    config.general.settings_material = "original".into();
+    host.sync_surfaces(&config);
+    assert_eq!(wait_until(|| marker(directory, "fixture-1", "surface", "Metal")), themed);
+    config.general.settings_material = "paper".into();
+    host.sync_surfaces(&config);
+    assert_eq!(wait_until(|| marker(directory, "fixture-1", "surface", "Paper")), themed);
     config.plugins.share_persona_binding = true;
     host.sync_persona(&config);
     wait_until(|| marker(directory, "fixture-8", "persona", "bound"));
@@ -605,6 +642,7 @@ fn managed_plugins() -> Result<(), Box<dyn std::error::Error>> {
         marker_excluding(directory, running_id, "ready", "first", Some(&running_before))
     });
     assert_ne!(running_before, running_after);
+    assert_eq!(wait_until(|| marker_excluding(directory, running_id, "surface", "Paper", Some(&running_before))), running_after);
     assert!(directory.join(format!("{running_before}.stopped")).exists());
     let list_after = call(&endpoint, "extensions.list", Value::Null)?;
     let entries = list_after["entries"].as_array().unwrap();
@@ -630,7 +668,7 @@ fn managed_plugins() -> Result<(), Box<dyn std::error::Error>> {
             &installed_manifest_path,
             serde_json::to_vec(&json!({
                 "manifest_version": 1, "id": installed_id, "name": installed_id,
-                "version": version, "kind": "data", "entry": installed_exe_name,
+                "version": version, "kind": "data", "autostart": true, "entry": installed_exe_name,
                 "protocol": {"min": 1, "max": 1},
                 "settings_schema": [{"key": "label", "label": "Label", "type": "text", "default": "first"}],
                 "slots": [{"id": "exclusive", "mode": "exclusive", "group": "sample", "template": "status"}]

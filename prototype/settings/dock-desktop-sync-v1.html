@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lumi 设置中心原型 · 桌面联动 Dock v1</title>
+  <style>
+    :root {
+      --bg: #0f121a;
+      --card: #181d29;
+      --control: #222838;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #eef2ff;
+      --muted: #98a2b3;
+      --accent: #5b9bf8;
+      --accent-soft: rgba(91, 155, 248, 0.16);
+      --mint: #38d39f;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .wrap { max-width: 760px; margin: 0 auto; display: grid; gap: 16px; }
+    .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    button {
+      border: 1px solid var(--border);
+      background: var(--control);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    button.primary { background: var(--accent-soft); border-color: var(--accent); color: #cde1ff; font-weight: 600; }
+    button:hover { filter: brightness(1.1); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .card-head {
+      padding: 12px 16px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+      font-size: 13px;
+    }
+    .row:last-child { border-bottom: none; }
+    .chips { display: flex; gap: 8px; padding: 12px 16px; flex-wrap: wrap; }
+    .chip {
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--control);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .chip.active { border-color: var(--accent); background: var(--accent-soft); color: #d8e8ff; }
+    .seg { display: inline-flex; background: var(--control); border-radius: 8px; padding: 2px; border: 1px solid var(--border); }
+    .seg button { border: none; background: transparent; padding: 5px 12px; border-radius: 6px; }
+    .seg button.active { background: var(--accent-soft); color: #d8e8ff; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .toast {
+      position: fixed; right: 24px; bottom: 24px;
+      padding: 10px 14px; border-radius: 10px;
+      background: #1f2937; border: 1px solid var(--accent);
+      font-size: 12.5px; opacity: 0; transform: translateY(8px);
+      transition: opacity .2s ease, transform .2s ease; pointer-events: none;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div>
+        <div style="font-size:18px;font-weight:700;">Dock 栏 · 桌面联动交互原型（隔离模拟）</div>
+        <div class="muted">仅使用内存模拟数据，演示新建桌面联动 Dock、模式切换与自动消失状态提示</div>
+      </div>
+      <div class="actions">
+        <button id="btn-add-normal">+ 新增 Dock</button>
+        <button id="btn-add-sync" class="primary">+ 桌面联动栏</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">容器列表</div>
+      <div class="chips" id="chips"></div>
+    </div>
+
+    <div class="card" id="sync-card">
+      <div class="card-head">桌面联动（快捷方式与文件）</div>
+      <div class="row">
+        <div>
+          <div>启用桌面联动</div>
+          <div class="muted">将桌面新增的快捷方式与文件动态映射到当前 Dock，不写入静态配置</div>
+        </div>
+        <input type="checkbox" id="chk-enabled" />
+      </div>
+      <div id="sync-details">
+        <div class="row">
+          <span>同步模式</span>
+          <div class="seg">
+            <button id="mode-inbox">新增收件箱</button>
+            <button id="mode-mirror">实时镜像</button>
+          </div>
+        </div>
+        <div class="row">
+          <span>包含公共桌面（Public\Desktop）</span>
+          <input type="checkbox" id="chk-public" />
+        </div>
+        <div class="row">
+          <span>最大展示数量（超出后末尾附带桌面栈）</span>
+          <div>
+            <input type="range" id="rng-max" min="1" max="24" value="16" />
+            <span id="lbl-max" style="margin-left:8px;">16 个</span>
+          </div>
+        </div>
+        <div class="row">
+          <span>桌面同步状态维护</span>
+          <div class="actions">
+            <button id="btn-restore">恢复已隐藏项</button>
+            <button id="btn-reset">重置桌面基线</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const bars = [
+      { id: "main", edge: "悬浮", sync: { enabled: false, mode: "inbox", includePublic: true, maxItems: 16 } },
+      { id: "desktop-sync", edge: "右侧 · 自动隐藏", sync: { enabled: true, mode: "inbox", includePublic: true, maxItems: 16 } }
+    ];
+    let selected = 1;
+    let toastTimer = null;
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+    }
+
+    function render() {
+      const chips = document.getElementById("chips");
+      chips.innerHTML = "";
+      bars.forEach((bar, i) => {
+        const div = document.createElement("div");
+        div.className = "chip" + (i === selected ? " active" : "");
+        div.textContent = `Dock ${i + 1}${bar.sync.enabled ? " · 桌面联动" : ""} · ${bar.edge}`;
+        div.onclick = () => { selected = i; render(); };
+        chips.appendChild(div);
+      });
+      const cur = bars[selected];
+      document.getElementById("chk-enabled").checked = cur.sync.enabled;
+      document.getElementById("sync-details").style.display = cur.sync.enabled ? "block" : "none";
+      document.getElementById("mode-inbox").classList.toggle("active", cur.sync.mode === "inbox");
+      document.getElementById("mode-mirror").classList.toggle("active", cur.sync.mode === "mirror");
+      document.getElementById("chk-public").checked = cur.sync.includePublic;
+      document.getElementById("rng-max").value = cur.sync.maxItems;
+      document.getElementById("lbl-max").textContent = `${cur.sync.maxItems} 个`;
+    }
+
+    document.getElementById("btn-add-normal").onclick = () => {
+      bars.push({ id: `dock-${bars.length + 1}`, edge: "悬浮", sync: { enabled: false, mode: "inbox", includePublic: true, maxItems: 16 } });
+      selected = bars.length - 1;
+      render();
+      showToast("已新增普通 Dock 容器。");
+    };
+    document.getElementById("btn-add-sync").onclick = () => {
+      bars.push({ id: `desktop-sync-${bars.length}`, edge: "右侧 · 自动隐藏", sync: { enabled: true, mode: "inbox", includePublic: true, maxItems: 16 } });
+      selected = bars.length - 1;
+      render();
+      showToast("已新建右侧自动隐藏的桌面联动 Dock。");
+    };
+    document.getElementById("chk-enabled").onchange = (e) => { bars[selected].sync.enabled = e.target.checked; render(); };
+    document.getElementById("mode-inbox").onclick = () => { bars[selected].sync.mode = "inbox"; render(); };
+    document.getElementById("mode-mirror").onclick = () => { bars[selected].sync.mode = "mirror"; render(); };
+    document.getElementById("chk-public").onchange = (e) => { bars[selected].sync.includePublic = e.target.checked; render(); };
+    document.getElementById("rng-max").oninput = (e) => { bars[selected].sync.maxItems = Number(e.target.value); render(); };
+    document.getElementById("btn-restore").onclick = () => showToast("已恢复当前桌面联动栏所有隐藏项。");
+    document.getElementById("btn-reset").onclick = () => showToast("已将当前桌面重置为新的收件箱基线。");
+
+    render();
+  </script>
+</body>
+</html>

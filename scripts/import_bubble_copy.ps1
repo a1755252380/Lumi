@@ -1,7 +1,8 @@
 ﻿param(
     [Parameter(Mandatory = $false)]
     [string]$SourcePath = "",
-    [switch]$NoPause
+    [switch]$NoPause,
+    [switch]$CheckOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -61,6 +62,12 @@ if ($Pack.shared_slots) {
     }
 }
 
+# 对齐 Rust str::chars().count()。代理对算一个标量值，变体选择符单独计数。
+function Get-BubbleScalarCount {
+    param([string]$Text)
+    return [Text.Encoding]::UTF32.GetByteCount($Text) / 4
+}
+
 function Expand-SamplePattern {
     param(
         [string]$Pattern,
@@ -69,8 +76,8 @@ function Expand-SamplePattern {
         [bool]$PickLongest
     )
     $result = $Pattern
-    $matches = [regex]::Matches($result, '\[([^\[\]]+)\]')
-    foreach ($m in $matches) {
+    $slotMatches = [regex]::Matches($result, '\[([^\[\]]+)\]')
+    foreach ($m in $slotMatches) {
         $key = $m.Groups[1].Value
         $choices = $null
         if ($LocalMap.ContainsKey($key)) {
@@ -80,7 +87,7 @@ function Expand-SamplePattern {
         }
         if ($choices -and $choices.Count -gt 0) {
             if ($PickLongest) {
-                $pick = ($choices | Sort-Object { ([string]$_).Length } -Descending | Select-Object -First 1)
+                $pick = ($choices | Sort-Object { Get-BubbleScalarCount ([string]$_) } -Descending | Select-Object -First 1)
             } else {
                 $pick = $choices[0]
             }
@@ -91,7 +98,9 @@ function Expand-SamplePattern {
     $result = $result.Replace("{streak_min}", "45")
     $result = $result.Replace("{fullscreen_min}", "15")
     $result = $result.Replace("{cpu_pct}", "92")
-    return $result.Trim()
+    # 与 sanitize_bubble_copy 相同，先替换换行，再裁去两端空白和包裹符号。
+    $wrappers = [char[]]@(0x22, 0x27, 0x201C, 0x201D, 0x300C, 0x300D, 0x2022, 0x2D)
+    return ($result -replace '[\r\n]', ' ').Trim().Trim($wrappers).Trim()
 }
 
 Write-Host "[2/4] 正在校验 Schema、字数上限、违禁词与 Emoji 占比..."
@@ -165,9 +174,9 @@ foreach ($evProp in $Pack.events.PSObject.Properties) {
             }
         }
         $longest = Expand-SamplePattern -Pattern ([string]$r.pattern) -LocalMap $LocalMap -SharedMap $SharedMap -PickLongest $true
-        $charCount = ([System.Globalization.StringInfo]::new($longest)).LengthInTextElements
+        $charCount = Get-BubbleScalarCount $longest
         if ($charCount -gt 22) {
-            Write-Host "  [警告] 事件 '$evKey' 最长拼接约 $charCount 字 (>22 字上限): $longest" -ForegroundColor Yellow
+            Write-Host "  [警告] 事件 '$evKey' 规则 '$($r.id)' 样本有 $charCount 个 Unicode 标量值 (上限 22): $longest" -ForegroundColor Yellow
             $WarnCount++
         }
         foreach ($bad in $ForbiddenWords) {
@@ -185,6 +194,11 @@ Write-Host "  统计：共 $EventCount 个事件 / $RuleCount 条规则 / 词块
 if ($ErrorCount -gt 0) {
     Write-Host "[中止] 检测到 $ErrorCount 个严重错误，未写入目标词库。" -ForegroundColor Red
     exit 4
+}
+
+if ($CheckOnly) {
+    Write-Host "[完成] 仅校验，未写入词库或备份。"
+    exit 0
 }
 
 Write-Host "[3/4] 正在备份已有词库（如存在）..."

@@ -21,6 +21,7 @@ pub const TOGGLE_VISUALIZER: usize = 9;
 pub const TOGGLE_DEVICES: usize = 10;
 pub const TOGGLE_CAPTURE_PRIVACY: usize = 12;
 pub const TOGGLE_AUTOSTART: usize = 13;
+pub const TOGGLE_LYRICS: usize = 14;
 pub const OPEN_MAIL: usize = 16;
 pub const CHECK_UPDATE: usize = 17;
 
@@ -135,6 +136,7 @@ impl Tray {
             AppendMenuW(menu.0, checked(config.dock.enabled), TOGGLE_DOCK, w!("桌面 Dock 栏"))?;
             AppendMenuW(menu.0, checked(config.taskbar.enabled), TOGGLE_TASKBAR, w!("透明任务栏"))?;
             AppendMenuW(menu.0, checked(config.visualizer.enabled), TOGGLE_VISUALIZER, w!("音乐频谱"))?;
+            AppendMenuW(menu.0, checked(config.lyrics.enabled), TOGGLE_LYRICS, w!("桌面歌词"))?;
             AppendMenuW(menu.0, checked(config.devices.enabled), TOGGLE_DEVICES, w!("无线外设电量"))?;
             AppendMenuW(menu.0, MF_SEPARATOR, 0, None)?;
             AppendMenuW(

@@ -61,6 +61,10 @@ use crate::{
     providers::{MediaSource, Services, bubble_ai::BubbleAiService, refresh_endpoints},
 };
 use super::{file_drop::FileDropRegistration, robot_activity::RobotActivity, side_dodge::SideDodge};
+#[cfg(test)]
+#[path = "drag_tests.rs"]
+mod drag_tests;
+
 pub(crate) struct Drag {
     origin: POINT,
     grab_offset: POINT,
@@ -69,6 +73,19 @@ pub(crate) struct Drag {
     last_center: (f32, f32),
     velocity_dips: (f32, f32),
     hit_wall: i8,
+    painted: Option<DragSurface>,
+}
+
+// 位置本身不影响画面，只有窗口内的布局和裁剪保持不变时才可沿用已提交的帧。
+#[derive(PartialEq)]
+struct DragSurface {
+    monitor: RECT,
+    dpi: u32,
+    edge: DockEdge,
+    mode: IslandMode,
+    size: (i32, i32),
+    content: [f32; 4],
+    visible_width: i32,
 }
 
 fn passed_drag_threshold(origin: POINT, cursor: POINT) -> bool {
@@ -83,6 +100,7 @@ fn released_action(pressed: Option<IslandHit>, released: Option<IslandHit>) -> O
 #[derive(Clone, Copy)]
 pub(crate) enum ContentDrag {
     Seek,
+    Volume,
     LocalPager {
         origin: POINT,
         tier: lumi_island::LayoutTier,
@@ -331,6 +349,13 @@ pub struct Scene {
     companion: super::companionship::Companion,
     companion_motion: Option<CompanionMotion>,
     pending_ambient: Option<BubbleIntent>,
+    active_bubble_meta: Option<(BubbleIntent, String)>,
+    fg_activity_current: super::signal_probes::ForegroundActivity,
+    fg_activity_since: Option<Instant>,
+    meeting_active_since: Option<Instant>,
+    last_music_title: String,
+    music_title_since: Option<Instant>,
+    music_commented: bool,
     bubble_ai: BubbleAiService,
     bubble_tail: BubbleTail,
     bubble_island_hit: Option<RECT>,
@@ -367,7 +392,7 @@ pub struct Scene {
     poke_count: u8,
     pub(crate) lyric_deadline: Option<Instant>,
     pub(crate) monitor: HMONITOR,
-    spectrum_monitor: HMONITOR,
+    pub(crate) spectrum_monitor: HMONITOR,
     pub(crate) spectrum_allowed: bool,
     spectrum_battery: bool,
     pub(crate) docked_by_drag: bool,
@@ -395,8 +420,13 @@ pub struct Scene {
 impl Scene {
     pub(crate) fn new(host: HWND, config: &Island, events: EventSink) -> Self {
         let mut bubble_copy = BubbleCopyEngine::default();
-        if config.companion_preferences.enabled {
+        bubble_copy.set_proactivity(config.companion_preferences.proactivity);
+        if config.companion_preferences.enabled || config.companion_preferences.interval_seconds > 0 {
             bubble_copy.set_min_ambient_interval(config.companion_preferences.global_interval_secs());
+        } else {
+            bubble_copy.set_min_ambient_interval(u64::from(
+                config.companion_preferences.proactivity.suggested_interval_secs(),
+            ));
         }
         Self {
             file_drop: None,
@@ -407,6 +437,13 @@ impl Scene {
             companion: Default::default(),
             companion_motion: Self::motion_allowed(config).then(CompanionMotion::default),
             pending_ambient: None,
+            active_bubble_meta: None,
+            fg_activity_current: super::signal_probes::ForegroundActivity::Other,
+            fg_activity_since: None,
+            meeting_active_since: None,
+            last_music_title: String::new(),
+            music_title_since: None,
+            music_commented: false,
             bubble_ai: BubbleAiService::default(),
             bubble_tail: BubbleTail::TopLeft,
             bubble_island_hit: None,
@@ -658,11 +695,31 @@ impl Scene {
         }
         self.refresh_companion_motion(&config.island);
         self.companion.configure(&config.island);
+        if previous.island.companion_preferences.proactivity != config.island.companion_preferences.proactivity
+            || !config.island.companion_preferences.adaptive
+        {
+            self.companion.clear_temp_mute();
+        }
+        if previous.island.companion_preferences.chat_sync_enabled
+            && !config.island.companion_preferences.chat_sync_enabled
+        {
+            lumi_core::bubble_chat_bridge::clear_bridge();
+        }
+        self.bubble_copy
+            .set_proactivity(config.island.companion_preferences.proactivity);
         self.bubble_copy.set_min_ambient_interval(
-            if config.island.companion_preferences.enabled {
+            if config.island.companion_preferences.enabled
+                || config.island.companion_preferences.interval_seconds > 0
+            {
                 config.island.companion_preferences.global_interval_secs()
             } else {
-                15
+                u64::from(
+                    config
+                        .island
+                        .companion_preferences
+                        .proactivity
+                        .suggested_interval_secs(),
+                )
             },
         );
         if previous.island.bubble_ai != config.island.bubble_ai
@@ -672,6 +729,7 @@ impl Scene {
             || previous.island.robot_companion_style != config.island.robot_companion_style
         {
             self.bubble_ai.cancel_pending();
+            self.bubble_ai.invalidate_schedule();
             self.pending_ambient = None;
         }
         self.state.sync_monitor_settings(
@@ -801,7 +859,10 @@ impl Scene {
             "primary" => configured_monitor("primary"),
             "secondary" => lumi_core::display::monitors().into_iter()
                 .find(|m| !m.primary).map_or_else(|| configured_monitor("primary"), |m| m.handle),
-            _ => self.monitor,
+            "" | "island" => self.monitor,
+            name => lumi_core::display::monitors().into_iter()
+                .find(|m| m.matches_name(name))
+                .map_or(self.monitor, |m| m.handle),
         };
         if monitor != self.spectrum_monitor {
             self.reset_spectrum_window();
@@ -1346,6 +1407,12 @@ impl Scene {
         if let Some(kind) = probes.clipboard_event {
             self.push_clipboard_pulse(kind);
         }
+        if probes.foreground_activity != self.fg_activity_current {
+            self.fg_activity_current = probes.foreground_activity;
+            self.fg_activity_since = Some(now);
+        } else if self.fg_activity_since.is_none() {
+            self.fg_activity_since = Some(now);
+        }
         self.timeline_signals.sample_system_habits(now);
         self.timeline_signals.prune_windows(now);
 
@@ -1514,7 +1581,8 @@ impl Scene {
 
             let allow_companion = config.robot_companionship
                 && config.companion_style() != lumi_core::config::RobotCompanionStyle::Quiet
-                && !self.timeline_signals.dnd_enabled;
+                && (!config.companion_preferences.fullscreen_mute
+                    || !self.timeline_signals.dnd_enabled);
 
             let dodge = if allow_companion && !self.timeline_registry.has_domain("window_avoidance")
             {
@@ -1559,16 +1627,27 @@ impl Scene {
                     .set_mood_details(lumi_island::GestureOverride::Auto, None, false);
             }
 
+            if config.robot_bubbles && config.bubble_ai.l2_enabled {
+                self.bubble_ai.maybe_schedule_refill(
+                    &config.bubble_ai,
+                    timeline_ctx.companion_style,
+                    timeline_ctx.local_minute,
+                );
+            }
+            let mute_gate_quiet = config.companion_preferences.fullscreen_mute
+                && (self.timeline_signals.dnd_enabled
+                    || self.foreground.state == ForegroundState::Fullscreen);
             if let Some(ready_l3) = self.bubble_ai.poll_l3(
                 &config.bubble_ai,
-                config.robot_bubbles
-                    && !self.timeline_signals.dnd_enabled
-                    && self.foreground.state != ForegroundState::Fullscreen,
+                config.robot_bubbles && !mute_gate_quiet,
             ) {
                 let event = self.pending_ambient.take();
-                if self.emit_bubble(host, config, ready_l3)? && event.is_some() {
-                    self.companion.shown(config, event.as_ref(), Instant::now());
-                }
+                let l3_text = ready_l3.text.clone();
+                if self.emit_bubble(host, config, ready_l3)?
+                    && let Some(intent) = event.as_ref() {
+                        self.record_companion_bubble(config, intent, &l3_text);
+                        self.companion.shown(config, Some(intent), Instant::now());
+                    }
             }
             if let Some(mut r) = reg_reaction {
                 let persona = config.bubble_ai.personas.current();
@@ -1604,7 +1683,8 @@ impl Scene {
                 }
                 use super::companionship::Mood;
                 let mut mood = Mood::Neutral;
-                let quiet = timeline_ctx.dnd_enabled || timeline_ctx.foreground_fullscreen;
+                let quiet = config.companion_preferences.fullscreen_mute
+                    && (timeline_ctx.dnd_enabled || timeline_ctx.foreground_fullscreen);
                 let can_observe = !quiet
                     && self.visible
                     && !self.avoidance.is_squeezed()
@@ -1754,6 +1834,7 @@ impl Scene {
                 if let Some((intent, slots, req)) = bubble_plan {
                     self.bubble_ai.cancel_pending();
                     self.pending_ambient = None;
+                    let proactivity = config.companion_preferences.proactivity;
                     let deferred_to_l3 = beat.line.is_none()
                         && config.bubble_ai.l3_enabled
                         && persona.is_none_or(|p| {
@@ -1761,14 +1842,20 @@ impl Scene {
                                 .get(intent.event_key())
                                 .is_none_or(|r| r.lines.is_empty())
                         })
-                        && BubbleAiService::is_l3_whitelisted(&intent, &slots)
-                        && self
-                            .bubble_ai
-                            .request_l3(&config.bubble_ai, &intent, &slots, req.clone());
+                        && BubbleAiService::is_l3_whitelisted(&intent, &slots, proactivity)
+                        && self.bubble_ai.request_l3(
+                            &config.bubble_ai,
+                            proactivity,
+                            &intent,
+                            &slots,
+                            req.clone(),
+                        );
                     self.pending_ambient = (ambient && deferred_to_l3).then(|| intent.clone());
                     let matches_story = beat.line.is_none_or(|line| req.text.contains(line));
+                    let req_text = req.text.clone();
                     if !deferred_to_l3 && self.emit_bubble(host, config, req)? {
                         story_bubble = matches_story;
+                        self.record_companion_bubble(config, &intent, &req_text);
                         if ambient {
                             self.companion.shown(config, Some(&intent), Instant::now());
                         }
@@ -1800,6 +1887,52 @@ impl Scene {
                     seconds,
                     lumi_island::ReactionPriority::Ambient,
                 );
+                if let Some((intent, detail)) = sample.bubble {
+                    let allow = match intent {
+                        BubbleIntent::IdleDaydream => {
+                            config.companion_preferences.proactivity.allow_daydream_bubble()
+                        }
+                        BubbleIntent::VideoSlacking => {
+                            config.companion_preferences.proactivity.allow_scene_awareness()
+                        }
+                        BubbleIntent::RobotTease => true,
+                        _ => config.companion_preferences.proactivity.allow_ambient(),
+                    };
+                    if allow {
+                        let ambient = !matches!(intent, BubbleIntent::RobotTease);
+                        self.emit_proactive_bubble(
+                            host,
+                            config,
+                            &timeline_ctx,
+                            intent,
+                            detail,
+                            ambient,
+                        )?;
+                    }
+                }
+            } else {
+                // 桌面场景感知（会议结束迎回、听歌切歌点评、前台应用大类切换）
+                if allow_companion
+                    && config.robot_bubbles
+                    && config.companion_preferences.proactivity.allow_scene_awareness()
+                    && !self.bubble_state.is_visible()
+                    && let Some((intent, detail, expr)) =
+                        self.poll_scene_awareness(&timeline_ctx)
+                    {
+                        self.state.robot.react_with_priority(
+                            expr,
+                            2.4,
+                            lumi_island::ReactionPriority::Ambient,
+                        );
+                        self.emit_proactive_bubble(
+                            host,
+                            config,
+                            &timeline_ctx,
+                            intent,
+                            detail,
+                            true,
+                        )?;
+                    }
             }
             let salary_reacted = self.state.poll_salary_reactions();
             if self.state.advance_robot(Duration::ZERO) || salary_reacted || gaze_changed {
@@ -1947,18 +2080,24 @@ impl Scene {
         self.tick = now;
         let was_animating = self.state.is_animating();
         let was_dragging = self.drag.is_some();
+        let was_active = self.drag.as_ref().is_some_and(|drag| drag.active);
         let moved = self.advance_drag(dt, &config.island);
         let lyric_changed = self.state.sync_lyric_transition(&config.island);
+        let allow_l3_poll = config.island.robot_bubbles
+            && (!config.island.companion_preferences.fullscreen_mute
+                || (!self.timeline_signals.dnd_enabled
+                    && self.foreground.state != ForegroundState::Fullscreen));
         if let Some(ready_l3) = self.bubble_ai.poll_l3(
             &config.island.bubble_ai,
-            config.island.robot_bubbles
-                && !self.timeline_signals.dnd_enabled
-                && self.foreground.state != ForegroundState::Fullscreen,
+            allow_l3_poll,
         ) {
             let event = self.pending_ambient.take();
-            if self.emit_bubble(host, &config.island, ready_l3)? && event.is_some() {
-                self.companion.shown(&config.island, event.as_ref(), Instant::now());
-            }
+            let l3_text = ready_l3.text.clone();
+            if self.emit_bubble(host, &config.island, ready_l3)?
+                && let Some(intent) = event.as_ref() {
+                    self.record_companion_bubble(&config.island, intent, &l3_text);
+                    self.companion.shown(&config.island, Some(intent), Instant::now());
+                }
         }
         let presentation_changed = self.state.advance_presentation(dt);
         let bubble_was_visible = self.bubble_state.is_visible();
@@ -1980,7 +2119,8 @@ impl Scene {
         } else if seek_finished || released || (was_dragging && self.drag.is_none()) {
             self.redraw(host, &config.island)?;
         } else if changed || moved || settled || content_changed {
-            self.draw(host, &config.island)?;
+            let position_only = moved && !changed && !settled && !content_changed;
+            self.draw_frame(host, &config.island, position_only)?;
         } else if bubble_changed || (bubble_was_visible && !self.bubble_state.is_visible()) {
             self.draw_bubble_overlay(host, &config.island)?;
         }
@@ -1988,7 +2128,8 @@ impl Scene {
         if self.running_frames.is_none() && self.visible {
             self.device.as_ref().unwrap().trim();
         }
-        if moved || released || (was_dragging && self.drag.is_none()) {
+        // 拖动开始时取消悬停计时，结束时重新命中；按住期间无需逐帧查找桌面编辑窗口。
+        if (moved && !was_active) || released || (was_dragging && self.drag.is_none()) {
             self.check_hover(host, config)?;
         }
         Ok(())
@@ -2033,13 +2174,19 @@ impl Scene {
     }
 
     pub(crate) fn draw(&mut self, host: HWND, config: &Island) -> WinResult<()> {
+        self.draw_frame(host, config, false).map(|_| ())
+    }
+
+    fn draw_frame(&mut self, host: HWND, config: &Island, position_only: bool) -> WinResult<bool> {
         let monitor = self.island_layout_monitor();
         let window = self.window.as_mut().unwrap();
         let dpi = window.dpi();
         self.state.fit_expanded_to_monitor(monitor, dpi);
+        let floating = self.drag.as_ref().and_then(|drag| drag.floating);
         let compute_bounds = |dpi, state: &IslandState| {
             let mut bounds = state.surface_bounds(monitor, dpi);
-            if let Some(position) = self.drag.as_ref().and_then(|drag| drag.floating) {
+            let visible_width = bounds.right.min(monitor.right) - bounds.left;
+            let bounds = if let Some(position) = floating {
                 RECT {
                     left: position.x,
                     top: position.y,
@@ -2061,13 +2208,14 @@ impl Scene {
                     }
                 }
                 bounds
-            }
+            };
+            (bounds, visible_width)
         };
         let strip_ready = self.chat_strip_ready;
         let progress = self.chat_strip_progress;
         // 展开期间固定交换链大小，按实际屏幕坐标对齐聊天面板，兼容负坐标副屏。
         let geometry = |dpi, state: &IslandState| {
-            let mut bounds = compute_bounds(dpi, state);
+            let (mut bounds, visible_width) = compute_bounds(dpi, state);
             let mut frame = IslandFrame::new(monitor, dpi, state);
             if strip_ready {
                 let compact = state.target_bounds(monitor, dpi);
@@ -2079,10 +2227,10 @@ impl Scene {
                 bounds.left = left;
                 bounds.right = left + width;
             }
-            (bounds, frame)
+            (bounds, frame, visible_width)
         };
         let mut actual_dpi = dpi;
-        let (mut bounds, mut frame) = geometry(dpi, &self.state);
+        let (mut bounds, mut frame, visible_width) = geometry(dpi, &self.state);
         let device = self.device.as_mut().unwrap();
         let draw_frame = |window: &mut OverlayWindow,
                           device: &Device,
@@ -2098,7 +2246,28 @@ impl Scene {
                 }
             })
         };
-        if let Err(error) = draw_frame(window, device, bounds, actual_dpi, &frame, &self.state) {
+        let previous = self.drag.as_mut().and_then(|drag| drag.painted.take());
+        let surface = (self.drag.as_ref().is_some_and(|drag| drag.active)
+            && !strip_ready
+            && !self.chat_docked)
+            .then(|| DragSurface {
+                monitor,
+                dpi,
+                edge: self.state.edge(),
+                mode: self.state.mode(),
+                size: (bounds.right - bounds.left, bounds.bottom - bounds.top),
+                content: [frame.x, frame.y, frame.width, frame.height],
+                visible_width,
+            });
+        let reuse = position_only
+            && self.visible
+            && self.island_bounds.is_some()
+            && surface.is_some()
+            && previous == surface;
+        // 移动窗口后仍需检查跨屏 DPI，并同步命中区、侧栏及气泡。
+        if reuse {
+            window.set_bounds(bounds)?;
+        } else if let Err(error) = draw_frame(window, device, bounds, actual_dpi, &frame, &self.state) {
             if !Device::is_loss(error.code()) {
                 return Err(error);
             }
@@ -2117,10 +2286,13 @@ impl Scene {
         if next_dpi != actual_dpi {
             actual_dpi = next_dpi;
             self.state.fit_expanded_to_monitor(monitor, actual_dpi);
-            (bounds, frame) = geometry(actual_dpi, &self.state);
+            (bounds, frame, _) = geometry(actual_dpi, &self.state);
             draw_frame(window, device, bounds, actual_dpi, &frame, &self.state)?;
         }
         self.island_bounds = Some(bounds);
+        if next_dpi == dpi && let Some(drag) = &mut self.drag {
+            drag.painted = surface;
+        }
         let hit_bounds = RECT {
             left: bounds.left + to_pixels(frame.x, actual_dpi),
             top: bounds.top + to_pixels(frame.y, actual_dpi),
@@ -2163,7 +2335,7 @@ impl Scene {
             self.hide_bubble(Some(host), !config.robot_bubbles);
         }
         crate::modules::chat::sync_face(&self.state, false);
-        Ok(())
+        Ok(reuse && next_dpi == dpi)
     }
 
     pub(crate) fn update_media(
@@ -2233,6 +2405,10 @@ impl Scene {
         }
     }
 
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     pub(crate) fn update_spectrum(
         &mut self,
         host: HWND,
@@ -2243,6 +2419,7 @@ impl Scene {
         if self.visible && self.state.mode() == IslandMode::Peek && !self.needs_frames() {
             self.redraw(host, &config.island)?;
         }
+        let dragging = self.is_dragging();
         if let Some(spectrum) = &mut self.spectrum {
             let now = Instant::now();
             let elapsed = spectrum
@@ -2251,11 +2428,38 @@ impl Scene {
                 .map_or_else(|| frame_interval(60), |tick| now - tick);
             spectrum.state.update_bars(bars, elapsed.as_secs_f32());
             spectrum.state.update_borderless(&bars, elapsed.as_secs_f32(), &config.visualizer);
-            if spectrum.audio_frame_due(now) {
+            if dragging {
+                // 灵动岛拖动期间合并频谱更新，不在随机相位打断主岛帧，
+                // 统一在岛帧刚提交、下一帧预算最充裕的窗口内补绘。
+                spectrum.mark_pending_audio_redraw();
+            } else if spectrum.audio_frame_due(now, false) {
                 self.redraw_spectrum(host, config);
             }
         }
         Ok(())
+    }
+
+    /// 在灵动岛帧刚提交后（距下一帧截止时间最充裕）补绘被延迟的桌面频谱。
+    pub(crate) fn flush_deferred_spectrum(&mut self, host: HWND, config: &AppConfig) {
+        let dragging = self.is_dragging();
+        let now = Instant::now();
+        let should_draw = self.spectrum.as_ref().is_some_and(|spectrum| {
+            if !spectrum.has_pending_audio_redraw() || !spectrum.audio_frame_due(now, dragging) {
+                return false;
+            }
+            if !dragging {
+                return true;
+            }
+            // 仅当距下一岛帧仍有足够余量容纳桌面频谱绘制时才提交，避免拖慢主岛帧间隔。
+            self.running_frames.as_ref().is_none_or(|timer| {
+                let remaining = timer.remaining(now);
+                let needed = spectrum.estimated_draw_cost() + Duration::from_micros(600);
+                remaining >= needed
+            })
+        });
+        if should_draw {
+            self.redraw_spectrum(host, config);
+        }
     }
 
     pub(crate) fn idle_spectrum(&mut self, host: HWND, config: &AppConfig) -> WinResult<()> {
@@ -2349,14 +2553,22 @@ impl Scene {
     }
 
     pub(crate) fn tick_spectrum_idle(&mut self, host: HWND, config: &AppConfig) -> Option<Visualizer> {
-        if !self.spectrum_idle_timer {
+        if !self.spectrum_idle_timer || self.is_dragging() {
             return None;
         }
         let monitor = self.spectrum_monitor;
         let spectrum = self.spectrum.as_mut()?;
         let update = spectrum.poll_tools(monitor, &config.visualizer, self.state.light_mode);
         // 播放时由音频帧驱动，悬停检查不得额外提交一帧。
-        if !spectrum.state.active {
+        // 工具栏仍每 40ms 命中检测。稳定待机呼吸每两拍绘制，编辑与淡出保持原速。
+        if !spectrum.state.active
+            && (update.is_some()
+                || spectrum.editing()
+                || spectrum.tools_visible()
+                || !config.visualizer.idle_breathing
+                || self.spectrum_battery
+                || spectrum.tick.is_none_or(|at| at.elapsed() >= Duration::from_millis(70)))
+        {
             self.redraw_spectrum(host, config);
         }
         update
@@ -2430,6 +2642,7 @@ impl Scene {
             last_center: (center_x as f32, center_y as f32),
             velocity_dips: (0.0, 0.0),
             hit_wall: 0,
+            painted: None,
         });
     }
 
@@ -2461,7 +2674,11 @@ impl Scene {
                 self.content_drag = Some(ContentDrag::Seek);
                 self.state.preview_seek(fraction);
             }
-            Some(IslandHit::PanelPage(_) | IslandHit::LyricOffset(_)) => {}
+            Some(IslandHit::SetOutputVolume { fraction }) => {
+                self.content_drag = Some(ContentDrag::Volume);
+                crate::providers::audio::set_output_volume(&mut self.state, fraction);
+            }
+            Some(IslandHit::PanelPage(_) | IslandHit::LyricOffset(_) | IslandHit::ToggleOutputMute) => {}
             _ => {
                 if let Some((frame, scale)) = self.island_frame() {
                     let fx = point.x as f32 * scale;
@@ -2493,6 +2710,12 @@ impl Scene {
                 self.state
                     .preview_seek(frame.seek_fraction(point.x as f32 * scale, &self.state))
             }),
+            Some(ContentDrag::Volume) => self
+                .island_frame()
+                .and_then(|(frame, scale)| frame.volume_fraction(point.x as f32 * scale, &self.state))
+                .is_some_and(|fraction| {
+                    crate::providers::audio::set_output_volume(&mut self.state, fraction)
+                }),
             Some(ContentDrag::LocalPager {
                 origin,
                 tier,
@@ -2593,6 +2816,7 @@ impl Scene {
                 }
                 true
             }
+            Some(ContentDrag::Volume) => true,
             Some(ContentDrag::LocalPager {
                 tier,
                 dx,
@@ -2616,6 +2840,7 @@ impl Scene {
     pub(crate) fn cancel_content_drag(&mut self) {
         match self.content_drag.take() {
             Some(ContentDrag::Seek) => self.state.cancel_seek(),
+            Some(ContentDrag::Volume) => {}
             Some(ContentDrag::LocalPager { locked: true, .. }) => self.state.cancel_local_drag(),
             Some(ContentDrag::LocalPager { locked: false, .. }) => {}
             Some(ContentDrag::Page { delta: Some(_), .. }) => {
@@ -2704,7 +2929,7 @@ impl Scene {
     }
 
     pub(crate) fn advance_drag(&mut self, dt: Duration, config: &Island) -> bool {
-        let Some(mut drag) = self.drag.take() else {
+        let Some(drag) = self.drag.take() else {
             return false;
         };
         let mut cursor = POINT::default();
@@ -2715,6 +2940,17 @@ impl Scene {
             return true;
         }
         let held = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+        self.drag_sample(drag, cursor, held, dt, config)
+    }
+
+    fn drag_sample(
+        &mut self,
+        mut drag: Drag,
+        cursor: POINT,
+        held: bool,
+        dt: Duration,
+        config: &Island,
+    ) -> bool {
         let moved = drag.active || passed_drag_threshold(drag.origin, cursor);
         if !held {
             if moved {
@@ -2831,11 +3067,11 @@ impl Scene {
             }
             drag.hit_wall = wall;
             let clamped = raw_anchor.clamp(min_anchor, max_anchor);
-            let snap = monitor_changed || drag.floating.is_some() || edge != current_edge;
+            // 按住时中心直接跟手，速度仍驱动果冻形变，松手后再由弹簧接管位置。
             drag.floating = None;
             self.docked_by_drag = true;
             self.state
-                .drag_move(edge, &config.style, clamped, v_tan, snap);
+                .drag_move(edge, &config.style, clamped, v_tan, true);
         } else {
             drag.hit_wall = 0;
             let frame = IslandFrame::new(monitor, dpi, &self.state);
@@ -3040,7 +3276,10 @@ impl Scene {
             self.bubble_ai.cancel_pending();
             let req = BubbleRequest::companion(text)
                 .with_priority(lumi_island::ReactionPriority::Interactive);
-            self.emit_bubble(host, config, req)?;
+            let req_text = req.text.clone();
+            if self.emit_bubble(host, config, req)? {
+                self.record_companion_bubble(config, &intent, &req_text);
+            }
         }
         Ok(())
     }

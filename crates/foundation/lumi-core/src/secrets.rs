@@ -199,6 +199,30 @@ pub fn delete(name: &str) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// 测试凭据 RAII 清理守卫，防止断言失败或中断后残留条目占满系统 Windows 凭据管理器。
+    struct SecretGuard {
+        name: String,
+    }
+
+    impl SecretGuard {
+        fn new(prefix: &str) -> Self {
+            Self {
+                name: unique_name(prefix),
+            }
+        }
+    }
+
+    impl Drop for SecretGuard {
+        fn drop(&mut self) {
+            let _ = delete(&self.name);
+            for idx in 0..8 {
+                if let Ok(chunk) = chunk_target(&self.name, idx) {
+                    let _ = delete_raw(&chunk);
+                }
+            }
+        }
+    }
+
     fn unique_name(prefix: &str) -> String {
         format!(
             "test:{prefix}:{}:{}",
@@ -212,68 +236,72 @@ mod tests {
 
     #[test]
     fn credential_manager_round_trip() {
-        let name = unique_name("short");
-        write(&name, b"synthetic test value").unwrap();
-        let stored = read(&name);
-        delete(&name).unwrap();
+        let guard = SecretGuard::new("short");
+        let name = guard.name.as_str();
+        write(name, b"synthetic test value").unwrap();
+        let stored = read(name);
+        delete(name).unwrap();
         assert_eq!(
             stored.unwrap().as_deref(),
             Some(b"synthetic test value".as_slice())
         );
-        assert_eq!(read(&name).unwrap(), None);
+        assert_eq!(read(name).unwrap(), None);
     }
 
     #[test]
     fn credential_manager_large_secret_round_trip() {
-        let name = unique_name("large");
+        let guard = SecretGuard::new("large");
+        let name = guard.name.as_str();
         let payload: Vec<u8> = (0..(MAX_BLOB_SIZE * 3 + 137))
             .map(|i| b'a' + (i % 26) as u8)
             .collect();
-        write(&name, &payload).unwrap();
-        let stored = read(&name).unwrap();
+        write(name, &payload).unwrap();
+        let stored = read(name).unwrap();
         assert_eq!(stored.as_deref(), Some(payload.as_slice()));
 
-        delete(&name).unwrap();
-        assert_eq!(read(&name).unwrap(), None);
+        delete(name).unwrap();
+        assert_eq!(read(name).unwrap(), None);
         for idx in 0..4 {
-            assert_eq!(read_raw(&chunk_target(&name, idx).unwrap()).unwrap(), None);
+            assert_eq!(read_raw(&chunk_target(name, idx).unwrap()).unwrap(), None);
         }
     }
 
     #[test]
     fn credential_manager_overwrite_cleans_up_stale_chunks() {
-        let name = unique_name("overwrite");
+        let guard = SecretGuard::new("overwrite");
+        let name = guard.name.as_str();
         let large = vec![b'x'; MAX_BLOB_SIZE * 3 + 10];
         let medium = vec![b'y'; MAX_BLOB_SIZE + 42];
         let small = b"short-token";
 
-        write(&name, &large).unwrap();
-        assert_eq!(read(&name).unwrap().as_deref(), Some(large.as_slice()));
+        write(name, &large).unwrap();
+        assert_eq!(read(name).unwrap().as_deref(), Some(large.as_slice()));
 
-        write(&name, &medium).unwrap();
-        assert_eq!(read(&name).unwrap().as_deref(), Some(medium.as_slice()));
-        assert_eq!(read_raw(&chunk_target(&name, 2).unwrap()).unwrap(), None);
-        assert_eq!(read_raw(&chunk_target(&name, 3).unwrap()).unwrap(), None);
+        write(name, &medium).unwrap();
+        assert_eq!(read(name).unwrap().as_deref(), Some(medium.as_slice()));
+        assert_eq!(read_raw(&chunk_target(name, 2).unwrap()).unwrap(), None);
+        assert_eq!(read_raw(&chunk_target(name, 3).unwrap()).unwrap(), None);
 
-        write(&name, small).unwrap();
-        assert_eq!(read(&name).unwrap().as_deref(), Some(small.as_slice()));
+        write(name, small).unwrap();
+        assert_eq!(read(name).unwrap().as_deref(), Some(small.as_slice()));
         for idx in 0..4 {
-            assert_eq!(read_raw(&chunk_target(&name, idx).unwrap()).unwrap(), None);
+            assert_eq!(read_raw(&chunk_target(name, idx).unwrap()).unwrap(), None);
         }
 
-        delete(&name).unwrap();
-        assert_eq!(read(&name).unwrap(), None);
+        delete(name).unwrap();
+        assert_eq!(read(name).unwrap(), None);
     }
 
     #[test]
     fn credential_manager_manifest_prefix_literal_round_trip() {
-        let name = unique_name("prefix");
+        let guard = SecretGuard::new("prefix");
+        let name = guard.name.as_str();
         let mut payload = CHUNK_MANIFEST_PREFIX.to_vec();
         payload.extend_from_slice(b"literal-value");
-        write(&name, &payload).unwrap();
-        let stored = read(&name).unwrap();
-        delete(&name).unwrap();
+        write(name, &payload).unwrap();
+        let stored = read(name).unwrap();
+        delete(name).unwrap();
         assert_eq!(stored.as_deref(), Some(payload.as_slice()));
-        assert_eq!(read(&name).unwrap(), None);
+        assert_eq!(read(name).unwrap(), None);
     }
 }

@@ -25,7 +25,14 @@ pub(super) fn structured_payload(
         )
     {
         body["response_format"] = serde_json::json!({"type":"json_object"});
-        if model.starts_with("deepseek-v4") {
+        if model.starts_with("deepseek-v4")
+            || (model == "deepseek-flash"
+                && matches!(
+                    options.source,
+                    crate::ai_usage::UsageKind::ImportAnalysis
+                        | crate::ai_usage::UsageKind::LineGen
+                ))
+        {
             body["thinking"] = serde_json::json!({"type":"disabled"});
         }
     }
@@ -153,6 +160,15 @@ mod tests {
         );
         assert_eq!(payload["response_format"]["type"], "json_object");
         assert_eq!(payload["thinking"]["type"], "disabled");
+        let flash = structured_payload(
+            "https://api.deepseek.com",
+            "deepseek-flash",
+            "JSON",
+            "sample",
+            options,
+            true,
+        );
+        assert_eq!(flash["thinking"]["type"], "disabled");
         let custom = structured_payload(
             "https://example.com",
             "deepseek-v4-pro",

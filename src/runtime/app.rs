@@ -58,6 +58,7 @@ fn sync_feature_tick_timer(
     host: HWND,
     config: &AppConfig,
     animating: bool,
+    needs_idle_tick: bool,
     current_ms: &mut Option<u32>,
 ) {
     let has_widgets = config.widgets.enabled && config.widgets.slots().contains(&true);
@@ -65,9 +66,9 @@ fn sync_feature_tick_timer(
         Some(16)
     } else if config.aesthetics.ambient_particles != "off" {
         Some(33)
-    } else if has_widgets {
-        // 空闲时仅做微秒级桌面指针命中检测（无脏位不重绘），保证悬停/按压与静默环境态即时响应。
-        Some(45)
+    } else if has_widgets || needs_idle_tick {
+        // 空闲时仅做微秒级桌面指针命中检测（无脏位不重绘）；休眠模块返回 false 可彻底停掉定时器。
+        Some(50)
     } else if config.aesthetics.auto_day_night_theme || config.aesthetics.hide_desktop_icons {
         Some(1000)
     } else {
@@ -102,64 +103,6 @@ fn format_startup_connected_devices(devices: &[WirelessDevice]) -> Option<String
         Some(format!("{}、{}", first.name, second.name))
     } else {
         Some(format!("{}、{} 等 {count} 台", first.name, second.name))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::format_startup_connected_devices;
-    use lumi_core::event::{BatteryReading, DeviceKind, DeviceTransport, WirelessDevice};
-
-    fn device(name: &str, online: bool) -> WirelessDevice {
-        WirelessDevice {
-            id: name.into(),
-            name: name.into(),
-            kind: DeviceKind::Unknown,
-            transport: DeviceTransport::Bluetooth,
-            online,
-            battery: None,
-            left: None,
-            right: None,
-            case: None,
-        }
-    }
-
-    #[test]
-    fn startup_connected_devices_ignores_empty_and_offline_lists() {
-        assert_eq!(format_startup_connected_devices(&[]), None);
-        assert_eq!(format_startup_connected_devices(&[device("Mouse", false)]), None);
-    }
-
-    #[test]
-    fn startup_connected_devices_formats_one_without_battery() {
-        let devices = [device("Offline", false), device("Mouse", true)];
-        assert_eq!(format_startup_connected_devices(&devices).as_deref(), Some("Mouse"));
-    }
-
-    #[test]
-    fn startup_connected_devices_uses_lowest_battery() {
-        let mut airpods = device("AirPods Pro", true);
-        airpods.left = Some(BatteryReading { percent: 90, charging: None });
-        airpods.right = Some(BatteryReading { percent: 85, charging: None });
-        assert_eq!(
-            format_startup_connected_devices(&[airpods]).as_deref(),
-            Some("AirPods Pro · 85%"),
-        );
-    }
-
-    #[test]
-    fn startup_connected_devices_formats_two_names() {
-        let devices = [device("A", true), device("B", true)];
-        assert_eq!(format_startup_connected_devices(&devices).as_deref(), Some("A、B"));
-    }
-
-    #[test]
-    fn startup_connected_devices_counts_three_online_devices() {
-        let devices = [device("A", true), device("B", true), device("C", true)];
-        assert_eq!(
-            format_startup_connected_devices(&devices).as_deref(),
-            Some("A、B 等 3 台"),
-        );
     }
 }
 
@@ -200,16 +143,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         config.general.autostart_high_priority,
         false,
     );
-    let (sender, receiver) = mpsc::channel();
-    let events = EventSink {
-        sender,
-        thread: unsafe { GetCurrentThreadId() },
-    };
+    let events = EventSink::new(unsafe { GetCurrentThreadId() });
+    #[cfg(debug_assertions)]
+    let _resource_monitor = crate::host::resources::start(&events);
     let mut services = Services::default();
     // 登录时让插件宿主与任务栏、音频及场景初始化并行，避免序控等待所有桌面服务。
     // configure 会复用已启动的宿主，启动失败时仍可重试。
     if std::env::args_os().any(|arg| arg == "--lumi-login") {
-        services.configure_dev_plugins(config.plugins.enabled, events.thread);
+        services.configure_dev_plugins(&config, events.thread);
     }
     let config_events = events.clone();
     let _watcher = hot_reload::watch(&path, move |event| config_events.send(event))?;
@@ -286,7 +227,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         };
         registry.on_config(&config, None, &mut ctx);
     }
-    sync_feature_tick_timer(host.0, &config, false, &mut feature_tick_ms);
+    sync_feature_tick_timer(
+        host.0,
+        &config,
+        false,
+        registry.wants_idle_tick(),
+        &mut feature_tick_ms,
+    );
 
     let mut available_update: Option<String> = None;
     let (update_tx, update_rx) = mpsc::channel::<String>();
@@ -333,6 +280,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         {
             scene.redraw(host.0, &config.island)?;
         }
+        events.queue.recover();
+        if let Some(wnp) = &services.wnp {
+            wnp.events.recover();
+        }
         let island_frame = scene.running_frames.as_ref().map(|timer| timer.handle());
         let dock_frame = scene.dock.frame_handle();
         if let Some(first) = island_frame.or(dock_frame) {
@@ -349,32 +300,29 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             if ready == WAIT_FAILED {
                 return Err(windows::core::Error::from_win32().into());
             }
-            let island_ready = island_frame.is_some() && ready == WAIT_OBJECT_0;
+            let island_ready = island_frame.is_some_and(|handle| {
+                ready == WAIT_OBJECT_0 || unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0
+            });
             let dock_ready = dock_frame.is_some_and(|handle| {
                 ready.0 == WAIT_OBJECT_0.0 + u32::from(island_frame.is_some())
                     || (island_ready && unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0)
             });
-            if dock_ready {
-                scene.frame_dock();
-            }
             if island_ready {
                 scene.frame(host.0, &config, &services)?;
                 if let Some(extensions) = &services.dev_plugins {
-            extensions.set_sidecar_anchor(if scene.visible && !scene.settings_preview {
-                scene.sidecar_anchor
-            } else {
-                None
-            });
-        }
-        scene.flush_audio_endpoints(&config);
-                let mut ctx = RuntimeContext {
-                    host: host.0,
-                    config: &config,
-                    config_path: &path,
-                    events: &events,
-                };
-                registry.poll_providers(&mut ctx);
-                let _ = registry.tick_features(Instant::now(), &mut ctx);
+                    extensions.set_sidecar_anchor(if scene.visible && !scene.settings_preview {
+                        scene.sidecar_anchor
+                    } else {
+                        None
+                    });
+                }
+                scene.flush_audio_endpoints(&config);
+                // 岛帧刚提交后距下一帧截止时间最充裕，按节流与帧预算补绘被延后的桌面频谱。
+                scene.flush_deferred_spectrum(host.0, &config);
+                // 桌面模块由 FEATURE_TICK_TIMER 独立驱动，避免随灵动岛刷新率重复轮询。
+            }
+            if dock_ready {
+                scene.frame_dock();
             }
             if !unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
                 continue;
@@ -485,7 +433,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 let mut refresh = false;
                 let mut redraw = false;
                 let mut media_changed = false;
-                for event in receiver.try_iter() {
+                for event in events.queue.take() {
                     {
                         let mut ctx = RuntimeContext {
                             host: host.0,
@@ -701,11 +649,97 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                                 widget_writes.submit(&path, &events, old, config.widgets.clone());
                             }
                         }
+                        LumiEvent::DesktopLyricsUpdated(lyrics_cfg) => {
+                            if config.lyrics != *lyrics_cfg {
+                                config.lyrics = *lyrics_cfg;
+                                local_edit = true;
+                                let _ = config_file.schedule(host.0);
+                                let sync = lyrics.sync_track(
+                                    &mut scene.state,
+                                    &config,
+                                    events.thread,
+                                    services.external_timeline(),
+                                );
+                                if let Some(shared) = sync.broadcast {
+                                    let mut ctx = RuntimeContext {
+                                        host: host.0,
+                                        config: &config,
+                                        config_path: &path,
+                                        events: &events,
+                                    };
+                                    registry.dispatch_event(
+                                        &LumiEvent::LyricsUpdated(shared),
+                                        &mut ctx,
+                                    );
+                                }
+                                sync_feature_tick_timer(
+                                    host.0,
+                                    &config,
+                                    false,
+                                    registry.wants_idle_tick(),
+                                    &mut feature_tick_ms,
+                                );
+                            }
+                        }
+                        LumiEvent::MediaControl(cmd) => {
+                            match cmd {
+                                lumi_core::event::MediaControlCommand::Previous => {
+                                    services.control(IslandHit::MediaPrev);
+                                }
+                                lumi_core::event::MediaControlCommand::TogglePlayPause => {
+                                    services.control(IslandHit::MediaPlayPause);
+                                }
+                                lumi_core::event::MediaControlCommand::Next => {
+                                    services.control(IslandHit::MediaNext);
+                                }
+                                lumi_core::event::MediaControlCommand::Seek(seconds) => {
+                                    if seconds.is_finite() && seconds >= 0.0 {
+                                        if services.media_source != MediaSource::Smtc {
+                                            let _ = services.seek_external(
+                                                seconds,
+                                                scene.state.seek_duration(),
+                                            );
+                                        } else if let Some(smtc) = &services.smtc {
+                                            let _ = smtc.seek(seconds);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        LumiEvent::OpenCompanionChat => {
+                            if config.island.enabled {
+                                let _ = crate::modules::chat::dock(
+                                    &mut scene,
+                                    host.0,
+                                    &config.island,
+                                    true,
+                                );
+                            } else {
+                                crate::host::panels::open_panel(
+                                    lumi_core::settings_ipc::CHAT_TITLE,
+                                    "--chat",
+                                );
+                            }
+                        }
                         _ => {}
                     }
                 }
                 if media_changed {
-                    lyrics.sync_track(&mut scene.state, &config.island, events.thread, None);
+                    let sync = lyrics.sync_track(
+                        &mut scene.state,
+                        &config,
+                        events.thread,
+                        services.external_timeline(),
+                    );
+                    if let Some(shared) = sync.broadcast {
+                        let mut ctx = RuntimeContext {
+                            host: host.0,
+                            config: &config,
+                            config_path: &path,
+                            events: &events,
+                        };
+                        registry.dispatch_event(&LumiEvent::LyricsUpdated(shared), &mut ctx);
+                    }
                 }
                 if refresh {
                     scene.audio_endpoints_refreshed = true;
@@ -716,6 +750,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 if redraw {
                     scene.redraw(host.0, &config.island)?;
                 }
+                sync_feature_tick_timer(
+                    host.0,
+                    &config,
+                    false,
+                    registry.wants_idle_tick(),
+                    &mut feature_tick_ms,
+                );
                 None
             }
             COMPANION_EVENTS => {
@@ -764,7 +805,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     scene.sync_plugin_timer(host.0, updates.next_expiration)?;
                 }
                 if let Some(connection) = &services.wnp {
-                    for event in connection.events.try_iter() {
+                    for event in connection.events.take() {
                         match event {
                             BridgeEvent::MediaUpdated(info, progress, timeline) => {
                                 services.wnp_snapshot = Some(ExternalMedia { info, progress, timeline });
@@ -785,25 +826,99 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 redraw |=
                     services.sync_media_source(&mut scene, &config, pipe_updated, wnp_updated);
                 if pipe_updated || wnp_updated {
-                    redraw |= lyrics.sync_track(
+                    {
+                        let mut ctx = RuntimeContext {
+                            host: host.0,
+                            config: &config,
+                            config_path: &path,
+                            events: &events,
+                        };
+                        if let Some((_, ext)) = services.active_external() {
+                            registry.dispatch_event(
+                                &LumiEvent::MediaUpdated(Some(ext.info.clone())),
+                                &mut ctx,
+                            );
+                            registry.dispatch_event(
+                                &LumiEvent::MediaProgressUpdated(ext.progress),
+                                &mut ctx,
+                            );
+                        } else {
+                            registry.dispatch_event(
+                                &LumiEvent::MediaUpdated(services.smtc_snapshot.0.clone()),
+                                &mut ctx,
+                            );
+                            registry.dispatch_event(
+                                &LumiEvent::MediaProgressUpdated(services.smtc_snapshot.1),
+                                &mut ctx,
+                            );
+                        }
+                    }
+                    let sync = lyrics.sync_track(
                         &mut scene.state,
-                        &config.island,
+                        &config,
                         events.thread,
                         services.external_timeline(),
                     );
+                    redraw |= sync.redraw;
+                    if let Some(shared) = sync.broadcast {
+                        let mut ctx = RuntimeContext {
+                            host: host.0,
+                            config: &config,
+                            config_path: &path,
+                            events: &events,
+                        };
+                        registry.dispatch_event(&LumiEvent::LyricsUpdated(shared), &mut ctx);
+                    }
                 }
                 if redraw && config.island.enabled {
                     scene.redraw(host.0, &config.island)?;
                 }
+                sync_feature_tick_timer(
+                    host.0,
+                    &config,
+                    false,
+                    registry.wants_idle_tick(),
+                    &mut feature_tick_ms,
+                );
                 None
             }
             LYRICS_READY => {
-                if lyrics.apply_result(&mut scene.state) {
+                let sync = lyrics.apply_result(&mut scene.state);
+                if let Some(shared) = sync.broadcast {
+                    let mut ctx = RuntimeContext {
+                        host: host.0,
+                        config: &config,
+                        config_path: &path,
+                        events: &events,
+                    };
+                    registry.dispatch_event(&LumiEvent::LyricsUpdated(shared), &mut ctx);
+                }
+                if sync.redraw && config.island.enabled {
                     scene.redraw(host.0, &config.island)?;
                 }
+                sync_feature_tick_timer(
+                    host.0,
+                    &config,
+                    false,
+                    registry.wants_idle_tick(),
+                    &mut feature_tick_ms,
+                );
                 None
             }
             SPECTRUM_EVENT => {
+                // 合并线程队列中积压的频谱通知，本轮只读取并处理最新一帧。
+                let mut extra = MSG::default();
+                while unsafe {
+                    PeekMessageW(
+                        &mut extra,
+                        HWND(-1isize as *mut _),
+                        SPECTRUM_EVENT,
+                        SPECTRUM_EVENT,
+                        PM_REMOVE,
+                    )
+                }
+                .as_bool()
+                {}
                 match services.loopback.as_ref().and_then(SpectrumCapture::take) {
                     Some(LumiEvent::SpectrumReady(bars)) => {
                         if config.widgets.enabled && config.widgets.shows(1) {
@@ -854,7 +969,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         events: &events,
                     };
                     let animating = registry.tick_features(Instant::now(), &mut ctx);
-                    sync_feature_tick_timer(host.0, &config, animating, &mut feature_tick_ms);
+                    sync_feature_tick_timer(
+                        host.0,
+                        &config,
+                        animating,
+                        registry.wants_idle_tick(),
+                        &mut feature_tick_ms,
+                    );
                     None
                 }
                 ROBOT_ACTIVITY_TIMER => {
@@ -997,6 +1118,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         spectrum.placement = None;
                         spectrum.drag = None;
                     }
+                    if let Some(plugins) = &services.dev_plugins {
+                        plugins.sync_surfaces(&config);
+                    }
                     let current_taskbar = theme::is_system_light_theme();
                     if current_taskbar != light_taskbar {
                         light_taskbar = current_taskbar;
@@ -1103,13 +1227,27 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 if config.visualizer.can_edit_layout()
                     && let Some(spectrum) = &mut scene.spectrum
                 {
-                    spectrum.begin_drag(overlay_point(message.lParam));
+                    spectrum.begin_drag(
+                        overlay_point(message.lParam),
+                        config.visualizer.anchor == "screen_bottom",
+                    );
                 }
                 None
             }
             OVERLAY_MOUSE_MOVE if scene.spectrum_matches(message.wParam) => {
-                if scene.spectrum.as_mut().is_some_and(DesktopSpectrum::move_drag) {
-                    scene.redraw_spectrum(host.0, &config);
+                let local = overlay_point(message.lParam);
+                let unlocked = config.visualizer.can_edit_layout();
+                if let Some(spectrum) = &mut scene.spectrum {
+                    spectrum.update_hover_cursor(local, unlocked);
+                    if spectrum.move_drag() {
+                        scene.redraw_spectrum(host.0, &config);
+                    }
+                }
+                None
+            }
+            OVERLAY_MOUSE_LEAVE if scene.spectrum_matches(message.wParam) => {
+                if let Some(spectrum) = &scene.spectrum {
+                    spectrum.reset_cursor();
                 }
                 None
             }
@@ -1129,6 +1267,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         updated.visualizer.position = Some(layout.position);
                         if let Some(size) = layout.size {
                             updated.visualizer.size = Some(size);
+                        }
+                        if let Some(monitor_name) = layout.monitor_name {
+                            updated.visualizer.display = monitor_name;
+                        }
+                        if !layout.monitor.is_invalid() {
+                            scene.spectrum_monitor = layout.monitor;
                         }
                     }
                     local_edit = true;
@@ -1161,8 +1305,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 None
             }
             OVERLAY_MOUSE_CLICK if scene.matches_bubble_window(message.wParam) => {
-                if let Some(text) = scene.on_bubble_click(host.0, &config.island)? {
+                let outcome = scene.on_bubble_click(host.0, &config.island)?;
+                if let Some(text) = outcome.copy_text {
                     let _ = copy_code(host.0, &text);
+                } else if outcome.open_chat {
+                    let _ = crate::modules::chat::dock(&mut scene, host.0, &config.island, true);
                 }
                 None
             }
@@ -1405,6 +1552,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
                 None
             }
+            OVERLAY_MOUSE_WHEEL if message.hwnd == host.0 && registry.dispatch_window_message(
+                message.message, message.wParam, message.lParam,
+                &mut RuntimeContext { host: host.0, config: &config, config_path: &path, events: &events },
+            ) => None,
             OVERLAY_MOUSE_WHEEL if message.hwnd == host.0 => {
                 let point = overlay_point(message.lParam);
                 let delta = message.wParam.0 as i16;
@@ -1593,6 +1744,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     save_now = true;
                     Some(LumiEvent::ConfigReloaded(Box::new(updated)))
                 }
+                tray::TOGGLE_LYRICS => {
+                    let mut updated = config.clone();
+                    updated.lyrics.enabled = !updated.lyrics.enabled;
+                    local_edit = true;
+                    save_now = true;
+                    Some(LumiEvent::ConfigReloaded(Box::new(updated)))
+                }
                 tray::TOGGLE_DEVICES => {
                     let mut updated = config.clone();
                     updated.devices.enabled = !updated.devices.enabled;
@@ -1660,6 +1818,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         target: "desktop_aesthetics",
                         name: crate::modules::desktop_aesthetics::ACTION_RECHECK_DESKTOP_ICONS
                             .into(),
+                    },
+                    &mut ctx,
+                );
+                registry.dispatch_action(
+                    &ModuleAction::Command {
+                        target: "desktop_lyrics",
+                        name: "reattach".into(),
                     },
                     &mut ctx,
                 );
@@ -1738,7 +1903,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     };
                     registry.on_config(&updated, Some(&config), &mut ctx);
                 }
-                sync_feature_tick_timer(host.0, &updated, false, &mut feature_tick_ms);
+                sync_feature_tick_timer(
+                    host.0,
+                    &updated,
+                    false,
+                    registry.wants_idle_tick(),
+                    &mut feature_tick_ms,
+                );
                 let island_skin_changed = config.island.material_skin != updated.island.material_skin
                     || config.island.face_skin != updated.island.face_skin;
                 services.configure_mail_quota(&updated, Some(&config), events.thread);
@@ -1759,17 +1930,68 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         scene.refresh_endpoints(&config.audio);
                     }
                 } else if services.media_source == MediaSource::Smtc {
-                    scene.state.progress = None;
-                    if !config.visualizer.enabled || !config.visualizer.sync_album_color {
-                        scene.state.update_media(None);
+                    let keep_media = crate::providers::media::wants_lyrics(&config);
+                    if !keep_media {
+                        scene.state.progress = None;
+                        if !config.visualizer.enabled || !config.visualizer.sync_album_color {
+                            scene.state.update_media(None);
+                        }
                     }
                 }
-                lyrics.sync_track(
+                let sync = lyrics.sync_track(
                     &mut scene.state,
-                    &config.island,
+                    &config,
                     events.thread,
                     services.external_timeline(),
                 );
+                if let Some(shared) = sync.broadcast {
+                    let mut ctx = RuntimeContext {
+                        host: host.0,
+                        config: &config,
+                        config_path: &path,
+                        events: &events,
+                    };
+                    registry.dispatch_event(&LumiEvent::LyricsUpdated(shared), &mut ctx);
+                } else if (config.lyrics.enabled || (config.widgets.enabled
+                    && config.widgets.shows(lumi_core::desktop_layout::LYRICS_WIDGET_INDEX)))
+                    && let Some(shared) = lyrics.current_shared()
+                {
+                    let mut ctx = RuntimeContext {
+                        host: host.0,
+                        config: &config,
+                        config_path: &path,
+                        events: &events,
+                    };
+                    if let Some((_, ext)) = services.active_external() {
+                        registry.dispatch_event(
+                            &LumiEvent::MediaUpdated(Some(ext.info.clone())),
+                            &mut ctx,
+                        );
+                        registry.dispatch_event(
+                            &LumiEvent::MediaProgressUpdated(ext.progress),
+                            &mut ctx,
+                        );
+                    } else if let Some(media) = services.smtc_snapshot.0.clone() {
+                        registry.dispatch_event(&LumiEvent::MediaUpdated(Some(media)), &mut ctx);
+                        let progress = services.smtc_snapshot.1.or_else(|| {
+                            let now = Instant::now();
+                            let pos = scene.state.local_elapsed_secs(now);
+                            let dur = scene.state.seek_duration().unwrap_or(0.0);
+                            (pos > 0.0).then_some(lumi_core::event::MediaProgress {
+                                position_seconds: pos,
+                                duration_seconds: dur,
+                                sampled_at: now,
+                            })
+                        });
+                        if progress.is_some() {
+                            registry.dispatch_event(
+                                &LumiEvent::MediaProgressUpdated(progress),
+                                &mut ctx,
+                            );
+                        }
+                    }
+                    registry.dispatch_event(&LumiEvent::LyricsUpdated(Some(shared)), &mut ctx);
+                }
                 scene.set_visibility(host.0, &config, show_windows, foreground)?;
                 if island_skin_changed && config.island.enabled && scene.visible {
                     scene.redraw(host.0, &config.island)?;
@@ -1880,4 +2102,62 @@ fn sync_dev_plugins(
         }
     }
     Ok(redraw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_startup_connected_devices;
+    use lumi_core::event::{BatteryReading, DeviceKind, DeviceTransport, WirelessDevice};
+
+    fn device(name: &str, online: bool) -> WirelessDevice {
+        WirelessDevice {
+            id: name.into(),
+            name: name.into(),
+            kind: DeviceKind::Unknown,
+            transport: DeviceTransport::Bluetooth,
+            online,
+            battery: None,
+            left: None,
+            right: None,
+            case: None,
+        }
+    }
+
+    #[test]
+    fn startup_connected_devices_ignores_empty_and_offline_lists() {
+        assert_eq!(format_startup_connected_devices(&[]), None);
+        assert_eq!(format_startup_connected_devices(&[device("Mouse", false)]), None);
+    }
+
+    #[test]
+    fn startup_connected_devices_formats_one_without_battery() {
+        let devices = [device("Offline", false), device("Mouse", true)];
+        assert_eq!(format_startup_connected_devices(&devices).as_deref(), Some("Mouse"));
+    }
+
+    #[test]
+    fn startup_connected_devices_uses_lowest_battery() {
+        let mut airpods = device("AirPods Pro", true);
+        airpods.left = Some(BatteryReading { percent: 90, charging: None });
+        airpods.right = Some(BatteryReading { percent: 85, charging: None });
+        assert_eq!(
+            format_startup_connected_devices(&[airpods]).as_deref(),
+            Some("AirPods Pro · 85%"),
+        );
+    }
+
+    #[test]
+    fn startup_connected_devices_formats_two_names() {
+        let devices = [device("A", true), device("B", true)];
+        assert_eq!(format_startup_connected_devices(&devices).as_deref(), Some("A、B"));
+    }
+
+    #[test]
+    fn startup_connected_devices_counts_three_online_devices() {
+        let devices = [device("A", true), device("B", true), device("C", true)];
+        assert_eq!(
+            format_startup_connected_devices(&devices).as_deref(),
+            Some("A、B 等 3 台"),
+        );
+    }
 }

@@ -15,6 +15,7 @@ pub trait CanvasBackend {
     fn clear_transparent(&mut self);
 
     /// 绘制垂直渐变圆角矩形
+    #[allow(clippy::too_many_arguments)]
     fn fill_vertical_gradient_rounded_rect(
         &mut self,
         x: f32,
@@ -116,7 +117,11 @@ impl VisualizerRenderer {
                 let u = (i as f32 + 0.5) / count as f32;
                 let x = w * (0.03 + 0.94 * u);
                 // 密集柱保留每个频段的独立高度，仅共用邻近色阶以复用渐变画刷。
-                let shade = if count > 64 { ((u * 32.).floor() + 0.5) / 32. } else { u };
+                let shade = if count > 64 {
+                    ((u * 32.).floor() + 0.5) / 32.
+                } else {
+                    u
+                };
                 let a = edge(shade);
                 let hue = primary.lerp(secondary, shade);
                 let energy = ((0.04 + level * 0.94) * config.presence_scale).min(1.) * a;
@@ -184,8 +189,11 @@ impl VisualizerRenderer {
             MirrorLake => 2,
             _ => 3,
         };
-        let steps = ((w / 3.) as usize).clamp(160, 768).next_multiple_of(2);
-        let mut curve = Vec::with_capacity(steps + 1);
+        const MAX_STEPS: usize = 384;
+        let steps = ((w / 3.) as usize).clamp(160, MAX_STEPS).next_multiple_of(2);
+        // 上限固定为 385 个采样点，所有波形层共享同一块栈缓冲，不在帧循环申请堆内存。
+        let mut points = [(0.0, 0.0); MAX_STEPS + 1];
+        let curve = &mut points[..=steps];
         for layer in (0..layers).rev() {
             let k = layer as f32;
             let depth = k / (layers - 1) as f32;
@@ -195,8 +203,7 @@ impl VisualizerRenderer {
             } else {
                 &state.trails[layer - 1]
             };
-            curve.clear();
-            for i in 0..=steps {
+            for (i, point) in curve.iter_mut().enumerate() {
                 let u = i as f32 / steps as f32;
                 let x = if style == SymphonyWings {
                     (2. * u - 1.).abs()
@@ -218,46 +225,46 @@ impl VisualizerRenderer {
                     AuroraMirror => amp * 0.54 * (0.86 + 0.14 * drift),
                     _ => amp * (0.8 + 0.18 * drift) + 0.05 * depth,
                 };
-                curve.push((u * w, axis - h * env * displacement));
+                *point = (u * w, axis - h * env * displacement);
             }
             match style {
                 AuroraCurtain | AuroraMirror => {
-                    canvas.fill_wave_polygon(&curve, axis, ink(hue, 0.), ink(hue, 0.52));
+                    canvas.fill_wave_polygon(curve, axis, ink(hue, 0.), ink(hue, 0.52));
                     if style == AuroraMirror {
-                        reflect(&mut curve, axis, 0.83);
-                        canvas.fill_wave_polygon(&curve, axis, ink(hue, 0.), ink(hue, 0.32));
+                        reflect(curve, axis, 0.83);
+                        canvas.fill_wave_polygon(curve, axis, ink(hue, 0.), ink(hue, 0.32));
                     }
                 }
                 LiquidTimeline => {
-                    canvas.stroke_polyline(&curve, 5., ink(hue, 0.08));
-                    canvas.stroke_polyline(&curve, 1.25, ink(hue, 0.68 - depth * 0.32));
+                    canvas.stroke_polyline(curve, 5., ink(hue, 0.08));
+                    canvas.stroke_polyline(curve, 1.25, ink(hue, 0.68 - depth * 0.32));
                 }
                 AcousticContours => {
-                    canvas.stroke_polyline(&curve, 1.15, ink(hue, 0.85 - depth * 0.54))
+                    canvas.stroke_polyline(curve, 1.15, ink(hue, 0.85 - depth * 0.54))
                 }
                 _ => {
-                    canvas.fill_wave_polygon(&curve, axis, ink(hue, 0.38), ink(hue, 0.025));
+                    canvas.fill_wave_polygon(curve, axis, ink(hue, 0.38), ink(hue, 0.025));
                     canvas.stroke_polyline(
-                        &curve,
+                        curve,
                         1.35,
                         ink(if layer == 0 { accent } else { hue }, 0.87 - depth * 0.42),
                     );
                     if matches!(style, MirrorLake | SymphonyWings) {
                         let lake = style == MirrorLake;
-                        reflect(&mut curve, axis, if lake { 0.59 } else { 1. });
+                        reflect(curve, axis, if lake { 0.59 } else { 1. });
                         if lake {
-                            for (x, y) in &mut curve {
+                            for (x, y) in curve.iter_mut() {
                                 *y += ((*x / w * 85. + t * 2.).sin() * 0.07) * (*y - axis);
                             }
                         }
                         canvas.fill_wave_polygon(
-                            &curve,
+                            curve,
                             axis,
                             ink(hue, if lake { 0.04 } else { 0.38 }),
                             ink(hue, if lake { 0.32 } else { 0.025 }),
                         );
                         canvas.stroke_polyline(
-                            &curve,
+                            curve,
                             1.35,
                             ink(
                                 if layer == 0 { accent } else { hue },
@@ -285,18 +292,17 @@ impl VisualizerRenderer {
             }
         }
         if style == MirrorLake {
-            for i in 0..44 {
-                let depth = (i % 11) as f32 / 11.;
-                let u = 0.5 + 0.42 * (i as f32 * 7.83 + t * 0.24).sin();
+            let outer = ink(primary, 0.);
+            let rx = w * 0.053;
+            for d in 0..11 {
+                let depth = d as f32 / 11.;
                 let y = axis + h * (0.024 + depth * 0.32);
-                canvas.fill_radial_glow(
-                    w * u,
-                    y,
-                    w * 0.053,
-                    1.1,
-                    ink(accent, (1. - depth) * 0.46),
-                    ink(primary, 0.),
-                );
+                let inner = ink(accent, (1. - depth) * 0.46);
+                for k in 0..4 {
+                    let i = k * 11 + d;
+                    let u = 0.5 + 0.42 * (i as f32 * 7.83 + t * 0.24).sin();
+                    canvas.fill_radial_glow(w * u, y, rx, 1.1, inner, outer);
+                }
             }
         }
         if style != AcousticContours {
@@ -323,4 +329,43 @@ fn smooth_band(bands: &[f32], x: f32) -> f32 {
         + sample(1) * (4. - 6. * s * s + 3. * s * s * s)
         + sample(2) * t * t * t)
         / 6.
+}
+
+#[cfg(test)]
+#[test]
+fn spectrum_cached_frames() -> windows::core::Result<()> {
+    use crate::{VisualizerState, draw_visualizer};
+    use lumi_core::config::Visualizer;
+    use lumi_render::offscreen::OffscreenSurface;
+
+    let surface = OffscreenSurface::new(960, 190)?;
+    let mut pixels = vec![0; 960 * 190 * 4];
+    for style in Visualizer::SPECTRUM_STYLES {
+        let config = Visualizer {
+            enabled: true,
+            style: style.into(),
+            ..Default::default()
+        };
+        let mut state = VisualizerState::default();
+        let bins = std::array::from_fn(|i| ((i * 17) % 64) as f32 / 64.);
+        state.update_bars(bins, 0.04);
+        state.update_borderless(&bins, 0.04, &config);
+
+        let mut dark = Vec::new();
+        for light in [false, false, true, false] {
+            surface.draw_rgba(96, &mut pixels, |canvas| {
+                draw_visualizer(canvas, 960., 190., &state, &config, light)
+            })?;
+            if dark.is_empty() {
+                dark.clone_from(&pixels);
+            } else if !light {
+                // 同一设备重复绘制时，渐变的 8 位通道可能有一级舍入差。
+                assert!(
+                    dark.iter().zip(&pixels).all(|(a, b)| a.abs_diff(*b) <= 1),
+                    "{style} changed after reuse or theme switch"
+                );
+            }
+        }
+    }
+    Ok(())
 }

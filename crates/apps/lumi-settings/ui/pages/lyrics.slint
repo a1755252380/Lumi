@@ -1,0 +1,307 @@
+import { QuietButton, JellyToggle, Card as FieldCard, Theme } from "@aether-ui";
+import { LiveStage, MockDesktopWindow, MiniTaskbar } from "../components.slint";
+import { FieldRow } from "../fields.slint";
+import { Settings } from "../settings.slint";
+
+component WorkWindow inherits MockDesktopWindow {
+    x: 18px;
+    y: 28px;
+    width: 210px;
+    height: 102px;
+    label: "模拟工作窗口";
+}
+
+component WallpaperChip inherits Rectangle {
+    in property <string> wp-id;
+    in property <string> label;
+    in property <bool> active;
+    height: 22px;
+    width: txt.preferred-width + 18px;
+    border-radius: 11px;
+    background: root.active ? rgba(15, 23, 42, 0.82) : rgba(15, 23, 42, 0.48);
+    border-width: 1px;
+    border-color: root.active ? #7dd3fc : rgba(255, 255, 255, 0.22);
+    txt := Text {
+        text: root.label;
+        color: root.active ? #7dd3fc : #f8fafc;
+        font-size: 10.5px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Settings.action("lyrics-wallpaper:" + root.wp-id); }
+    }
+}
+
+export component LyricsPage inherits VerticalLayout {
+    spacing: 16px;
+    property <bool> details: false;
+    property <bool> live-preview: true;
+    property <length> shift-x;
+    property <length> shift-y;
+    property <length> origin-x;
+    property <length> origin-y;
+    property <bool> dragging;
+    property <int> anchor-rev: Settings.lyrics-anchor == "floating" ? 1 : 0;
+    changed anchor-rev => {
+        root.dragging = false;
+        root.shift-x = 0px;
+        root.shift-y = 0px;
+    }
+
+    FieldCard {
+        HorizontalLayout {
+            height: 44px;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 12px;
+            Text {
+                text: "桌面歌词模拟画布";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: (Settings.lyrics-floating ? "悬浮置顶" : "桌面背景层")
+                    + (Settings.lyrics-unlocked ? " · 可拖动缩放" : " · 已固定");
+                color: Theme.text-muted;
+                font-size: 11.5px;
+                vertical-alignment: center;
+            }
+        }
+        stage := LiveStage {
+            height: 172px;
+            border-radius: 0px;
+            background: Settings.lyrics-wallpaper == "daylight"
+                ? @linear-gradient(135deg, #dce8f8 0%, #eef2ff 52%, #fde8e1 100%)
+                : Settings.lyrics-wallpaper == "twilight"
+                    ? @linear-gradient(135deg, #2d1b4e 0%, #7c2d6e 52%, #ea580c 100%)
+                    : Settings.lyrics-wallpaper == "mist"
+                        ? @linear-gradient(135deg, #d7e6e2 0%, #edf3f1 55%, #cddbd8 100%)
+                        : @linear-gradient(135deg, #070b14 0%, #111827 52%, #1e1b4b 100%);
+
+            // 模拟底部桌面频谱占位，直观验证上下错位
+            HorizontalLayout {
+                x: parent.width * 0.2;
+                y: parent.height - 46px;
+                width: parent.width * 0.6;
+                height: 18px;
+                spacing: 4px;
+                for bar-h[i] in [6, 12, 9, 15, 11, 17, 13, 8, 16, 10, 14, 7, 12, 18, 10, 6]: Rectangle {
+                    y: parent.height - bar-h * 1px;
+                    height: bar-h * 1px;
+                    border-radius: 2px;
+                    background: @linear-gradient(180deg, rgba(125, 211, 252, 0.72), rgba(99, 102, 241, 0.16));
+                    horizontal-stretch: 1;
+                }
+            }
+
+            if Settings.lyrics-floating: WorkWindow {}
+
+            lyrics-box := Rectangle {
+                x: (parent.width - self.width) / 2 + (Settings.lyrics-width-mode == "standard" ? root.shift-x : 0px);
+                y: (Settings.lyrics-anchor == "above_taskbar"
+                    ? parent.height - self.height - 32px
+                    : Settings.lyrics-anchor == "screen_bottom"
+                        ? parent.height - self.height - 8px
+                        : (parent.height - self.height) / 2 - 14px) + root.shift-y;
+                width: Settings.lyrics-width-mode == "full"
+                    ? parent.width - 24px
+                    : Settings.lyrics-width-mode == "half"
+                        ? parent.width * 0.56
+                        : min(440px, parent.width * 0.72);
+                height: 112px;
+                border-radius: 12px;
+                border-width: Settings.lyrics-unlocked ? 1.5px : 0px;
+                border-color: Theme.accent-primary.transparentize(root.dragging ? 0.08 : 0.42);
+                background: Settings.lyrics-unlocked ? rgba(15, 23, 42, 0.22) : transparent;
+                if Settings.lyrics-enabled && root.live-preview: Image {
+                    x: 8px;
+                    y: 4px;
+                    width: parent.width - 16px;
+                    height: parent.height - 8px;
+                    source: Settings.lyrics-image;
+                    image-fit: contain;
+                }
+            }
+
+            if !Settings.lyrics-floating: WorkWindow {}
+
+            MiniTaskbar { y: parent.height - self.height; width: parent.width; }
+
+            HorizontalLayout {
+                x: 10px;
+                y: parent.height - 34px;
+                spacing: 6px;
+                WallpaperChip { wp-id: "midnight"; label: "暗夜"; active: Settings.lyrics-wallpaper == "midnight"; }
+                WallpaperChip { wp-id: "daylight"; label: "晨光"; active: Settings.lyrics-wallpaper == "daylight"; }
+                WallpaperChip { wp-id: "twilight"; label: "暮霞"; active: Settings.lyrics-wallpaper == "twilight"; }
+                WallpaperChip { wp-id: "mist"; label: "晨雾"; active: Settings.lyrics-wallpaper == "mist"; }
+            }
+
+            TouchArea {
+                enabled: Settings.lyrics-unlocked;
+                property <bool> over-box: self.mouse-x >= lyrics-box.x && self.mouse-x <= lyrics-box.x + lyrics-box.width
+                    && self.mouse-y >= lyrics-box.y && self.mouse-y <= lyrics-box.y + lyrics-box.height;
+                mouse-cursor: root.dragging || self.over-box ? MouseCursor.move : MouseCursor.default;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && self.over-box {
+                        root.origin-x = root.shift-x;
+                        root.origin-y = root.shift-y;
+                        root.dragging = true;
+                    }
+                }
+                changed pressed => { if !self.pressed { root.dragging = false; } }
+                moved => {
+                    if root.dragging && self.pressed {
+                        let hx = max(0px, (stage.width - lyrics-box.width) / 2 - 4px);
+                        root.shift-x = max(-hx, min(hx, root.origin-x + self.mouse-x - self.pressed-x));
+                        root.shift-y = max(-36px, min(28px, root.origin-y + self.mouse-y - self.pressed-y));
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+        }
+        HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 10px;
+            Text {
+                text: Settings.lyrics-status;
+                color: Theme.text-secondary;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.live-preview ? "实时预览" : "预览已暂停";
+                color: Theme.text-secondary;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            JellyToggle {
+                label: "实时预览";
+                checked: root.live-preview;
+                changed(on) => { root.live-preview = on; }
+            }
+        }
+    }
+
+    FieldCard {
+        for field[i] in [0, 1, 2, 3, 4, 5, 6]: FieldRow {
+            index: field;
+            divided: i > 0;
+        }
+    }
+
+    FieldCard {
+        HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            Text {
+                text: "外观与布局";
+                font-size: Theme.body-size;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: root.details ? "收起" : "展开";
+                    activated => { root.details = !root.details; }
+                }
+            }
+        }
+    }
+
+    if root.details: FieldCard {
+        for field[i] in [7, 8, 9, 10, 11, 12, 13, 14, 15]: FieldRow {
+            index: field;
+            divided: i > 0;
+        }
+        Rectangle {
+            height: 1px;
+            background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+        }
+        HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 8px;
+            Text {
+                text: "时间轴偏移";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 500;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "-0.5s";
+                    height: 28px;
+                    activated => { Settings.action("lyrics-offset:-500"); }
+                }
+            }
+            Text {
+                text: Settings.lyrics-offset-label;
+                color: Theme.text-secondary;
+                font-size: 12px;
+                width: 48px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "+0.5s";
+                    height: 28px;
+                    activated => { Settings.action("lyrics-offset:500"); }
+                }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+        }
+        HorizontalLayout {
+            height: Theme.row-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: "恢复默认布局";
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 500;
+                }
+                Text {
+                    text: "仅重置位置、尺寸、锚点与宽度，保留已选样式、字号与译文偏好";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "恢复默认布局";
+                    height: 30px;
+                    activated => { Settings.action("lyrics-reset-layout"); }
+                }
+            }
+        }
+    }
+}

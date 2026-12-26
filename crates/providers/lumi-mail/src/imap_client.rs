@@ -737,13 +737,11 @@ fn literal_length(line: &[u8]) -> Option<usize> {
 fn parse_uid_field(text: &str) -> Option<u32> {
     let mut words = text.split(|ch: char| !ch.is_ascii_alphanumeric());
     while let Some(word) = words.next() {
-        if word.eq_ignore_ascii_case("UID") {
-            if let Some(next) = words.find(|w| !w.is_empty()) {
-                if let Ok(uid) = next.parse::<u32>() {
+        if word.eq_ignore_ascii_case("UID")
+            && let Some(next) = words.find(|w| !w.is_empty())
+                && let Ok(uid) = next.parse::<u32>() {
                     return Some(uid);
                 }
-            }
-        }
     }
     None
 }

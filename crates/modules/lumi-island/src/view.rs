@@ -428,13 +428,11 @@ impl Layout {
             let px = left + if is_std { 114.0 } else { 72.0 };
             rect(px, py, (px + 86.0).min(split - 12.0), py + 18.0)
         };
-        let volume_bar = (modern && !is_std)
-            .then(|| rect(right - 80.0, dock + 16.0, right, dock + 20.0));
-        let volume_btn = if let Some(bar) = volume_bar {
-            rect(bar.left - 30.0, dock + 2.0, bar.left - 4.0, dock + 30.0)
-        } else {
-            rect(right - 28.0, dock + 2.0, right, dock + 30.0)
-        };
+        let bar_w = if modern && !is_std { 80.0 } else if modern { 76.0 } else { 72.0 };
+        let bar_cy = if modern { dock + 18.0 } else { dock + 16.0 };
+        let bar_right = right - 4.0;
+        let volume_bar = Some(rect(bar_right - bar_w, bar_cy - 2.0, bar_right, bar_cy + 2.0));
+        let volume_btn = rect(bar_right - bar_w - 36.0, bar_cy - 14.0, bar_right - bar_w - 8.0, bar_cy + 14.0);
         let (col_top, col0_l, col0_r, col1_l, col1_r) = if modern && is_xl {
             let gap = 14.0;
             let col_w = (right - left - gap * 2.0) / 3.0;
@@ -521,6 +519,11 @@ impl Layout {
 
     fn seek_fraction(&self, x: f32) -> f32 {
         ((x - self.progress.left) / (self.progress.right - self.progress.left)).clamp(0.0, 1.0)
+    }
+
+    fn volume_fraction(&self, x: f32) -> Option<f32> {
+        let bar = self.volume_bar?;
+        Some(((x - bar.left) / (bar.right - bar.left).max(1.0)).clamp(0.0, 1.0))
     }
 
     fn expanded_frame(width: f32, height: f32, state: &IslandState) -> (Self, f32, f32) {
@@ -676,9 +679,9 @@ pub fn hit_test(width: f32, height: f32, x: f32, y: f32, state: &IslandState) ->
             if let Some(bar) = layout.volume_bar
                 && output_device(state).is_some()
             {
-                let strip = rect(bar.left - 4.0, bar.top - 8.0, bar.right + 4.0, bar.bottom + 8.0);
+                let strip = rect(bar.left - 5.0, bar.top - 10.0, bar.right + 5.0, bar.bottom + 10.0);
                 if contains(strip, x, y) {
-                    let fraction = ((x - bar.left) / (bar.right - bar.left).max(1.0)).clamp(0.0, 1.0);
+                    let fraction = layout.volume_fraction(x).unwrap_or(0.0);
                     return Some(IslandHit::SetOutputVolume { fraction });
                 }
             }
@@ -903,6 +906,11 @@ impl IslandFrame {
     pub fn seek_fraction(&self, x: f32, state: &IslandState) -> f32 {
         let (layout, offset_x, _) = Layout::expanded_frame(self.width, self.height, state);
         layout.seek_fraction(x - self.x - offset_x)
+    }
+
+    pub fn volume_fraction(&self, x: f32, state: &IslandState) -> Option<f32> {
+        let (layout, offset_x, _) = Layout::expanded_frame(self.width, self.height, state);
+        layout.volume_fraction(x - self.x - offset_x)
     }
 }
 
@@ -1722,6 +1730,7 @@ fn ambient(state: &IslandState) -> (D2D1_COLOR_F, f32) {
     if state.low_battery() { (rose, 0.20) } else { (rgb(148, 163, 184), 0.12) }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_battery_ring(
     canvas: &Canvas,
     x: f32,
@@ -2643,9 +2652,11 @@ fn quota_ring_row_label(window: &QuotaSnapshot) -> &str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_quota_rings_table(
     canvas: &Canvas,
     rows: &[&QuotaSnapshot],
+    extras: &[&QuotaSnapshot],
     show_remaining: bool,
     cx: f32,
     cy: f32,
@@ -2661,8 +2672,17 @@ fn draw_quota_rings_table(
     use crate::quota_windows::percent;
     let inks = [palette.blue, palette.emerald, palette.rose, palette.amber];
     let cell = |x, end, top| rect(x, top, end, top + 23.0);
+    let ring_count = rows.len().min(4);
+    let extra_rows = &extras[..extras.len().min(2)];
+    let row_step = if ring_count + extra_rows.len() >= 5 {
+        row_step.min(22.0)
+    } else {
+        row_step
+    };
+    let extra_step = 18.0;
     let title_h = if title.is_some() { 24.0 } else { 0.0 };
-    let total_h = title_h + 23.0 + row_step * rows.len() as f32;
+    let total_h =
+        title_h + 23.0 + row_step * ring_count as f32 + extra_step * extra_rows.len() as f32;
     let block_top = (cy - total_h * 0.5).max(min_top);
     let header = if let Some(text) = title {
         canvas.label_left(text, cell(tbl_left, tbl_right, block_top), 12.0, palette.accent)?;
@@ -2696,6 +2716,28 @@ fn draw_quota_rings_table(
             .and_then(quota_reset_clock)
             .unwrap_or_else(|| "—".into());
         canvas.label_right(&reset, cell(tbl_right - 92.0, tbl_right, y), 10.5, palette.muted)?;
+    }
+    let extras_top = header + row_step * ring_count as f32 + 23.0;
+    for (i, extra) in extra_rows.iter().enumerate() {
+        let y = extras_top + extra_step * i as f32;
+        let left_box = rect(tbl_left, y, tbl_right - 104.0, y + extra_step);
+        let right_box = rect(tbl_right - 104.0, y, tbl_right, y + extra_step);
+        let caption = quota_ring_row_label(extra);
+        canvas.label_left_regular(caption, left_box, 10.0, palette.muted)?;
+        match &extra.status {
+            QuotaStatus::Error(reason) => {
+                canvas.label_right(reason, right_box, 10.0, palette.rose)?;
+            }
+            _ if !extra.unit.is_empty() && extra.used.is_finite() => {
+                let text = if extra.used.fract().abs() < 0.005 {
+                    format!("{:.0} {}", extra.used, extra.unit)
+                } else {
+                    format!("{:.2} {}", extra.used, extra.unit)
+                };
+                canvas.label_right(&text, right_box, 10.0, palette.muted)?;
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -2740,11 +2782,13 @@ fn draw_quota(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: &P
         };
         let primary_rows = quota_ring_rows(state, primary);
         if !primary_rows.is_empty() {
+            let primary_extras = crate::quota_windows::extras(&state.quota, primary);
             let cx = primary_card.left + 84.0;
             let cy = (primary_card.top + primary_card.bottom) * 0.5;
             draw_quota_rings_table(
                 canvas,
                 &primary_rows,
+                &primary_extras,
                 state.quota_show_remaining,
                 cx,
                 cy,
@@ -2864,7 +2908,9 @@ fn draw_quota(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: &P
     }
     if !seg_labels.is_empty() {
         let seg = primitives::SegmentedControl::new(seg_left, area.top, &seg_labels);
-        let ind = if (state.quota_seg_pos() - active_seg as f32).abs() > seg_labels.len() as f32 {
+        let ind = if !state.is_quota_seg_animating()
+            || (state.quota_seg_pos() - active_seg as f32).abs() > seg_labels.len() as f32
+        {
             active_seg as f32
         } else {
             state.quota_seg_pos()
@@ -2878,6 +2924,7 @@ fn draw_quota(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: &P
         canvas.with_translation(drag_dx, 0.0, || {
             let rows = quota_ring_rows(state, item);
             if !rows.is_empty() {
+                let extras = crate::quota_windows::extras(&state.quota, item);
                 let large = layout.tier == LayoutTier::Large;
                 let left = area.left + if large { 148.0 } else { 154.0 };
                 let right = area.right - if large { 8.0 } else { 28.0 };
@@ -2888,6 +2935,7 @@ fn draw_quota(canvas: &Canvas, state: &IslandState, layout: &Layout, palette: &P
                 return draw_quota_rings_table(
                     canvas,
                     &rows,
+                    &extras,
                     state.quota_show_remaining,
                     cx,
                     cy,
@@ -3719,7 +3767,7 @@ fn speaker_chip(
     } else {
         palette.muted
     };
-    canvas.solid_round_rect(rounded(bounds, 13.0), palette.chip_fill(hovered))?;
+    canvas.solid_round_rect(rounded(bounds, 14.0), palette.chip_fill(hovered))?;
     let x = (bounds.left + bounds.right) / 2.0;
     let y = (bounds.top + bounds.bottom) / 2.0;
     let points = [
@@ -3982,11 +4030,32 @@ fn draw_media(
     }
     speaker_chip(canvas, layout.volume, state, palette)?;
     if let Some(bar) = layout.volume_bar {
-        let vol = output_device(state).map_or(0.0, |d| if d.muted { 0.0 } else { d.volume.clamp(0.0, 1.0) });
-        draw_level(canvas, bar, vol, palette.surface_2, palette.ink)?;
-        let tx = bar.left + (bar.right - bar.left) * vol;
-        let ty = (bar.top + bar.bottom) * 0.5;
-        canvas.fill_circle(D2D_POINT_2F { x: tx, y: ty }, 4.5, palette.ink)?;
+        let device = output_device(state);
+        let vol = device.map_or(0.0, |d| if d.muted { 0.0 } else { d.volume.clamp(0.0, 1.0) });
+        let fill_ink = if device.is_some() { palette.ink } else { palette.muted };
+        draw_level(canvas, bar, vol, palette.track, fill_ink)?;
+        if let Some(device) = device {
+            let hovered = matches!(state.hovered_hit, Some(IslandHit::SetOutputVolume { .. }));
+            let tx = bar.left + (bar.right - bar.left) * vol;
+            let ty = (bar.top + bar.bottom) * 0.5;
+            canvas.fill_circle(D2D_POINT_2F { x: tx, y: ty }, if hovered { 5.5 } else { 4.5 }, palette.ink)?;
+            if matches!(
+                state.hovered_hit,
+                Some(IslandHit::SetOutputVolume { .. } | IslandHit::ToggleOutputMute)
+            ) {
+                let text = if device.muted {
+                    "静音".to_string()
+                } else {
+                    format!("{}%", (vol * 100.0).round() as u32)
+                };
+                canvas.label_right(
+                    &text,
+                    rect(layout.volume.left - 38.0, layout.volume.top, layout.volume.left - 6.0, layout.volume.bottom),
+                    10.0,
+                    palette.muted,
+                )?;
+            }
+        }
     }
     Ok(())
 }
@@ -4476,6 +4545,10 @@ mod tests {
         assert_eq!(hit(&state, layout.volume.left + 12.0, dock_y), None);
         state.render_devices[0].is_default = true;
         assert_eq!(hit(&state, layout.volume.left + 12.0, dock_y), Some(IslandHit::ToggleOutputMute));
+        let bar = layout.volume_bar.expect("volume bar should be present");
+        let bar_y = (bar.top + bar.bottom) * 0.5;
+        assert_eq!(hit(&state, bar.left, bar_y), Some(IslandHit::SetOutputVolume { fraction: 0.0 }));
+        assert_eq!(hit(&state, bar.right, bar_y), Some(IslandHit::SetOutputVolume { fraction: 1.0 }));
         state.select_page(IslandPage::Devices);
         state.advance(std::time::Duration::from_secs(1));
         let col_x = layout.columns[0].left + 16.0;
@@ -4495,6 +4568,41 @@ mod tests {
             })
         );
         assert_eq!(hit(&state, 274.0, 145.0), None);
+    }
+
+    #[test]
+    fn standard_modern_music_volume_slider_geometry_and_hit() {
+        let config = Island { island_icon_nav: true, ..Island::default() };
+        let mut state = IslandState::new(&config);
+        state.set_mode(IslandMode::Expanded);
+        state.update_endpoints(
+            AudioFlow::Render,
+            vec![AudioEndpoint {
+                is_default: true,
+                volume: 0.5,
+                muted: false,
+                ..device(AudioFlow::Render, "speakers")
+            }],
+        );
+        state.select_page(IslandPage::Media);
+        state.advance(std::time::Duration::from_secs(1));
+        let (width, height) = state.expanded_size_dips();
+        let layout = Layout::new(width, height, &state);
+        assert_eq!(layout.tier, LayoutTier::Standard);
+        let bar = layout.volume_bar.expect("Standard tier should show volume bar");
+        assert!(layout.transport[2].right < layout.volume.left);
+        assert!(layout.volume.right < bar.left);
+        let hit = |x, y| hit_test(width, height, x, y, &state);
+        let btn_y = (layout.volume.top + layout.volume.bottom) * 0.5;
+        let bar_y = (bar.top + bar.bottom) * 0.5;
+        assert_eq!(hit(layout.volume.left + 12.0, btn_y), Some(IslandHit::ToggleOutputMute));
+        assert_eq!(hit(bar.left, bar_y), Some(IslandHit::SetOutputVolume { fraction: 0.0 }));
+        assert_eq!(hit(bar.right, bar_y), Some(IslandHit::SetOutputVolume { fraction: 1.0 }));
+        let mid = (bar.left + bar.right) * 0.5;
+        match hit(mid, bar_y) {
+            Some(IslandHit::SetOutputVolume { fraction }) => assert!((fraction - 0.5).abs() < 0.01),
+            other => panic!("expected SetOutputVolume, got {other:?}"),
+        }
     }
 
     #[test]
@@ -4599,17 +4707,17 @@ mod tests {
             surface.draw_rgba(96, &mut pixels, |canvas| {
                 draw_quota_metric(canvas, &state, area, &item, &palette)
             }).unwrap();
-            assert!(pixels.chunks_exact(4).any(|pixel| pixel[2] > 200 && pixel[0] < 140 && pixel[3] > 200));
-            assert!(pixels[112 * 512 * 4..].chunks_exact(512 * 4).all(|row| {
-                row[166 * 4..].chunks_exact(4).all(|pixel| pixel[3] == 0)
+            assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[2] > 200 && pixel[0] < 140 && pixel[3] > 200));
+            assert!(pixels[112 * 512 * 4..].as_chunks::<{ 512 * 4 }>().0.iter().all(|row| {
+                row[166 * 4..].as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0)
             }));
 
             item.balance_details = Some(QuotaBalanceDetails { granted: None, topped_up: Some(0.35) });
             surface.draw_rgba(96, &mut pixels, |canvas| {
                 draw_quota_metric(canvas, &state, area, &item, &palette)
             }).unwrap();
-            assert!(pixels[112 * 512 * 4..132 * 512 * 4].chunks_exact(512 * 4).any(|row| {
-                row[166 * 4..].chunks_exact(4).any(|pixel| pixel[3] > 0)
+            assert!(pixels[112 * 512 * 4..132 * 512 * 4].as_chunks::<{ 512 * 4 }>().0.iter().any(|row| {
+                row[166 * 4..].as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0)
             }));
         }
     }
@@ -4856,9 +4964,11 @@ mod tests {
 
     #[test]
     fn robot_padding_updates_standby_width_and_poke_hit_bounds() {
-        let mut config = Island::default();
-        config.style = "pill".into();
-        config.standby_icons = [Vec::new(), Vec::new()];
+        let mut config = Island {
+            style: "pill".into(),
+            standby_icons: [Vec::new(), Vec::new()],
+            ..Default::default()
+        };
         let default_state = IslandState::new(&config);
         let (default_w, _) = default_state.current_size_dips();
 
@@ -4934,6 +5044,59 @@ mod tests {
 
             assert_eq!(quota_ring_rows(&state, &state.quota[0]).len(), 2);
             assert!(quota_ring_rows(&state, &state.quota[2]).is_empty());
+
+            let (w, h) = state.expanded_size_dips();
+            let layout = Layout::new(w, h, &state);
+            let surface = OffscreenSurface::new(w as u32, h as u32).unwrap();
+            let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
+            surface
+                .draw_rgba(96, &mut pixels, |canvas| {
+                    draw_expanded(canvas, h, &state, &config, &layout, &Palette::new(false))
+                })
+                .unwrap();
+            assert!(pixels.iter().skip(3).step_by(4).any(|&a| a > 0));
+        }
+    }
+
+    #[test]
+    fn antigravity_multi_model_rings_and_extras_render_on_all_tiers() {
+        use lumi_core::config::IslandExpandedSize::*;
+        use lumi_core::event::{QuotaSnapshot, QuotaStatus};
+        use lumi_render::offscreen::OffscreenSurface;
+        use std::time::Duration;
+
+        let make = |label: &str, used: f64, limit: f64, unit: &str, win: Option<i64>, reset: Option<&str>, status| QuotaSnapshot {
+            provider: "antigravity_cli".into(),
+            source_account: "Antigravity CLI".into(),
+            account_label: format!("Antigravity CLI · {label}"),
+            used,
+            limit,
+            unit: unit.into(),
+            reset_at: reset.map(str::to_owned),
+            window_seconds: win,
+            balance_details: None,
+            status,
+            accent_rgb: None,
+        };
+        let items = vec![
+            make("Claude/GPT 本周", 100.0, 100.0, "%", Some(604_800), Some("2026-12-27T04:11:00+08:00"), QuotaStatus::Exhausted),
+            make("Gemini 5 小时", 66.37, 100.0, "%", Some(18_000), Some("2026-12-26T22:08:00+08:00"), QuotaStatus::Ok),
+            make("Gemini 本周", 59.91, 100.0, "%", Some(604_800), Some("2026-12-27T16:22:00+08:00"), QuotaStatus::Ok),
+            make("Claude/GPT 5 小时", 0.0, 0.0, "%", Some(18_000), None, QuotaStatus::Error("额度已停用".into())),
+            make("积分", 0.0, 0.0, "积分", None, None, QuotaStatus::Ok),
+        ];
+
+        for size in [Standard, Large, ExtraLarge] {
+            let config = Island { expanded_size: size, ..Island::default() };
+            let mut state = IslandState::new(&config);
+            state.quota_enabled = true;
+            state.set_mode(IslandMode::Expanded);
+            state.update_quota(items.clone());
+            state.select_page(IslandPage::Quota);
+            state.advance(Duration::from_secs(1));
+
+            assert_eq!(quota_ring_rows(&state, &state.quota[0]).len(), 3);
+            assert_eq!(crate::quota_windows::extras(&state.quota, &state.quota[0]).len(), 2);
 
             let (w, h) = state.expanded_size_dips();
             let layout = Layout::new(w, h, &state);

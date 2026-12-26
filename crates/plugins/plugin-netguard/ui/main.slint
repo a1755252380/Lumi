@@ -33,7 +33,13 @@ export component NetGuardWindow inherits Window {
     min-height: 400px;
 
     in property <bool> embedded: false;
-    in property <bool> dark-mode: true;
+    public function apply-surface(material: int, tone: int, dark: bool) {
+        Theme.surface = material;
+        Theme.tone = tone;
+        Theme.dark-mode = dark;
+        root.dark-mode = dark;
+    }
+    in-out property <bool> dark-mode: true;
     in property <int> accent-index: 0;
     in property <int> default-allow-minutes: 5;
     in property <[AppRuleItem]> rules: [];
@@ -84,7 +90,10 @@ export component NetGuardWindow inherits Window {
         clip: true;
 
         VerticalBox {
-            padding: embedded ? 12px : 16px;
+            padding-left: embedded ? 6px : 16px;
+            padding-right: embedded ? 18px : 16px;
+            padding-top: embedded ? 12px : 16px;
+            padding-bottom: embedded ? 12px : 16px;
             spacing: 12px;
 
             // 独立窗口模式下的自定义无边框标题栏（嵌入态自动隐藏）

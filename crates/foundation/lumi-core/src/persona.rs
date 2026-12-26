@@ -149,6 +149,14 @@ pub const DOMAINS: &[(&str, &str)] = &[
     ("cpu_cool", "降温恢复"),
     ("notify_arrive", "收到通知"),
     ("notify_flood", "通知刷屏"),
+    ("robot_tease", "被鼠标来回逗弄"),
+    ("idle_wake", "离开后回到电脑前"),
+    ("typing_finish", "连续敲完一段字停手"),
+    ("video_slacking", "工作时段看视频摸鱼"),
+    ("idle_daydream", "发呆自言自语主动搭话"),
+    ("scene_switch", "切换应用或切出摸鱼"),
+    ("meeting_end", "会议或语音结束关麦"),
+    ("music_comment", "听歌切歌随口点评"),
 ];
 
 pub fn presets() -> &'static BTreeMap<String, Persona> {
@@ -442,6 +450,79 @@ pub fn bubble_prompt(lib: &Library, base: &str) -> String {
     }
 }
 
+/// 在后台读取旧版 Skill，限制文件大小，避免设置页和运行时使用不同的提示或缓存键。
+pub fn load_custom_skill_md(config: &crate::config::BubbleAi) -> Option<String> {
+    use std::io::Read;
+    let path = match config.skill_md_path.trim() {
+        "" => "config/bubble_ai_skill.md",
+        v => v,
+    };
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(16004)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim_start_matches('\u{feff}').trim();
+    (!text.is_empty()).then(|| text.chars().take(4000).collect())
+}
+pub fn pool_key(
+    domain: &str,
+    style: crate::config::RobotCompanionStyle,
+    fingerprint: &str,
+) -> String {
+    use crate::config::RobotCompanionStyle::*;
+    let tag = match style {
+        Quiet => "quiet",
+        Balanced => "balanced",
+        Playful => "playful",
+    };
+    format!("{domain}:{fingerprint}:{tag}")
+}
+
+/// 聊天身份在宿主解析。插件只持有不透明绑定，不接触人设、渠道或气泡 Skill。
+pub struct ChatIdentity<'a> {
+    pub id: &'a str,
+    persona: Option<&'a Persona>,
+    style: crate::config::RobotCompanionStyle,
+}
+
+impl crate::config::AppConfig {
+    pub fn chat_identity(&self) -> ChatIdentity<'_> {
+        use crate::config::RobotCompanionStyle::*;
+        let library = self.personas();
+        let persona = library.current();
+        let style = self.island.companion_style();
+        let id = if persona.is_some() {
+            library.active.as_str()
+        } else {
+            match style {
+                Quiet => "legacy/quiet",
+                Balanced => "legacy/balanced",
+                Playful => "legacy/playful",
+            }
+        };
+        ChatIdentity { id, persona, style }
+    }
+}
+
+impl ChatIdentity<'_> {
+    /// 仅供宿主组装系统消息，不能作为 RPC 的返回值。
+    pub fn system_prompt(&self) -> String {
+        use crate::config::RobotCompanionStyle::*;
+        match self.persona {
+            Some(p) => p.prompt(Channel::Chat),
+            None => match self.style {
+                Quiet => "你是微光，安静克制，按问题需要回答。",
+                Balanced => "你是微光，温和有分寸，按问题需要回答。",
+                Playful => "你是微光，轻松俏皮，认真回答用户的问题。",
+            }
+            .to_owned(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -518,78 +599,5 @@ mod tests {
         assert!(chat_prompt.contains("砂锅粥"));
         assert!(chat_prompt.contains("句末很少用句号"));
         assert!(!chat_prompt.contains("话量 70"));
-    }
-}
-
-/// 在后台读取旧版 Skill，限制文件大小，避免设置页和运行时使用不同的提示或缓存键。
-pub fn load_custom_skill_md(config: &crate::config::BubbleAi) -> Option<String> {
-    use std::io::Read;
-    let path = match config.skill_md_path.trim() {
-        "" => "config/bubble_ai_skill.md",
-        v => v,
-    };
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(16004)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    let text = text.trim_start_matches('\u{feff}').trim();
-    (!text.is_empty()).then(|| text.chars().take(4000).collect())
-}
-pub fn pool_key(
-    domain: &str,
-    style: crate::config::RobotCompanionStyle,
-    fingerprint: &str,
-) -> String {
-    use crate::config::RobotCompanionStyle::*;
-    let tag = match style {
-        Quiet => "quiet",
-        Balanced => "balanced",
-        Playful => "playful",
-    };
-    format!("{domain}:{fingerprint}:{tag}")
-}
-
-/// 聊天身份在宿主解析。插件只持有不透明绑定，不接触人设、渠道或气泡 Skill。
-pub struct ChatIdentity<'a> {
-    pub id: &'a str,
-    persona: Option<&'a Persona>,
-    style: crate::config::RobotCompanionStyle,
-}
-
-impl crate::config::AppConfig {
-    pub fn chat_identity(&self) -> ChatIdentity<'_> {
-        use crate::config::RobotCompanionStyle::*;
-        let library = self.personas();
-        let persona = library.current();
-        let style = self.island.companion_style();
-        let id = if persona.is_some() {
-            library.active.as_str()
-        } else {
-            match style {
-                Quiet => "legacy/quiet",
-                Balanced => "legacy/balanced",
-                Playful => "legacy/playful",
-            }
-        };
-        ChatIdentity { id, persona, style }
-    }
-}
-
-impl ChatIdentity<'_> {
-    /// 仅供宿主组装系统消息，不能作为 RPC 的返回值。
-    pub fn system_prompt(&self) -> String {
-        use crate::config::RobotCompanionStyle::*;
-        match self.persona {
-            Some(p) => p.prompt(Channel::Chat),
-            None => match self.style {
-                Quiet => "你是微光，安静克制，按问题需要回答。",
-                Balanced => "你是微光，温和有分寸，按问题需要回答。",
-                Playful => "你是微光，轻松俏皮，认真回答用户的问题。",
-            }
-            .to_owned(),
-        }
     }
 }

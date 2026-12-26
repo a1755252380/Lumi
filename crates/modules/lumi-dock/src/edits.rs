@@ -58,6 +58,26 @@ fn transfer(
     Some(vec![dst, src])
 }
 
+/// 将桌面联动等非固定来源的应用直接固定到目标 Dock 的指定分组槽位，不删除桌面原文件。
+fn pin_to_bar(
+    target: &DockBarConfig,
+    to: usize,
+    slot: usize,
+    app_target: String,
+) -> Option<Vec<DockBarConfig>> {
+    if target.locked {
+        return None;
+    }
+    let mut dst = target.clone();
+    let group = dst.containers.get_mut(to)?;
+    if !group.pin(app_target) {
+        return None;
+    }
+    let item = group.items.pop()?;
+    group.items.insert(slot.min(group.items.len()), item);
+    Some(vec![dst])
+}
+
 fn group_item(bar: &mut DockBarConfig, from: usize, item: usize, to: usize) {
     if to == bar.containers.len() {
         let mut group = bar.containers[from].clone();
@@ -153,13 +173,21 @@ impl Runtime {
                     });
                 for bar in &mut self.bars {
                     if let Some(updated) = updates.iter().find(|u| u.id == bar.config.id) {
-                        if let Some(monitor) = choose_monitor(&self.displays, updated) {
-                            bar.monitor = monitor.clone();
+                        let layout_unchanged = bar.config.edge == updated.edge
+                            && bar.config.monitor == updated.monitor
+                            && bar.config.monitor_device_id == updated.monitor_device_id
+                            && (bar.config.icon_size - updated.icon_size).abs() < f32::EPSILON;
+                        if layout_unchanged {
+                            bar.apply_items_update(updated.clone())?;
+                        } else {
+                            if let Some(monitor) = choose_monitor(&self.displays, updated) {
+                                bar.monitor = monitor.clone();
+                            }
+                            bar.reset_edge_reveal();
+                            bar.config.clone_from(updated);
+                            bar.rebuild();
+                            bar.reposition()?;
                         }
-                        bar.reset_edge_reveal();
-                        bar.config.clone_from(updated);
-                        bar.rebuild();
-                        bar.reposition()?;
                     }
                 }
                 if removed {
@@ -196,17 +224,35 @@ impl Runtime {
         else {
             return Ok(false);
         };
-        let changes = transfer(
-            &source.config,
-            *container,
-            *index,
-            &dest.config,
-            slot.container,
-            slot.index,
-        );
-        self.bar_mut(hwnd).unwrap().cancel_drag()?;
+        let changes = if let Some(synced_target) = source.synced_item_target(*container, *index) {
+            pin_to_bar(
+                &dest.config,
+                slot.container,
+                slot.index,
+                synced_target.to_owned(),
+            )
+        } else {
+            transfer(
+                &source.config,
+                *container,
+                *index,
+                &dest.config,
+                slot.container,
+                slot.index,
+            )
+        };
         if let Some(changes) = changes {
+            if let Some(source) = self.bar_mut(hwnd) {
+                source.drag = None;
+                source.dirty = true;
+            }
+            self.clear_cross_drag();
             self.submit(path, changes);
+        } else {
+            if let Some(source) = self.bar_mut(hwnd) {
+                source.cancel_drag()?;
+            }
+            self.clear_cross_drag();
         }
         self.update_visibility()?;
         Ok(true)
@@ -221,6 +267,67 @@ impl Runtime {
         item: Option<usize>,
     ) -> Result<()> {
         let bar = self.bar(hwnd).unwrap();
+        if let Some(index) = item
+            && let Some(synced_target) = bar.synced_item_target(container, index).map(str::to_owned)
+        {
+            let bar_id = bar.config.id.clone();
+            let pin_dest = self
+                .bars
+                .iter()
+                .find(|other| {
+                    other.config.id != bar_id
+                        && !other.config.locked
+                        && !other.has_desktop_sync()
+                        && !other.config.containers.is_empty()
+                })
+                .map(|other| other.config.clone());
+            let mut entries = vec![
+                (201usize, "打开".to_owned()),
+                (202, "打开所在位置".to_owned()),
+            ];
+            if pin_dest.is_some() && self.pending_edit.is_none() {
+                entries.push((203, "固定到主 Dock".to_owned()));
+            }
+            entries.push((204, "从 Dock 隐藏".to_owned()));
+            entries.push((205, "移入回收站".to_owned()));
+            let action = shell::menu(
+                hwnd,
+                screen,
+                &entries
+                    .iter()
+                    .map(|(i, v)| (*i, v.as_str()))
+                    .collect::<Vec<_>>(),
+            ) as usize;
+            match action {
+                201 => {
+                    self.bar_mut(hwnd)
+                        .unwrap()
+                        .animate_launch(screen, container, index);
+                    shell::launch_app(&synced_target);
+                }
+                202 => shell::open_location(hwnd, &synced_target),
+                203 => {
+                    if let Some(mut dest) = pin_dest
+                        && dest.containers[0].pin(synced_target)
+                    {
+                        self.submit(path, vec![dest]);
+                    }
+                }
+                204 => {
+                    self.hide_desktop_synced_item(path, &bar_id, &synced_target)?;
+                }
+                205 => {
+                    if desktop_sync::move_to_recycle_bin(&synced_target)
+                        && let Some(watcher) = &self.desktop_watcher
+                    {
+                        watcher.trigger_refresh();
+                    }
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+        let is_desktop_sync_bar = bar.has_desktop_sync();
         let mut updated = bar.config.clone();
         let mut entries = Vec::<(usize, String)>::new();
         let mut windows = Vec::new();
@@ -256,6 +363,13 @@ impl Runtime {
             if updated.containers.len() > 1 {
                 entries.push((9, "合并到其他分组…".into()));
             }
+        }
+        if item.is_none() && is_desktop_sync_bar {
+            entries.extend([
+                (210, "立即刷新桌面".into()),
+                (211, "恢复已隐藏的桌面项".into()),
+                (212, "将当前桌面设为新基线".into()),
+            ]);
         }
         if self.pending_edit.is_none() {
             if !updated.locked {
@@ -456,6 +570,20 @@ impl Runtime {
                 updated.edge = nearest_edge(bar.bounds, bar.monitor.work, i32::MAX);
                 updated.edge_align = edge_alignment(updated.edge, bar.bounds, bar.monitor.work);
             }
+            210 => {
+                if let Some(watcher) = &self.desktop_watcher {
+                    watcher.trigger_refresh();
+                }
+                return Ok(());
+            }
+            211 => {
+                let bar_id = updated.id.clone();
+                return self.restore_desktop_synced_ignored(path, &bar_id);
+            }
+            212 => {
+                let bar_id = updated.id.clone();
+                return self.reset_desktop_synced_baseline(path, &bar_id);
+            }
             _ => return Ok(()),
         }
         self.submit(path, vec![updated]);
@@ -476,6 +604,47 @@ mod tests {
             ..Default::default()
         };
         (first, second)
+    }
+
+    #[test]
+    fn effective_config_keeps_persisted_config_clean() {
+        let (persisted, _) = fixture();
+        let synced = vec![DockItemConfig::App {
+            target: r"C:\Users\Demo\Desktop\Fresh.lnk".into(),
+            label: String::new(),
+        }];
+        let effective = merge_effective_config(&persisted, &synced);
+        assert_eq!(persisted.containers[0].items.len(), 2);
+        assert_eq!(effective.containers[0].items.len(), 3);
+        assert!(matches!(
+            &effective.containers[0].items[2],
+            DockItemConfig::App { target, .. } if target.ends_with("Fresh.lnk")
+        ));
+    }
+
+    #[test]
+    fn hiding_synced_item_updates_ignored_without_deleting_file() {
+        let root = std::env::temp_dir().join(format!(
+            "lumi-dock-hide-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let desktop = root.join("Desktop");
+        std::fs::create_dir_all(&desktop).unwrap();
+        let sample = desktop.join("NewApp.lnk");
+        std::fs::write(&sample, b"lnk").unwrap();
+
+        let state_path = root.join("cache").join("desktop-sync.json");
+        let snapshot = desktop_sync::scan_directories(Some(&desktop), None);
+        let mut state = desktop_sync::DesktopSyncState::default();
+        state.ignored.insert(desktop_sync::normalize_path_key(&sample));
+        desktop_sync::save_state(&state_path, &state).unwrap();
+
+        let reloaded = desktop_sync::load_or_init_state(&state_path, &snapshot);
+        assert!(reloaded.ignored.contains(&desktop_sync::normalize_path_key(&sample)));
+        assert!(sample.is_file(), "从 Dock 隐藏不得删除桌面原文件");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -502,6 +671,23 @@ mod tests {
         b.containers[0].pin("A.EXE".into());
         assert!(transfer(&a, 0, 0, &b, 0, 0).is_none());
         assert_eq!(a.containers[0].items.len(), 2);
+    }
+
+    #[test]
+    fn pin_to_bar_inserts_synced_item_and_rejects_locked_or_duplicate() {
+        let (_, mut dest) = fixture();
+        dest.containers[0].pin("first.exe".into());
+        dest.locked = true;
+        assert!(pin_to_bar(&dest, 0, 0, "synced.lnk".into()).is_none());
+        dest.locked = false;
+        let updated = pin_to_bar(&dest, 0, 0, "synced.lnk".into()).unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].containers[0].items.len(), 2);
+        assert!(matches!(
+            &updated[0].containers[0].items[0],
+            DockItemConfig::App { target, .. } if target == "synced.lnk"
+        ));
+        assert!(pin_to_bar(&updated[0], 0, 0, "SYNCED.LNK".into()).is_none());
     }
 
     #[test]

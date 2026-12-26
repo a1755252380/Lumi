@@ -12,18 +12,22 @@ use std::{
 
 use lumi_core::ai::{AiOptions, AiService};
 use lumi_core::ai_usage::UsageKind;
-use lumi_core::config::{BubbleAi, RobotCompanionStyle};
+use lumi_core::config::{AppConfig, BubbleAi, ProactivityLevel, RobotCompanionStyle};
 use lumi_island::{
     BubbleIntent, BubblePoolSource, BubbleRequest, BubbleSlots, sanitize_bubble_copy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-const POOL_CACHE_PATH: &str = "config/cache/bubble-pool.json";
 use lumi_core::persona::pool_key as bucket_key;
 const POOL_TTL_SECS: u64 = 7 * 24 * 3600;
 const L2_TIMEOUT_MS: i32 = 12_000;
-const L3_TIMEOUT_MS: i32 = 1_200;
-const L3_MAX_PER_DAY: u8 = 2;
+const L3_TIMEOUT_MS: i32 = 2_500;
+const REFILL_CHECK_INTERVAL_SECS: u64 = 60;
+const REFILL_FAILURE_BACKOFF_SECS: u64 = 300;
+
+fn pool_cache_path() -> PathBuf {
+    AppConfig::data_dir().join("cache").join("bubble-pool.json")
+}
 
 use lumi_core::persona::{DOMAINS as CORE_L2_DOMAINS, bubble_prompt};
 
@@ -92,7 +96,11 @@ pub(crate) struct BubbleAiService {
     cache_path: PathBuf,
     refill_in_flight: Arc<AtomicBool>,
     pending_l3: Option<PendingL3>,
-    context: Arc<Mutex<Option<(String, String)>>>,
+    last_checked_identity: Option<String>,
+    /// 后台校验确认无可用凭据（含 Windows 凭据管理器回退）的 identity，配置变更前不再重复起线程。
+    unconfigured_identity: Arc<Mutex<Option<String>>>,
+    /// 最近一次补货失败后的退避截止时间（避免网络/模型故障时每分钟重试）。
+    backoff_until: Arc<Mutex<Option<Instant>>>,
     next_check: Option<Instant>,
     l3_day_key: u64,
     l3_day_count: u8,
@@ -100,14 +108,16 @@ pub(crate) struct BubbleAiService {
 
 impl Default for BubbleAiService {
     fn default() -> Self {
-        let cache_path = PathBuf::from(POOL_CACHE_PATH);
-        let disk = BubblePoolDisk::default();
+        let cache_path = pool_cache_path();
+        let disk = load_pool_disk(&cache_path).unwrap_or_default();
         Self {
             pool: Arc::new(Mutex::new(disk)),
             cache_path,
             refill_in_flight: Arc::new(AtomicBool::new(false)),
             pending_l3: None,
-            context: Default::default(),
+            last_checked_identity: None,
+            unconfigured_identity: Default::default(),
+            backoff_until: Default::default(),
             next_check: None,
             l3_day_key: 0,
             l3_day_count: 0,
@@ -116,22 +126,38 @@ impl Default for BubbleAiService {
 }
 
 impl BubbleAiService {
+    /// 配置热更新（开关、模型、人格或陪伴风格变更）后重置调度冷却，允许下一轮立即检查补货。
+    pub(crate) fn invalidate_schedule(&mut self) {
+        self.next_check = None;
+        self.last_checked_identity = None;
+        if let Ok(mut guard) = self.unconfigured_identity.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.backoff_until.lock() {
+            *guard = None;
+        }
+    }
+
     /// 返回可供 `BubbleCopyEngine::resolve` 使用的 L2 缓存池消费句柄。
     pub(crate) fn pool_source(&self, config: &BubbleAi) -> Option<L2PoolHandle> {
         if !config.l2_enabled {
             return None;
         }
-        let identity = config.pool_identity("");
-        let cached = self.context.lock().ok()?;
-        let (id, fingerprint) = cached.as_ref()?;
-        if *id != identity {
-            return None;
-        }
         Some(L2PoolHandle {
-            fingerprint: fingerprint.clone(),
+            fingerprint: config.pool_identity(""),
             pool: Arc::clone(&self.pool),
             cache_path: self.cache_path.clone(),
         })
+    }
+
+    /// 非阻塞初筛：确认任务路由有效且端点/模型非空。
+    /// 若 API Key 未写在明文配置中，仍允许交由后台线程检查 Windows 凭据管理器回退。
+    fn can_attempt_task(config: &BubbleAi, task: lumi_core::config::AiTask) -> bool {
+        let Ok(selected) = config.for_task(task) else {
+            return false;
+        };
+        !selected.resolved_base_url().trim().is_empty()
+            && !selected.resolved_model().trim().is_empty()
     }
 
     /// 检查 L2 桶余量与冷却时间，满足条件时在后台静默批量补货（零阻塞）。
@@ -141,73 +167,69 @@ impl BubbleAiService {
         style: RobotCompanionStyle,
         local_minute: u16,
     ) {
-        if !config.l2_enabled {
+        if !config.l2_enabled
+            || !Self::can_attempt_task(config, lumi_core::config::AiTask::Refill)
+        {
             return;
         }
-        if self.next_check.is_some_and(|t| Instant::now() < t)
-            && self.context.lock().is_ok_and(|ctx| {
-                ctx.as_ref().is_some_and(|(id, _)| {
-                    id == &config.pool_identity("")
-                })
-            })
+        let identity = config.pool_identity("");
+        if self
+            .unconfigured_identity
+            .lock()
+            .is_ok_and(|id| id.as_deref() == Some(identity.as_str()))
+        {
+            return;
+        }
+        let now_inst = Instant::now();
+        if self
+            .backoff_until
+            .lock()
+            .is_ok_and(|until| until.is_some_and(|t| now_inst < t))
+        {
+            return;
+        }
+        if self.next_check.is_some_and(|t| now_inst < t)
+            && self.last_checked_identity.as_deref() == Some(identity.as_str())
             || self.refill_in_flight.swap(true, Ordering::AcqRel)
         {
             return;
         }
-        self.next_check = Some(Instant::now() + Duration::from_secs(60));
+        self.last_checked_identity = Some(identity.clone());
+        self.next_check = Some(now_inst + Duration::from_secs(REFILL_CHECK_INTERVAL_SECS));
         let pool = Arc::clone(&self.pool);
-        let context = Arc::clone(&self.context);
+        let unconfigured = Arc::clone(&self.unconfigured_identity);
+        let backoff_until = Arc::clone(&self.backoff_until);
         let cache_path = self.cache_path.clone();
         let in_flight = Arc::clone(&self.refill_in_flight);
         let config = config.clone();
         thread::spawn(move || {
             let _guard = FlagResetGuard(in_flight);
-            let fingerprint = config.pool_identity("");
-            if let Ok(mut ctx) = context.lock() {
-                *ctx = Some((
-                    config.pool_identity(""),
-                    fingerprint.clone(),
-                ));
-            }
+            let fingerprint = identity;
             if let Some(disk) = load_pool_disk(&cache_path)
                 && let Ok(mut g) = pool.lock()
-                && disk.last_refill_epoch > g.last_refill_epoch
+                && (disk.last_refill_epoch > g.last_refill_epoch || g.buckets.is_empty())
             {
                 *g = disk;
             }
-            let Ok(service) = AiService::for_task(&config, lumi_core::config::AiTask::Refill)
-            else {
-                return;
+            let service = match AiService::for_task(&config, lumi_core::config::AiTask::Refill) {
+                Ok(svc) => svc,
+                Err(err) => {
+                    if let Ok(mut guard) = unconfigured.lock() {
+                        *guard = Some(fingerprint);
+                    }
+                    eprintln!("[bubble_ai] L2 补货跳过（渠道未就绪）：{err}");
+                    return;
+                }
             };
             let now = now_epoch_secs();
             let cooldown_secs = u64::from(config.refill_cooldown_hours.clamp(1, 48)) * 3600;
             let watermark = config.low_watermark.clamp(1, 10) as usize;
 
-            let needed: Vec<(&'static str, &'static str)> = {
+            let needed = {
                 let Ok(mut guard) = pool.lock() else {
                     return;
                 };
-                if guard.buckets.keys().any(|k| k.contains(&fingerprint))
-                    && guard.last_refill_epoch > 0
-                    && now.saturating_sub(guard.last_refill_epoch) < cooldown_secs
-                {
-                    return;
-                }
-                for entries in guard.buckets.values_mut() {
-                    entries.retain(|e| e.expires_at > now);
-                }
-                CORE_L2_DOMAINS
-                    .iter()
-                    .copied()
-                    .filter(|(domain, _)| {
-                        guard
-                            .buckets
-                            .get(&bucket_key(domain, style, &fingerprint))
-                            .map_or(0, Vec::len)
-                            < watermark
-                    })
-                    .take(5)
-                    .collect()
+                select_refill_domains(&mut guard, style, &fingerprint, now, cooldown_secs, watermark)
             };
 
             if needed.is_empty() {
@@ -227,14 +249,21 @@ impl BubbleAiService {
             );
 
             let options = AiOptions::new(UsageKind::L2, 640, L2_TIMEOUT_MS);
-            let Ok(parsed) = service.generate_json(&system_prompt, &user_prompt, options) else {
-                return;
+            let parsed = match service.generate_json(&system_prompt, &user_prompt, options) {
+                Ok(v) => v,
+                Err(err) => {
+                    if let Ok(mut guard) = backoff_until.lock() {
+                        *guard = Some(Instant::now() + Duration::from_secs(REFILL_FAILURE_BACKOFF_SECS));
+                    }
+                    eprintln!("[bubble_ai] L2 自动补货请求失败（5 分钟后重试）：{err}");
+                    return;
+                }
             };
             let now = now_epoch_secs();
             let expires_at = now + POOL_TTL_SECS;
 
             if let Ok(mut guard) = pool.lock() {
-                guard.last_refill_epoch = now;
+                let mut added = 0usize;
                 for (domain, _) in &needed {
                     let Some(arr) = parsed.get(*domain).and_then(Value::as_array) else {
                         continue;
@@ -251,12 +280,32 @@ impl BubbleAiService {
                                 text: clean,
                                 expires_at,
                             });
+                            added += 1;
                         }
                     }
                     if bucket.len() > 24 {
                         let drain_n = bucket.len() - 24;
                         bucket.drain(..drain_n);
                     }
+                }
+                if added == 0 {
+                    if let Ok(mut backoff) = backoff_until.lock() {
+                        *backoff = Some(Instant::now() + Duration::from_secs(REFILL_FAILURE_BACKOFF_SECS));
+                    }
+                    eprintln!("[bubble_ai] L2 自动补货未提取到有效文案（5 分钟后重试）");
+                    return;
+                }
+                // 仅当当前风格与人格下的全部事件域均已补齐至水位线以上时，才写入全局冷却时间戳；
+                // 若分批补货后仍有空桶/低水位域，则允许 60 秒后继续补齐剩余批次。
+                let remaining_low = CORE_L2_DOMAINS.iter().any(|(domain, _)| {
+                    guard
+                        .buckets
+                        .get(&bucket_key(domain, style, &fingerprint))
+                        .map_or(0, Vec::len)
+                        < watermark
+                });
+                if !remaining_low {
+                    guard.last_refill_epoch = now;
                 }
                 let snapshot = guard.clone();
                 drop(guard);
@@ -265,27 +314,56 @@ impl BubbleAiService {
         });
     }
 
-    /// 严格 L3 高价值稀有节点白名单（仅每日首次问候、下班/深夜关怀、超长专注 >=90 分钟、锁屏久别重逢）。
-    pub(crate) fn is_l3_whitelisted(intent: &BubbleIntent, slots: &BubbleSlots) -> bool {
+    /// 按主动打扰档位判定是否允许触发 L3 实时生成。
+    pub(crate) fn is_l3_whitelisted(
+        intent: &BubbleIntent,
+        slots: &BubbleSlots,
+        proactivity: ProactivityLevel,
+    ) -> bool {
+        if proactivity.l3_daily_limit() == 0 {
+            return false;
+        }
         match intent {
             BubbleIntent::TimeMorning
             | BubbleIntent::TimeOffWork
             | BubbleIntent::TimeLateNight
             | BubbleIntent::LockScreenReunion => true,
-            BubbleIntent::FocusStreak => slots.streak_min.unwrap_or(0) >= 90,
+            BubbleIntent::FocusStreak => {
+                let min_streak = if proactivity.allow_scene_awareness() { 45 } else { 90 };
+                slots.streak_min.unwrap_or(0) >= min_streak
+            }
+            BubbleIntent::SceneSwitch
+            | BubbleIntent::MeetingEnd
+            | BubbleIntent::MusicComment
+            | BubbleIntent::VideoSlacking => proactivity.allow_scene_awareness(),
+            BubbleIntent::IdleDaydream => proactivity.allow_daydream_bubble(),
             _ => false,
         }
     }
 
-    /// 发起 L3 稀有节点非阻塞实时生成；严格 1200ms 硬超时，超时或失败时由 `poll_l3` 自动降级至 L2/L1。
+    /// 发起 L3 实时短句非阻塞生成；超时或失败时由 `poll_l3` 自动降级至 L2/L1。
     pub(crate) fn request_l3(
         &mut self,
         config: &BubbleAi,
+        proactivity: ProactivityLevel,
         intent: &BubbleIntent,
         slots: &BubbleSlots,
         fallback: BubbleRequest,
     ) -> bool {
-        if !config.l3_enabled || self.pending_l3.is_some() {
+        let daily_limit = proactivity.l3_daily_limit();
+        if daily_limit == 0
+            || !config.l3_enabled
+            || self.pending_l3.is_some()
+            || !Self::can_attempt_task(config, lumi_core::config::AiTask::Live)
+        {
+            return false;
+        }
+        let identity_for_check = config.pool_identity("");
+        if self
+            .unconfigured_identity
+            .lock()
+            .is_ok_and(|id| id.as_deref() == Some(identity_for_check.as_str()))
+        {
             return false;
         }
         let today = now_epoch_secs() / 86_400;
@@ -293,7 +371,7 @@ impl BubbleAiService {
             self.l3_day_key = today;
             self.l3_day_count = 0;
         }
-        if self.l3_day_count >= L3_MAX_PER_DAY {
+        if self.l3_day_count >= daily_limit {
             return false;
         }
         let Ok(config) = config.for_task(lumi_core::config::AiTask::Live) else { return false };
@@ -313,13 +391,25 @@ impl BubbleAiService {
             BubbleIntent::TimeOffWork => "结束一天工作的下班问候",
             BubbleIntent::TimeLateNight => "深夜仍在电脑前的温柔劝睡",
             BubbleIntent::LockScreenReunion => "离开电脑锁屏很久后的重逢问候",
-            BubbleIntent::FocusStreak => "连续专注超过 90 分钟后的专属慰问",
+            BubbleIntent::FocusStreak => "连续专注一段时间后的专属慰问",
+            BubbleIntent::SceneSwitch => "用户刚切换工作或娱乐应用时的随口调侃",
+            BubbleIntent::MeetingEnd => "用户刚关闭麦克风或摄像头结束会议时的迎回关怀",
+            BubbleIntent::MusicComment => "陪用户听歌或切歌时的自然随口点评",
+            BubbleIntent::VideoSlacking => "工作时段发现用户在看视频时的轻松调侃",
+            BubbleIntent::IdleDaydream => "桌面闲暇时发呆自言自语主动搭话",
             _ => "日常陪伴短句",
         };
         let streak_hint = slots
             .streak_min
-            .filter(|&m| m >= 30)
-            .map(|m| format!("，已连续专注 {m} 分钟"))
+            .filter(|&m| m >= 20)
+            .map(|m| format!("，已连续活动 {m} 分钟"))
+            .unwrap_or_default();
+        let detail_hint = slots
+            .detail
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|d| format!("，当前上下文：{d}"))
             .unwrap_or_default();
         let identity = config.personas.fingerprint("");
         thread::spawn(move || {
@@ -329,7 +419,7 @@ impl BubbleAiService {
             let base_system = "你是桌面灵动岛助手 Lumi（微光）。只输出一句 6~18 字的中文短气泡文案（硬上限 22 字），不带引号、不带解释、禁用“主人/您好/作为AI”，可酌情带 1 个基础 Emoji。";
             let system_prompt = bubble_prompt(&config.personas, base_system);
             let user_prompt = format!(
-                "场景：{event_desc}；时段：{period}；性格：{style_desc}{streak_hint}。请生成 1 句自然有温度的短句。"
+                "场景：{event_desc}；时段：{period}；性格：{style_desc}{streak_hint}{detail_hint}。请生成 1 句自然有温度的短句。"
             );
             let result = service
                 .generate(
@@ -403,6 +493,43 @@ impl Drop for FlagResetGuard {
     }
 }
 
+/// 筛选当前风格与人格下需要补货的事件域（每次最多 5 个）。
+/// 若当前风格与人格下尚未建立任何桶，或上次分批补货未触发冷却，则允许立即补货。
+fn select_refill_domains(
+    disk: &mut BubblePoolDisk,
+    style: RobotCompanionStyle,
+    fingerprint: &str,
+    now: u64,
+    cooldown_secs: u64,
+    watermark: usize,
+) -> Vec<(&'static str, &'static str)> {
+    for entries in disk.buckets.values_mut() {
+        entries.retain(|e| e.expires_at > now);
+    }
+    let has_style_bucket = CORE_L2_DOMAINS.iter().any(|(domain, _)| {
+        disk.buckets
+            .get(&bucket_key(domain, style, fingerprint))
+            .is_some_and(|entries| !entries.is_empty())
+    });
+    if has_style_bucket
+        && disk.last_refill_epoch > 0
+        && now.saturating_sub(disk.last_refill_epoch) < cooldown_secs
+    {
+        return Vec::new();
+    }
+    CORE_L2_DOMAINS
+        .iter()
+        .copied()
+        .filter(|(domain, _)| {
+            disk.buckets
+                .get(&bucket_key(domain, style, fingerprint))
+                .map_or(0, Vec::len)
+                < watermark
+        })
+        .take(5)
+        .collect()
+}
+
 fn style_prompt_desc(style: RobotCompanionStyle) -> &'static str {
     match style {
         RobotCompanionStyle::Quiet => "安静极简、克制少言",
@@ -455,7 +582,7 @@ mod tests {
         svc.maybe_schedule_refill(&cfg, RobotCompanionStyle::Balanced, 600);
         assert!(svc.next_check.is_none());
         assert!(!svc.refill_in_flight.load(std::sync::atomic::Ordering::SeqCst));
-        assert!(!svc.request_l3(&cfg, &BubbleIntent::TimeMorning, &slots, BubbleRequest::companion("本地")));
+        assert!(!svc.request_l3(&cfg, ProactivityLevel::Balanced, &BubbleIntent::TimeMorning, &slots, BubbleRequest::companion("本地")));
         assert!(!svc.has_pending_l3());
         assert_eq!(svc.l3_day_count, 0);
     }
@@ -486,5 +613,69 @@ mod tests {
             fallback: BubbleRequest::companion("本地"),
         });
         assert_eq!(svc.poll_l3(&ai, true).unwrap().text, "本地");
+    }
+
+    #[test]
+    fn pool_source_reads_preloaded_bucket_without_waiting_for_refill() {
+        let cfg = BubbleAi { l2_enabled: true, ..Default::default() };
+        let fp = cfg.pool_identity("");
+        let mut disk = BubblePoolDisk::default();
+        let key = bucket_key("pet_head", RobotCompanionStyle::Playful, &fp);
+        disk.buckets.insert(
+            key,
+            vec![PoolEntry {
+                text: "预加载的摸头文案".into(),
+                expires_at: now_epoch_secs() + 3600,
+            }],
+        );
+        let svc = BubbleAiService {
+            pool: Arc::new(Mutex::new(disk)),
+            ..Default::default()
+        };
+        let mut handle = svc.pool_source(&cfg).expect("L2 enabled should return handle immediately");
+        assert_eq!(
+            handle.pop("pet_head", RobotCompanionStyle::Playful).as_deref(),
+            Some("预加载的摸头文案")
+        );
+    }
+
+    #[test]
+    fn select_refill_domains_handles_staged_batches_and_style_switch() {
+        let fp = "test-fp";
+        let now = 10_000;
+        let mut disk = BubblePoolDisk {
+            last_refill_epoch: now - 60,
+            ..Default::default()
+        };
+        // 新风格还没有任何桶，即使 last_refill_epoch 在冷却期内也应允许补货
+        let batch1 = select_refill_domains(&mut disk, RobotCompanionStyle::Playful, fp, now, 3600, 3);
+        assert_eq!(batch1.len(), 5);
+
+        // 模拟第一批补完前 5 个域，但因为还有 5 个空域未写 last_refill_epoch（保持 0）
+        disk.last_refill_epoch = 0;
+        for (domain, _) in &batch1 {
+            let key = bucket_key(domain, RobotCompanionStyle::Playful, fp);
+            disk.buckets.insert(
+                key,
+                (0..3)
+                    .map(|i| PoolEntry {
+                        text: format!("文案{i}"),
+                        expires_at: now + 3600,
+                    })
+                    .collect(),
+            );
+        }
+        let batch2 = select_refill_domains(&mut disk, RobotCompanionStyle::Playful, fp, now, 3600, 3);
+        assert_eq!(batch2.len(), 5);
+        assert_ne!(batch1[0].0, batch2[0].0);
+
+        // 全部补齐并进入冷却后，不再触发补货
+        disk.last_refill_epoch = now;
+        let batch3 = select_refill_domains(&mut disk, RobotCompanionStyle::Playful, fp, now + 100, 3600, 3);
+        assert!(batch3.is_empty());
+
+        // 切换到另一个尚未建桶的陪伴风格，应立即允许补货
+        let other_style = select_refill_domains(&mut disk, RobotCompanionStyle::Balanced, fp, now + 100, 3600, 3);
+        assert_eq!(other_style.len(), 5);
     }
 }

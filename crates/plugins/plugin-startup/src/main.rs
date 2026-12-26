@@ -52,6 +52,7 @@ enum UiCommand {
     OverlayResult(rpc::OverlayResult),
     Detail(String, String, i32, i32),
     ApplySettings(StartupSettings),
+    SurfaceChanged(lumi_sdk::surface::Changes),
     ThemeChanged(bool),
     Login,
     ShellUnavailable,
@@ -62,6 +63,7 @@ enum UiCommand {
     Updated(StartupQueueFile, String, String),
     BackupNow,
     SchedulerUpdate(SchedulerEvent),
+    LoginFlowDone,
     Shutdown,
 }
 
@@ -73,6 +75,7 @@ enum HostCommand {
 }
 
 fn main() -> io::Result<()> {
+    let boot_splash_mode = std::env::args().any(|a| a == "--boot-splash");
     let settings = Arc::new(Mutex::new(StartupSettings::default()));
     let queue = Arc::new(Mutex::new(StartupQueueFile::default()));
     let control = SchedulerControl::default();
@@ -459,6 +462,7 @@ fn main() -> io::Result<()> {
                     if !panel.bring_host_to_front() {
                         panel.detach(&*win);
                         win.set_embedded(false);
+                        lumi_sdk::apply_panel_surface!(win, false);
                         let _ = win.show();
                     }
                 }
@@ -470,6 +474,7 @@ fn main() -> io::Result<()> {
                     refresh_manager_model();
                     panel.detach(&*win);
                     win.set_embedded(false);
+                    lumi_sdk::apply_panel_surface!(win, false);
                     let _ = win.show();
                 }
                 UiCommand::OverlayResult(answer) => {
@@ -493,6 +498,7 @@ fn main() -> io::Result<()> {
                             refresh_manager_model();
                         }
                         win.set_embedded(true);
+                        lumi_sdk::apply_panel_surface!(win, true);
                         panel.attach(&*win, embed, |win| win.set_embedded(false));
                     } else if let Some(win) = manager_slot_loop.borrow().clone() {
                         panel.detach(&*win);
@@ -501,6 +507,11 @@ fn main() -> io::Result<()> {
                 }
                 UiCommand::ApplySettings(new_cfg) => {
                     *settings.lock().unwrap() = new_cfg;
+                }
+                UiCommand::SurfaceChanged(changes) => {
+                    if let Some(win) = manager_slot_loop.borrow().clone().filter(|w| changes.affects(w.get_embedded())) {
+                        lumi_sdk::apply_panel_surface!(win, win.get_embedded());
+                    }
                 }
                 UiCommand::ThemeChanged(is_light) => {
                     theme_is_light = Some(is_light);
@@ -581,6 +592,8 @@ fn main() -> io::Result<()> {
                     let cfg = settings.lock().unwrap();
                     if cfg.enabled && login_wait.is_none() {
                         login_wait = Some(login::wait(cfg.login_mode, ui_tx_clone.clone()));
+                    } else if !cfg.enabled && boot_splash_mode {
+                        let _ = ui_tx_clone.send(UiCommand::LoginFlowDone);
                     }
                 }
                 UiCommand::ShellUnavailable => {
@@ -593,6 +606,9 @@ fn main() -> io::Result<()> {
                         },
                         reaction: None,
                     }));
+                    if boot_splash_mode {
+                        let _ = ui_tx_clone.send(UiCommand::LoginFlowDone);
+                    }
                 }
                 UiCommand::DesktopVisible => {
                     visible = true;
@@ -670,7 +686,20 @@ fn main() -> io::Result<()> {
                             std::thread::sleep(Duration::from_secs(4));
                             let _ = jobs.send(Request(Edit::Recheck, String::new()));
                         }
+                        if !real_test && !dry_run && boot_splash_mode {
+                            let _ = event_tx.send(UiCommand::LoginFlowDone);
+                        }
                     });
+                }
+                UiCommand::LoginFlowDone => {
+                    // 开机登录自动调度完成且用户未打开管理面板时，自动退出释放常驻内存。
+                    if boot_splash_mode
+                        && !running
+                        && login_wait.is_none()
+                        && manager_slot_loop.borrow().is_none()
+                    {
+                        let _ = slint::quit_event_loop();
+                    }
                 }
                 UiCommand::SchedulerUpdate(ev) => {
                     if matches!(ev, SchedulerEvent::Finished { .. }) {
@@ -1001,6 +1030,12 @@ fn run_ipc_loop(
                             client.reject(id, -32602, "unknown action")?;
                         }
                     }
+                }
+            }
+            lumi_sdk::surface::CHANGED => {
+                let changes = lumi_sdk::surface::CURRENT.accept(msg.params);
+                if changes.embedded || changes.standalone {
+                    let _ = ui_tx.send(UiCommand::SurfaceChanged(changes));
                 }
             }
             rpc::THEME_CHANGED => {

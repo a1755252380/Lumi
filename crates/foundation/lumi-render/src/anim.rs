@@ -45,6 +45,14 @@ impl FrameTimer {
         self.handle
     }
 
+    pub fn interval(&self) -> Duration {
+        self.interval
+    }
+
+    pub fn remaining(&self, now: Instant) -> Duration {
+        self.deadline.saturating_duration_since(now)
+    }
+
     pub fn schedule_next(&mut self, now: Instant) -> Result<()> {
         self.deadline += self.interval;
         if self.deadline <= now {

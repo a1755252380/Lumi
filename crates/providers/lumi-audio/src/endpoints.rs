@@ -4,13 +4,13 @@ use std::{
     ptr,
     sync::{
         Arc, Mutex,
-        mpsc::{self, Receiver, Sender},
+        atomic::{AtomicBool, Ordering},
     },
 };
 
 use lumi_core::{
     config::{Audio, AudioAlias},
-    event::{LumiEvent, AudioFlow},
+    event::{AudioFlow, LumiEvent},
 };
 use windows::Win32::{
     Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
@@ -237,21 +237,53 @@ fn notification_name(id: &str) -> Result<String> {
     friendly_name(&device)
 }
 
+#[derive(Default)]
+struct Pending {
+    events: Vec<Notification>,
+    scheduled: bool,
+}
+
+impl Pending {
+    // 端点列表、播放默认值和录音默认值各占一个槽位，回调风暴只提交一次工作。
+    fn push(&mut self, event: Notification) -> bool {
+        self.events.retain(|old| match (old, &event) {
+            (Notification::Endpoints, Notification::Endpoints) => false,
+            (Notification::Default { flow: a, .. }, Notification::Default { flow: b, .. }) => {
+                a != b
+            }
+            _ => true,
+        });
+        self.events.push(event);
+        !std::mem::replace(&mut self.scheduled, true)
+    }
+}
+
 struct NotificationDispatch {
-    receiver: Mutex<Receiver<Notification>>,
+    pending: Mutex<Pending>,
+    active: AtomicBool,
     callback: Box<dyn Fn(LumiEvent) + Send + Sync>,
     config: Audio,
 }
 
 unsafe extern "system" fn dispatch(_: PTP_CALLBACK_INSTANCE, context: *mut c_void, _: PTP_WORK) {
-    // NotificationWork keeps the context alive until all callbacks have completed.
+    // NotificationWork 等待回调退出后才释放上下文，查询设备期间不占用队列锁。
     let state = unsafe { &*context.cast::<NotificationDispatch>() };
-    // Hold the guard through dispatch so notifications reach the caller in queue order.
-    if let Ok(receiver) = state.receiver.lock()
-        && let Ok(notification) = receiver.try_recv()
-    {
+    while state.active.load(Ordering::Acquire) {
+        let event = {
+            let Ok(mut pending) = state.pending.lock() else {
+                return;
+            };
+            if pending.events.is_empty() {
+                pending.scheduled = false;
+                return;
+            }
+            pending.events.remove(0)
+        };
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            (state.callback)(notification.into_event(&state.config));
+            let event = event.into_event(&state.config);
+            if state.active.load(Ordering::Acquire) {
+                (state.callback)(event);
+            }
         }));
     }
 }
@@ -272,14 +304,19 @@ impl Drop for NotificationWork {
 
 #[windows_core::implement(IMMNotificationClient)]
 struct NotificationClient {
-    sender: Sender<Notification>,
     work: NotificationWork,
 }
 
 impl NotificationClient {
     fn enqueue(&self, notification: Notification) {
         // The COM callback only queues work. Device queries and caller code run on the pool.
-        if self.sender.send(notification).is_ok() {
+        let state = &self.work._state;
+        if state.active.load(Ordering::Acquire)
+            && state
+                .pending
+                .lock()
+                .is_ok_and(|mut pending| pending.push(notification))
+        {
             unsafe { SubmitThreadpoolWork(self.work.handle) };
         }
     }
@@ -338,16 +375,18 @@ impl IMMNotificationClient_Impl for NotificationClient_Impl {
 pub struct AudioNotifier {
     enumerator: IMMDeviceEnumerator,
     client: IMMNotificationClient,
-    _com: ComApartment,
+    _com: Option<ComApartment>,
+    dispatch: Arc<NotificationDispatch>,
 }
 
 impl AudioNotifier {
     pub fn new(config: &Audio, callback: Box<dyn Fn(LumiEvent) + Send + Sync>) -> Result<Self> {
         let com = ComApartment::initialize()?;
+        retry_unregister()?;
         let enumerator = enumerator()?;
-        let (sender, receiver) = mpsc::channel();
         let state = Arc::new(NotificationDispatch {
-            receiver: Mutex::new(receiver),
+            pending: Mutex::default(),
+            active: AtomicBool::new(true),
             callback,
             config: config.clone(),
         });
@@ -359,10 +398,9 @@ impl AudioNotifier {
             )?
         };
         let client: IMMNotificationClient = NotificationClient {
-            sender,
             work: NotificationWork {
                 handle,
-                _state: state,
+                _state: state.clone(),
             },
         }
         .into();
@@ -370,24 +408,87 @@ impl AudioNotifier {
         Ok(Self {
             enumerator,
             client,
-            _com: com,
+            _com: Some(com),
+            dispatch: state,
         })
     }
 }
 
+// CoreAudio 借用回调指针。每个 COM 线程最多保留一个注销失败的注册，
+// 下次注册前先重试。线程退出仍失败时，必须保证系统借用的回调继续存活。
+struct DeferredRegistration {
+    enumerator: IMMDeviceEnumerator,
+    client: Option<IMMNotificationClient>,
+    _com: Option<ComApartment>,
+}
+
+impl Drop for DeferredRegistration {
+    fn drop(&mut self) {
+        if let Some(client) = self.client.take()
+            && unregister(&self.enumerator, &client).is_err()
+        {
+            std::mem::forget(client);
+        }
+    }
+}
+
+thread_local! {
+    static DEFERRED: std::cell::RefCell<Option<DeferredRegistration>> = const { std::cell::RefCell::new(None) };
+}
+
+fn unregister(enumerator: &IMMDeviceEnumerator, client: &IMMNotificationClient) -> Result<()> {
+    match unsafe { enumerator.UnregisterEndpointNotificationCallback(client) } {
+        Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(()),
+        result => result,
+    }
+}
+
+fn retry_unregister() -> Result<()> {
+    DEFERRED.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(old) = slot.as_mut()
+            && let Some(client) = old.client.as_ref()
+        {
+            unregister(&old.enumerator, client)?;
+            old.client.take();
+            *slot = None;
+        }
+        Ok(())
+    })
+}
+
 impl Drop for AudioNotifier {
     fn drop(&mut self) {
-        if let Err(error) = unsafe {
-            self.enumerator
-                .UnregisterEndpointNotificationCallback(&self.client)
-        } && error.code() != ERROR_NOT_FOUND.to_hresult()
-        {
-            // CoreAudio borrows the interface. Keep it alive if unregister failed.
-            std::mem::forget(self.client.clone());
+        self.dispatch.active.store(false, Ordering::Release);
+        if let Err(error) = unregister(&self.enumerator, &self.client) {
             eprintln!("Unable to unregister CoreAudio notifications: {error}");
+            let deferred = DeferredRegistration {
+                enumerator: self.enumerator.clone(),
+                client: Some(self.client.clone()),
+                _com: self._com.take(),
+            };
+            let _ = DEFERRED.try_with(|slot| slot.replace(Some(deferred)));
         }
     }
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    #[test]
+    fn endpoint_burst_uses_three_slots_and_one_wake() {
+        let mut pending = Pending::default();
+        assert!(pending.push(Notification::Endpoints));
+        for n in 0..10000 {
+            for flow in [AudioFlow::Render, AudioFlow::Capture] {
+                assert!(!pending.push(Notification::Default {
+                    flow,
+                    id: n.to_string()
+                }));
+            }
+            assert!(!pending.push(Notification::Endpoints));
+        }
+        assert_eq!(pending.events.len(), 3);
+        assert!(matches!(&pending.events[0],Notification::Default{id,..} if id=="9999"));
+    }
+}

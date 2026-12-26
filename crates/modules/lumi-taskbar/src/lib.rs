@@ -202,6 +202,11 @@ impl TaskbarController {
             WINDOW_CHANGE => {
                 runtime.hooks.acknowledge();
                 runtime.schedule(false);
+                // 最小化开始时窗口仍可能报告最大化。动画结束后重新枚举，
+                // 复用单次恢复定时器，避免依赖后续焦点事件或强制重写材质。
+                if runtime.policy.smart && message.wParam.0 == EVENT_SYSTEM_MINIMIZESTART as usize {
+                    runtime.schedule_recovery(false);
+                }
             }
             // 探测失败只需收取结果并安排重试，不重刷已经工作的传统材质。
             tap_bridge::TAP_RESULT => runtime.schedule(message.wParam.0 != 0),
@@ -563,9 +568,12 @@ unsafe extern "system" fn window_event(
         }
     }
     NOTIFY.with(|state| {
-        if let Some((host, false)) = state.get()
+        // 最小化起始事件不能被已排队的位置变化吞掉。
+        if let Some((host, pending)) = state.get()
+            && (!pending || event == EVENT_SYSTEM_MINIMIZESTART)
             && hwnd != host
-            && unsafe { PostMessageW(host, WINDOW_CHANGE, WPARAM(0), LPARAM(0)) }.is_ok()
+            && unsafe { PostMessageW(host, WINDOW_CHANGE, WPARAM(event as usize), LPARAM(0)) }
+                .is_ok()
         {
             state.set(Some((host, true)));
         }

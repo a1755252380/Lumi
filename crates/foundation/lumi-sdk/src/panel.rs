@@ -197,11 +197,10 @@ impl State {
 
     fn sync(&self, window: &slint::Window, parent: HWND, req: PanelEmbed) -> bool {
         self.mounted.set(None);
-        if let Some(child) = hwnd(window) {
-            if !self.link(child, parent) {
+        if let Some(child) = hwnd(window)
+            && !self.link(child, parent) {
                 return false;
             }
-        }
         if !window.is_visible() && window.show().is_err() {
             return false;
         }

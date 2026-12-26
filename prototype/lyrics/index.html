@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"
+  />
+  <title>Lumi 微光 · 桌面歌词双载体与 7 式设计原型（离线）</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <!-- 1. Wallpapers -->
+  <div id="wp-starlight" class="wallpaper-layer wp-starlight is-active"></div>
+  <div id="wp-midnight" class="wallpaper-layer wp-midnight"></div>
+  <div id="wp-twilight" class="wallpaper-layer wp-twilight"></div>
+  <div id="wp-mist" class="wallpaper-layer wp-mist"></div>
+
+  <!-- 2. Simulated Desktop Spectrum Canvas -->
+  <canvas id="spectrum-canvas"></canvas>
+
+  <!-- 3. Top Mini Lumi Island (SMTC Media Source) -->
+  <header class="island-header">
+    <div class="island-pill v3-glass">
+      <div id="island-art" class="island-art" style="background: linear-gradient(135deg, #6366f1, #0ea5e9);">
+        <div class="island-art-dot"></div>
+      </div>
+
+      <div class="island-info">
+        <div class="island-top-row">
+          <div class="island-title-wrap truncate">
+            <span id="island-title" class="island-title">星轨微光</span>
+            <span id="island-artist" class="island-artist">Lumi Ensemble</span>
+          </div>
+          <div class="island-meta">
+            <div class="island-wave" aria-hidden="true">
+              <span class="island-wave-bar"></span>
+              <span class="island-wave-bar"></span>
+              <span class="island-wave-bar"></span>
+            </div>
+            <span id="island-time" class="island-time font-mono">00:00 / 00:52</span>
+          </div>
+        </div>
+        <div id="island-progress-wrap" class="island-progress-wrap" title="点击跳转进度">
+          <div class="island-progress-track">
+            <div id="island-progress-fill" class="island-progress-fill"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="island-actions">
+        <button id="btn-prev" class="ctrl-btn ctrl-icon" title="上一首">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+        </button>
+        <button id="btn-play" class="ctrl-btn active island-play" title="播放 / 暂停 (Space)">
+          <svg id="icon-pause" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+          <svg id="icon-play" class="hidden" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="margin-left:1px;"><path d="M8 5v14l11-7z"/></svg>
+        </button>
+        <button id="btn-next" class="ctrl-btn ctrl-icon" title="下一首">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div id="status-toast" class="status-toast v3-glass" role="status">提示</div>
+  </header>
+
+  <!-- 4. Draggable Simulated Work Window (to verify Z-order) -->
+  <section id="work-window" class="work-window hidden" aria-label="模拟工作窗口">
+    <div id="work-window-bar" class="win-titlebar">
+      <div class="win-dots">
+        <span class="win-dot red"></span>
+        <span class="win-dot amber"></span>
+        <span class="win-dot green"></span>
+      </div>
+      <span class="win-title">模拟工作窗口（拖动验证层级遮挡）</span>
+      <button id="work-window-close" class="win-close" title="隐藏窗口">隐藏</button>
+    </div>
+    <div class="win-body">
+      <div class="win-badge">层级提示：悬浮置顶盖在窗口上 · 背景歌词 / 桌面组件被窗口遮挡</div>
+      <div class="win-mock-lines">
+        <div class="win-mock-line" style="width: 78%;"></div>
+        <div class="win-mock-line" style="width: 62%;"></div>
+        <div class="win-mock-line" style="width: 88%;"></div>
+      </div>
+      <div class="win-mock-grid">
+        <div class="win-mock-block"></div>
+        <div class="win-mock-block"></div>
+        <div class="win-mock-block"></div>
+      </div>
+      <div class="win-mock-lines">
+        <div class="win-mock-line" style="width: 54%;"></div>
+        <div class="win-mock-line" style="width: 72%;"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. Carrier A: Desktop Lyrics Bar / Background Layer (Mirrors Desktop Spectrum) -->
+  <div id="lyrics-bar-wrapper" class="lyrics-carrier carrier-bar layer-floating">
+    <div class="hover-toolbar v3-glass">
+      <button id="btb-style" class="ctrl-btn" title="快速切换下一种歌词设计">切换样式</button>
+      <button id="btb-layer" class="ctrl-btn" title="切换 悬浮置顶 / 桌面背景层">悬浮置顶</button>
+      <div class="tb-sep"></div>
+      <button id="btb-unlock" class="ctrl-btn" title="解锁布局拖动缩放">解锁</button>
+      <button id="btb-lock" class="ctrl-btn" title="鼠标穿透锁定（按住 Alt 临时解锁）">穿透</button>
+      <button id="btb-dodge" class="ctrl-btn" title="鼠标经过自动避让">避让</button>
+      <div class="tb-sep"></div>
+      <button id="btb-align" class="ctrl-btn" title="切换对齐">左对齐</button>
+      <button id="btb-font-minus" class="ctrl-btn font-mono" title="缩小字号">A-</button>
+      <button id="btb-font-plus" class="ctrl-btn font-mono" title="放大字号">A+</button>
+      <button id="btb-offset-minus" class="ctrl-btn font-mono" title="提前 0.5s">-0.5</button>
+      <button id="btb-offset-plus" class="ctrl-btn font-mono" title="延后 0.5s">+0.5</button>
+    </div>
+
+    <div id="lyrics-bar-surface" class="bar-surface">
+      <div id="bar-lyric-stage" class="lyric-stage"></div>
+      <div class="drag-unlocked-frame"></div>
+      <div id="bar-resize" class="resize-handle" title="拖拽缩放">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+          <path d="M11 1L1 11M11 6L6 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. Carrier B: Standalone Desktop Lyrics Widget -->
+  <div id="lyrics-widget-wrapper" class="lyrics-carrier carrier-widget hidden">
+    <div class="hover-toolbar v3-glass">
+      <button id="wtb-layout" class="ctrl-btn" title="切换容器构型">流体方卡</button>
+      <button id="wtb-surface" class="ctrl-btn" title="切换表面材质">毛玻璃</button>
+      <button id="wtb-controls" class="ctrl-btn" title="显示或隐藏组件音乐控件">音乐控件：关</button>
+      <div class="tb-sep"></div>
+      <button id="wtb-lock" class="ctrl-btn" title="鼠标穿透锁定">穿透</button>
+      <button id="wtb-dodge" class="ctrl-btn" title="鼠标经过自动避让">避让</button>
+      <div class="tb-sep"></div>
+      <button id="wtb-offset-minus" class="ctrl-btn font-mono" title="提前 0.5s">-0.5</button>
+      <button id="wtb-offset-plus" class="ctrl-btn font-mono" title="延后 0.5s">+0.5</button>
+    </div>
+
+    <div id="lyrics-widget-card" class="widget-card surface-glass">
+      <div id="widget-ambient-glow" class="widget-ambient-glow"></div>
+
+      <!-- Optional Sidebar for 'split' / 'vinyl' widget layouts -->
+      <aside id="widget-sidebar" class="widget-sidebar hidden">
+        <div>
+          <div id="widget-cover-box" class="widget-cover">
+            <div class="widget-cover-ring"></div>
+          </div>
+          <div id="widget-turntable-box" class="turntable-stage hidden">
+            <div id="widget-turntable-disc" class="turntable-disc">
+              <div id="widget-turntable-label" class="turntable-label">
+                <div class="turntable-hole"></div>
+              </div>
+            </div>
+            <div id="widget-turntable-arm" class="turntable-arm"></div>
+          </div>
+          <div class="widget-side-meta">
+            <div id="widget-side-title" class="widget-side-title truncate">星轨微光</div>
+            <div id="widget-side-artist" class="widget-side-artist truncate">Lumi Ensemble</div>
+          </div>
+        </div>
+        <div id="widget-side-controls" class="widget-side-controls widget-transport-stack hidden">
+          <div class="scrub-block">
+            <div id="ws-scrub" class="scrub-wrap" title="拖动或点击调节进度">
+              <div class="scrub-track">
+                <div id="ws-scrub-fill" class="scrub-fill"><span class="scrub-thumb"></span></div>
+              </div>
+            </div>
+            <div class="scrub-times font-mono">
+              <span id="ws-cur-time">00:00</span>
+              <span id="ws-dur-time">00:52</span>
+            </div>
+          </div>
+          <div class="transport-row">
+            <button id="ws-prev" class="transport-btn" title="上一首">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+            </button>
+            <button id="ws-play" class="transport-btn transport-primary" title="播放 / 暂停">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+            </button>
+            <button id="ws-next" class="transport-btn" title="下一首">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Column -->
+      <div class="widget-main">
+        <div id="widget-header" class="widget-header">
+          <div class="widget-header-info">
+            <div id="widget-mini-art" class="widget-mini-art"></div>
+            <div style="min-width:0;">
+              <div id="widget-header-title" class="widget-header-title truncate">星轨微光</div>
+              <div id="widget-header-artist" class="widget-header-artist truncate">Lumi Ensemble</div>
+            </div>
+          </div>
+          <span id="widget-time-badge" class="font-mono" style="font-size:10px;color:var(--text-muted);">00:00</span>
+        </div>
+
+        <div id="widget-lyric-stage" class="lyric-stage"></div>
+
+        <div id="widget-bottom-deck" class="widget-bottom-deck hidden">
+          <div class="deck-scrub-row">
+            <span id="wb-cur-time" class="deck-time font-mono">00:00</span>
+            <div id="wb-scrub" class="scrub-wrap" title="拖动或点击调节进度">
+              <div class="scrub-track">
+                <div id="wb-scrub-fill" class="scrub-fill"><span class="scrub-thumb"></span></div>
+              </div>
+            </div>
+            <span id="wb-dur-time" class="deck-time font-mono">00:52</span>
+          </div>
+          <div class="transport-row deck-transport">
+            <button id="wb-prev" class="transport-btn" title="上一首">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+            </button>
+            <button id="wb-play" class="transport-btn transport-primary" title="播放 / 暂停">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+            </button>
+            <button id="wb-next" class="transport-btn" title="下一首">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="widget-progress-rail" class="widget-progress-rail">
+          <div id="widget-progress-fill" class="widget-progress-fill"></div>
+        </div>
+      </div>
+
+      <div id="widget-resize" class="resize-handle" title="拖拽缩放组件">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+          <path d="M11 1L1 11M11 6L6 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <!-- 7. Simulated Windows Taskbar -->
+  <footer class="mock-taskbar" aria-label="模拟系统任务栏">
+    <div class="tb-app-icon" title="开始">⊞</div>
+    <div class="tb-app-icon is-active" title="Lumi">✦</div>
+    <div class="tb-app-icon" title="资源管理器">▤</div>
+    <div class="tb-app-icon" title="浏览器">◎</div>
+    <div class="tb-tray font-mono">
+      <span>拼</span>
+      <span id="tb-clock">00:51</span>
+    </div>
+  </footer>
+
+  <!-- 8. Collapsible Control Dock -->
+  <aside id="control-dock" class="control-dock">
+    <div id="dock-panel" class="dock-panel v3-glass">
+      <div class="dock-header">
+        <div class="dock-title-wrap">
+          <span class="dock-dot"></span>
+          <span class="dock-title">Lumi 歌词原型控制台</span>
+        </div>
+        <button id="dock-collapse-btn" class="ctrl-btn ctrl-icon" title="收起">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 9l-7 7-7-7"/></svg>
+        </button>
+      </div>
+
+      <!-- Section 1: Carrier -->
+      <div class="dock-section">
+        <div class="dock-label">
+          <span>1. 展示载体</span>
+          <span id="offset-badge" class="font-mono dock-sublabel">偏移 0.0s</span>
+        </div>
+        <div class="grid-3">
+          <button data-carrier="bar" class="ctrl-btn carrier-btn active">桌面歌词栏</button>
+          <button data-carrier="widget" class="ctrl-btn carrier-btn">桌面组件</button>
+          <button data-carrier="compare" class="ctrl-btn carrier-btn">同屏对比</button>
+        </div>
+      </div>
+
+      <!-- Section 2: 7 Lyric Designs -->
+      <div class="dock-section">
+        <div class="dock-label">
+          <span>2. 歌词设计（核心 3 + 新颖 4）</span>
+          <span class="dock-sublabel">双载体通用</span>
+        </div>
+        <div id="style-grid-core" class="style-grid"></div>
+        <div id="style-grid-creative" class="style-grid"></div>
+        <div id="style-desc" class="style-desc"></div>
+      </div>
+
+      <!-- Section 3: Carrier A (Spectrum-aligned) -->
+      <div id="section-bar-opts" class="dock-section">
+        <div class="dock-label">
+          <span>3. 歌词栏专属（复刻桌面频谱）</span>
+        </div>
+        <div class="grid-2">
+          <button data-layer="floating" class="ctrl-btn layer-btn active">悬浮置顶</button>
+          <button data-layer="background" class="ctrl-btn layer-btn">桌面背景层</button>
+        </div>
+        <div class="grid-4">
+          <button data-anchor="floating" class="ctrl-btn anchor-btn active">自由</button>
+          <button data-anchor="above_taskbar" class="ctrl-btn anchor-btn">栏上</button>
+          <button data-anchor="screen_bottom" class="ctrl-btn anchor-btn">贴底</button>
+          <button data-anchor="center" class="ctrl-btn anchor-btn">居中</button>
+        </div>
+        <div class="grid-3">
+          <button data-width="standard" class="ctrl-btn width-btn active">标准</button>
+          <button data-width="half" class="ctrl-btn width-btn">半宽</button>
+          <button data-width="full" class="ctrl-btn width-btn">全宽</button>
+        </div>
+        <div class="grid-3">
+          <button id="opt-unlock-btn" class="ctrl-btn">解锁布局</button>
+          <button id="opt-lock-btn" class="ctrl-btn">穿透：关</button>
+          <button id="opt-dodge-btn" class="ctrl-btn">避让：关</button>
+        </div>
+      </div>
+
+      <!-- Section 4: Carrier B (Widget) -->
+      <div id="section-widget-opts" class="dock-section hidden">
+        <div class="dock-label">
+          <span>4. 桌面组件专属（小组件体系）</span>
+        </div>
+        <div id="widget-layout-grid" class="grid-2"></div>
+        <div id="widget-surface-grid" class="grid-3"></div>
+        <button id="opt-widget-controls-btn" class="ctrl-btn" style="width:100%;">音乐控件：关</button>
+      </div>
+
+      <!-- Section 5: Common Effects -->
+      <div class="dock-section">
+        <div class="dock-label">
+          <span>5. 动效与排版</span>
+        </div>
+        <div class="grid-2">
+          <button data-render="yrc" class="ctrl-btn render-btn active">逐字长音 (.yrc)</button>
+          <button data-render="lrc" class="ctrl-btn render-btn">逐行渐显 (.lrc)</button>
+        </div>
+        <div class="grid-2">
+          <button id="opt-sub-btn" class="ctrl-btn active">双语译文：开</button>
+          <button id="opt-align-btn" class="ctrl-btn">对齐：左</button>
+        </div>
+        <div class="slider-row">
+          <span class="dock-sublabel">字号</span>
+          <input id="opt-font-slider" type="range" min="16" max="38" step="1" value="23" />
+          <span id="opt-font-val" class="slider-val font-mono">23px</span>
+        </div>
+      </div>
+
+      <!-- Section 6: Demo Environment -->
+      <div class="dock-section">
+        <div class="dock-label">
+          <span>6. 演示环境</span>
+        </div>
+        <div class="grid-2">
+          <button id="env-window-btn" class="ctrl-btn">模拟工作窗口</button>
+          <button id="env-spectrum-btn" class="ctrl-btn active">模拟桌面频谱</button>
+        </div>
+        <div id="wp-grid" class="grid-2"></div>
+      </div>
+
+      <div id="lock-banner" class="lock-banner hidden">
+        <span id="lock-banner-text">已锁定穿透 · 按住 <b>Alt</b> 临时解锁</span>
+        <button id="lock-banner-clear">关闭</button>
+      </div>
+    </div>
+
+    <button id="dock-expand-btn" class="dock-expand-btn v3-glass hidden">
+      <span class="dock-dot"></span>
+      <span>歌词控制台</span>
+    </button>
+  </aside>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

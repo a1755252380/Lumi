@@ -25,12 +25,12 @@ export component QuietButton inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: Theme.control-radius;
-        border-width: root.enabled && keyboard.has-focus ? 1px : 0px;
-        border-color: keyboard.has-focus ? (root.primary ? Theme.accent-ink : Theme.accent-text) : root.danger ? Theme.danger : root.primary ? Theme.accent-primary : Theme.border-subtle;
-        background: !root.enabled ? (root.ghost ? transparent : Theme.bg-control) : root.ghost ? (area.has-hover ? Theme.bg-card-hover : transparent) : root.danger ? Theme.danger.transparentize(area.has-hover ? 0.78 : 0.86) : root.primary ? (area.has-hover ? Theme.accent-hover : Theme.accent-primary) : (area.has-hover ? Theme.bg-card-hover : Theme.bg-card);
-        drop-shadow-color: root.ghost || !root.enabled || area.pressed ? transparent : Theme.card-shadow;
-        drop-shadow-offset-y: 2px;
-        drop-shadow-blur: 6px;
+        border-width: root.enabled && keyboard.has-focus ? 1px : (!root.ghost && !root.primary && !root.danger && (Theme.glass || Theme.acrylic || Theme.seamless) ? 1px : 0px);
+        border-color: keyboard.has-focus ? (root.primary ? Theme.accent-ink : Theme.accent-text) : root.danger ? Theme.danger : root.primary ? Theme.accent-primary : (Theme.glass ? Theme.card-border-color : Theme.border-subtle);
+        background: !root.enabled ? (root.ghost ? transparent : Theme.bg-control) : root.ghost ? (area.has-hover ? Theme.bg-card-hover : transparent) : root.danger ? Theme.danger.transparentize(area.has-hover ? 0.78 : 0.86) : root.primary ? (area.has-hover ? Theme.accent-hover : Theme.accent-primary) : (area.has-hover ? Theme.bg-card-hover : (Theme.seamless ? Theme.float-face : (Theme.glass || Theme.acrylic ? Theme.card-brush : Theme.bg-card)));
+        drop-shadow-color: root.ghost || !root.enabled || area.pressed ? transparent : (Theme.seamless ? Theme.float-shadow : Theme.card-shadow);
+        drop-shadow-offset-y: Theme.seamless ? 3px : 2px;
+        drop-shadow-blur: Theme.seamless ? 12px : 6px;
     }
 
     caption := Text {

@@ -63,10 +63,10 @@ use super::timeline_registry::{FacingPolicy, IslandTimeline, TimelineContext, Ti
 use std::time::{Duration, Instant};
 
 const HOLD_THRESHOLD: Duration = Duration::from_millis(450);
-const PET_MIN_SPEED: f32 = 20.0;
-const PET_MAX_SPEED: f32 = 180.0;
-const PET_REQUIRED_MS: u64 = 1_500;
-const PET_COOLDOWN: Duration = Duration::from_secs(6);
+const PET_MIN_SPEED: f32 = 15.0;
+const PET_MAX_SPEED: f32 = 320.0;
+const PET_REQUIRED_MS: u64 = 750;
+const PET_COOLDOWN: Duration = Duration::from_secs(5);
 
 /// 鼠标消息比时间线轮询密集。只保留本次手势的位移和时长，不记录轨迹。
 #[derive(Default)]
@@ -127,12 +127,12 @@ impl RobotTouch {
             self.motion = None;
             return;
         };
-        // 以短段平均速度消除高频鼠标逐像素抖动。停下或离开后从头计时。
+        // 以短段平均速度消除高频鼠标逐像素抖动。允许 350ms 内短暂停顿不断档。
         const SEGMENT: Duration = Duration::from_millis(100);
         if self
             .motion
             .as_ref()
-            .is_none_or(|m| now.saturating_duration_since(m.moved) > SEGMENT * 2)
+            .is_none_or(|m| now.saturating_duration_since(m.moved) > Duration::from_millis(350))
         {
             self.motion = Some(Motion {
                 point,
@@ -302,23 +302,26 @@ mod tests {
                 touch.track(Some(((i % 10) * dx, 0)), at(offset + i as u64 * 100));
             }
         };
-        rub(&mut touch, 0, 8, 4);
+        // 时长不足 750ms（600ms）不触发。
+        rub(&mut touch, 0, 6, 4);
         assert!(!touch.take_gestures(at(1800)).1);
-        rub(&mut touch, 2000, 8, 4);
-        touch.track(None, at(2850));
-        rub(&mut touch, 2900, 18, 22);
+        // 途中移出重置进度，随后速度过快（400 px/s > PET_MAX_SPEED）也不触发。
+        rub(&mut touch, 2000, 6, 4);
+        touch.track(None, at(2650));
+        rub(&mut touch, 2700, 12, 40);
         assert!(!touch.take_gestures(at(4800)).1);
-        for offset in [5000, 12500] {
-            for i in 0..=150 {
+        for offset in [5000, 11500] {
+            for i in 0..=80 {
                 let x = ((i as i32 % 40) - 20).abs();
                 touch.track(Some((x, 0)), at(offset + i * 10));
-                if i < 150 {
+                if i < 80 {
                     assert!(!touch.take_gestures(at(offset + i * 10)).1);
                 }
             }
-            assert!(touch.take_gestures(at(offset + 1500)).1);
-            rub(&mut touch, offset + 1600, 18, 4);
-            assert!(!touch.take_gestures(at(offset + 3500)).1);
+            assert!(touch.take_gestures(at(offset + 800)).1);
+            // 5 秒冷却期内再次慢速抚摸不重复触发。
+            rub(&mut touch, offset + 900, 10, 4);
+            assert!(!touch.take_gestures(at(offset + 2500)).1);
         }
     }
 }

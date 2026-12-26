@@ -98,6 +98,8 @@ pub(super) fn sync(ui: &SettingsCenter, cfg: &Island) {
     s.set_refill_route(index(&ai.routes.refill));
     s.set_live_route(index(&ai.routes.live));
     s.set_persona_route(index(&ai.routes.persona));
+    s.set_refill_model_ready(ai.is_task_configured(lumi_core::config::AiTask::Refill));
+    s.set_live_model_ready(ai.is_task_configured(lumi_core::config::AiTask::Live));
     s.set_service_warning(
         [&ai.routes.refill, &ai.routes.live, &ai.routes.persona]
             .iter()
@@ -115,7 +117,20 @@ pub(super) fn sync(ui: &SettingsCenter, cfg: &Island) {
     s.set_temperament(i32::from(*prefs.temperaments.get(active).unwrap_or(&0)).clamp(0, 5));
     s.set_local_memory(prefs.enabled);
     s.set_local_adaptive(prefs.adaptive);
-    let global_secs = prefs.global_interval_secs().min(u64::from(u32::MAX)) as u32;
+    s.set_proactivity_level(prefs.proactivity.index());
+    s.set_proactivity_summary(prefs.proactivity.summary().into());
+    s.set_busy_mute(prefs.busy_mute);
+    s.set_fullscreen_mute(prefs.fullscreen_mute);
+    s.set_chat_sync_enabled(prefs.chat_sync_enabled);
+    s.set_chat_sync_mode(prefs.chat_sync_mode.index());
+    s.set_chat_sync_hint(prefs.chat_sync_mode.hint().into());
+    s.set_click_to_chat(prefs.click_to_chat);
+    s.set_chat_sync_privacy(prefs.chat_sync_privacy_guard);
+    let global_secs = if prefs.interval_seconds > 0 || prefs.interval_minutes > 0 {
+        prefs.global_interval_secs().min(u64::from(u32::MAX)) as u32
+    } else {
+        prefs.proactivity.suggested_interval_secs()
+    };
     s.set_global_interval(global_secs.clamp(GLOBAL_SLIDER_MIN, GLOBAL_SLIDER_MAX) as i32);
     s.set_global_interval_text(format_interval(global_secs).into());
     s.set_personal_interval(
@@ -222,6 +237,25 @@ impl Controller {
                 }
                 "enabled" => prefs.enabled = index != 0,
                 "adaptive" => prefs.adaptive = index != 0,
+                "proactivity" if (0..=4).contains(&index) => {
+                    let level = lumi_core::config::ProactivityLevel::from_index(index);
+                    prefs.proactivity = level;
+                    prefs.interval_seconds = level.suggested_interval_secs();
+                    prefs.interval_minutes = 0;
+                }
+                "busy-mute" => prefs.busy_mute = index != 0,
+                "fullscreen-mute" => prefs.fullscreen_mute = index != 0,
+                "chat-sync" => {
+                    prefs.chat_sync_enabled = index != 0;
+                    if !prefs.chat_sync_enabled {
+                        lumi_core::bubble_chat_bridge::clear_bridge();
+                    }
+                }
+                "chat-sync-mode" if (0..=2).contains(&index) => {
+                    prefs.chat_sync_mode = lumi_core::config::BubbleChatSyncMode::from_index(index);
+                }
+                "click-to-chat" => prefs.click_to_chat = index != 0,
+                "chat-sync-privacy" => prefs.chat_sync_privacy_guard = index != 0,
                 "global" => {
                     let secs = (index.max(0) as u32).clamp(GLOBAL_SLIDER_MIN, GLOBAL_SLIDER_MAX);
                     prefs.interval_seconds = secs;

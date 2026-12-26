@@ -55,18 +55,49 @@ pub(crate) struct TextShadow {
     pub far_y: f32,
     pub near_color: D2D1_COLOR_F,
     pub near_y: f32,
+    pub spread: f32,
+    pub strong_drop_shadow: bool,
+}
+
+impl TextShadow {
+    pub(crate) fn from_backdrop(b: crate::surface::SurfaceTextBackdrop) -> Self {
+        Self {
+            far_y: if b.strong_drop_shadow {
+                if b.rgb[0] > 128 { 2.0 } else { 2.6 }
+            } else {
+                b.offset_y + b.spread
+            },
+            near_color: crate::surface::rgba(b.rgb, b.opacity),
+            near_y: b.offset_y,
+            spread: b.spread,
+            strong_drop_shadow: b.strong_drop_shadow,
+        }
+    }
+}
+
+// 镜湖依次交替使用 11 组透明度。缓存跟随设备重建，限制动态配色占用。
+pub(crate) type HaloCache =
+    std::collections::VecDeque<([D2D1_GRADIENT_STOP; 2], ID2D1RadialGradientBrush)>;
+const HALO_LIMIT: usize = 16;
+// 64 柱的柱身与倒影最多使用 128 组渐变。动态颜色只保留最近创建的资源。
+const LINEAR_LIMIT: usize = 128;
+
+#[derive(Default)]
+pub(crate) struct PathResources {
+    light: Option<bool>,
+    linear: std::collections::VecDeque<([D2D1_GRADIENT_STOP; 2], ID2D1LinearGradientBrush)>,
+    style: Option<ID2D1StrokeStyle>,
+    points: Vec<D2D_POINT_2F>,
+    stroke: Option<ID2D1PathGeometry>,
 }
 
 pub struct Canvas<'a> {
-    device: &'a Device,
-    context: &'a ID2D1DeviceContext,
+    pub(crate) device: &'a Device,
+    pub(crate) context: &'a ID2D1DeviceContext,
     write: &'a IDWriteFactory,
     font_family: RefCell<Option<Vec<u16>>>,
     text_shadow: std::cell::Cell<Option<TextShadow>>,
     color_filter: std::cell::Cell<(f32, f32)>,
-    // 仅在本帧复用相邻柱身、倒影和光晕，画刷不会跨设备或跨帧持有。
-    linear_pair: RefCell<[Option<([D2D1_GRADIENT_STOP; 2], ID2D1LinearGradientBrush)>; 2]>,
-    halo: RefCell<Option<([D2D1_GRADIENT_STOP; 2], ID2D1RadialGradientBrush)>>,
 }
 
 impl<'a> Canvas<'a> {
@@ -125,8 +156,6 @@ impl<'a> Canvas<'a> {
             font_family: RefCell::new(None),
             text_shadow: Default::default(),
             color_filter: std::cell::Cell::new((1.0, 1.0)),
-            linear_pair: Default::default(),
-            halo: Default::default(),
         }
     }
 
@@ -247,6 +276,272 @@ impl<'a> Canvas<'a> {
         result
     }
 
+    /// 垂直渐隐透明遮罩层（供 AMLL 流体滚动歌词上下柔和淡出使用）。
+    pub fn with_vertical_fade_mask<T>(
+        &self,
+        bounds: D2D_RECT_F,
+        fade_top_ratio: f32,
+        fade_bottom_ratio: f32,
+        draw: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let top = fade_top_ratio.clamp(0.0, 0.48);
+        let bottom = (1.0 - fade_bottom_ratio.clamp(0.0, 0.48)).max(top + 0.01);
+        let stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.0,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: top,
+                color: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 1.0,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: bottom,
+                color: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 1.0,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.0,
+                },
+            },
+        ];
+        let opacity_brush: ID2D1Brush = unsafe {
+            let stop_collection = ID2D1RenderTarget::CreateGradientStopCollection(
+                self.context,
+                &stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            self.context
+                .CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: D2D_POINT_2F {
+                            x: bounds.left,
+                            y: bounds.top,
+                        },
+                        endPoint: D2D_POINT_2F {
+                            x: bounds.left,
+                            y: bounds.bottom,
+                        },
+                    },
+                    None,
+                    &stop_collection,
+                )?
+                .cast()?
+        };
+        let parameters = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: bounds,
+            geometricMask: ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: IDENTITY,
+            opacity: 1.0,
+            opacityBrush: ManuallyDrop::new(Some(opacity_brush)),
+            ..Default::default()
+        };
+        unsafe { self.context.PushLayer(&parameters, None::<&ID2D1Layer>) };
+        let result = draw();
+        unsafe { self.context.PopLayer() };
+        drop(ManuallyDrop::into_inner(parameters.opacityBrush));
+        result
+    }
+
+    /// 柔边水平扫色文本绘制（供桌面歌词逐字/逐词 KTV 扫色与双层反差阴影使用）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_swept_text(
+        &self,
+        text: &str,
+        rect: D2D_RECT_F,
+        font_size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        alignment: DWRITE_TEXT_ALIGNMENT,
+        sweep_progress: Option<f32>,
+        lit: D2D1_COLOR_F,
+        dim: D2D1_COLOR_F,
+        shadow: Option<D2D1_COLOR_F>,
+    ) -> Result<()> {
+        let lit = self.filter_color(lit);
+        let dim = self.filter_color(dim);
+        let format = self.text_format(font_size, weight)?;
+        unsafe {
+            format.SetTextAlignment(alignment)?;
+            if sweep_progress.is_none() {
+                let ellipsis = self.write.CreateEllipsisTrimmingSign(&format)?;
+                format.SetTrimming(
+                    &DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        ..Default::default()
+                    },
+                    &ellipsis,
+                )?;
+            }
+            let utf16: Vec<u16> = text.encode_utf16().collect();
+            let layout = self.write.CreateTextLayout(
+                &utf16,
+                &format,
+                (rect.right - rect.left).max(0.0),
+                (rect.bottom - rect.top).max(0.0),
+            )?;
+            let mut origin = rect.left;
+            let mut sweep = None;
+            if let Some(progress) = sweep_progress {
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut metrics)?;
+                let width = metrics.widthIncludingTrailingWhitespace.max(1.0);
+                let available = (rect.right - rect.left).max(1.0);
+                if width > available {
+                    layout.SetMaxWidth(width + 1.0)?;
+                    layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+                    layout.GetMetrics(&mut metrics)?;
+                }
+                // HitTest 给出整个字形簇，代理对和组合字符只沿同一个边界推进。
+                let p = if progress.is_finite() {
+                    progress.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let index = p * utf16.len() as f32;
+                let mut hit = DWRITE_HIT_TEST_METRICS::default();
+                let (mut x, mut y) = (0.0, 0.0);
+                let edge = if p > 0.0
+                    && p < 1.0
+                    && layout
+                        .HitTestTextPosition(index as u32, false, &mut x, &mut y, &mut hit)
+                        .is_ok()
+                {
+                    let f = (index - hit.textPosition as f32) / hit.length.max(1) as f32;
+                    (hit.left - metrics.left + hit.width * f).clamp(0.0, width)
+                } else {
+                    p * width
+                };
+                origin -= (edge - available * 0.46).clamp(0.0, (width - available).max(0.0));
+                sweep = Some((origin + metrics.left, width, edge / width));
+            }
+            self.with_clip(rect, || {
+                if let Some(sh) = shadow {
+                    let sh = self.filter_color(sh);
+                    for (dy, alpha_scale) in [(1.5_f32, 0.72_f32), (0.6_f32, 0.42_f32)] {
+                        let mut col = sh;
+                        col.a = (col.a * alpha_scale * lit.a.max(dim.a)).clamp(0.0, 1.0);
+                        if col.a > 0.004 {
+                            let sh_brush = self.context.CreateSolidColorBrush(&col, None)?;
+                            ID2D1RenderTarget::DrawTextLayout(
+                                self.context,
+                                D2D_POINT_2F {
+                                    x: origin,
+                                    y: rect.top + dy,
+                                },
+                                &layout,
+                                &sh_brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            );
+                        }
+                    }
+                }
+                let main_brush: ID2D1Brush =
+                    if let Some((x0, width, p)) = sweep.filter(|_| lit != dim) {
+                        let x1 = x0 + width;
+                        let feather = (font_size * 0.48 / width).min(0.12);
+                        let mid_lo = (p - feather * 0.5).clamp(0.0, 1.0);
+                        let mid_hi = (p + feather * 0.5).clamp(mid_lo, 1.0);
+                        let stops = [
+                            D2D1_GRADIENT_STOP {
+                                position: 0.0,
+                                color: lit,
+                            },
+                            D2D1_GRADIENT_STOP {
+                                position: mid_lo,
+                                color: lit,
+                            },
+                            D2D1_GRADIENT_STOP {
+                                position: mid_hi,
+                                color: dim,
+                            },
+                            D2D1_GRADIENT_STOP {
+                                position: 1.0,
+                                color: dim,
+                            },
+                        ];
+                        let stop_collection = ID2D1RenderTarget::CreateGradientStopCollection(
+                            self.context,
+                            &stops,
+                            D2D1_GAMMA_2_2,
+                            D2D1_EXTEND_MODE_CLAMP,
+                        )?;
+                        self.context
+                            .CreateLinearGradientBrush(
+                                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                                    startPoint: D2D_POINT_2F { x: x0, y: rect.top },
+                                    endPoint: D2D_POINT_2F { x: x1, y: rect.top },
+                                },
+                                None,
+                                &stop_collection,
+                            )?
+                            .cast()?
+                    } else {
+                        self.context.CreateSolidColorBrush(&lit, None)?.cast()?
+                    };
+                ID2D1RenderTarget::DrawTextLayout(
+                    self.context,
+                    D2D_POINT_2F {
+                        x: origin,
+                        y: rect.top,
+                    },
+                    &layout,
+                    &main_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                );
+                Ok(())
+            })
+        }
+    }
+
+    /// 绘制自定义虚线圆角矩形边框（用于解锁布局与 Alt 临时解锁编辑提示框）。
+    pub fn stroke_dashed_round_rect(
+        &self,
+        rect: D2D1_ROUNDED_RECT,
+        color: D2D1_COLOR_F,
+        stroke_width: f32,
+        dash: f32,
+        gap: f32,
+    ) -> Result<()> {
+        let color = self.filter_color(color);
+        unsafe {
+            let factory = self.context.GetFactory()?;
+            let style = factory.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    dashStyle: D2D1_DASH_STYLE_CUSTOM,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    dashCap: D2D1_CAP_STYLE_ROUND,
+                    ..Default::default()
+                },
+                Some(&[dash.max(1.0), gap.max(1.0)]),
+            )?;
+            let brush = self.context.CreateSolidColorBrush(&color, None)?;
+            self.context
+                .DrawRoundedRectangle(&rect, &brush, stroke_width, &style);
+        }
+        Ok(())
+    }
+
     pub fn rounded_rect_geometry(&self, shape: D2D1_ROUNDED_RECT) -> Result<ID2D1Geometry> {
         unsafe {
             self.context
@@ -256,21 +551,37 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// 排除圆角矩形内部区域，使卡片外阴影严格限制在圆角边界之外，绝不渗入半透明玻璃内部。
-    pub fn with_excluded_round_rect(
+    /// 获取或缓存精确 G2 连续曲率超椭圆路径几何。
+    pub fn squircle_geometry(
+        &self,
+        bounds: D2D_RECT_F,
+        radius: f32,
+        smoothing: f32,
+    ) -> Result<ID2D1PathGeometry> {
+        let key = crate::surface::geometry::SquircleCacheKey::new(bounds, radius, smoothing);
+        if let Some(cached) = self.device.squircles.borrow().get(key) {
+            return Ok(cached);
+        }
+        let factory = unsafe { self.context.GetFactory()? };
+        let geo = crate::surface::geometry::build_squircle_geometry(&factory, bounds, radius, smoothing)?;
+        self.device.squircles.borrow_mut().insert(key, geo.clone());
+        Ok(geo)
+    }
+
+    /// 排除任意路径几何内部区域，使卡片外阴影严格限制在超椭圆边界之外。
+    pub fn with_excluded_geometry(
         &self,
         outer: D2D_RECT_F,
-        excluded: D2D1_ROUNDED_RECT,
+        excluded: &ID2D1Geometry,
         draw: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         unsafe {
             let factory = self.context.GetFactory()?;
             let outer_geo = factory.CreateRectangleGeometry(&outer)?;
-            let inner_geo = factory.CreateRoundedRectangleGeometry(&excluded)?;
             let mask_path = factory.CreatePathGeometry()?;
             let sink = mask_path.Open()?;
             outer_geo.CombineWithGeometry(
-                &inner_geo,
+                excluded,
                 D2D1_COMBINE_MODE_EXCLUDE,
                 None,
                 0.25,
@@ -282,8 +593,29 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// 排除圆角矩形内部区域，使卡片外阴影严格限制在圆角边界之外，绝不渗入半透明玻璃内部。
+    pub fn with_excluded_round_rect(
+        &self,
+        outer: D2D_RECT_F,
+        excluded: D2D1_ROUNDED_RECT,
+        draw: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let inner_geo = self.rounded_rect_geometry(excluded)?;
+        self.with_excluded_geometry(outer, &inner_geo, draw)
+    }
+
     pub fn device_generation(&self) -> u64 {
         self.device.generation
+    }
+
+    /// 暴露底层 D2D DeviceContext，供子模块在绘制帧内创建离屏位图缓存。
+    pub fn d2d_context(&self) -> &ID2D1DeviceContext {
+        self.context
+    }
+
+    /// 暴露底层 DirectWrite Factory，供子模块创建定制文本布局与逐词测量。
+    pub fn dwrite_factory(&self) -> &IDWriteFactory {
+        self.write
     }
 
     pub fn artwork_bitmap(&self, artwork: &Arc<ArtworkBitmap>) -> Result<ID2D1Bitmap1> {
@@ -307,10 +639,62 @@ impl<'a> Canvas<'a> {
         Ok(bitmap)
     }
 
-    // 两套 1:1 像素平铺（Wrap）分形噪声纹理（0: 高频微砂噪点；1: 暖纸纸浆纤维纹理），绝不随卡片拉伸变形。
-    pub(crate) fn grain(
+    /// 解码内存中的图片字节（PNG/JPEG/WebP/BMP）为预乘 BGRA8 位图，按 `key` 缓存避免每帧重复解码。
+    pub(crate) fn decoded_artwork_bitmap(
         &self,
-        shape: D2D1_ROUNDED_RECT,
+        key: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<ID2D1Bitmap1> {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let feed = |state: &mut u64, slice: &[u8]| {
+            for &b in slice {
+                *state ^= u64::from(b);
+                *state = state.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        if let Some(k) = key {
+            feed(&mut h, k.as_bytes());
+        } else {
+            feed(&mut h, &(bytes.len() as u64).to_le_bytes());
+            let sample = bytes.len().min(256);
+            feed(&mut h, &bytes[..sample]);
+            if bytes.len() > sample {
+                feed(&mut h, &bytes[bytes.len() - sample..]);
+            }
+        }
+        if let Some((cached_hash, ref arc)) = *self.device.decoded_artwork.borrow()
+            && cached_hash == h
+        {
+            return self.artwork_bitmap(arc);
+        }
+        let img = image::load_from_memory(bytes).map_err(|_| invalid_argument())?;
+        let rgba = img.to_rgba8();
+        let (w, h_px) = rgba.dimensions();
+        if w == 0 || h_px == 0 {
+            return Err(invalid_argument());
+        }
+        let mut bgra = Vec::with_capacity((w * h_px * 4) as usize);
+        for px in rgba.pixels() {
+            let [r, g, b, a] = px.0;
+            let af = f32::from(a) / 255.0;
+            bgra.push((f32::from(b) * af).round() as u8);
+            bgra.push((f32::from(g) * af).round() as u8);
+            bgra.push((f32::from(r) * af).round() as u8);
+            bgra.push(a);
+        }
+        let arc = Arc::new(ArtworkBitmap {
+            width: w,
+            height: h_px,
+            pixels: bgra,
+        });
+        let bitmap = self.artwork_bitmap(&arc)?;
+        *self.device.decoded_artwork.borrow_mut() = Some((h, arc));
+        Ok(bitmap)
+    }
+
+    pub(crate) fn grain_geometry(
+        &self,
+        geo: &ID2D1Geometry,
         opacity: f32,
         paper: bool,
     ) -> Result<()> {
@@ -343,16 +727,16 @@ impl<'a> Canvas<'a> {
                         transform: IDENTITY,
                     }),
                 )?;
-                self.context.FillRoundedRectangle(&shape, &brush);
+                self.context.FillGeometry(geo, &brush, None::<&ID2D1Brush>);
             }
         }
         Ok(())
     }
 
-    pub(crate) fn draw_wallpaper_brush(
+    pub(crate) fn draw_wallpaper_brush_geometry(
         &self,
         bitmap: &ID2D1Bitmap1,
-        shape: D2D1_ROUNDED_RECT,
+        geo: &ID2D1Geometry,
         viewport: crate::wallpaper::WallpaperViewport,
         opacity: f32,
     ) -> Result<()> {
@@ -382,8 +766,7 @@ impl<'a> Canvas<'a> {
                     },
                 }),
             )?;
-            self.context.FillRoundedRectangle(&shape, &brush);
-            // 静默环境态下同步对折射底图施加微暗化融合（对应 brightness(0.94)）。
+            self.context.FillGeometry(geo, &brush, None::<&ID2D1Brush>);
             let (_, bri) = self.color_filter.get();
             if bri < 0.995 {
                 let darken = D2D1_COLOR_F {
@@ -393,8 +776,86 @@ impl<'a> Canvas<'a> {
                     a: ((1.0 - bri) * opacity).clamp(0.0, 0.4),
                 };
                 let dark_brush = self.context.CreateSolidColorBrush(&darken, None)?;
-                self.context.FillRoundedRectangle(&shape, &dark_brush);
+                self.context.FillGeometry(geo, &dark_brush, None::<&ID2D1Brush>);
             }
+        }
+        Ok(())
+    }
+
+    pub fn fill_geometry_solid(&self, geo: &ID2D1Geometry, color: D2D1_COLOR_F) -> Result<()> {
+        let color = self.filter_color(color);
+        unsafe {
+            let brush = self.context.CreateSolidColorBrush(&color, None)?;
+            self.context.FillGeometry(geo, &brush, None::<&ID2D1Brush>);
+        }
+        Ok(())
+    }
+
+    pub fn fill_geometry_linear(
+        &self,
+        geo: &ID2D1Geometry,
+        direction: D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+        stops: &[D2D1_GRADIENT_STOP],
+    ) -> Result<()> {
+        let brush = self.filtered_linear_brush(direction, stops)?;
+        unsafe {
+            self.context.FillGeometry(geo, &brush, None::<&ID2D1Brush>);
+        }
+        Ok(())
+    }
+
+    pub fn fill_geometry_radial(
+        &self,
+        geo: &ID2D1Geometry,
+        gradient: D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+        stops: &[D2D1_GRADIENT_STOP],
+    ) -> Result<()> {
+        let filtered: Vec<_> = stops
+            .iter()
+            .map(|s| D2D1_GRADIENT_STOP {
+                position: s.position,
+                color: self.filter_color(s.color),
+            })
+            .collect();
+        unsafe {
+            let colors = ID2D1RenderTarget::CreateGradientStopCollection(
+                self.context,
+                &filtered,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            let brush = self
+                .context
+                .CreateRadialGradientBrush(&gradient, None, &colors)?;
+            self.context.FillGeometry(geo, &brush, None::<&ID2D1Brush>);
+        }
+        Ok(())
+    }
+
+    pub fn stroke_geometry_solid(
+        &self,
+        geo: &ID2D1Geometry,
+        color: D2D1_COLOR_F,
+        width: f32,
+    ) -> Result<()> {
+        let color = self.filter_color(color);
+        unsafe {
+            let brush = self.context.CreateSolidColorBrush(&color, None)?;
+            self.context.DrawGeometry(geo, &brush, width, None);
+        }
+        Ok(())
+    }
+
+    pub fn stroke_geometry_linear(
+        &self,
+        geo: &ID2D1Geometry,
+        direction: D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+        stops: &[D2D1_GRADIENT_STOP],
+        width: f32,
+    ) -> Result<()> {
+        let brush = self.filtered_linear_brush(direction, stops)?;
+        unsafe {
+            self.context.DrawGeometry(geo, &brush, width, None);
         }
         Ok(())
     }
@@ -777,40 +1238,77 @@ impl<'a> Canvas<'a> {
         Ok(())
     }
 
+    /// 频谱绘制入口同步明暗主题。设备重建时设备持有的缓存一并释放。
+    #[doc(hidden)]
+    pub fn sync_spectrum_theme(&self, light: bool) {
+        let mut resources = self.device.paths.borrow_mut();
+        if resources.light.replace(light) != Some(light) {
+            resources.linear.clear();
+            self.device.halos.borrow_mut().clear();
+        }
+    }
+
+    fn linear_brush(
+        &self,
+        direction: D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+        stops: &[D2D1_GRADIENT_STOP],
+    ) -> Result<ID2D1LinearGradientBrush> {
+        let mut resources = self.device.paths.borrow_mut();
+        let cache = &mut resources.linear;
+        let pair = <[D2D1_GRADIENT_STOP; 2]>::try_from(stops).ok();
+        // SAFETY: 画刷只在所属设备的渲染线程使用，每次命中都重设起止点。
+        unsafe {
+            if let Some(key) = pair
+                && let Some((_, brush)) = cache.iter().rev().find(|(s, _)| *s == key)
+            {
+                brush.SetStartPoint(direction.startPoint);
+                brush.SetEndPoint(direction.endPoint);
+                return Ok(brush.clone());
+            }
+            let colors = ID2D1RenderTarget::CreateGradientStopCollection(
+                self.context, stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            let brush = self.context.CreateLinearGradientBrush(&direction, None, &colors)?;
+            if let Some(key) = pair {
+                if cache.len() == LINEAR_LIMIT {
+                    cache.pop_front();
+                }
+                cache.push_back((key, brush.clone()));
+            }
+            Ok(brush)
+        }
+    }
+
+    fn filtered_linear_brush(
+        &self,
+        direction: D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+        stops: &[D2D1_GRADIENT_STOP],
+    ) -> Result<ID2D1LinearGradientBrush> {
+        let filter = |s: &D2D1_GRADIENT_STOP| D2D1_GRADIENT_STOP {
+            position: s.position,
+            color: self.filter_color(s.color),
+        };
+        if let [a, b] = stops {
+            return self.linear_brush(direction, &[filter(a), filter(b)]);
+        }
+        self.linear_brush(direction, &stops.iter().map(filter).collect::<Vec<_>>())
+    }
+
     pub fn linear_round_rect(
         &self,
         rect: D2D1_ROUNDED_RECT,
         direction: D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
         stops: &[D2D1_GRADIENT_STOP],
     ) -> Result<()> {
-        let filtered: Vec<D2D1_GRADIENT_STOP> = stops
-            .iter()
-            .map(|s| D2D1_GRADIENT_STOP {
+        if stops.len() != 2 {
+            // 保留原有多停止点路径的两次颜色过滤。
+            let filtered: Vec<_> = stops.iter().map(|s| D2D1_GRADIENT_STOP {
                 position: s.position,
                 color: self.filter_color(s.color),
-            })
-            .collect();
-        let stops = filtered.as_slice();
-        let Ok(key) = <[D2D1_GRADIENT_STOP; 2]>::try_from(stops) else {
-            return self.linear_round_rects([rect], direction, stops);
-        };
-        let mut pair = self.linear_pair.borrow_mut();
-        unsafe {
-            if let Some((_, brush)) = pair.iter().flatten().find(|(s, _)| *s == key) {
-                brush.SetStartPoint(direction.startPoint);
-                brush.SetEndPoint(direction.endPoint);
-                self.context.FillRoundedRectangle(&rect, brush);
-            } else {
-                let colors = ID2D1RenderTarget::CreateGradientStopCollection(
-                    self.context, stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP,
-                )?;
-                let brush = self.context.CreateLinearGradientBrush(&direction, None, &colors)?;
-                self.context.FillRoundedRectangle(&rect, &brush);
-                pair.swap(0, 1);
-                pair[0] = Some((key, brush));
-            }
+            }).collect();
+            return self.linear_round_rects([rect], direction, &filtered);
         }
-        Ok(())
+        self.linear_round_rects([rect], direction, stops)
     }
 
     pub fn linear_round_rects(
@@ -819,23 +1317,8 @@ impl<'a> Canvas<'a> {
         direction: D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
         stops: &[D2D1_GRADIENT_STOP],
     ) -> Result<()> {
-        let filtered: Vec<D2D1_GRADIENT_STOP> = stops
-            .iter()
-            .map(|s| D2D1_GRADIENT_STOP {
-                position: s.position,
-                color: self.filter_color(s.color),
-            })
-            .collect();
+        let brush = self.filtered_linear_brush(direction, stops)?;
         unsafe {
-            let colors = ID2D1RenderTarget::CreateGradientStopCollection(
-                self.context,
-                &filtered,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            )?;
-            let brush = self
-                .context
-                .CreateLinearGradientBrush(&direction, None, &colors)?;
             for rect in rects {
                 self.context.FillRoundedRectangle(&rect, &brush);
             }
@@ -850,21 +1333,8 @@ impl<'a> Canvas<'a> {
         stops: &[D2D1_GRADIENT_STOP],
         width: f32,
     ) -> Result<()> {
-        let filtered: Vec<D2D1_GRADIENT_STOP> = stops
-            .iter()
-            .map(|s| D2D1_GRADIENT_STOP {
-                position: s.position,
-                color: self.filter_color(s.color),
-            })
-            .collect();
+        let brush = self.filtered_linear_brush(direction, stops)?;
         unsafe {
-            let colors = ID2D1RenderTarget::CreateGradientStopCollection(
-                self.context,
-                &filtered,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            )?;
-            let brush = self.context.CreateLinearGradientBrush(&direction, None, &colors)?;
             self.context.DrawRoundedRectangle(&rect, &brush, width, None);
         }
         Ok(())
@@ -901,9 +1371,9 @@ impl<'a> Canvas<'a> {
             D2D1_GRADIENT_STOP { position: 0.0, color: inner },
             D2D1_GRADIENT_STOP { position: 1.0, color: outer },
         ];
-        let mut halo = self.halo.borrow_mut();
+        let mut halos = self.device.halos.borrow_mut();
         unsafe {
-            if let Some((key, brush)) = halo.as_ref() && *key == stops {
+            if let Some((_, brush)) = halos.iter().rev().find(|(key, _)| *key == stops) {
                 brush.SetCenter(center);
                 brush.SetRadiusX(rx);
                 brush.SetRadiusY(ry);
@@ -919,9 +1389,50 @@ impl<'a> Canvas<'a> {
                 }, None, &colors,
             )?;
             self.context.FillEllipse(&D2D1_ELLIPSE { point: center, radiusX: rx, radiusY: ry }, &brush);
-            *halo = Some((stops, brush));
+            if halos.len() == HALO_LIMIT {
+                halos.pop_front();
+            }
+            halos.push_back((stops, brush));
         }
         Ok(())
+    }
+
+    // 同一块采样内存会被下一层覆盖，只有坐标逐点相同才能复用上一条描边路径。
+    fn wave_path(&self, points: &[(f32, f32)], baseline: Option<f32>) -> Result<ID2D1PathGeometry> {
+        let mut resources = self.device.paths.borrow_mut();
+        let convert = |&(x, y): &(f32, f32)| D2D_POINT_2F { x, y };
+        if baseline.is_none()
+            && let Some(path) = &resources.stroke
+            && resources.points.iter().copied().eq(points.iter().map(convert))
+        {
+            return Ok(path.clone());
+        }
+        resources.stroke = None;
+        let batch = &mut resources.points;
+        batch.clear();
+        batch.reserve(points.len() + 2);
+        batch.extend(points.iter().map(convert));
+        let (begin, end) = if let Some(y) = baseline {
+            batch.push(D2D_POINT_2F { x: points[points.len() - 1].0, y });
+            batch.push(D2D_POINT_2F { x: points[0].0, y });
+            (D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED)
+        } else {
+            (D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN)
+        };
+        // SAFETY: 调用方已检查至少两个点，AddLines 同步读取设备持有的坐标。
+        let path = unsafe {
+            let path = self.context.GetFactory()?.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(batch[0], begin);
+            sink.AddLines(&batch[1..]);
+            sink.EndFigure(end);
+            sink.Close()?;
+            path
+        };
+        if baseline.is_none() {
+            resources.stroke = Some(path.clone());
+        }
+        Ok(path)
     }
 
     pub fn fill_linear_polygon(
@@ -939,25 +1450,15 @@ impl<'a> Canvas<'a> {
         let top_y = points.iter().map(|&(_, y)| y).fold(bottom_y, |far, y| {
             if (y - bottom_y).abs() > (far - bottom_y).abs() { y } else { far }
         });
+        let path = self.wave_path(points, Some(bottom_y))?;
+        let brush = self.linear_brush(
+            D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: point((0.0, top_y)),
+                endPoint: point((0.0, bottom_y)),
+            },
+            &stops,
+        )?;
         unsafe {
-            let path = self.context.GetFactory()?.CreatePathGeometry()?;
-            let sink = path.Open()?;
-            sink.BeginFigure(point(points[0]), D2D1_FIGURE_BEGIN_FILLED);
-            for &next in &points[1..] {
-                sink.AddLine(point(next));
-            }
-            sink.AddLine(point((points[points.len() - 1].0, bottom_y)));
-            sink.AddLine(point((points[0].0, bottom_y)));
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink.Close()?;
-            let stops = ID2D1RenderTarget::CreateGradientStopCollection(
-                self.context, &stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP,
-            )?;
-            let brush = self.context.CreateLinearGradientBrush(
-                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: point((0.0, top_y)), endPoint: point((0.0, bottom_y)),
-                }, None, &stops,
-            )?;
             self.context.FillGeometry(&path, &brush, None::<&ID2D1Brush>);
         }
         Ok(())
@@ -968,24 +1469,23 @@ impl<'a> Canvas<'a> {
             return Ok(());
         }
         let color = self.filter_color(color);
-        let point = |(x, y)| D2D_POINT_2F { x, y };
+        let path = self.wave_path(points, None)?;
+        let mut resources = self.device.paths.borrow_mut();
         unsafe {
-            let factory = self.context.GetFactory()?;
-            let path = factory.CreatePathGeometry()?;
-            let sink = path.Open()?;
-            sink.BeginFigure(point(points[0]), D2D1_FIGURE_BEGIN_HOLLOW);
-            for &next in &points[1..] {
-                sink.AddLine(point(next));
+            if resources.style.is_none() {
+                let props = D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    dashCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    miterLimit: 1.0,
+                    dashStyle: D2D1_DASH_STYLE_SOLID,
+                    dashOffset: 0.0,
+                };
+                resources.style = Some(self.context.GetFactory()?.CreateStrokeStyle(&props, None)?);
             }
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            sink.Close()?;
-            let style = factory.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES {
-                startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND,
-                dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND,
-                miterLimit: 1.0, dashStyle: D2D1_DASH_STYLE_SOLID, dashOffset: 0.0,
-            }, None)?;
             let brush = self.context.CreateSolidColorBrush(&color, None)?;
-            self.context.DrawGeometry(&path, &brush, width, &style);
+            self.context.DrawGeometry(&path, &brush, width, resources.style.as_ref());
         }
         Ok(())
     }
@@ -1100,6 +1600,207 @@ impl<'a> Canvas<'a> {
             self.context.DrawLine(from, to, &brush, width, &style);
         }
         Ok(())
+    }
+
+    /// 绘制圆角端点的顺时针圆弧（`start_deg` 以 3 点钟为 0°，`-90.0` 为 12 点钟；`sweep_deg` 为顺时针扫描角）。
+    pub fn stroke_arc(
+        &self,
+        center: D2D_POINT_2F,
+        radius: f32,
+        start_deg: f32,
+        sweep_deg: f32,
+        thickness: f32,
+        color: D2D1_COLOR_F,
+    ) -> Result<()> {
+        if radius <= 0.5 || thickness <= 0.0 || sweep_deg.abs() <= 0.05 {
+            return Ok(());
+        }
+        if sweep_deg.abs() >= 359.5 {
+            return self.stroke_circle(center, radius, thickness, color);
+        }
+        let color = self.filter_color(color);
+        let start_rad = start_deg.to_radians();
+        let end_rad = (start_deg + sweep_deg).to_radians();
+        let start_pt = D2D_POINT_2F {
+            x: center.x + radius * start_rad.cos(),
+            y: center.y + radius * start_rad.sin(),
+        };
+        let end_pt = D2D_POINT_2F {
+            x: center.x + radius * end_rad.cos(),
+            y: center.y + radius * end_rad.sin(),
+        };
+        let sweep_dir = if sweep_deg >= 0.0 {
+            D2D1_SWEEP_DIRECTION_CLOCKWISE
+        } else {
+            D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE
+        };
+        let arc_size = if sweep_deg.abs() > 180.0 {
+            D2D1_ARC_SIZE_LARGE
+        } else {
+            D2D1_ARC_SIZE_SMALL
+        };
+        unsafe {
+            let factory = self.context.GetFactory()?;
+            let path = factory.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(start_pt, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: end_pt,
+                size: D2D_SIZE_F {
+                    width: radius,
+                    height: radius,
+                },
+                rotationAngle: 0.0,
+                sweepDirection: sweep_dir,
+                arcSize: arc_size,
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            let style = factory.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    dashCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    miterLimit: 1.0,
+                    dashStyle: D2D1_DASH_STYLE_SOLID,
+                    dashOffset: 0.0,
+                },
+                None,
+            )?;
+            let brush = self.context.CreateSolidColorBrush(&color, None)?;
+            self.context.DrawGeometry(&path, &brush, thickness, &style);
+        }
+        Ok(())
+    }
+
+    /// 使用圆形裁剪区绘制子内容（用于黑胶唱片与圆形封面裁切）。
+    pub fn with_circle_clip<T>(
+        &self,
+        center: D2D_POINT_2F,
+        radius: f32,
+        draw: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        unsafe {
+            let factory = self.context.GetFactory()?;
+            let ellipse = factory.CreateEllipseGeometry(&D2D1_ELLIPSE {
+                point: center,
+                radiusX: radius.max(0.5),
+                radiusY: radius.max(0.5),
+            })?;
+            let mask: ID2D1Geometry = ellipse.cast()?;
+            let layer = self.context.CreateLayer(None)?;
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: D2D_RECT_F {
+                    left: center.x - radius - 2.0,
+                    top: center.y - radius - 2.0,
+                    right: center.x + radius + 2.0,
+                    bottom: center.y + radius + 2.0,
+                },
+                geometricMask: ManuallyDrop::new(Some(mask)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: IDENTITY,
+                opacity: 1.0,
+                opacityBrush: ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            self.context.PushLayer(&params, &layer);
+            let result = draw();
+            self.context.PopLayer();
+            let mut params = params;
+            ManuallyDrop::drop(&mut params.geometricMask);
+            ManuallyDrop::drop(&mut params.opacityBrush);
+            result
+        }
+    }
+
+    /// 在给定矩形内使用 DirectWrite 自动换行并在超出 `max_lines` 或高度时做真实省略号裁切。
+    pub(crate) fn draw_smart_text(
+        &self,
+        text: &str,
+        rect: D2D_RECT_F,
+        font_size: f32,
+        bold: bool,
+        max_lines: usize,
+        ink: D2D1_COLOR_F,
+    ) -> Result<()> {
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if max_lines == 0 || text.is_empty() || width <= 1.0 || height <= 1.0 {
+            return Ok(());
+        }
+        let weight = if bold {
+            DWRITE_FONT_WEIGHT_SEMI_BOLD
+        } else {
+            DWRITE_FONT_WEIGHT_NORMAL
+        };
+        let format = self.text_format(font_size, weight)?;
+        unsafe {
+            format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            if max_lines <= 1 {
+                format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                return self.draw_text_layout(text, rect, ink, &format);
+            }
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+            let ellipsis = self.write.CreateEllipsisTrimmingSign(&format)?;
+            format.SetTrimming(
+                &DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    ..Default::default()
+                },
+                &ellipsis,
+            )?;
+
+            let utf16: Vec<u16> = text.encode_utf16().collect();
+            let probe = self
+                .write
+                .CreateTextLayout(&utf16, &format, width, height.max(font_size * 2.0))?;
+            let mut actual_lines = 0u32;
+            let _ = probe.GetLineMetrics(None, &mut actual_lines);
+            if actual_lines == 0 {
+                return self.draw_text_layout(text, rect, ink, &format);
+            }
+            let mut metrics = vec![DWRITE_LINE_METRICS::default(); actual_lines as usize];
+            probe.GetLineMetrics(Some(&mut metrics), &mut actual_lines)?;
+
+            // 计算矩形高度与 max_lines 共同允许的最大行数
+            let mut fit_lines = 0usize;
+            let mut acc_h = 0.0f32;
+            for m in metrics.iter().take(max_lines) {
+                if fit_lines > 0 && acc_h + m.height > height + 1.0 {
+                    break;
+                }
+                acc_h += m.height;
+                fit_lines += 1;
+            }
+            let allowed = fit_lines.max(1);
+            if metrics.len() <= allowed {
+                return self.draw_text_layout(text, rect, ink, &format);
+            }
+
+            // 超出允许行数时，截断到第 allowed 行尾部并补齐单字符省略号，避免切裂 UTF-16 代理对。
+            let mut cut: usize = metrics[..allowed]
+                .iter()
+                .map(|m| m.length as usize)
+                .sum();
+            let last_newline = metrics[allowed - 1].newlineLength as usize;
+            cut = cut.saturating_sub(last_newline).min(utf16.len());
+            if cut > 1 {
+                cut -= 1;
+                // 若正好落在低代理项（0xDC00..=0xDFFF），再退一步避免孤立高代理项。
+                while cut > 0 && (0xDC00..=0xDFFF).contains(&utf16[cut]) {
+                    cut -= 1;
+                }
+            }
+            while cut > 0 && matches!(utf16[cut - 1], 0x20 | 0x09 | 0x0A | 0x0D) {
+                cut -= 1;
+            }
+            let mut truncated = String::from_utf16_lossy(&utf16[..cut]);
+            truncated.push('…');
+            self.draw_text_layout(&truncated, rect, ink, &format)
+        }
     }
 
     /// 以平滑水平控制点三次贝塞尔曲线填充下方渐变面积（用于 24 小时温度曲线）
@@ -1286,6 +1987,24 @@ impl<'a> Canvas<'a> {
 
     pub fn blur(&self, bitmap: &ID2D1Bitmap1, origin: D2D_POINT_2F, std_dev: f32) -> Result<()> {
         self.effect(bitmap, origin, std_dev, &CLSID_D2D1GaussianBlur)
+    }
+
+    /// 对任意 `ID2D1Bitmap`（如 `CreateCompatibleRenderTarget` 生成的缓存位图）施加高斯模糊绘制。
+    pub fn blur_bitmap(&self, bitmap: &ID2D1Bitmap, origin: D2D_POINT_2F, std_dev: f32) -> Result<()> {
+        unsafe {
+            let effect = self.context.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+            effect.SetValue(0, D2D1_PROPERTY_TYPE_FLOAT, &std_dev.to_ne_bytes())?;
+            effect.SetInput(0, bitmap, true);
+            let output = effect.GetOutput()?;
+            self.context.DrawImage(
+                &output,
+                Some(&origin),
+                None,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                D2D1_COMPOSITE_MODE_SOURCE_OVER,
+            );
+        }
+        Ok(())
     }
 
     pub fn shadow(&self, bitmap: &ID2D1Bitmap1, origin: D2D_POINT_2F, std_dev: f32) -> Result<()> {
@@ -1543,29 +2262,66 @@ impl<'a> Canvas<'a> {
                 (rect.bottom - rect.top).max(0.0),
             )?;
             if let Some(shadow) = self.text_shadow.get() {
-                // 紧密柔和的微偏移文字阴影（避免大半径离散拷贝在超大号时钟数字上出现重影台阶）。
-                let layers: &[(f32, f32, f32)] = &[
-                    (0.0, shadow.near_y, 0.34),
-                    (0.0, shadow.near_y + 1.0, 0.22),
-                    (-0.6, shadow.near_y + 0.8, 0.14),
-                    (0.6, shadow.near_y + 0.8, 0.14),
-                    (0.0, shadow.far_y.min(2.6), 0.12),
-                ];
-                for &(dx, dy, weight) in layers {
-                    let mut col = shadow.near_color;
-                    col.a = (col.a * ink.a * weight).clamp(0.0, 1.0);
-                    if col.a > 0.002 {
-                        let brush = self.context.CreateSolidColorBrush(&col, None)?;
-                        ID2D1RenderTarget::DrawTextLayout(
-                            self.context,
-                            D2D_POINT_2F {
-                                x: rect.left + dx,
-                                y: rect.top + dy,
-                            },
-                            &layout,
-                            &brush,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        );
+                if shadow.strong_drop_shadow {
+                    // 无界悬浮标准 5 层微偏移文字阴影（避免大半径离散拷贝在超大号时钟数字上出现重影台阶）。
+                    let layers: &[(f32, f32, f32)] = &[
+                        (0.0, shadow.near_y, 0.34),
+                        (0.0, shadow.near_y + 1.0, 0.22),
+                        (-0.6, shadow.near_y + 0.8, 0.14),
+                        (0.6, shadow.near_y + 0.8, 0.14),
+                        (0.0, shadow.far_y.min(2.6), 0.12),
+                    ];
+                    for &(dx, dy, weight) in layers {
+                        let mut col = shadow.near_color;
+                        col.a = (col.a * ink.a * weight).clamp(0.0, 1.0);
+                        if col.a > 0.002 {
+                            let brush = self.context.CreateSolidColorBrush(&col, None)?;
+                            ID2D1RenderTarget::DrawTextLayout(
+                                self.context,
+                                D2D_POINT_2F {
+                                    x: rect.left + dx,
+                                    y: rect.top + dy,
+                                },
+                                &layout,
+                                &brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            );
+                        }
+                    }
+                } else {
+                    // 高干扰玻璃/亚克力轻量对称微外发光：大字号自动衰减，确保小号辅助文字锐利不发虚。
+                    let font_size = format.GetFontSize();
+                    let size_scale = if font_size > 26.0 {
+                        0.55
+                    } else if font_size > 18.0 {
+                        0.80
+                    } else {
+                        1.0
+                    };
+                    let s = shadow.spread.clamp(0.4, 1.0);
+                    let ny = shadow.near_y;
+                    let layers: &[(f32, f32, f32)] = &[
+                        (-s, ny, 0.24),
+                        (s, ny, 0.24),
+                        (0.0, ny - s * 0.7, 0.22),
+                        (0.0, ny + s * 0.9, 0.30),
+                    ];
+                    for &(dx, dy, weight) in layers {
+                        let mut col = shadow.near_color;
+                        col.a = (col.a * ink.a * weight * size_scale).clamp(0.0, 1.0);
+                        if col.a > 0.002 {
+                            let brush = self.context.CreateSolidColorBrush(&col, None)?;
+                            ID2D1RenderTarget::DrawTextLayout(
+                                self.context,
+                                D2D_POINT_2F {
+                                    x: rect.left + dx,
+                                    y: rect.top + dy,
+                                },
+                                &layout,
+                                &brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            );
+                        }
                     }
                 }
             }
@@ -1731,6 +2487,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spectrum_resources_follow_theme_and_device() -> Result<()> {
+        use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_RESET;
+
+        let mut device = Device::new()?;
+        let canvas = Canvas::new(&device);
+        canvas.sync_spectrum_theme(false);
+        let mut points = [(0., 1.), (2., 3.)];
+        let path = canvas.wave_path(&points, None)?;
+        assert_eq!(path, canvas.wave_path(&points, None)?);
+        points[1].1 = 4.;
+        assert_ne!(path, canvas.wave_path(&points, None)?);
+
+        let direction = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F::default(),
+            endPoint: D2D_POINT_2F { x: 0., y: 1. },
+        };
+        for i in 0..=LINEAR_LIMIT {
+            let mut stops = [D2D1_GRADIENT_STOP::default(); 2];
+            stops[0].color.a = i as f32 / LINEAR_LIMIT as f32;
+            stops[1].position = 1.;
+            let brush = canvas.linear_brush(direction, &stops)?;
+            assert_eq!(brush, canvas.linear_brush(direction, &stops)?);
+        }
+        canvas.sync_spectrum_theme(false);
+        assert_eq!(device.paths.borrow().linear.len(), LINEAR_LIMIT);
+        canvas.sync_spectrum_theme(true);
+        assert!(device.paths.borrow().linear.is_empty());
+        assert!(device.recreate_if_lost(DXGI_ERROR_DEVICE_RESET)?);
+        assert!(device.paths.borrow().stroke.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn cached_artwork_draws_inside_an_opacity_layer() -> Result<()> {
         let device = Device::new()?;
         let canvas = Canvas::new(&device);
@@ -1779,6 +2568,79 @@ mod tests {
                     canvas.rounded_bitmap(&bitmap, bounds, 11.0, 1.0)
                 })
             })
+        });
+        let ended = unsafe {
+            let result = device.context.EndDraw(None, None);
+            device.context.SetTarget(None::<&ID2D1Image>);
+            result
+        };
+        drawn?;
+        ended
+    }
+
+    #[test]
+    fn lyrics_primitives_render_offscreen() -> Result<()> {
+        let device = Device::new()?;
+        let canvas = Canvas::new(&device);
+        let target = unsafe {
+            device.context.CreateBitmap(
+                D2D_SIZE_U {
+                    width: 240,
+                    height: 80,
+                },
+                None,
+                0,
+                &D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                    ..Default::default()
+                },
+            )?
+        };
+        let bounds = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: 240.0,
+            bottom: 80.0,
+        };
+        unsafe {
+            device.context.SetTarget(&target);
+            device.context.BeginDraw();
+            device.context.Clear(None);
+        }
+        let drawn = canvas.with_vertical_fade_mask(bounds, 0.2, 0.2, || {
+            canvas.draw_swept_text(
+                "星轨微光 Starlight",
+                bounds,
+                22.0,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                Some(0.55),
+                D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+                D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.45 },
+                Some(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.6 }),
+            )?;
+            canvas.stroke_dashed_round_rect(
+                D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: 4.0,
+                        top: 4.0,
+                        right: 236.0,
+                        bottom: 76.0,
+                    },
+                    radiusX: 12.0,
+                    radiusY: 12.0,
+                },
+                D2D1_COLOR_F { r: 0.49, g: 0.83, b: 0.99, a: 0.9 },
+                1.5,
+                6.0,
+                4.0,
+            )
         });
         let ended = unsafe {
             let result = device.context.EndDraw(None, None);

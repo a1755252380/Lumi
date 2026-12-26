@@ -30,7 +30,7 @@ mod tests {
                 let tree = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).unwrap();
                 let mut pixmap = resvg::tiny_skia::Pixmap::new(48, 24).unwrap();
                 resvg::render(&tree, resvg::tiny_skia::Transform::identity(), &mut pixmap.as_mut());
-                assert!(pixmap.data().chunks_exact(4).any(|pixel| pixel[3] > 0), "{} (frame {frame})", face.name);
+                assert!(pixmap.data().as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0), "{} (frame {frame})", face.name);
             }
         }
     }

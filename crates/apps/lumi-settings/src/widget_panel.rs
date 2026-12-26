@@ -53,9 +53,11 @@ struct PanelState {
     feedback: Timer,
     debounce: Timer,
     baseline: lumi_core::config::DesktopWidgets,
+    baseline_extras: widget_edit::WidgetExtras,
     history: History,
     pending: Option<std::sync::mpsc::Receiver<Result<AppConfig, String>>>,
     submitted: Option<lumi_core::config::DesktopWidgets>,
+    submitted_extras: Option<widget_edit::WidgetExtras>,
     reload: bool,
     closing: bool,
     partial_date: bool,
@@ -66,10 +68,6 @@ static PANEL_IPC_TARGET: Mutex<Option<(Weak<WidgetPanelWindow>, RcDispatch)>> = 
 #[derive(Clone, Copy)]
 struct RcDispatch(u32);
 
-fn material_index(s: &str) -> i32 {
-    MATERIALS.iter().position(|m| *m == s).unwrap_or(0) as i32
-}
-
 fn unpack_anchor(lparam: LPARAM) -> (i32, i32) {
     let bits = lparam.0 as usize;
     let x = (bits & 0xFFFF) as u16 as i16 as i32;
@@ -79,14 +77,13 @@ fn unpack_anchor(lparam: LPARAM) -> (i32, i32) {
 
 fn monitor_for_point(anchor: Option<(i32, i32)>) -> (RECT, u32) {
     let list = monitors();
-    if let Some((x, y)) = anchor {
-        if let Some(m) = list
+    if let Some((x, y)) = anchor
+        && let Some(m) = list
             .iter()
             .find(|m| x >= m.area.left && x < m.area.right && y >= m.area.top && y < m.area.bottom)
         {
             return (m.work, m.dpi.max(96));
         }
-    }
     if let Some(m) = list.iter().find(|m| m.primary).or_else(|| list.first()) {
         return (m.work, m.dpi.max(96));
     }
@@ -158,10 +155,12 @@ impl PanelState {
         Self {
             path,
             baseline: config.widgets.clone(),
+            baseline_extras: widget_edit::WidgetExtras::from_config(&config),
             history: History::default(),
             debounce: Timer::default(),
             pending: None,
             submitted: None,
+            submitted_extras: None,
             reload: false,
             closing: false,
             partial_date: false,
@@ -211,29 +210,85 @@ impl PanelState {
             &self.displays,
             cfg.card(idx).monitor.as_deref(),
         ));
-        ui.set_selected(cfg.kind(idx) as i32);
+        let cur_extras = widget_edit::WidgetExtras::from_config(&self.config);
+        ui.set_global_theme_mode(widget_edit::theme_mode_index(Some(&cfg.theme_mode)));
+        ui.set_global_glass(cur_extras.glass_blur_strength as i32);
+        ui.set_day_night(cur_extras.auto_day_night_theme);
+        ui.set_weather_auto_ip(
+            cur_extras
+                .weather_location_mode
+                .eq_ignore_ascii_case("auto_ip"),
+        );
+        ui.set_weather_city(cur_extras.weather_city.as_str().into());
+        ui.set_weather_fahrenheit(
+            cur_extras
+                .weather_temp_unit
+                .eq_ignore_ascii_case("fahrenheit"),
+        );
+        ui.set_weather_wind_ms(!cur_extras.weather_wind_unit.eq_ignore_ascii_case("kmh"));
+        ui.set_weather_interval_idx(widget_edit::weather_interval_index(
+            cur_extras.weather_refresh_interval_mins,
+        ));
+        ui.set_weather_aqi(cur_extras.weather_enable_aqi);
+        ui.set_dev_low_threshold(cur_extras.devices_low_battery_threshold as i32);
+        ui.set_dev_poll_idx(widget_edit::devices_poll_index(
+            cur_extras.devices_poll_interval_secs,
+        ));
+        ui.set_dev_show_offline(cur_extras.devices_show_offline);
+        ui.set_dev_earbuds_detail(cur_extras.devices_show_earbuds_detail);
+        let kind = cfg.kind(idx);
+        ui.set_selected(kind as i32);
         ui.set_card_title(cfg.slot_name(idx).into());
         ui.set_card_locked(cfg.card(idx).locked);
         ui.set_card_scale((cfg.scale(idx) * 100.0).round() as i32);
-        ui.set_global_material(material_index(&cfg.material));
-        ui.set_material(material_index(&cfg.card(idx).material));
+        ui.set_material(widget_edit::canonical_material_index(&cfg.card(idx).material));
+        ui.set_card_theme_mode(widget_edit::theme_mode_index(cfg.card(idx).theme_mode.as_deref()));
+        ui.set_card_ambient_mode(widget_edit::ambient_mode_index(cfg.card(idx).ambient));
+        ui.set_material_label(
+            widget_edit::material_display_label(&cfg.card(idx).material, &cfg.material).into(),
+        );
+        ui.set_show_glass(widget_edit::effective_shows_glass(
+            &cfg.card(idx).material,
+            &cfg.material,
+        ));
+        let card_glass_custom = cfg.card(idx).glass_intensity.is_some();
+        let card_glass = cfg
+            .card(idx)
+            .glass_intensity
+            .unwrap_or(cur_extras.glass_blur_strength)
+            .min(100);
+        ui.set_card_glass(card_glass as i32);
+        ui.set_card_glass_custom(card_glass_custom);
+        ui.set_card_glass_text(
+            if card_glass_custom {
+                format!("{card_glass}%")
+            } else {
+                format!("跟随 {card_glass}%")
+            }
+            .into(),
+        );
+        ui.set_show_opacity(widget_edit::effective_shows_opacity(
+            &cfg.card(idx).material,
+            &cfg.material,
+        ));
         ui.set_opacity_value(cfg.card(idx).opacity as i32);
+        ui.set_size_options(widget_edit::size_class_labels(kind));
+        ui.set_size_index(widget_edit::active_size_class_index(cfg, idx));
+        ui.set_size_dim_text(widget_edit::size_class_dim_text(cfg, idx).into());
+        ui.set_variant_options(widget_edit::style_variant_labels(kind));
+        ui.set_variant_index(widget_edit::active_style_variant_index(cfg, idx));
+        ui.set_lyric_effects(widget_edit::lyric_effect_labels());
+        ui.set_lyric_effect(widget_edit::lyric_effect_index(cfg));
+        ui.set_lyric_controls(cfg.lyrics_widget_show_controls);
+        ui.set_widget_hint(widget_edit::widget_hint_text(kind).into());
         ui.set_pause(cfg.fullscreen_pause);
         ui.set_ambient(cfg.ambient);
         ui.set_avoid(cfg.avoid);
         ui.set_secondary(cfg.monitor == "secondary");
         ui.set_hide_done(cfg.card(idx).hide_done);
-        let kind = cfg.kind(idx);
         let cfg = cfg.projected(idx);
         ui.set_seconds(cfg.clock_show_seconds);
         ui.set_date_on(cfg.clock_show_date);
-        ui.set_clock_style(match cfg.clock_style.as_str() {
-            "flip_card" => 1,
-            "glass_pill" => 2,
-            "modern" => 3,
-            "serif" => 4,
-            _ => 0,
-        });
         if !self.partial_date && ui.get_event_name().as_str() != cfg.countdown_title {
             ui.set_event_name(cfg.countdown_title.as_str().into());
         }
@@ -257,7 +312,7 @@ impl PanelState {
         let weak = ui.as_weak();
         self.debounce.start(
             TimerMode::SingleShot,
-            Duration::from_millis(220),
+            Duration::from_millis(120),
             move || {
                 if let Some(ui) = weak.upgrade() {
                     ui.invoke_action("__flush".into(), 0);
@@ -272,7 +327,10 @@ impl PanelState {
         if self.pending.is_some() {
             return;
         }
-        let draft = (self.baseline != self.config.widgets).then(|| self.config.widgets.clone());
+        let cur_extras = widget_edit::WidgetExtras::from_config(&self.config);
+        let extras_dirty = cur_extras != self.baseline_extras;
+        let draft = (self.baseline != self.config.widgets || extras_dirty)
+            .then(|| self.config.widgets.clone());
         if draft.is_none() && !self.reload {
             ui.set_save_failed(false);
             if self.closing {
@@ -283,14 +341,16 @@ impl PanelState {
         }
         self.reload = false;
         self.submitted = draft.clone();
+        self.submitted_extras = draft.as_ref().map(|_| cur_extras.clone());
         let base = self.baseline.clone();
+        let base_extras = self.baseline_extras.clone();
         let path = self.path.clone();
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         self.pending = Some(rx);
         let weak = ui.as_weak();
         std::thread::spawn(move || {
             let result = if let Some(draft) = draft {
-                widget_edit::save(&path, &base, &draft)
+                widget_edit::save_with_extras(&path, &base, &draft, &base_extras, &cur_extras)
             } else {
                 AppConfig::load(&path)
             };
@@ -308,9 +368,14 @@ impl PanelState {
             .submitted
             .take()
             .unwrap_or_else(|| self.baseline.clone());
+        let submitted_extras = self
+            .submitted_extras
+            .take()
+            .unwrap_or_else(|| self.baseline_extras.clone());
         let result = rx.try_recv().unwrap_or_else(|_| Err("后台任务中断".into()));
         match result {
             Ok(mut disk) => {
+                let cur_extras = widget_edit::WidgetExtras::from_config(&self.config);
                 let next = widget_edit::merge(&submitted, &self.config.widgets, &disk.widgets);
                 if disk.widgets != submitted {
                     // 外部编辑不能被旧的撤销快照覆盖。
@@ -341,15 +406,27 @@ impl PanelState {
                 }
                 let Ok(next) = next else {
                     self.baseline = submitted;
+                    self.baseline_extras = submitted_extras;
                     self.failed(ui, "同一项已在其他窗口修改");
                     return;
                 };
+                if widget_edit::merge_extras(&submitted_extras, &cur_extras, &mut disk).is_err() {
+                    self.baseline = submitted;
+                    self.baseline_extras = submitted_extras;
+                    self.failed(ui, "同一项已在其他窗口修改");
+                    return;
+                }
                 self.baseline = disk.widgets.clone();
+                self.baseline_extras = widget_edit::WidgetExtras::from_config(&disk);
                 disk.widgets = next;
                 self.config = disk;
                 ui.set_save_failed(false);
                 self.sync_ui(ui);
-                if self.closing || self.reload || self.baseline != self.config.widgets {
+                if self.closing
+                    || self.reload
+                    || self.baseline != self.config.widgets
+                    || self.baseline_extras != widget_edit::WidgetExtras::from_config(&self.config)
+                {
                     self.flush(ui);
                 }
             }
@@ -415,6 +492,107 @@ impl PanelState {
                 cfg.card_mut(i).monitor = j.checked_sub(1).map(|k| self.displays[k].name.clone());
             }
             "material" if j < MATERIALS.len() => cfg.card_mut(i).material = MATERIALS[j].into(),
+            "card-theme" => {
+                cfg.card_mut(i).theme_mode = widget_edit::theme_mode_key(n).map(str::to_owned);
+            }
+            "card-ambient" => {
+                cfg.card_mut(i).ambient = widget_edit::ambient_mode_value(n);
+            }
+            "global-theme" => {
+                cfg.theme_mode = widget_edit::theme_mode_key(n).unwrap_or_default().to_owned();
+            }
+            "card-glass" => cfg.card_mut(i).glass_intensity = Some(n.clamp(0, 100) as u32),
+            "glass-reset" => cfg.card_mut(i).glass_intensity = None,
+            "global-glass" => {
+                self.config.aesthetics.glass_blur_strength = n.clamp(0, 100) as u32;
+                self.sync_ui(ui);
+                self.schedule(ui);
+                return;
+            }
+            "day-night" => {
+                self.config.aesthetics.auto_day_night_theme = n != 0;
+                self.sync_ui(ui);
+                self.schedule(ui);
+                return;
+            }
+            "weather-loc" => {
+                self.config.weather.location_mode =
+                    if n == 0 { "auto_ip" } else { "manual" }.into();
+                self.sync_ui(ui);
+                self.schedule(ui);
+                return;
+            }
+            "weather-temp" => {
+                self.config.weather.temp_unit =
+                    if n == 1 { "fahrenheit" } else { "celsius" }.into();
+                self.sync_ui(ui);
+                self.schedule(ui);
+                return;
+            }
+            "weather-wind" => {
+                self.config.weather.wind_unit = if n == 1 { "ms" } else { "kmh" }.into();
+                self.sync_ui(ui);
+                self.schedule(ui);
+                return;
+            }
+            "weather-interval" => {
+                self.config.weather.refresh_interval_mins =
+                    widget_edit::weather_interval_value(j);
+                self.sync_ui(ui);
+                self.schedule(ui);
+                return;
+            }
+            "weather-aqi" => {
+                self.config.weather.enable_aqi = n != 0;
+                self.sync_ui(ui);
+                self.schedule(ui);
+                return;
+            }
+            "dev-low" => {
+                self.config.devices.low_battery_threshold = n.clamp(10, 50) as u32;
+                self.sync_ui(ui);
+                self.schedule(ui);
+                return;
+            }
+            "dev-poll" => {
+                self.config.devices.poll_interval_secs = widget_edit::devices_poll_value(j);
+                self.sync_ui(ui);
+                self.schedule(ui);
+                return;
+            }
+            "dev-offline" => {
+                self.config.devices.show_offline_devices = n != 0;
+                self.sync_ui(ui);
+                self.schedule(ui);
+                return;
+            }
+            "dev-earbuds" => {
+                self.config.devices.show_earbuds_detail = n != 0;
+                self.sync_ui(ui);
+                self.schedule(ui);
+                return;
+            }
+            "hide-widget" => {
+                cfg.set_slot(i, false);
+                self.history.record(old, &self.config.widgets, action, i);
+                self.request_close(ui);
+                return;
+            }
+            "size-class" => {
+                if !widget_edit::apply_size_class(cfg, i, j) {
+                    return;
+                }
+            }
+            "lyric-effect" | "lyric-controls" => {
+                if !widget_edit::apply_lyric_option(cfg, i, action, j) {
+                    return;
+                }
+            }
+            "variant" => {
+                if !widget_edit::apply_style_variant(cfg, i, j) {
+                    return;
+                }
+            }
             "opacity" => cfg.card_mut(i).opacity = n.clamp(10, 100) as u32,
             "lock" => cfg.card_mut(i).locked = !cfg.card(i).locked,
             "anchor" if !cfg.card(i).locked => {
@@ -445,6 +623,9 @@ impl PanelState {
             "clock" if j < 5 => {
                 cfg.clock_style =
                     ["minimal_typo", "flip_card", "glass_pill", "modern", "serif"][j].into();
+                if cfg.kind(i) == 0 {
+                    cfg.card_mut(i).style_variant = None;
+                }
             }
             "seconds" => cfg.clock_show_seconds = n != 0,
             "date" => cfg.clock_show_date = n != 0,
@@ -545,7 +726,8 @@ impl Drop for PanelMessageWindow {
     }
 }
 
-static PENDING_SWITCH: Mutex<Option<(usize, Option<(i32, i32)>)>> = Mutex::new(None);
+type PendingSwitchState = Option<(usize, Option<(i32, i32)>)>;
+static PENDING_SWITCH: Mutex<PendingSwitchState> = Mutex::new(None);
 
 unsafe extern "system" fn panel_ipc_proc(
     hwnd: HWND,
@@ -674,6 +856,7 @@ fn run_panel(
     let path = AppConfig::path()?;
     let config = AppConfig::initialize(&path)?;
     let ui = WidgetPanelWindow::new()?;
+    ui.set_hud_dark(true);
     let (w_dip, h_dip, dpi) = position_near_anchor(
         &ui,
         initial_anchor,
@@ -844,6 +1027,30 @@ mod tests {
         s.apply_action(&ui, "delete", 0);
         s.apply_action(&ui, "undo", 0);
         assert_eq!(s.config.widgets.todos[0].text, "临时待办");
+        s.selected = 0;
+        s.apply_action(&ui, "material", 9);
+        s.apply_action(&ui, "size-class", 2);
+        s.apply_action(&ui, "variant", 2);
+        s.apply_action(&ui, "card-glass", 76);
+        s.apply_action(&ui, "card-theme", 1);
+        s.apply_action(&ui, "global-theme", 2);
+        assert_eq!(s.config.widgets.card(0).material, "paper");
+        assert_eq!(s.config.widgets.card(0).glass_intensity, Some(76));
+        assert_eq!(s.config.widgets.card(0).theme_mode.as_deref(), Some("light"));
+        assert_eq!(s.config.widgets.theme_mode, "dark");
+        s.apply_action(&ui, "weather-temp", 1);
+        s.apply_action(&ui, "dev-low", 30);
+        assert_eq!(s.config.weather.temp_unit, "fahrenheit");
+        assert_eq!(s.config.devices.low_battery_threshold, 30);
+        assert_eq!(
+            s.config.widgets.card(0).size_class,
+            Some(layout::WidgetSizeClass::Wide)
+        );
+        assert_eq!(
+            s.config.widgets.card(0).style_variant.as_deref(),
+            Some("swiss_analog")
+        );
+        assert_eq!(s.config.widgets.clock_style, "swiss_analog");
         let mut external = cfg.clone();
         external.widgets.card_mut(8).opacity = 38;
         external.save(&path).unwrap();

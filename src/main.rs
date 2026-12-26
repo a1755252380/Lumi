@@ -131,8 +131,7 @@ mod tests {
     #[test]
     fn bridge_fallback_restores_smtc_progress_even_during_a_pending_seek() {
         let config = AppConfig::default();
-        let (sender, _receiver) = std::sync::mpsc::channel();
-        let events = crate::host::EventSink { sender, thread: 0 };
+        let events = crate::host::EventSink::new(0);
         let mut scene = Scene::new(HWND::default(), &config.island, events);
         let smtc = MediaSessionInfo {
             title: "Same track".into(),

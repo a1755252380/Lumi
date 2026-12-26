@@ -96,7 +96,7 @@ struct Windows {
 }
 
 fn percent(v: &Value) -> Option<f64> {
-    number(v).filter(|n| *n <= 100.0).map(|n| n)
+    number(v).filter(|n| *n <= 100.0)
 }
 fn millis(v: &Value) -> Option<i64> {
     number(v)
@@ -165,11 +165,10 @@ fn minimax_percent(row: &Value, prefix: &str) -> Option<f64> {
     Some(remaining / total * 100.0)
 }
 fn parse_minimax(v: &Value, s: &mut Windows) -> Result<(), String> {
-    if let Some(code) = v.pointer("/base_resp/status_code") {
-        if number(code) != Some(0.0) {
+    if let Some(code) = v.pointer("/base_resp/status_code")
+        && number(code) != Some(0.0) {
             return Err("MiniMax 未返回可用套餐额度，请检查套餐密钥和地区".into());
         }
-    }
     let rows = v["model_remains"]
         .as_array()
         .ok_or("MiniMax 额度响应缺少模型列表")?;

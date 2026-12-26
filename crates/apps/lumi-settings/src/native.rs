@@ -342,6 +342,13 @@ pub fn pick_theme_bundle_file() -> Option<std::path::PathBuf> {
     )
 }
 
+pub fn pick_background_image_file() -> Option<std::path::PathBuf> {
+    pick_data_file(
+        "选择设置中心背景照片",
+        "图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0所有文件 (*.*)\0*.*\0\0",
+    )
+}
+
 pub fn save_theme_bundle_file() -> Option<std::path::PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;

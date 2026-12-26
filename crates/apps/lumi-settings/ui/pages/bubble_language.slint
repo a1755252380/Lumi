@@ -1,6 +1,5 @@
 import { AiPermissions } from "ai_permissions.slint";
-import { Theme, JellyToggle, QuietButton, SettingInput, TactileSlider, StringSelect, Card as FieldCard } from "@aether-ui";
-import { PersonaSelector } from "persona.slint";
+import { Theme, JellySegment, JellyToggle, QuietButton, SettingInput, TactileSlider, StringSelect, Card as FieldCard } from "@aether-ui";
 import { FieldRow } from "../fields.slint";
 import { Settings, BubbleProviderItem } from "../settings.slint";
 
@@ -9,27 +8,67 @@ struct SimAction {
     event: string,
 }
 
-component SimActionGrid inherits Rectangle {
-    in property <[SimAction]> items;
-    in property <length> min-cell: 96px;
-    callback triggered(string);
-    property <length> gutter: 8px;
-    property <length> line-height: 32px;
-    property <int> max-cols: max(1, floor((max(self.width, root.min-cell) + gutter) / (min-cell + gutter)));
-    property <int> columns: max(1, min(items.length, max-cols));
-    property <length> cell: (self.width - (columns - 1) * gutter) / columns;
-    min-height: max(1, ceil(items.length / columns)) * (line-height + gutter) - gutter;
-    preferred-height: self.min-height;
+component CompactSimChip inherits Rectangle {
+    in property <string> label;
+    callback activated;
+    height: 24px;
+    width: caption.preferred-width + 18px;
+    horizontal-stretch: 0;
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: area.has-hover ? Theme.border-strong : Theme.border-subtle;
+    background: area.pressed ? Theme.accent-soft : area.has-hover ? Theme.bg-card-hover : Theme.bg-control;
+    animate background { duration: Theme.anim-duration; }
 
-    for item[i] in items: QuietButton {
-        property <int> grid-row: floor(i / root.columns);
-        x: (i - grid-row * root.columns) * (root.cell + root.gutter);
-        y: grid-row * (root.line-height + root.gutter);
-        width: root.cell;
-        height: root.line-height;
-        label: item.label;
-        activated => { root.triggered(item.event); }
+    caption := Text {
+        text: root.label;
+        color: Theme.text-primary;
+        font-size: 11.5px;
+        font-weight: 450;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: parent.width;
+        height: parent.height;
     }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activated(); }
+    }
+}
+
+component SimActionRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <[SimAction]> items;
+    callback triggered(string);
+    spacing: 8px;
+    alignment: start;
+
+    Text {
+        width: 30px;
+        height: 24px;
+        text: root.title;
+        color: Theme.text-muted;
+        font-size: 11.5px;
+        font-weight: 500;
+        vertical-alignment: center;
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        for item in root.items: CompactSimChip {
+            label: item.label;
+            activated => { root.triggered(item.event); }
+        }
+    }
+
+    Rectangle { horizontal-stretch: 1; }
+}
+
+component SectionDivider inherits Rectangle {
+    height: 1px;
+    background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
 }
 
 component ProviderGrid inherits Rectangle {
@@ -87,115 +126,228 @@ component ProviderGrid inherits Rectangle {
 export component BubbleLanguagePage inherits VerticalLayout {
     private property <int> base: Settings.section-offsets.length > 1 ? Settings.section-offsets[1] + 1 : -1;
     private property <bool> l2-on: base >= 0 && base + 3 < Settings.fields.length && Settings.fields[base + 3].on;
+    private property <bool> l3-on: base >= 0 && base + 4 < Settings.fields.length && Settings.fields[base + 4].on;
 
 
     spacing: Theme.section-gap;
 
-    // 卡片 1：紧贴实时画布下方的气泡效果模拟栏（按行自适应平铺）
+    // 卡片 1：紧贴实时画布下方的紧凑气泡效果模拟栏
+    FieldCard {
+        VerticalLayout {
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            padding-top: 12px;
+            padding-bottom: 12px;
+            spacing: 8px;
+
+            Text {
+                text: "气泡效果模拟";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+            }
+
+            SimActionRow {
+                title: "形态";
+                items: [
+                    { label: "侧翼胶囊", event: "bubble-s1" },
+                    { label: "无缝对话泡", event: "bubble-s2" },
+                    { label: "Linear 流光条", event: "bubble-s3" },
+                    { label: "空气感弹幕", event: "bubble-s4" },
+                ];
+                triggered(ev) => { Settings.island-preview-input(ev, 0, 0); }
+            }
+
+            SimActionRow {
+                title: "色调";
+                items: [
+                    { label: "默认提示", event: "bubble-info" },
+                    { label: "正向反馈", event: "bubble-success" },
+                    { label: "轻度提醒", event: "bubble-warning" },
+                    { label: "陪伴互动", event: "bubble-accent" },
+                    { label: "纯简无点", event: "bubble-neutral" },
+                ];
+                triggered(ev) => { Settings.island-preview-input(ev, 0, 0); }
+            }
+
+            SimActionRow {
+                title: "交互";
+                items: [
+                    { label: "下方左指", event: "bubble-auto" },
+                    { label: "下方右指", event: "bubble-mirror" },
+                    { label: "右侧齐平", event: "bubble-side" },
+                    { label: "左侧齐平", event: "bubble-side-right" },
+                    { label: "悬停冻结", event: "bubble-hover" },
+                    { label: "挥走退场", event: "bubble-dismiss" },
+                ];
+                triggered(ev) => { Settings.island-preview-input(ev, 0, 0); }
+            }
+        }
+    }
+
+    // 卡片 2：主动打扰程度与免打扰规则（对齐 bubble-proactivity-v1 定版原型）
     FieldCard {
         VerticalLayout {
             padding: Theme.row-inset;
             spacing: 12px;
 
-            Text {
-                text: "气泡效果模拟";
-                color: Theme.text-primary;
-                font-size: 13.5px;
-                font-weight: 600;
-            }
-
             HorizontalLayout {
-                spacing: 12px;
-                VerticalLayout {
-                    alignment: start;
-                    Text {
-                        width: 36px;
-                        height: 32px;
-                        text: "形态";
-                        color: Theme.text-muted;
-                        font-size: 12px;
-                        font-weight: 500;
-                        vertical-alignment: center;
-                    }
+                spacing: 8px;
+                Text {
+                    text: "主动打扰程度";
+                    color: Theme.text-primary;
+                    font-size: 13.5px;
+                    font-weight: 600;
+                    vertical-alignment: center;
                 }
-                SimActionGrid {
-                    horizontal-stretch: 1;
-                    min-cell: 108px;
-                    items: [
-                        { label: "侧翼胶囊", event: "bubble-s1" },
-                        { label: "无缝对话泡", event: "bubble-s2" },
-                        { label: "Linear 流光条", event: "bubble-s3" },
-                        { label: "空气感弹幕", event: "bubble-s4" },
-                    ];
-                    triggered(ev) => { Settings.island-preview-input(ev, 0, 0); }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: Settings.proactivity-summary;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
                 }
             }
 
-            HorizontalLayout {
-                spacing: 12px;
-                VerticalLayout {
-                    alignment: start;
-                    Text {
-                        width: 36px;
-                        height: 32px;
-                        text: "色调";
-                        color: Theme.text-muted;
-                        font-size: 12px;
-                        font-weight: 500;
-                        vertical-alignment: center;
-                    }
-                }
-                SimActionGrid {
-                    horizontal-stretch: 1;
-                    min-cell: 92px;
-                    items: [
-                        { label: "默认提示", event: "bubble-info" },
-                        { label: "正向反馈", event: "bubble-success" },
-                        { label: "轻度提醒", event: "bubble-warning" },
-                        { label: "陪伴互动", event: "bubble-accent" },
-                        { label: "纯简无点", event: "bubble-neutral" },
-                    ];
-                    triggered(ev) => { Settings.island-preview-input(ev, 0, 0); }
+            JellySegment {
+                selected: Settings.proactivity-level;
+                options: [
+                    { label: "静默", enabled: true, selected: Settings.proactivity-level == 0 },
+                    { label: "克制", enabled: true, selected: Settings.proactivity-level == 1 },
+                    { label: "适中", enabled: true, selected: Settings.proactivity-level == 2 },
+                    { label: "活跃", enabled: true, selected: Settings.proactivity-level == 3 },
+                    { label: "粘人", enabled: true, selected: Settings.proactivity-level == 4 },
+                ];
+                changed(idx) => { Settings.local-change("proactivity", idx); }
+            }
+
+            SectionDivider {}
+
+            VerticalLayout {
+                spacing: 4px;
+                Text { text: "主动气泡最短间隔"; color: Theme.text-primary; font-size: Theme.body-size; font-weight: 500; }
+                TactileSlider {
+                    compact: true;
+                    minimum: 5;
+                    maximum: 600;
+                    step: 5;
+                    unit: "秒";
+                    display-value: Settings.global-interval-text;
+                    presets: [5, 15, 30, 60, 300];
+                    value: Settings.global-interval;
+                    changed(value) => { Settings.local-change("global", value); }
                 }
             }
 
+            SectionDivider {}
+
             HorizontalLayout {
-                spacing: 12px;
-                VerticalLayout {
-                    alignment: start;
-                    Text {
-                        width: 36px;
-                        height: 32px;
-                        text: "交互";
-                        color: Theme.text-muted;
-                        font-size: 12px;
-                        font-weight: 500;
-                        vertical-alignment: center;
-                    }
+                Text { text: "忙碌时自动降噪"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; horizontal-stretch: 1; }
+                JellyToggle {
+                    label: "忙碌时自动降噪";
+                    checked: Settings.busy-mute;
+                    changed(on) => { Settings.local-change("busy-mute", on ? 1 : 0); }
                 }
-                SimActionGrid {
-                    horizontal-stretch: 1;
-                    min-cell: 84px;
-                    items: [
-                        { label: "下方左指", event: "bubble-auto" },
-                        { label: "下方右指", event: "bubble-mirror" },
-                        { label: "右侧齐平", event: "bubble-side" },
-                        { label: "左侧齐平", event: "bubble-side-right" },
-                        { label: "悬停冻结", event: "bubble-hover" },
-                        { label: "挥走退场", event: "bubble-dismiss" },
-                    ];
-                    triggered(ev) => { Settings.island-preview-input(ev, 0, 0); }
+            }
+
+            SectionDivider {}
+
+            HorizontalLayout {
+                Text { text: "全屏 / 勿扰时静音"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; horizontal-stretch: 1; }
+                JellyToggle {
+                    label: "全屏与勿扰时静音";
+                    checked: Settings.fullscreen-mute;
+                    changed(on) => { Settings.local-change("fullscreen-mute", on ? 1 : 0); }
+                }
+            }
+
+            SectionDivider {}
+
+            HorizontalLayout {
+                Text { text: "右键关闭后暂时减少打扰"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; horizontal-stretch: 1; }
+                JellyToggle {
+                    label: "自适应频率";
+                    checked: Settings.local-adaptive;
+                    changed(on) => { Settings.local-change("adaptive", on ? 1 : 0); }
                 }
             }
         }
     }
 
+    // 卡片 3：气泡融入陪伴聊天（对齐 bubble-proactivity-v1 定版原型）
     FieldCard {
-        PersonaSelector {
+        VerticalLayout {
             padding: Theme.row-inset;
-            QuietButton { label: "人格管理"; activated => { Settings.navigate(14); } }
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text { text: "气泡融入陪伴聊天"; color: Theme.text-primary; font-size: 13.5px; font-weight: 600; }
+                    Text { text: "按人格隔离 · 自动过滤系统提示"; color: Theme.text-muted; font-size: 11.5px; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    JellyToggle {
+                        label: "气泡融入陪伴聊天";
+                        checked: Settings.chat-sync-enabled;
+                        changed(on) => { Settings.local-change("chat-sync", on ? 1 : 0); }
+                    }
+                }
+            }
+
+            if Settings.chat-sync-enabled: VerticalLayout {
+                spacing: 12px;
+
+                SectionDivider {}
+
+                VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "融入方式"; color: Theme.text-primary; font-size: Theme.body-size; font-weight: 500; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text { text: Settings.chat-sync-hint; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; }
+                    }
+                    JellySegment {
+                        selected: Settings.chat-sync-mode;
+                        options: [
+                            { label: "轻量引用", enabled: true, selected: Settings.chat-sync-mode == 0 },
+                            { label: "融入对话流", enabled: true, selected: Settings.chat-sync-mode == 1 },
+                            { label: "双模式", enabled: true, selected: Settings.chat-sync-mode == 2 },
+                        ];
+                        changed(idx) => { Settings.local-change("chat-sync-mode", idx); }
+                    }
+                }
+
+                SectionDivider {}
+
+                HorizontalLayout {
+                    Text { text: "点击陪伴气泡直接续聊"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; horizontal-stretch: 1; }
+                    JellyToggle {
+                        label: "点击气泡续聊";
+                        checked: Settings.click-to-chat;
+                        changed(on) => { Settings.local-change("click-to-chat", on ? 1 : 0); }
+                    }
+                }
+
+                SectionDivider {}
+
+                HorizontalLayout {
+                    Text { text: "隐私保护（不写入聊天历史）"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; horizontal-stretch: 1; }
+                    JellyToggle {
+                        label: "隐私保护";
+                        checked: Settings.chat-sync-privacy;
+                        changed(on) => { Settings.local-change("chat-sync-privacy", on ? 1 : 0); }
+                    }
+                }
+            }
         }
     }
+
+    // 卡片 4：本地互动记忆与情绪
     FieldCard {
         VerticalLayout {
             padding: Theme.row-inset;
@@ -227,34 +379,11 @@ export component BubbleLanguagePage inherits VerticalLayout {
                         }
                     }
                 }
-            }
-            if Settings.local-memory: VerticalLayout {
-                spacing: Theme.item-gap;
-                VerticalLayout {
-                    spacing: 4px;
-                    Text { text: "主动气泡最短间隔"; color: Theme.text-primary; font-size: Theme.body-size; }
-                    TactileSlider {
-                        compact: true;
-                        minimum: 5;
-                        maximum: 600;
-                        step: 5;
-                        unit: "秒";
-                        display-value: Settings.global-interval-text;
-                        presets: [5, 15, 30, 60, 300];
-                        value: Settings.global-interval;
-                        changed(value) => { Settings.local-change("global", value); }
-                    }
-                }
                 if Settings.persona-index > 0: HorizontalLayout {
                     spacing: Theme.item-gap;
                     Text { text: "当前人格（取较长间隔）"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; }
                     StringSelect { horizontal-stretch: 1; label: "当前人格间隔"; model: ["跟随通用","5 秒","15 秒","30 秒","1 分钟","5 分钟","15 分钟","30 分钟","60 分钟"]; current-index: Settings.personal-interval;
                         selected(i, _) => { Settings.local-change("personal",i); } }
-                }
-                HorizontalLayout {
-                    Text { text: "右键关闭主动气泡后，暂时减少打扰"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
-                    JellyToggle { label: "自适应频率"; checked: Settings.local-adaptive;
-                        changed(on) => { Settings.local-change("adaptive",on ? 1 : 0); } }
                 }
             }
             HorizontalLayout {
@@ -269,10 +398,10 @@ export component BubbleLanguagePage inherits VerticalLayout {
         FieldRow { index: root.base; divided: false; }
         FieldRow { index: root.base + 1; divided: true; grid-columns: root.width < 580px ? 3 : 5; }
         FieldRow { index: root.base + 2; divided: true; }
-        FieldRow { index: root.base + 3; divided: true; }
-        FieldRow { index: root.base + 4; divided: true; }
-        if root.l2-on: FieldRow { index: root.base + 5; divided: true; }
-        if root.l2-on: FieldRow { index: root.base + 6; divided: true; }
+        FieldRow { index: root.base + 3; divided: true; enabled: Settings.refill-model-ready || root.l2-on; }
+        FieldRow { index: root.base + 4; divided: true; enabled: Settings.live-model-ready || root.l3-on; }
+        if root.l2-on && Settings.refill-model-ready: FieldRow { index: root.base + 5; divided: true; }
+        if root.l2-on && Settings.refill-model-ready: FieldRow { index: root.base + 6; divided: true; }
     }
 
     FieldCard {
@@ -281,8 +410,15 @@ export component BubbleLanguagePage inherits VerticalLayout {
             spacing: Theme.item-gap;
             HorizontalLayout {
                 spacing: Theme.item-gap;
-                Text { text: "管理模型和各功能使用的渠道"; color: Theme.text-secondary; font-size: Theme.body-size; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
-                QuietButton { label: "AI 调度"; activated => { Settings.navigate(13); } }
+                Text {
+                    text: Settings.refill-model-ready ? "管理模型和各功能使用的渠道" : "未配置 AI 模型：请先在「AI 调度」配置渠道、模型与 API Key 后再开启或触发 AI 补货";
+                    color: Theme.text-secondary;
+                    font-size: Theme.body-size;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                QuietButton { label: "AI 调度"; emphasized: !Settings.refill-model-ready; activated => { Settings.navigate(13); } }
             }
             HorizontalLayout {
                 spacing: Theme.item-gap;
@@ -309,8 +445,8 @@ export component BubbleLanguagePage inherits VerticalLayout {
                     QuietButton {
                         label: Settings.bubble-ai-refilling ? "补货中…" : "手动补货";
                         height: 32px;
-                        emphasized: true;
-                        enabled: !Settings.bubble-ai-fetching-models && !Settings.bubble-ai-testing && !Settings.bubble-ai-refilling;
+                        emphasized: Settings.refill-model-ready;
+                        enabled: Settings.refill-model-ready && !Settings.bubble-ai-fetching-models && !Settings.bubble-ai-testing && !Settings.bubble-ai-refilling;
                         activated => { Settings.bubble-ai-manual-refill(); }
                     }
                 }

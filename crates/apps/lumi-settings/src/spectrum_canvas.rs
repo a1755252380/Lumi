@@ -212,7 +212,7 @@ mod tests {
                 canvas
                     .frame
                     .as_bytes()
-                    .chunks_exact(4)
+                    .as_chunks::<4>().0.iter()
                     .any(|pixel| pixel[3] != 0),
                 "{style}"
             );
@@ -237,12 +237,12 @@ mod tests {
             let (top, bottom) = canvas.frame.as_bytes().split_at(middle);
             for half in [top, bottom] {
                 assert!(
-                    half.chunks_exact(4)
+                    half.as_chunks::<4>().0.iter()
                         .any(|pixel| pixel[1] > 0 && pixel[3] > 0),
                     "{style}"
                 );
                 assert!(
-                    half.chunks_exact(4)
+                    half.as_chunks::<4>().0.iter()
                         .all(|pixel| pixel[1] >= pixel[0] && pixel[1] >= pixel[2]),
                     "{style}"
                 );

@@ -2,13 +2,13 @@
 use super::*;
 use lumi_core::ai::PluginAccess;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Grant {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     route: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     identity: String,
     day: u64,
     rpm: u32,
@@ -33,12 +33,9 @@ fn eligible(c: &Candidate) -> bool {
             .any(|s| s == lumi_sdk::rpc::AI_GENERATE_CAPABILITY)
 }
 
-fn identity(c: &Candidate) -> io::Result<String> {
-    // 绑定实际文件与清单。相同 ID 和版本下替换内容也必须重新授权。
-    let mut hash = Sha256::new();
-    hash.update(serde_json::to_vec(&c.manifest)?);
-    io::copy(&mut std::fs::File::open(&c.executable)?, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
+fn load_grant(root: &Path, id: &str) -> Option<Grant> {
+    let path = file(root, id).ok()?;
+    read_json::<Grant>(&path, 4096).ok().filter(Grant::valid)
 }
 fn file(root: &Path, id: &str) -> io::Result<PathBuf> {
     if !valid_id(id) {
@@ -63,6 +60,7 @@ struct State {
 }
 pub(crate) struct Gate {
     id: String,
+    #[cfg_attr(not(test), allow(dead_code))]
     identity: String,
     stop: Arc<AtomicBool>,
     state: Mutex<State>,
@@ -77,10 +75,8 @@ impl Gate {
             return Ok(None);
         }
         let id = c.manifest.id.clone();
-        let identity = identity(c)?;
-        let saved = read_json::<Grant>(&file(root, &id)?, 4096)
-            .ok()
-            .filter(|g| g.identity == identity && g.valid());
+        let saved = load_grant(root, &id);
+        let identity = id.clone();
         Ok(Some(Arc::new(Self {
             id,
             identity,
@@ -150,11 +146,12 @@ impl Gate {
         state.probe = Some((session, result));
         Ok(())
     }
-    fn change(&self, root: &Path, grant: Option<Grant>) -> io::Result<()> {
-        if let Some(g) = &grant {
-            if !g.valid() || g.identity != self.identity || self.stop.load(Relaxed) {
-                return Err(invalid("插件或限额已变化，请刷新"));
+    fn change(&self, root: &Path, mut grant: Option<Grant>) -> io::Result<()> {
+        if let Some(g) = &mut grant {
+            if !g.valid() || self.stop.load(Relaxed) {
+                return Err(invalid("限额无效或插件已停止，请刷新"));
             }
+            g.identity = self.id.clone();
             write_config(&file(root, &self.id)?, g, true)?;
         } else {
             forget(root, &self.id)?;
@@ -192,38 +189,40 @@ impl Manager {
         let op = p["op"].as_str().ok_or_else(|| invalid("缺少操作"))?;
         if op != "list" {
             let id = request_id(p)?;
-            let entry = self
+            let is_inactive = {
+                let entry = self
+                    .entries
+                    .get(id)
+                    .filter(|e| eligible(&e.candidate))
+                    .ok_or_else(|| invalid("插件未声明 AI 能力"))?;
+                entry.worker.is_none()
+            };
+            let gate = self
                 .entries
                 .get(id)
-                .filter(|e| eligible(&e.candidate))
-                .ok_or_else(|| invalid("插件未声明 AI 能力"))?;
-            let gate = entry.worker.as_ref().and_then(|w| w.ai.as_ref());
-            let token = p["identity"].as_str().unwrap_or_default();
-            if token.is_empty()
-                || token
-                    != gate
-                        .map_or_else(|| identity(&entry.candidate), |g| Ok(g.identity.clone()))?
-            {
-                return Err(invalid("插件已变化，请刷新"));
-            }
+                .and_then(|e| e.worker.as_ref())
+                .and_then(|w| w.ai.as_ref());
             match op {
                 "test" => {
-                    if identity(&entry.candidate)? != token
-                        || !entry
-                            .worker
-                            .as_ref()
-                            .is_some_and(|w| w.status().state == "running")
+                    if !self
+                        .entries
+                        .get(id)
+                        .and_then(|e| e.worker.as_ref())
+                        .is_some_and(|w| w.status().state == "running")
                     {
-                        return Err(invalid("插件未就绪或已更新"));
+                        return Err(invalid("插件尚未就绪"));
                     }
                     gate.ok_or_else(|| invalid("请先启用插件"))?.probe()?;
                 }
                 "save" => {
                     let gate = gate.ok_or_else(|| invalid("请先启用插件"))?;
-                    if identity(&entry.candidate)? != token
-                        || entry.worker.as_ref().unwrap().status().state != "running"
+                    if self
+                        .entries
+                        .get(id)
+                        .and_then(|e| e.worker.as_ref())
+                        .is_none_or(|w| w.status().state != "running")
                     {
-                        return Err(invalid("插件尚未就绪或已更新"));
+                        return Err(invalid("插件尚未就绪"));
                     }
                     let route = match p.get("route") {
                         Some(Value::String(route)) => route.clone(),
@@ -239,7 +238,7 @@ impl Manager {
                     };
                     let grant = Grant {
                         route,
-                        identity: token.into(),
+                        identity: id.into(),
                         day: p["day"].as_u64().unwrap_or(0),
                         rpm: p["rpm"]
                             .as_u64()
@@ -257,10 +256,15 @@ impl Manager {
                 }
                 "stop" => {
                     self.check_startup_release(id)?;
-                    forget(&self.root, id)?;
                     self.stop(id)?;
+                    if self.state.disabled.insert(id.to_owned()) {
+                        self.save_state();
+                    }
                 }
-                "start" if entry.worker.is_none() => {
+                "start" if is_inactive => {
+                    if self.state.disabled.remove(id) {
+                        self.save_state();
+                    }
                     self.reload(Some(id))?;
                 }
                 _ => return Err(invalid("操作已失效，请刷新")),
@@ -272,10 +276,9 @@ impl Manager {
                 continue;
             }
             let gate = e.worker.as_ref().and_then(|w| w.ai.as_ref());
-            let saved = gate.and_then(|g| g.state.lock().unwrap().saved.clone());
-            let identity = match gate {
-                Some(g) => g.identity.clone(),
-                None => identity(&e.candidate)?,
+            let saved = match gate {
+                Some(g) => g.state.lock().unwrap().saved.clone(),
+                None => load_grant(&self.root, id),
             };
             let probe = gate.and_then(|g| {
                 let state = g.state.lock().unwrap();
@@ -286,7 +289,7 @@ impl Manager {
                 let msg = result.lock().unwrap().clone();
                 Some(json!({"pending":msg.is_none(),"message":msg}))
             });
-            rows.push(json!({"id":id,"name":e.candidate.manifest.name,"version":e.candidate.manifest.version,"identity":identity,
+            rows.push(json!({"id":id,"name":e.candidate.manifest.name,"version":e.candidate.manifest.version,"identity":id,
                 "active":e.worker.is_some(),"ready":e.worker.as_ref().is_some_and(|w|w.status().state=="running"),
                 "probe":probe,"grant":saved}));
         }
@@ -302,11 +305,13 @@ mod tests {
 
     fn assert_authorized(access: &PluginAccess, expected: bool, msg: &str) {
         // max_tokens = 0 在授权检查之后、账本预留和网络请求之前就会被拒绝，可安全探针授权状态。
-        let mut cfg = lumi_core::config::BubbleAi::default();
-        cfg.provider = "ollama".into();
-        cfg.base_url = "http://127.0.0.1:11434/v1".into();
-        cfg.model = "test-model".into();
-        cfg.api_key = "test-only".into();
+        let cfg = lumi_core::config::BubbleAi {
+            provider: "ollama".into(),
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            model: "test-model".into(),
+            api_key: "test-only".into(),
+            ..Default::default()
+        };
         let service = lumi_core::ai::AiService::from_selected(&cfg).unwrap();
         let err = access.generate(&service, "", "", 0).unwrap_err();
         if expected {
@@ -365,8 +370,10 @@ mod tests {
     #[test]
     fn ai_grant_legacy_route_and_validation() {
         let mut grant: Grant =
-            serde_json::from_value(json!({"identity":"id","day":2000,"rpm":6})).unwrap();
+            serde_json::from_value(json!({"identity":"legacy-sha256","day":2000,"rpm":6})).unwrap();
         assert!(grant.valid() && grant.route.is_empty());
+        let no_id: Grant = serde_json::from_value(json!({"day":2000,"rpm":6})).unwrap();
+        assert!(no_id.valid() && no_id.identity.is_empty());
         grant.route = "https://untrusted.example".into();
         assert!(!grant.valid());
         grant.route = "custom".into();
@@ -395,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn gate_persists_restores_reconnects_and_invalidates_on_change() {
+    fn gate_persists_across_restart_and_update_until_revoked() {
         let root = temp_root("lifecycle");
         let cand_v1 =
             write_installed_plugin(&root, "demo-ai", "1.0.0", &["ai-generate"], b"bin-v1");
@@ -405,7 +412,7 @@ mod tests {
             .expect("eligible gate");
         assert!(gate.state.lock().unwrap().saved.is_none());
 
-        // 非法限额与错误指纹必须被拒绝，且不得落盘。
+        // 非法限额必须被拒绝，且不得落盘。
         assert!(
             gate.change(
                 &root,
@@ -430,18 +437,6 @@ mod tests {
             )
             .is_err()
         );
-        assert!(
-            gate.change(
-                &root,
-                Some(Grant {
-                    route: String::new(),
-                    identity: "wrong-fingerprint".into(),
-                    day: 2000,
-                    rpm: 6,
-                })
-            )
-            .is_err()
-        );
         assert!(!file(&root, "demo-ai").unwrap().exists());
 
         // 正常保存授权并连接，验证活跃连接拿到授权且重连撤销旧句柄。
@@ -449,7 +444,7 @@ mod tests {
         gate.change(
             &root,
             Some(Grant {
-                route: String::new(),
+                route: "zhipu".into(),
                 identity: gate.identity.clone(),
                 day: 5000,
                 rpm: 12,
@@ -467,7 +462,7 @@ mod tests {
         drop(conn1);
         assert_authorized(&live2, false, "断开连接后句柄必须被撤销");
 
-        // 模拟宿主重启：相同二进制与清单可恢复授权。
+        // 模拟宿主重启：已保存授权可恢复。
         let gate_restarted = Gate::load(&root, &cand_v1, Arc::new(AtomicBool::new(false)))
             .unwrap()
             .expect("restarted gate");
@@ -478,42 +473,47 @@ mod tests {
             .saved
             .clone()
             .expect("grant restored after restart");
+        assert_eq!(restored.route, "zhipu");
         assert_eq!(restored.day, 5000);
         assert_eq!(restored.rpm, 12);
 
-        // 替换可执行文件内容（即使版本号未变），重启后旧授权失效。
-        let cand_modified_bin = write_installed_plugin(
+        // 版本更新与可执行文件替换后仍保留原授权并直接生效。
+        let cand_v2 = write_installed_plugin(
             &root,
             "demo-ai",
-            "1.0.0",
+            "2.0.0",
             &["ai-generate"],
-            b"bin-v1-tampered",
+            b"bin-v2-updated",
         );
-        let gate_bin_changed =
-            Gate::load(&root, &cand_modified_bin, Arc::new(AtomicBool::new(false)))
-                .unwrap()
-                .expect("bin changed gate");
-        assert_ne!(gate_bin_changed.identity, gate.identity);
-        assert!(
-            gate_bin_changed.state.lock().unwrap().saved.is_none(),
-            "可执行文件变更后不得沿用旧授权"
-        );
-        assert!(
-            gate_bin_changed
-                .change(
-                    &root,
-                    Some(Grant {
-                        route: String::new(),
-                        identity: gate.identity.clone(),
-                        day: 5000,
-                        rpm: 12,
-                    })
-                )
-                .is_err(),
-            "旧指纹不得保存新授权"
-        );
+        let gate_v2 = Gate::load(&root, &cand_v2, Arc::new(AtomicBool::new(false)))
+            .unwrap()
+            .expect("v2 gate");
+        assert_eq!(gate_v2.identity, "demo-ai");
+        let restored_v2 = gate_v2
+            .state
+            .lock()
+            .unwrap()
+            .saved
+            .clone()
+            .expect("grant preserved after plugin update");
+        assert_eq!(restored_v2.day, 5000);
+        assert_eq!(restored_v2.rpm, 12);
+        let _conn_v2 = gate_v2.connect();
+        let live_v2 = gate_v2.state.lock().unwrap().live.clone().unwrap();
+        assert_authorized(&live_v2, true, "更新插件后应直接继承授权");
 
-        // 撤销与 forget 必须删除磁盘文件并撤销活跃句柄。
+        // 兼容旧版写入的 SHA-256 identity 文件。
+        write_config(
+            &file(&root, "demo-ai").unwrap(),
+            &json!({"identity":"old-sha256-hash","day":3000,"rpm":8}),
+            true,
+        )
+        .unwrap();
+        let legacy_loaded = load_grant(&root, "demo-ai").expect("legacy grant loaded");
+        assert_eq!(legacy_loaded.day, 3000);
+        assert_eq!(legacy_loaded.rpm, 8);
+
+        // 显式撤销必须删除磁盘文件并立即撤销活跃句柄。
         let _conn3 = gate_restarted.connect();
         let live3 = gate_restarted.state.lock().unwrap().live.clone().unwrap();
         assert_authorized(&live3, true, "重启重连后应已授权");

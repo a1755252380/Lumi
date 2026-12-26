@@ -20,7 +20,10 @@ export component SettingInput inherits Rectangle {
     border-radius: 8px;
     border-width: 1px;
     border-color: invalid ? Theme.danger : input.has-focus ? Theme.accent-primary : Theme.border-strong;
-    background: input.has-focus && root.clearable ? Theme.bg-card : Theme.bg-control;
+    background: input.has-focus && root.clearable ? Theme.bg-card : Theme.input-bg;
+    drop-shadow-color: Theme.seamless ? Theme.float-shadow : transparent;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-blur: 8px;
     animate border-color, background { duration: Theme.anim-duration; }
 
     if root.text == "": Text {

@@ -2,8 +2,9 @@
   "manifest_version": 1,
   "id": "notify",
   "name": "消息捕手",
-  "version": "2.0.4",
+  "version": "2.0.5",
   "kind": "data",
+  "autostart": true,
   "runtime": "Data",
   "entry": "plugin-notify.exe",
   "icon": {

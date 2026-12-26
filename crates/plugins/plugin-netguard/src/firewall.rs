@@ -1,5 +1,5 @@
 use std::io;
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::Command;
 use serde::{Deserialize, Serialize};
 
@@ -106,7 +106,7 @@ pub fn run_elevated(op: &FirewallOp) -> Result<String, String> {
 }
 
 #[cfg(windows)]
-fn spawn_uac_helper(req_path: &PathBuf, res_path: &PathBuf) -> Result<(), String> {
+fn spawn_uac_helper(req_path: &Path, res_path: &Path) -> Result<(), String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -150,7 +150,7 @@ fn spawn_uac_helper(req_path: &PathBuf, res_path: &PathBuf) -> Result<(), String
 }
 
 #[cfg(not(windows))]
-fn spawn_uac_helper(_req_path: &PathBuf, _res_path: &PathBuf) -> Result<(), String> {
+fn spawn_uac_helper(_req_path: &Path, _res_path: &Path) -> Result<(), String> {
     Err("Windows 防火墙控制仅支持在 Windows 平台运行".to_string())
 }
 

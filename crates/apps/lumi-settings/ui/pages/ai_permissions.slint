@@ -61,7 +61,7 @@ export component AiPermissions inherits VerticalLayout {
                 }
                 Label { text: (plugin.allowed ? Settings.ai-route-names[plugin.route] + " · " : "") + plugin.detail; color: Theme.text-secondary; }
             }
-            Label { text: "测试使用已保存的渠道并计入插件限额。停用会停止整个插件并撤销授权。"; color: Theme.text-secondary; }
+            Label { text: "测试使用已保存的渠道并计入插件限额。停用或更新插件会保留已授权配置，重新启用后可直接生效；如需取消权限请点击撤销。"; color: Theme.text-secondary; }
         }
     }
 }

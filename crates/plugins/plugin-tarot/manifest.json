@@ -2,8 +2,9 @@
   "manifest_version": 1,
   "id": "tarot",
   "name": "星语",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "kind": "sidecar",
+  "autostart": false,
   "runtime": "Sidecar",
   "entry": "plugin-tarot.exe",
   "icon": {
@@ -25,6 +26,7 @@
     "max": 1
   },
   "capabilities": [
+    "theme-surface-v1",
     "settings-sidebar",
     "standalone-window",
     "ai-generate"

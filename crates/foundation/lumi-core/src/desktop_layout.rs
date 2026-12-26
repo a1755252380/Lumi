@@ -11,8 +11,9 @@ use windows::{
 
 mod instances;
 pub use instances::*;
-pub const COUNT: usize = 9;
+pub const COUNT: usize = 10;
 pub const COMPANION_WIDGET_INDEX: usize = 8;
+pub const LYRICS_WIDGET_INDEX: usize = 9;
 pub const NAMES: [&str; COUNT] = [
     "艺术时钟",
     "音乐唱片",
@@ -23,6 +24,7 @@ pub const NAMES: [&str; COUNT] = [
     "外设电量",
     "待办事项",
     "陪伴聊天",
+    "桌面歌词",
 ];
 
 /// 兼容旧配置中 8 项 cards 数组，自动用默认卡片补齐新增槽位。
@@ -37,8 +39,10 @@ where
     }
     Ok(cards)
 }
-pub const MATERIALS: [&str; 9] = [
+pub const MATERIALS: [&str; 12] = [
     "follow",
+    "liquid_glass",
+    "acrylic",
     "glass",
     "liquid",
     "clear",
@@ -46,8 +50,131 @@ pub const MATERIALS: [&str; 9] = [
     "mica",
     "metal",
     "paper",
+    "obsidian",
     "borderless",
 ];
+
+/// 桌面组件标准响应式尺寸档位（与 `scale` 60..=180 连续缩放正交）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetSizeClass {
+    Small,
+    Medium,
+    Square,
+    Wide,
+    Banner,
+}
+
+impl WidgetSizeClass {
+    pub const ALL: [Self; 5] = [
+        Self::Small,
+        Self::Medium,
+        Self::Square,
+        Self::Wide,
+        Self::Banner,
+    ];
+
+    /// 标准 DIP 基准尺寸（100% 缩放下）。
+    pub const fn base_dimensions(self) -> [f32; 2] {
+        match self {
+            Self::Small => [168.0, 168.0],
+            Self::Medium => [352.0, 168.0],
+            Self::Square => [352.0, 352.0],
+            Self::Wide => [520.0, 216.0],
+            Self::Banner => [312.0, 104.0],
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Square => "square",
+            Self::Wide => "wide",
+            Self::Banner => "banner",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "small" => Some(Self::Small),
+            "medium" => Some(Self::Medium),
+            "square" => Some(Self::Square),
+            "wide" => Some(Self::Wide),
+            "banner" => Some(Self::Banner),
+            _ => None,
+        }
+    }
+}
+
+/// 各组件类型（`kind: 0..COUNT`）的默认尺寸档位。
+pub const fn default_size_class(kind: usize) -> WidgetSizeClass {
+    match kind {
+        0 => WidgetSizeClass::Medium,
+        1 => WidgetSizeClass::Medium,
+        2 => WidgetSizeClass::Medium,
+        3 => WidgetSizeClass::Medium,
+        4 => WidgetSizeClass::Small,
+        5 => WidgetSizeClass::Medium,
+        6 => WidgetSizeClass::Medium,
+        7 => WidgetSizeClass::Medium,
+        8 => WidgetSizeClass::Small,
+        9 => WidgetSizeClass::Medium,
+        _ => WidgetSizeClass::Medium,
+    }
+}
+
+/// 各组件类型（`kind: 0..COUNT`）支持的尺寸档位列表。
+pub const fn supported_size_classes(kind: usize) -> &'static [WidgetSizeClass] {
+    use WidgetSizeClass::*;
+    match kind {
+        0 => &[Small, Medium, Wide, Banner],
+        1 => &[Banner, Small, Medium, Square],
+        2 => &[Small, Medium, Wide],
+        3 => &[Small, Medium, Square],
+        4 => &[Small, Square],
+        5 => &[Small, Medium, Square],
+        6 => &[Small, Medium],
+        7 => &[Medium, Square],
+        8 => &[Small, Medium],
+        9 => &[Small, Medium, Square, Wide, Banner],
+        _ => &[Medium],
+    }
+}
+
+/// 各组件类型（`kind: 0..COUNT`）的默认样式变体 ID。
+pub const fn default_style_variant(kind: usize) -> &'static str {
+    match kind {
+        0 => "minimal_poster",
+        1 => "frosted_album",
+        2 => "sparkline",
+        3 => "milestone",
+        4 => "tear_page",
+        5 => "solar_arc",
+        6 => "device_rack",
+        7 => "clean_list",
+        8 => "persona_card",
+        9 => "card",
+        _ => "default",
+    }
+}
+
+/// 将旧版 `clock_style` 字段平滑映射到新版样式变体与建议尺寸档位（仅在未显式指定时生效）。
+pub fn map_legacy_clock_style(style: &str) -> (&str, Option<WidgetSizeClass>) {
+    let trimmed = style.trim();
+    if trimmed.is_empty() {
+        return ("minimal_poster", None);
+    }
+    match trimmed {
+        "modern" => ("minimal_poster", None),
+        "serif" => ("editorial_serif", None),
+        "flip_card" => ("mechanical_flip", None),
+        "glass_pill" => ("minimal_poster", Some(WidgetSizeClass::Banner)),
+        "minimal_typo" => ("minimal_poster", None),
+        other => (other, None),
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Todo {
@@ -67,6 +194,21 @@ pub struct Card {
     /// 独立显示器设备名（如 `\\.\DISPLAY1`）。为 `None` 时跟随全局 `DesktopWidgets.monitor`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<String>,
+    /// 卡片响应式尺寸档位（`small`/`medium`/`square`/`wide`/`banner`）。未设置时按组件默认档位或旧配置回退。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_class: Option<WidgetSizeClass>,
+    /// 卡片样式变体标识（如 `minimal_poster`/`vinyl`/`sparkline`）。未设置时回退默认变体或旧 `clock_style`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_variant: Option<String>,
+    /// 单卡片独立玻璃感强度（0..=100，调控液态玻璃与亚克力的通透度与折射强度）。为 `None` 时跟随全局 `DesktopAesthetics.glass_blur_strength`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glass_intensity: Option<u32>,
+    /// 单卡片外观明暗覆写：`None`/`Some("follow")` 跟随全局，`Some("light")` 白色，`Some("dark")` 暗色。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_mode: Option<String>,
+    /// 单卡片静默环境态覆写：`None` 跟随全局 `DesktopWidgets.ambient`，`Some(true)` 单独开启，`Some(false)` 单独关闭。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambient: Option<bool>,
 }
 impl Default for Card {
     fn default() -> Self {
@@ -78,6 +220,11 @@ impl Default for Card {
             center: None,
             hide_done: false,
             monitor: None,
+            size_class: None,
+            style_variant: None,
+            glass_intensity: None,
+            theme_mode: None,
+            ambient: None,
         }
     }
 }
@@ -93,6 +240,7 @@ impl DesktopWidgets {
             self.battery_enabled,
             self.todo_enabled,
             self.companion_enabled,
+            self.lyrics_widget_enabled,
         ]
     }
     pub fn toggle(&mut self, i: usize, on: bool) {
@@ -106,6 +254,7 @@ impl DesktopWidgets {
             6 => &mut self.battery_enabled,
             7 => &mut self.todo_enabled,
             8 => &mut self.companion_enabled,
+            9 => &mut self.lyrics_widget_enabled,
             _ => return,
         };
         *field = on;
@@ -119,28 +268,73 @@ impl DesktopWidgets {
         .clamp(60, 180) as f32
             / 100.
     }
-    pub fn base_size(&self, i: usize) -> [f32; 2] {
-        let (style, seconds) = if (COUNT..self.slot_count()).contains(&i) {
-            let copy = &self.instances[i - COUNT];
-            (copy.clock_style.as_str(), copy.seconds)
+    fn slot_clock_style(&self, i: usize) -> &str {
+        if (COUNT..self.slot_count()).contains(&i) {
+            self.instances[i - COUNT].clock_style.as_str()
         } else {
-            (self.clock_style.as_str(), self.clock_show_seconds)
-        };
-        match self.kind(i) {
-            0 => match style {
-                "flip_card" => [248., 186.],
-                "glass_pill" => [324., 124.],
-                "minimal_typo" => [if seconds { 424. } else { 324. }, 156.],
-                _ => [396., 216.],
-            },
-            1 => [286., 96.],
-            2 => [492., 216.],
-            3 => [316., 214.],
-            4 => [264., 228.],
-            5 => [316., 214.],
-            6 => [316., 214.],
-            7 => [276., 178.],
-            _ => [280., 144.],
+            self.clock_style.as_str()
+        }
+    }
+
+    /// 返回槽位 `i` 实际生效的响应式尺寸档位（显式 `size_class` 优先，其次兼容旧 `clock_style = "glass_pill"`）。
+    pub fn effective_size_class(&self, i: usize) -> WidgetSizeClass {
+        let kind = self.kind(i);
+        if i < self.slot_count()
+            && let Some(sc) = self.card(i).size_class
+        {
+            return sc;
+        }
+        if kind == 0
+            && let (_, Some(legacy_size)) = map_legacy_clock_style(self.slot_clock_style(i))
+        {
+            return legacy_size;
+        }
+        default_size_class(kind)
+    }
+
+    /// 返回槽位 `i` 实际生效的样式变体标识（显式 `style_variant` 优先，其次兼容旧 `clock_style` 与默认变体）。
+    pub fn effective_style_variant(&self, i: usize) -> &str {
+        let kind = self.kind(i);
+        if i < self.slot_count()
+            && let Some(v) = self
+                .card(i)
+                .style_variant
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            return v;
+        }
+        if kind == 0 {
+            return map_legacy_clock_style(self.slot_clock_style(i)).0;
+        }
+        default_style_variant(kind)
+    }
+
+    pub fn base_size(&self, i: usize) -> [f32; 2] {
+        self.effective_size_class(i).base_dimensions()
+    }
+
+    /// 返回槽位 `i` 实际生效的静默环境态（单卡片覆写优先，未设置时跟随全局 `self.ambient`）。
+    pub fn effective_ambient(&self, i: usize) -> bool {
+        (i < self.slot_count())
+            .then(|| self.card(i).ambient)
+            .flatten()
+            .unwrap_or(self.ambient)
+    }
+
+    /// 返回槽位 `i` 强制明暗模式：`Some(true)` 强制白色，`Some(false)` 强制暗色，`None` 跟随系统/昼夜/壁纸自适应。
+    pub fn resolved_theme_mode(&self, i: usize) -> Option<bool> {
+        let card_mode = (i < self.slot_count())
+            .then(|| self.card(i).theme_mode.as_deref())
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("follow"));
+        let raw = card_mode.unwrap_or_else(|| self.theme_mode.trim());
+        match raw.to_ascii_lowercase().as_str() {
+            "light" => Some(true),
+            "dark" => Some(false),
+            _ => None,
         }
     }
     pub fn card_monitor_index(
@@ -181,7 +375,8 @@ impl DesktopWidgets {
             5 => [12, 14],
             6 => [12, 48],
             7 => [88, 78],
-            _ => [12, 82],
+            8 => [12, 82],
+            _ => [50, 74],
         }
         .map(|n| n.min(100) as f32 / 100.)
     }
@@ -541,7 +736,13 @@ mod tests {
         let initial = layout(&c, screen, &[]);
         let placed = layout(&c, screen, &b);
         for (i, r) in placed.iter().enumerate() {
+            if r.w <= 0.0 || r.h <= 0.0 {
+                continue;
+            }
             for &a in b.iter().chain(&placed[..i]) {
+                if a.w <= 0.0 || a.h <= 0.0 {
+                    continue;
+                }
                 assert_eq!(r.overlap(a), 0., "{i} {r:?} {a:?}");
             }
         }
@@ -600,6 +801,17 @@ mod tests {
         assert_eq!(upgraded.cards[0].scale, 115);
         assert_eq!(upgraded.cards[COMPANION_WIDGET_INDEX], Card::default());
         assert!(!upgraded.companion_enabled);
+
+        // 旧配置文件中 cards 数组只有 9 项时，必须可平滑反序列化为 10 项并默认关闭独立桌面歌词组件。
+        let legacy9_json = serde_json::json!({
+            "enabled": true,
+            "cards": vec![serde_json::json!({"scale": 108}); 9],
+        });
+        let upgraded9: DesktopWidgets = serde_json::from_value(legacy9_json).unwrap();
+        assert_eq!(upgraded9.cards.len(), COUNT);
+        assert_eq!(upgraded9.cards[LYRICS_WIDGET_INDEX], Card::default());
+        assert!(!upgraded9.lyrics_widget_enabled);
+        assert!(!upgraded9.lyrics_widget_show_controls);
     }
 
     #[test]
@@ -654,5 +866,53 @@ mod tests {
         );
         assert_eq!(near_peer.x, 312.);
         assert_eq!(near_peer.y, 120.);
+    }
+
+    #[test]
+    fn size_class_dimensions_defaults_and_legacy_clock_compat() {
+        assert_eq!(WidgetSizeClass::Small.base_dimensions(), [168., 168.]);
+        assert_eq!(WidgetSizeClass::Medium.base_dimensions(), [352., 168.]);
+        assert_eq!(WidgetSizeClass::Square.base_dimensions(), [352., 352.]);
+        assert_eq!(WidgetSizeClass::Wide.base_dimensions(), [520., 216.]);
+        assert_eq!(WidgetSizeClass::Banner.base_dimensions(), [312., 104.]);
+
+        for kind in 0..COUNT {
+            let def = default_size_class(kind);
+            assert!(
+                supported_size_classes(kind).contains(&def),
+                "kind {kind} default {def:?} not in supported"
+            );
+        }
+
+        let mut cfg = DesktopWidgets::default();
+        for (legacy, expected_variant, expected_size) in [
+            ("modern", "minimal_poster", WidgetSizeClass::Medium),
+            ("serif", "editorial_serif", WidgetSizeClass::Medium),
+            ("flip_card", "mechanical_flip", WidgetSizeClass::Medium),
+            ("glass_pill", "minimal_poster", WidgetSizeClass::Banner),
+            ("minimal_typo", "minimal_poster", WidgetSizeClass::Medium),
+        ] {
+            cfg.clock_style = legacy.into();
+            assert_eq!(cfg.effective_style_variant(0), expected_variant);
+            assert_eq!(cfg.effective_size_class(0), expected_size);
+            assert_eq!(cfg.base_size(0), expected_size.base_dimensions());
+        }
+
+        // 显式 size_class 与 style_variant 优先于旧 clock_style
+        cfg.clock_style = "glass_pill".into();
+        cfg.cards[0].size_class = Some(WidgetSizeClass::Wide);
+        cfg.cards[0].style_variant = Some("swiss_analog".into());
+        assert_eq!(cfg.effective_size_class(0), WidgetSizeClass::Wide);
+        assert_eq!(cfg.effective_style_variant(0), "swiss_analog");
+        assert_eq!(cfg.base_size(0), [520., 216.]);
+
+        // TOML 序列化：默认卡片不写入 size_class/style_variant；显式设置完整往返
+        let plain = toml::to_string(&DesktopWidgets::default()).unwrap();
+        assert!(!plain.contains("size_class") && !plain.contains("style_variant"));
+        let serialized = toml::to_string(&cfg).unwrap();
+        assert!(serialized.contains("size_class = \"wide\""));
+        assert!(serialized.contains("style_variant = \"swiss_analog\""));
+        let decoded: DesktopWidgets = toml::from_str(&serialized).unwrap();
+        assert_eq!(decoded, cfg);
     }
 }

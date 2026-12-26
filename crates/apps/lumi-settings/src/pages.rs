@@ -1,9 +1,9 @@
 use std::sync::LazyLock;
 
 use lumi_core::config::{
-    AppConfig, Dock, DockAutoHideSpeed, DockBarConfig, DockContainerConfig, DockEdge,
-    DockEdgeHintColor, DockEdgeHintStyle, DockHideMode, DockMaterial, Island, IslandExpandedSize,
-    IslandPanelSlot, MAX_SPECTRUM_BARS,
+    AppConfig, Dock, DockAutoHideSpeed, DockBarConfig, DockContainerConfig,
+    DockDesktopSyncConfig, DockDesktopSyncMode, DockEdge, DockEdgeHintColor, DockEdgeHintStyle,
+    DockHideMode, DockMaterial, Island, IslandExpandedSize, IslandPanelSlot, MAX_SPECTRUM_BARS,
 };
 
 /// An unfiltered audio endpoint supplied by the host.
@@ -45,6 +45,21 @@ pub(super) const DEVICES_ENABLED_ROW: usize = 1;
 #[cfg(test)]
 const COMPANION_TAB: usize = 7;
 static DEFAULT_DOCK: LazyLock<Dock> = LazyLock::new(Dock::default);
+static DEFAULT_DESKTOP_SYNC: LazyLock<DockDesktopSyncConfig> =
+    LazyLock::new(DockDesktopSyncConfig::default);
+
+fn desktop_sync(config: &AppConfig, dock: usize) -> &DockDesktopSyncConfig {
+    bar(config, dock)
+        .desktop_sync
+        .as_ref()
+        .unwrap_or(&DEFAULT_DESKTOP_SYNC)
+}
+
+fn desktop_sync_mut(config: &mut AppConfig, dock: usize) -> &mut DockDesktopSyncConfig {
+    bar_mut(config, dock)
+        .desktop_sync
+        .get_or_insert_with(DockDesktopSyncConfig::default)
+}
 
 fn bar(config: &AppConfig, dock: usize) -> &DockBarConfig {
     config
@@ -550,8 +565,9 @@ pub(super) const EXTENSIONS_TAB: usize = 11;
 pub(super) const PLUGIN_SETTINGS_TAB: usize = 12;
 pub(super) const AESTHETICS_TAB: usize = 17;
 pub(super) const CHAT_TAB: usize = 18;
+pub(super) const LYRICS_TAB: usize = 19;
 
-pub(super) const TABS: [Tab; 19] = [
+pub(super) const TABS: [Tab; 20] = [
     Tab {
         nav: "灵动岛交互",
         title: "灵动岛 · 交互与动效",
@@ -903,9 +919,6 @@ pub(super) const TABS: [Tab; 19] = [
             percent_slider!("边缘羽化", "", edge_feather_ratio, 0, 40, 1, 100.0, "%"),
             percent_slider!("频谱不透明度", "", opacity, 20, 100, 1, 100.0, "%"),
             section("位置"),
-            choices!("频谱屏幕", "副屏断开时回退主屏", visualizer.display, &[
-                ("跟随灵动岛", "island"), ("主屏", "primary"), ("首个副屏", "secondary")
-            ]),
             toggle!("全屏暂停", "", visualizer.pause_fullscreen),
             toggle!("电池省电", "电池供电时降帧并暂停静音呼吸", visualizer.battery_saver),
             choice_row!(
@@ -938,20 +951,17 @@ pub(super) const TABS: [Tab; 19] = [
                 ]
             ),
             percent_slider!("默认高度", "重置布局时使用的高度", height_px, 80, 360, 10, 1.0, " px"),
-            toggle!(
-                "解锁位置与大小",
-                "仅自由悬浮生效：拖框内移动，拖边缘缩放",
-                visualizer.drag_unlocked
-            ),
             choice_row!(
                 "恢复默认布局",
                 "",
                 |config, _| config.visualizer.position.is_some() || config.visualizer.size.is_some()
-                    || config.visualizer.size_mode != lumi_core::config::SpectrumSizeMode::Standard,
+                    || config.visualizer.size_mode != lumi_core::config::SpectrumSizeMode::Standard
+                    || config.visualizer.display != "island",
                 |config: &mut AppConfig, _, _: bool| {
                     config.visualizer.position = None;
                     config.visualizer.size = None;
                     config.visualizer.size_mode = Default::default();
+                    config.visualizer.display = "island".into();
                 },
                 |_, _, _| true,
                 [("恢复默认", false)]
@@ -1466,6 +1476,50 @@ pub(super) const TABS: [Tab; 19] = [
                 "%",
                 100.0
             ),
+            Row {
+                title: "启用桌面联动",
+                description: "将桌面新增的快捷方式与文件动态同步到当前 Dock",
+                control: Control::Toggle(Binding {
+                    read: |config, dock| &desktop_sync(config, dock).enabled,
+                    write: |config, dock| &mut desktop_sync_mut(config, dock).enabled,
+                }),
+                presets: false,
+            },
+            choice_row!(
+                "同步模式",
+                "",
+                |config, dock| desktop_sync(config, dock).mode,
+                |config, dock, mode| desktop_sync_mut(config, dock).mode = mode,
+                |config, dock, _| desktop_sync(config, dock).enabled,
+                [
+                    ("新增收件箱", DockDesktopSyncMode::Inbox),
+                    ("实时镜像", DockDesktopSyncMode::Mirror),
+                ]
+            ),
+            Row {
+                title: "包含公共桌面",
+                description: "同时监听公共桌面（软件安装器常在此创建快捷方式）",
+                control: Control::Toggle(Binding {
+                    read: |config, dock| &desktop_sync(config, dock).include_public_desktop,
+                    write: |config, dock| &mut desktop_sync_mut(config, dock).include_public_desktop,
+                }),
+                presets: false,
+            },
+            Row {
+                title: "最大展示数量",
+                description: "超出上限时在末尾自动附带「全部桌面文件」栈",
+                control: Control::Slider(Slider {
+                    binding: SliderBinding::Integer(Binding {
+                        read: |config, dock| &desktop_sync(config, dock).max_items,
+                        write: |config, dock| &mut desktop_sync_mut(config, dock).max_items,
+                    }),
+                    min: 1,
+                    max: 24,
+                    step: 1,
+                    unit: " 个",
+                }),
+                presets: false,
+            },
         ],
     },
     Tab {
@@ -1830,6 +1884,34 @@ pub(super) const TABS: [Tab; 19] = [
                 "在桌面壁纸层展示当前陪伴人格与最新寄语，自动联动主题材质与全屏暂停",
                 widgets.companion_enabled
             ),
+            section("独立桌面歌词组件"),
+            toggle!(
+                "显示独立桌面歌词组件",
+                "在桌面编辑器中选择卡片外观和歌词效果",
+                widgets.lyrics_widget_enabled
+            ),
+            toggle!(
+                "显示音乐播控栏",
+                "仅独立桌面歌词组件支持，默认关闭",
+                widgets.lyrics_widget_show_controls
+            ),
+            choices!(
+                "歌词组件样式",
+                "",
+                widgets.lyrics_widget_style,
+                &[
+                    ("经典双行交错", "dual"),
+                    ("极简聚焦", "focus"),
+                    ("流体滚动", "fluid"),
+                    ("动感逐词弹跳", "kinetic"),
+                    ("杂志竖排诗笺", "editorial"),
+                    ("黑胶音轨胶囊", "vinyl_ribbon"),
+                    ("电影字幕遮幅", "cinema"),
+                    ("打字机", "typewriter"),
+                    ("聚光词", "spotlight"),
+                    ("阶梯", "staircase"),
+                ]
+            ),
         ],
     },
     Tab {
@@ -1895,10 +1977,112 @@ pub(super) const TABS: [Tab; 19] = [
         ],
     },
     Tab {
-        nav: "陪伴聊天",
-        title: "陪伴聊天",
+        nav: "轻语",
+        title: "轻语",
         description: "",
         rows: &[],
+    },
+    Tab {
+        nav: "桌面歌词",
+        title: "桌面歌词",
+        description: "",
+        rows: &[
+            toggle!(
+                "开启桌面歌词",
+                "纯歌词展示，不包含任何播放控制按钮",
+                lyrics.enabled
+            ),
+            choices!(
+                "挂载层级",
+                "悬浮置顶盖在窗口上方；桌面背景层位于工作窗口之下",
+                lyrics.layer,
+                &[("悬浮置顶", "floating"), ("桌面背景层", "background")]
+            ),
+            choices!(
+                "歌词设计",
+                "",
+                lyrics.style,
+                &[
+                    ("经典双行交错", "dual"),
+                    ("极简聚焦", "focus"),
+                    ("流体滚动", "fluid"),
+                    ("动感逐词弹跳", "kinetic"),
+                    ("杂志竖排诗笺", "editorial"),
+                    ("黑胶音轨胶囊", "vinyl_ribbon"),
+                    ("电影字幕遮幅", "cinema"),
+                ]
+            ),
+            choices!(
+                "动效模式",
+                "",
+                lyrics.render_mode,
+                &[("逐字长音 (.yrc)", "yrc"), ("逐行渐显 (.lrc)", "lrc")]
+            ),
+            toggle!("双语译文", "", lyrics.show_translation),
+            toggle!(
+                "鼠标穿透锁定",
+                "开启后不误触下层窗口，按住 Alt 可临时解锁",
+                lyrics.click_through
+            ),
+            toggle!(
+                "悬浮鼠标避让",
+                "仅悬浮置顶层级可用，鼠标经过平滑淡出，按住 Alt 暂停避让",
+                lyrics.hover_dodge
+            ),
+            choices!(
+                "对齐方式",
+                "",
+                lyrics.align,
+                &[("左对齐", "left"), ("居中", "center"), ("右对齐", "right")]
+            ),
+            slider!("基准字号", "", lyrics.font_size, 16, 38, 1, " px", false),
+            Row {
+                title: "整体不透明度",
+                description: "",
+                control: Control::Slider(Slider {
+                    binding: SliderBinding::Decimal(binding!(lyrics.opacity), 100.0),
+                    min: 25,
+                    max: 100,
+                    step: 1,
+                    unit: "%",
+                }),
+                presets: false,
+            },
+            choices!(
+                "对齐锚点",
+                "",
+                lyrics.anchor,
+                &[
+                    ("自由悬浮", "floating"),
+                    ("任务栏上方", "above_taskbar"),
+                    ("屏幕底部", "screen_bottom"),
+                    ("居中", "center"),
+                ]
+            ),
+            choices!(
+                "铺展宽度",
+                "",
+                lyrics.width_mode,
+                &[("标准", "standard"), ("半宽", "half"), ("全宽", "full")]
+            ),
+            toggle!(
+                "解锁布局拖拽",
+                "仅在「自由悬浮 + 标准宽度」下可拖动缩放（8px 网格吸附）",
+                lyrics.drag_unlocked
+            ),
+            choices!(
+                "明暗策略",
+                "",
+                lyrics.theme_mode,
+                &[
+                    ("自动（跟随壁纸）", "auto"),
+                    ("深色", "dark"),
+                    ("浅色", "light"),
+                ]
+            ),
+            toggle!("全屏自动隐退", "", lyrics.pause_fullscreen),
+            toggle!("电池省电降帧", "", lyrics.battery_saver),
+        ],
     },
 ];
 
@@ -2303,7 +2487,6 @@ mod tests {
         };
         (choices("频谱音源").write)(&mut config, 0, 1);
         (choices("律动响应").write)(&mut config, 0, 2);
-        (choices("频谱屏幕").write)(&mut config, 0, 2);
         assert_eq!(config.visualizer.source, "cloudmusic.exe");
         (choices("频谱音源").write)(&mut config, 0, 3);
         assert_eq!(config.visualizer.source, "cloudmusic.exe,spotify.exe");
@@ -2322,7 +2505,6 @@ mod tests {
         assert_eq!(config.visualizer.damping_decay,0.11);
         assert_eq!(config.visualizer.presence_scale,1.0);
         assert_eq!(config.visualizer.response, "beat");
-        assert_eq!(config.visualizer.display, "secondary");
         for (index, expected) in lumi_core::config::Visualizer::SPECTRUM_STYLES
             .into_iter().enumerate()
         {
@@ -2404,6 +2586,7 @@ mod tests {
         config.dock.bars[0].monitor = "secondary".into();
         config.dock.bars[0].containers[0].glass = 0.85;
         config.dock.bars[0].containers[0].border = 3.0;
+        config.dock.bars[0].containers[0].ink_rgb = Some([25, 50, 75]);
         config.dock.bars[0].containers[0].tint_rgb = Some([25, 50, 75]);
         set_dock_edge(&mut config, 0, DockEdge::Floating);
         config.audio.hotkey_cycle_output = "Ctrl+A".into();
@@ -2418,7 +2601,8 @@ mod tests {
             defaults.dock.bars[0].containers[0].glass
         );
         assert_eq!(container(&config, 0).border, defaults.dock.bars[0].containers[0].border);
-        assert_eq!(container(&config, 0).tint_rgb, Some([25, 50, 75]));
+        assert_eq!(container(&config, 0).ink_rgb, Some([25, 50, 75]));
+        assert_eq!(container(&config, 0).tint_rgb, None);
         assert_eq!(config.dock.bars[1].id, "secondary");
         assert_eq!(config.audio.hotkey_cycle_output, "Ctrl+A");
         assert_eq!(config.plugins.wnp_port, 9000);

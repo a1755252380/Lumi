@@ -1,4 +1,5 @@
 mod ai_permissions;
+mod bg_image;
 mod bubble_ai_tools;
 mod chat_request;
 mod appointments;
@@ -11,6 +12,7 @@ mod diagnostics;
 mod dock_canvas;
 mod extensions;
 mod island_preview;
+mod lyrics_canvas;
 mod mail;
 mod model;
 mod native;

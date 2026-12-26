@@ -144,6 +144,49 @@ fn message_window() -> HWND {
 }
 
 #[test]
+fn minimize_after_location_change_rechecks_smart_scenes_once() {
+    let host = message_window();
+    let app = message_window();
+    let mut controller = TaskbarController::new(host);
+    let config = Taskbar {
+        enabled: true,
+        smart_scenes: true,
+        ..Default::default()
+    };
+    controller.runtime = Some(Runtime::new(
+        host,
+        Box::new(Counter(Rc::new(Cell::new(0)))),
+        Policy::new(&config, true),
+        false,
+    ));
+    // SAFETY: 只模拟测试线程私有窗口的事件，不最小化真实应用。
+    unsafe {
+        for event in [EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_MINIMIZESTART] {
+            window_event(
+                HWINEVENTHOOK::default(),
+                event,
+                app,
+                OBJID_WINDOW.0,
+                0,
+                0,
+                0,
+            );
+        }
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, host, WINDOW_CHANGE, WINDOW_CHANGE, PM_REMOVE).as_bool() {
+            assert!(controller.handle_message(&msg));
+        }
+        let runtime = controller.runtime.as_mut().unwrap();
+        assert!(runtime.timer);
+        assert_eq!(runtime.stop_recovery_timer(), Some(false));
+        assert_eq!(runtime.stop_recovery_timer(), None);
+        drop(controller);
+        DestroyWindow(app).unwrap();
+        DestroyWindow(host).unwrap();
+    }
+}
+
+#[test]
 fn desktop_switch_without_hwnd_forces_refresh_and_cleans_up_timers() {
     let host = message_window();
     let mut controller = TaskbarController::new(host);

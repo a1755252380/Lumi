@@ -347,7 +347,7 @@ impl WallpaperManager {
         let image = image::open(path).ok()?.thumbnail(284, 104).into_rgba8();
         let (width, height) = image.dimensions();
         let mut pixels = image.into_raw();
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             let alpha = u16::from(pixel[3]);
             for channel in &mut pixel[..3] {
                 *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
@@ -428,13 +428,11 @@ fn find_wallpaper_engine_exe() -> Option<PathBuf> {
             .position(|&c| c == 0)
             .unwrap_or(entry.szExeFile.len());
         let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-        if name.eq_ignore_ascii_case("wallpaper64.exe")
-            || name.eq_ignore_ascii_case("wallpaper32.exe")
-        {
-            if let Some(path) = query_process_exe(entry.th32ProcessID) {
+        if (name.eq_ignore_ascii_case("wallpaper64.exe")
+            || name.eq_ignore_ascii_case("wallpaper32.exe"))
+            && let Some(path) = query_process_exe(entry.th32ProcessID) {
                 return Some(path);
             }
-        }
         if unsafe { Process32NextW(snapshot.0, &mut entry) }.is_err() {
             break;
         }

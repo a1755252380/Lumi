@@ -175,20 +175,24 @@ pub fn set_output_volume(state: &mut IslandState, fraction: f32) -> bool {
         return false;
     };
     let volume = fraction.clamp(0.0, 1.0);
-    match set_volume(&device.id, volume) {
-        Ok(()) => {
-            device.volume = volume;
-            if volume > 0.0 && device.muted {
-                let _ = set_mute(&device.id, false);
-                device.muted = false;
-            }
-            true
-        }
-        Err(error) => {
-            eprintln!("Unable to set endpoint volume: {error}");
-            false
-        }
+    let needs_unmute = volume > 0.0 && device.muted;
+    let same_volume = (device.volume - volume).abs() < 0.002
+        && !((volume == 0.0 && device.volume != 0.0) || (volume == 1.0 && device.volume != 1.0));
+    if same_volume && !needs_unmute {
+        return false;
     }
+    if device.volume != volume {
+        if let Err(error) = set_volume(&device.id, volume) {
+            eprintln!("Unable to set endpoint volume: {error}");
+            return false;
+        }
+        device.volume = volume;
+    }
+    if needs_unmute {
+        let _ = set_mute(&device.id, false);
+        device.muted = false;
+    }
+    true
 }
 
 pub fn wheel_volume(state: &mut IslandState, hit: Option<IslandHit>, delta: i16) -> bool {
@@ -207,17 +211,20 @@ pub fn wheel_volume(state: &mut IslandState, hit: Option<IslandHit>, delta: i16)
         return false;
     };
     let volume = (device.volume + f32::from(delta) * (0.05 / 120.0)).clamp(0.0, 1.0);
-    if volume == device.volume {
+    let needs_unmute = delta > 0 && volume > 0.0 && device.muted;
+    if volume == device.volume && !needs_unmute {
         return false;
     }
-    match set_volume(&device.id, volume) {
-        Ok(()) => {
-            device.volume = volume;
-            true
-        }
-        Err(error) => {
+    if volume != device.volume {
+        if let Err(error) = set_volume(&device.id, volume) {
             eprintln!("Unable to adjust endpoint volume: {error}");
-            false
+            return false;
         }
+        device.volume = volume;
     }
+    if needs_unmute {
+        let _ = set_mute(&device.id, false);
+        device.muted = false;
+    }
+    true
 }

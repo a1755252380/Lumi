@@ -1,6 +1,10 @@
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 
-use lumi_core::event::{MediaProgress, MediaSessionInfo};
+use lumi_core::{
+    config::AppConfig,
+    event::{MediaProgress, MediaSessionInfo},
+    lyrics::SharedLyrics,
+};
 use lumi_island::{
     IslandState,
     bridge::BridgeEvent,
@@ -15,25 +19,58 @@ use crate::host::{BRIDGE_EVENTS, LYRICS_READY};
 
 pub type LyricResult = (TrackKey, Option<Arc<LyricTimeline>>);
 
+/// 多消费者按需激活：任意一个歌词消费者启用时才启动后台请求与 Worker。
+pub fn wants_lyrics(config: &AppConfig) -> bool {
+    (config.island.enabled && config.island.show_lyrics)
+        || config.lyrics.enabled
+        || (config.widgets.enabled
+            && (config.widgets.shows(1)
+                || config
+                    .widgets
+                    .shows(lumi_core::desktop_layout::LYRICS_WIDGET_INDEX)))
+}
+
+#[derive(Default)]
+pub struct LyricsSync {
+    pub redraw: bool,
+    pub broadcast: Option<Option<Arc<SharedLyrics>>>,
+}
+
 #[derive(Default)]
 pub struct Lyrics {
     worker: Option<LyricsWorker>,
     result: Arc<Mutex<Option<LyricResult>>>,
     requested: Option<TrackKey>,
     requested_identity: Option<(String, String, String, Option<u64>)>,
+    current_shared: Option<(TrackKey, Arc<SharedLyrics>)>,
 }
 
 impl Lyrics {
     pub fn sync_track(
         &mut self,
         state: &mut IslandState,
-        config: &lumi_core::config::Island,
+        config: &AppConfig,
         ui_thread: u32,
         supplied: Option<&Arc<LyricTimeline>>,
-    ) -> bool {
-        let query = (config.enabled && config.show_lyrics)
-            .then(|| state.lyric_query())
-            .flatten();
+    ) -> LyricsSync {
+        let active = wants_lyrics(config);
+        if !active {
+            let had_any = self.requested.is_some()
+                || self.current_shared.is_some()
+                || self.worker.is_some();
+            self.requested = None;
+            self.current_shared = None;
+            self.requested_identity = None;
+            // 无任何消费者启用时销毁 Worker，确保零空转常驻。
+            self.worker = None;
+            state.clear_lyrics();
+            return LyricsSync {
+                redraw: had_any,
+                broadcast: had_any.then_some(None),
+            };
+        }
+
+        let query = state.lyric_query();
         let track = query.as_ref().map(|q| q.track.clone());
         let supplied = track.as_ref().zip(supplied);
         if let Some((track, timeline)) = supplied {
@@ -43,15 +80,30 @@ impl Lyrics {
                 worker.request_query(None);
             }
             self.requested_identity = None;
-            return state.set_lyrics(track, Some(Arc::clone(timeline)));
+            let shared = timeline.to_shared(&track.title, &track.artist);
+            let shared_changed = self
+                .current_shared
+                .as_ref()
+                .is_none_or(|(t, s)| t != track || !Arc::ptr_eq(s, &shared) && **s != *shared);
+            self.current_shared = Some((track.clone(), Arc::clone(&shared)));
+            let redraw = state.set_lyrics(track, Some(Arc::clone(timeline)));
+            return LyricsSync {
+                redraw,
+                broadcast: shared_changed.then_some(Some(shared)),
+            };
         }
+
         let identity = query.as_ref().map(LyricQuery::identity_key);
         if self.requested_identity == identity {
-            return false;
+            return LyricsSync::default();
         }
         let same_track = self.requested == track;
+        let mut broadcast = None;
         if !same_track {
             state.clear_lyrics();
+            if self.current_shared.take().is_some() {
+                broadcast = Some(None);
+            }
         }
         if self.worker.is_none() && query.is_some() {
             let mailbox = Arc::clone(&self.result);
@@ -72,10 +124,20 @@ impl Lyrics {
         if let Some(worker) = &self.worker {
             worker.request_query(query);
         }
-        true
+        LyricsSync {
+            redraw: true,
+            broadcast,
+        }
     }
 
-    pub fn apply_result(&self, state: &mut IslandState) -> bool {
+    /// 供新开启的消费者立即获得当前曲目已缓存的共享歌词。
+    pub fn current_shared(&self) -> Option<Arc<SharedLyrics>> {
+        self.current_shared
+            .as_ref()
+            .map(|(_, shared)| Arc::clone(shared))
+    }
+
+    pub fn apply_result(&mut self, state: &mut IslandState) -> LyricsSync {
         let result = self
             .result
             .lock()
@@ -84,15 +146,56 @@ impl Lyrics {
         if let Some((track, timeline)) = result
             && self.requested.as_ref() == Some(&track)
         {
-            return state.set_lyrics(&track, timeline);
+            let shared = timeline
+                .as_ref()
+                .map(|tl| tl.to_shared(&track.title, &track.artist));
+            self.current_shared = shared
+                .as_ref()
+                .map(|s| (track.clone(), Arc::clone(s)));
+            let redraw = state.set_lyrics(&track, timeline);
+            return LyricsSync {
+                redraw,
+                broadcast: Some(shared),
+            };
         }
-        false
+        LyricsSync::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wants_lyrics_activates_per_consumer_and_releases_when_all_off() {
+        let mut config = AppConfig::default();
+        config.island.enabled = false;
+        config.island.show_lyrics = false;
+        config.lyrics.enabled = false;
+        config.widgets.enabled = false;
+        assert!(!wants_lyrics(&config));
+
+        config.lyrics.enabled = true;
+        assert!(wants_lyrics(&config));
+
+        config.lyrics.enabled = false;
+        config.island.enabled = true;
+        config.island.show_lyrics = true;
+        assert!(wants_lyrics(&config));
+
+        config.island.show_lyrics = false;
+        config.widgets.enabled = true;
+        config.widgets.lyrics_widget_enabled = true;
+        assert!(wants_lyrics(&config));
+
+        config.widgets.lyrics_widget_enabled = false;
+        assert!(!wants_lyrics(&config));
     }
 }
 
 pub struct BridgeConnection<T> {
     pub server: T,
-    pub events: mpsc::Receiver<BridgeEvent>,
+    pub(crate) events: Arc<crate::host::mailbox::Mailbox<BridgeEvent>>,
 }
 
 impl<T> BridgeConnection<T> {
@@ -100,12 +203,21 @@ impl<T> BridgeConnection<T> {
         ui_thread: u32,
         start: impl FnOnce(Box<dyn FnMut(BridgeEvent) + Send>) -> std::io::Result<T>,
     ) -> std::io::Result<Self> {
-        let (sender, events) = mpsc::channel();
+        let events = Arc::new(crate::host::mailbox::Mailbox::new(
+            ui_thread,
+            BRIDGE_EVENTS,
+            2,
+        ));
+        let sender = events.clone();
         let server = start(Box::new(move |event| {
-            if sender.send(event).is_ok() {
-                let _ =
-                    unsafe { PostThreadMessageW(ui_thread, BRIDGE_EVENTS, WPARAM(0), LPARAM(0)) };
-            }
+            // 播放、切歌和清空共用一个最新快照，提示另保留一条。
+            sender.send(
+                event,
+                |a, b| {
+                    matches!(a, BridgeEvent::Toast { .. }) == matches!(b, BridgeEvent::Toast { .. })
+                },
+                |_| true,
+            );
         }))?;
         Ok(Self { server, events })
     }
@@ -202,5 +314,33 @@ pub(crate) fn focus_player(media: &lumi_core::event::MediaSessionInfo) {
             }
             let _ = SetForegroundWindow(search.window);
         }
+    }
+}
+
+#[cfg(test)]
+mod bridge_tests {
+    use super::*;
+
+    #[test]
+    fn slow_ui_sees_last_media_and_latest_toast() {
+        let mut bridge = BridgeConnection::start(0, Ok).unwrap();
+        for i in 0..10000 {
+            (bridge.server)(BridgeEvent::MediaUpdated(
+                MediaSessionInfo {
+                    title: i.to_string(),
+                    ..Default::default()
+                },
+                None,
+                None,
+            ));
+            (bridge.server)(BridgeEvent::Toast {
+                title: i.to_string(),
+                detail: String::new(),
+                duration_ms: 1000,
+            });
+        }
+        (bridge.server)(BridgeEvent::MediaCleared);
+        assert!(matches!(bridge.events.take().as_slice(),
+            [BridgeEvent::Toast { title, .. }, BridgeEvent::MediaCleared] if title == "9999"));
     }
 }

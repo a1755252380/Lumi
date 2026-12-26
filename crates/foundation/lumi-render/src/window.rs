@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use windows::{
     Win32::{
@@ -97,9 +97,45 @@ pub struct OverlayWindow {
     background: bool,
 }
 
+/// 覆盖窗口悬停/拖拽游标形态。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverlayCursor {
+    #[default]
+    Arrow,
+    Move,
+    SizeWe,
+    SizeNs,
+    SizeNwse,
+    SizeNesw,
+    Hand,
+}
+
+impl OverlayCursor {
+    fn idc(self) -> PCWSTR {
+        match self {
+            Self::Arrow => IDC_ARROW,
+            Self::Move => IDC_SIZEALL,
+            Self::SizeWe => IDC_SIZEWE,
+            Self::SizeNs => IDC_SIZENS,
+            Self::SizeNwse => IDC_SIZENWSE,
+            Self::SizeNesw => IDC_SIZENESW,
+            Self::Hand => IDC_HAND,
+        }
+    }
+
+    fn apply(self) {
+        unsafe {
+            if let Ok(handle) = LoadCursorW(None, self.idc()) {
+                SetCursor(handle);
+            }
+        }
+    }
+}
+
 struct WindowInput {
     events: HWND,
     screen_hit_bounds: RefCell<Option<Vec<RECT>>>,
+    cursor: Cell<OverlayCursor>,
     clear_black: bool,
     background: bool,
 }
@@ -182,6 +218,7 @@ impl OverlayWindow {
         let input = Box::new(WindowInput {
             events,
             screen_hit_bounds: RefCell::new(None),
+            cursor: Cell::new(OverlayCursor::Arrow),
             clear_black: with_redirection,
             background,
         });
@@ -246,6 +283,13 @@ impl OverlayWindow {
     /// 仅接收命中任意可交互区域的鼠标事件，保留区域之间的穿透。
     pub fn set_screen_hit_regions(&self, regions: Vec<RECT>) {
         self.input.screen_hit_bounds.replace(Some(regions));
+    }
+
+    /// 设置当前覆盖窗口鼠标游标形态，并立即刷新系统光标。
+    pub fn set_cursor(&self, cursor: OverlayCursor) {
+        if self.input.cursor.replace(cursor) != cursor {
+            cursor.apply();
+        }
     }
 
     pub fn dpi(&self) -> u32 {
@@ -406,12 +450,19 @@ impl OverlayWindow {
         {
             self.release_surface();
         }
+        let mut needs_commit = false;
         let surface = match &mut self.surface {
             Some(surface) => {
+                if surface.size != size {
+                    needs_commit = true;
+                }
                 surface.resize(device, size, dpi)?;
                 surface
             }
-            surface @ None => surface.insert(Surface::new(device, self.hwnd, size, dpi)?),
+            surface @ None => {
+                needs_commit = true;
+                surface.insert(Surface::new(device, self.hwnd, size, dpi)?)
+            }
         };
         render_to_swap_chain(
             device,
@@ -421,7 +472,12 @@ impl OverlayWindow {
             dpi,
             draw,
         )?;
-        unsafe { device.composition.Commit() }
+        // 交换链已绑定至 DirectComposition Visual 且尺寸未变时，Present 即可通知 DWM 更新，
+        // 避免每帧额外的同步 Commit 开销。
+        if needs_commit {
+            unsafe { device.composition.Commit()? };
+        }
+        Ok(())
     }
 
     /// Renders into a fresh swap chain before repositioning when the overlay size
@@ -676,6 +732,16 @@ unsafe extern "system" fn window_proc(
                     );
                 }
                 return LRESULT(0);
+            }
+            WM_SETCURSOR => {
+                if (lparam.0 & 0xffff) as u32 == HTCLIENT {
+                    if let Some(input) = input {
+                        input.cursor.get().apply();
+                    } else {
+                        OverlayCursor::Arrow.apply();
+                    }
+                    return LRESULT(1);
+                }
             }
             WM_NCHITTEST | WM_MOUSEACTIVATE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP
             | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {

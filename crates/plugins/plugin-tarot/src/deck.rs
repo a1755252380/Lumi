@@ -306,7 +306,7 @@ pub fn create_shuffled_deck() -> Vec<DeckEntry> {
 }
 
 /// Performs a true physical cut on the locked 78-card array at index `k`.
-pub fn physical_cut(deck: &mut Vec<DeckEntry>, k: usize) {
+pub fn physical_cut(deck: &mut [DeckEntry], k: usize) {
     if deck.is_empty() {
         return;
     }
@@ -349,7 +349,7 @@ pub fn build_offline_synthesis(question: &str, spread: SpreadKind, drawn: &[Draw
     };
 
     let total = drawn.len().max(1);
-    let major_note = if major_count >= (total + 1) / 2 {
+    let major_note = if major_count >= total.div_ceil(2) {
         format!(
             "本次牌阵中大阿卡纳占比达 {}/{}，说明此事触及较深层的阶段课题与重要转折。",
             major_count, total

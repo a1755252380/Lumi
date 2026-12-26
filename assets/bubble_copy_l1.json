@@ -584,6 +584,102 @@
           "pattern": "[act]，[tail]"
         }
       ]
+    },
+    "robot_tease": {
+      "tone": "accent",
+      "speak_prob": 0.9,
+      "cooldown_sec": 35,
+      "local_slots": {
+        "act": ["晃来晃去干嘛呀", "别拿鼠标逗我啦✨", "眼睛都看花咯"],
+        "tail": ["头晕啦~", "小心我反击哦", "慢点晃呀"]
+      },
+      "rules": [
+        { "id": "tease_general", "styles": [], "weight": 10, "pattern": "[act]，[tail]" }
+      ]
+    },
+    "idle_wake": {
+      "tone": "accent",
+      "speak_prob": 0.8,
+      "cooldown_sec": 180,
+      "local_slots": {
+        "hi": ["回来啦✨", "欢迎回桌", "刚打了个盹"],
+        "tail": ["刚刚还在等你呢", "继续慢慢来吧", "随时陪着你哦"]
+      },
+      "rules": [
+        { "id": "wake_general", "styles": [], "weight": 10, "pattern": "[hi]，[tail]" }
+      ]
+    },
+    "typing_finish": {
+      "tone": "accent",
+      "speak_prob": 0.75,
+      "cooldown_sec": 240,
+      "local_slots": {
+        "praise": ["一口气敲了这么久", "刚刚打字好专注", "写完这一段啦✨"],
+        "care": ["手腕晃一晃呀", "歇口气吧", "记得眨眨眼"]
+      },
+      "rules": [
+        { "id": "typing_done_general", "styles": [], "weight": 10, "pattern": "[praise]，[care]" }
+      ]
+    },
+    "video_slacking": {
+      "tone": "accent",
+      "speak_prob": 0.85,
+      "cooldown_sec": 900,
+      "local_slots": {
+        "spot": ["抓到你看视频啦", "悄悄切出来摸鱼呀✨", "劳逸结合时间"],
+        "tail": ["放空五分钟再战", "别被老板撞见哦", "挺惬意嘛"]
+      },
+      "rules": [
+        { "id": "slacking_general", "styles": [], "weight": 10, "pattern": "[spot]，[tail]" }
+      ]
+    },
+    "idle_daydream": {
+      "tone": "accent",
+      "speak_prob": 0.7,
+      "cooldown_sec": 180,
+      "local_slots": {
+        "mood": ["刚才在岛里发了会儿呆", "悄悄瞄你一眼✨", "帮你盯着屏幕半天了"],
+        "ask": ["你在忙什么呢~", "一切还顺手吗", "要不要聊两句呀"]
+      },
+      "rules": [
+        { "id": "daydream_general", "styles": [], "weight": 10, "pattern": "[mood]，[ask]" }
+      ]
+    },
+    "scene_switch": {
+      "tone": "accent",
+      "speak_prob": 0.85,
+      "cooldown_sec": 300,
+      "local_slots": {
+        "open": ["切换节奏啦", "换个窗口透口气", "忙完一阵啦✨"],
+        "tail": ["{detail}", "休息下再继续吧", "慢慢来不着急"]
+      },
+      "rules": [
+        { "id": "scene_sw_general", "styles": [], "weight": 10, "pattern": "[open]，[tail]" }
+      ]
+    },
+    "meeting_end": {
+      "tone": "accent",
+      "speak_prob": 0.95,
+      "cooldown_sec": 300,
+      "local_slots": {
+        "open": ["麦克风关啦", "会议终于结束咯✨", "语音散场啦"],
+        "tail": ["缓口气喝口水吧", "刚刚辛苦啦", "歇一会儿再忙"]
+      },
+      "rules": [
+        { "id": "meeting_end_general", "styles": [], "weight": 10, "pattern": "[open]，[tail]" }
+      ]
+    },
+    "music_comment": {
+      "tone": "info",
+      "speak_prob": 0.7,
+      "cooldown_sec": 360,
+      "local_slots": {
+        "open": ["在听《{detail}》呀", "切到《{detail}》啦", "陪你听《{detail}》"],
+        "tail": ["挺有氛围✨", "今天心情不错嘛", "节奏很舒服"]
+      },
+      "rules": [
+        { "id": "music_general", "styles": [], "weight": 10, "pattern": "[open]，[tail]" }
+      ]
     }
   }
 }

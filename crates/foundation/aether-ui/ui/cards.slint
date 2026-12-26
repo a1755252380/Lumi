@@ -2,11 +2,21 @@ import { Theme } from "theme.slint";
 import { JellyToggle } from "navigation.slint";
 
 export component CardSurface inherits Rectangle {
-    border-radius: Theme.card-radius;
-    background: Theme.bg-card;
+    border-radius: Theme.seamless ? 0px : Theme.card-radius;
+    background: Theme.card-brush;
+    border-width: Theme.card-border-width;
+    border-color: Theme.card-border-color;
     drop-shadow-color: Theme.card-shadow;
-    drop-shadow-offset-y: Theme.card-shadow-y;
-    drop-shadow-blur: Theme.card-blur;
+    drop-shadow-offset-y: Theme.glass ? 8px : Theme.acrylic ? 6px : Theme.card-shadow-y;
+    drop-shadow-blur: Theme.glass ? 24px : Theme.acrylic ? 20px : Theme.card-blur;
+    if Theme.glass || Theme.acrylic || Theme.metal: Rectangle {
+        x: 10px;
+        y: 1px;
+        width: max(0px, parent.width - 20px);
+        height: 1px;
+        background: @linear-gradient(90deg, transparent 0%, Theme.card-top-highlight 18%, Theme.card-top-highlight 82%, transparent 100%);
+    }
+    if Theme.seamless: Rectangle { height: 1px; y: 0px; width: parent.width; background: Theme.border-subtle; }
 }
 
 // 自由定位的内容不能套用 Card 的纵向布局。
@@ -83,14 +93,14 @@ export component VisualCard inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: Theme.preview-radius;
-        border-width: root.active ? 1.5px : (card-focus.has-focus ? 1px : 1px);
-        border-color: root.active ? Theme.accent-primary
-            : (card-focus.has-focus ? Theme.accent-text : Theme.border-subtle);
+        border-width: root.active ? (Theme.seamless ? 1px : 1.5px) : (card-focus.has-focus ? 1px : (Theme.seamless ? 0px : 1px));
+        border-color: root.active ? (Theme.seamless ? Theme.nav-active-border : Theme.accent-primary)
+            : (card-focus.has-focus ? Theme.accent-text : (Theme.glass ? Theme.card-border-color : Theme.border-subtle));
         background: !root.enabled ? Theme.bg-control
-            : root.active ? Theme.accent-soft
+            : root.active ? (Theme.seamless ? Theme.float-face : Theme.accent-soft)
             : (card-touch.has-hover ? Theme.visual-card-hover : Theme.visual-card-bg);
         drop-shadow-color: !root.enabled || card-touch.pressed ? transparent
-            : (root.active ? Theme.accent-glow : Theme.card-shadow);
+            : (root.active ? (Theme.seamless ? Theme.float-shadow : Theme.accent-glow) : (Theme.seamless ? transparent : Theme.card-shadow));
         drop-shadow-offset-y: root.active ? Theme.card-shadow-y : Theme.button-shadow-y;
         drop-shadow-blur: root.active ? Theme.selected-blur : 7px;
         animate width, height { duration: Theme.anim-duration == 0ms ? 0ms : 150ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }

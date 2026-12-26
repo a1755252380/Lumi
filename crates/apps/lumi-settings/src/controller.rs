@@ -23,13 +23,15 @@ use lumi_core::config::{IslandPanelSlot, StandbyIcon};
 use lumi_devices::{DeviceMonitor, supported_devices};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
+use crate::model::materials;
 use crate::{
     DeviceRow, DockDisplayRow, FacePreview, Field, IslandSlotPosition, OptionItem, Settings, SettingsCenter, SupportedDeviceRow, Theme,
     WirelessDeviceIcon, WirelessDeviceRow,
     dock_canvas,
+    lyrics_canvas::LyricsCanvas,
     model::{Change, ConfigFile, Edit, SETTINGS_ACCENTS, THEMES},
     native::{self, MessageHost},
-    pages::{AudioDeviceEntry, Control, DEVICES_ENABLED_ROW, DEVICES_TAB, DOCK_TAB, ISLAND_LOOK_TAB, MAIL_TAB, PRESETS, QUOTA_TAB, Row, TABS},
+    pages::{AudioDeviceEntry, Control, DEVICES_ENABLED_ROW, DEVICES_TAB, DOCK_TAB, ISLAND_LOOK_TAB, LYRICS_TAB, MAIL_TAB, PRESETS, QUOTA_TAB, Row, TABS},
     quota::QuotaPreview,
     spectrum_canvas::SpectrumCanvas,
 };
@@ -291,6 +293,8 @@ pub struct Controller {
     path: PathBuf,
     pub ipc: MessageHost,
     preview: RefCell<Option<SpectrumCanvas>>,
+    lyrics_preview: RefCell<Option<LyricsCanvas>>,
+    lyrics_wallpaper: RefCell<String>,
     island_preview: RefCell<Option<crate::island_preview::IslandPreview>>,
     start: Instant,
     desktop: RefCell<Option<widget_editor::Session>>,
@@ -305,16 +309,24 @@ pub struct Controller {
     status_timer: Timer,
     pool_context: RefCell<String>,
     audio_generation: Arc<AtomicU64>,
-    audio_results: Arc<std::sync::Mutex<Option<(u64, Vec<AudioDeviceEntry>, Vec<AudioDeviceEntry>)>>>,
+    audio_results: AudioDeviceResults,
     device_monitor: RefCell<Option<DeviceMonitor>>,
     device_results: Arc<std::sync::Mutex<Option<Vec<WirelessDevice>>>>,
     quota: RefCell<QuotaPreview>,
     weather: crate::weather::WeatherSettings,
-    theme_undo: RefCell<Option<lumi_core::theme_bundle::ThemeUndoSnapshot>>,
+    material_draft: RefCell<materials::Draft>,
+    theme_undo: RefCell<Option<materials::Delta>>,
+    material_pending: RefCell<Option<materials::Delta>>,
+    bundle_timer: Timer,
+    bg_timer: Rc<Timer>,
+    bg_loaded_path: Rc<RefCell<String>>,
+    bg_generation: Arc<AtomicU64>,
     closed: Cell<bool>,
 }
 
 const RULE_MODES: [&str; 7] = lumi_core::config::TASKBAR_MATERIAL_MODES;
+type AudioDeviceResults =
+    Arc<std::sync::Mutex<Option<(u64, Vec<AudioDeviceEntry>, Vec<AudioDeviceEntry>)>>>;
 
 fn edited_rules(taskbar: &lumi_core::config::Taskbar, target: &str, index: i32) -> Result<String, &'static str> {
     let key = target.trim().to_lowercase();
@@ -350,6 +362,8 @@ impl Controller {
                 devices_filter,
             }),
             path, ipc, preview: RefCell::default(), start: Instant::now(),
+            lyrics_preview: RefCell::default(),
+            lyrics_wallpaper: RefCell::new("midnight".into()),
             island_preview: RefCell::default(),
             desktop: RefCell::default(),
             desktop_restore: RefCell::default(),
@@ -367,6 +381,12 @@ impl Controller {
             quota: RefCell::default(),
             weather: crate::weather::WeatherSettings::default(),
             theme_undo: RefCell::new(None),
+            material_draft: RefCell::default(),
+            material_pending: RefCell::default(),
+            bundle_timer: Timer::default(),
+            bg_timer: Rc::new(Timer::default()),
+            bg_loaded_path: Rc::new(RefCell::default()),
+            bg_generation: Arc::new(AtomicU64::new(0)),
             closed: Cell::new(false),
         })
     }
@@ -407,6 +427,10 @@ impl Controller {
                 && let Ok(page) = usize::try_from(page)
                 && page < TABS.len()
             {
+                if page != ctl.state.borrow().page {
+                    ctl.material_draft.take();
+                    ui.global::<Settings>().set_comparing(false);
+                }
                 ctl.frame_timer.stop();
                 *ctl.island_preview.borrow_mut() = None;
                 let settings = ui.global::<Settings>();
@@ -415,6 +439,10 @@ impl Controller {
                 if page != SPECTRUM_TAB {
                     *ctl.preview.borrow_mut() = None;
                     ui.global::<Settings>().set_spectrum_image(Default::default());
+                }
+                if page != LYRICS_TAB {
+                    *ctl.lyrics_preview.borrow_mut() = None;
+                    ui.global::<Settings>().set_lyrics_image(Default::default());
                 }
                 ctl.state.borrow_mut().page = page;
                 let extensions = ui.global::<crate::Extensions>();
@@ -611,6 +639,10 @@ impl Controller {
                 && let Ok(index) = usize::try_from(index)
                 && index < THEMES.len()
             {
+                if ctl.theme_undo.borrow().as_ref().is_some_and(|d| !d.local)
+                    && ui.global::<Settings>().get_theme_mode() != index as i32 {
+                    ctl.theme_undo.take();
+                }
                 ctl.apply(&ui, Change::Theme(index));
                 ctl.sync_frame_timer(&ui);
             }
@@ -639,100 +671,7 @@ impl Controller {
             }
         });
 
-        let ctl = Rc::downgrade(self);
-        let weak = ui.as_weak();
-        settings.on_apply_theme_scoped(move |preset_id, scope_app, scope_island, scope_dock, scope_widget| {
-            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
-                let id = preset_id.to_string();
-                let scope = lumi_core::theme_bundle::ThemeApplyScope {
-                    app: scope_app,
-                    island: scope_island,
-                    dock: scope_dock,
-                    widget: scope_widget,
-                };
-                if !(scope.app || scope.island || scope.dock || scope.widget) {
-                    ctl.status(&ui, "请至少勾选一项应用范围");
-                    return;
-                }
-                let snapshot = {
-                    let state = ctl.state.borrow();
-                    lumi_core::theme_bundle::capture_theme_snapshot(&state.file.config)
-                };
-                let preset_name = if id == lumi_core::theme_bundle::CUSTOM_THEME_ID {
-                    "自定义主题".to_owned()
-                } else {
-                    lumi_core::theme_bundle::builtin_presets()
-                        .into_iter()
-                        .find(|p| p.id == id)
-                        .map(|p| p.name)
-                        .unwrap_or_else(|| id.clone())
-                };
-                *ctl.theme_undo.borrow_mut() = Some(snapshot);
-                ctl.apply(&ui, Change::ApplyThemeScoped { preset_id: id, scope });
-                ctl.sync_frame_timer(&ui);
-                ctl.status(&ui, &format!("已应用「{preset_name}」"));
-            }
-        });
-
-        let ctl = Rc::downgrade(self);
-        let weak = ui.as_weak();
-        settings.on_undo_theme_apply(move || {
-            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
-                && let Some(snapshot) = ctl.theme_undo.borrow_mut().take()
-            {
-                ctl.apply(&ui, Change::RestoreThemeSnapshot(Box::new(snapshot)));
-                ctl.sync_frame_timer(&ui);
-                ctl.status(&ui, "已撤销上次主题应用");
-            }
-        });
-
-        let ctl = Rc::downgrade(self);
-        let weak = ui.as_weak();
-        settings.on_save_custom_theme(move || {
-            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
-                ctl.apply(&ui, Change::SaveCustomTheme);
-                ctl.sync_frame_timer(&ui);
-                ctl.status(&ui, "已将当前样式保存为「自定义主题」");
-            }
-        });
-
-        let ctl = Rc::downgrade(self);
-        let weak = ui.as_weak();
-        settings.on_reset_active_theme(move || {
-            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
-                let (id, snapshot) = {
-                    let state = ctl.state.borrow();
-                    (
-                        state.file.config.aesthetics.active_theme_preset.clone(),
-                        lumi_core::theme_bundle::capture_theme_snapshot(&state.file.config),
-                    )
-                };
-                if id.is_empty() || id == lumi_core::theme_bundle::CUSTOM_THEME_ID {
-                    return;
-                }
-                let Some(preset) = lumi_core::theme_bundle::builtin_presets()
-                    .into_iter()
-                    .find(|p| p.id == id)
-                else {
-                    return;
-                };
-                *ctl.theme_undo.borrow_mut() = Some(snapshot);
-                ctl.apply(
-                    &ui,
-                    Change::ApplyThemeScoped {
-                        preset_id: id,
-                        scope: lumi_core::theme_bundle::ThemeApplyScope {
-                            app: true,
-                            island: true,
-                            dock: true,
-                            widget: false,
-                        },
-                    },
-                );
-                ctl.sync_frame_timer(&ui);
-                ctl.status(&ui, &format!("已恢复「{}」默认配置", preset.name));
-            }
-        });
+        self.bind_materials(ui);
 
         let ctl = Rc::downgrade(self);
         let weak = ui.as_weak();
@@ -754,45 +693,6 @@ impl Controller {
         settings.on_toggle_osd_takeover(move |on| {
             if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
                 ctl.apply(&ui, Change::ToggleOsdTakeover(on));
-            }
-        });
-
-        let ctl = Rc::downgrade(self);
-        let weak = ui.as_weak();
-        settings.on_export_theme_bundle(move || {
-            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
-                && let Some(path) = native::save_theme_bundle_file()
-            {
-                let bundle = {
-                    let state = ctl.state.borrow();
-                    lumi_core::theme_bundle::export_bundle(
-                        &state.file.config,
-                        "我的 Lumi 桌面方案",
-                        "由 Lumi 设置中心导出",
-                    )
-                };
-                match lumi_core::theme_bundle::save_bundle_file(&path, &bundle) {
-                    Ok(()) => ctl.status(&ui, "桌面方案已导出"),
-                    Err(err) => ctl.status(&ui, &format!("导出失败：{err}")),
-                }
-            }
-        });
-
-        let ctl = Rc::downgrade(self);
-        let weak = ui.as_weak();
-        settings.on_import_theme_bundle(move || {
-            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
-                && let Some(path) = native::pick_theme_bundle_file()
-            {
-                match lumi_core::theme_bundle::load_bundle_file(&path) {
-                    Ok(bundle) => {
-                        let name = bundle.name.clone();
-                        ctl.apply(&ui, Change::ApplyThemeBundle(Box::new(bundle)));
-                        ctl.sync_frame_timer(&ui);
-                        ctl.status(&ui, &format!("已导入桌面方案「{name}」"));
-                    }
-                    Err(err) => ctl.status(&ui, &format!("导入失败：{err}")),
-                }
             }
         });
 
@@ -907,7 +807,7 @@ impl Controller {
                     || settings.get_appearance_open() || settings.get_persona_open() || settings.get_history_open() {
                     return slint::CloseRequestResponse::KeepWindowShown;
                 }
-                if ext.get_dirty() || mail_dirty || settings.get_channel_dirty() {
+                if settings.get_material_dirty() || ext.get_dirty() || mail_dirty || settings.get_channel_dirty() {
                     ui.invoke_request_close_window();
                     return slint::CloseRequestResponse::KeepWindowShown;
                 }
@@ -1043,10 +943,38 @@ impl Controller {
         let tab = state.page;
         let Some(row_data) = TABS[tab].rows.get(row) else { return; };
         let change = match &row_data.control {
-            Control::Toggle(_) => Change::Toggle { tab, row, on: value != 0 },
+            Control::Toggle(_) => {
+                if value != 0 {
+                    if row_data.title == "AI 后台文案池（L2）"
+                        && !state
+                            .file
+                            .config
+                            .island
+                            .bubble_ai
+                            .is_task_configured(lumi_core::config::AiTask::Refill)
+                    {
+                        drop(state);
+                        self.status(ui, "请先在「AI 调度」配置模型与 API Key，再开启 AI 补货");
+                        return;
+                    }
+                    if row_data.title == "稀有节点实时生成（L3）"
+                        && !state
+                            .file
+                            .config
+                            .island
+                            .bubble_ai
+                            .is_task_configured(lumi_core::config::AiTask::Live)
+                    {
+                        drop(state);
+                        self.status(ui, "请先在「AI 调度」配置模型与 API Key，再开启实时生成");
+                        return;
+                    }
+                }
+                Change::Toggle { tab, row, on: value != 0 }
+            }
             Control::Slider(_) => Change::Slider { tab, row, value: value as u32 },
             Control::Choices(choices) if value < choices.labels.len() => {
-                if tab == SPECTRUM_TAB && matches!(row_data.title, "恢复默认布局" | "频谱屏幕" | "对齐位置") {
+                if tab == SPECTRUM_TAB && matches!(row_data.title, "恢复默认布局" | "对齐位置") {
                     let settings = ui.global::<Settings>();
                     settings.set_spectrum_position_revision(settings.get_spectrum_position_revision() + 1);
                 }
@@ -1125,6 +1053,9 @@ impl Controller {
         drop(state);
         if !changed { return; }
 
+        if self.theme_undo.borrow().as_ref().is_some_and(|undo| !undo.local && !undo.matches(&self.state.borrow().file.config)) {
+            self.theme_undo.take();
+        }
         self.status(ui, "");
         if let Some(row) = slider {
             let state = self.state.borrow();
@@ -1158,6 +1089,9 @@ impl Controller {
         }
         if self.state.borrow().page == SPECTRUM_TAB && !self.frame_timer.running() {
             self.draw_spectrum(ui);
+        }
+        if self.state.borrow().page == LYRICS_TAB && !self.frame_timer.running() {
+            self.draw_lyrics(ui);
         }
         self.sync_device_monitor(ui);
     }
@@ -1311,6 +1245,85 @@ impl Controller {
             Err(error) => {
                 eprintln!("Unable to update Dock bars: {error}");
                 self.status(ui, "无法更新 Dock 栏，请检查配置文件。");
+            }
+        }
+    }
+
+    fn add_desktop_sync_dock(&self, ui: &SettingsCenter) {
+        if !self.flush(ui) { return; }
+        let result = AppConfig::load(&self.path).and_then(|mut config| {
+            let selected = Some(config.add_desktop_sync_dock_bar(&self.path)?);
+            Ok((config, selected))
+        });
+        match result {
+            Ok((config, dock)) => {
+                let mut state = self.state.borrow_mut();
+                state.file = ConfigFile::new(config);
+                state.dock = dock;
+                drop(state);
+                self.render(ui);
+                self.flash_status(
+                    ui,
+                    "已新建右侧自动隐藏的桌面联动 Dock。",
+                    Duration::from_millis(2400),
+                );
+            }
+            Err(error) => {
+                eprintln!("Unable to create desktop sync Dock bar: {error}");
+                self.status(ui, "无法创建桌面联动 Dock 栏，请检查配置文件。");
+            }
+        }
+    }
+
+    fn update_desktop_sync_state(&self, ui: &SettingsCenter, reset_baseline: bool) {
+        if !self.flush(ui) { return; }
+        let selected = {
+            let state = self.state.borrow();
+            let bars = &state.file.config.dock.bars;
+            state
+                .dock
+                .as_deref()
+                .and_then(|id| bars.iter().find(|bar| bar.id == id))
+                .or_else(|| bars.first())
+                .cloned()
+        };
+        let Some(bar) = selected else {
+            return;
+        };
+        let state_path = AppConfig::desktop_sync_state_path(&self.path, &bar.id);
+        let result: std::io::Result<()> = (|| {
+            if reset_baseline {
+                if state_path.exists() {
+                    std::fs::remove_file(&state_path)?;
+                }
+                Ok(())
+            } else if let Ok(contents) = std::fs::read_to_string(&state_path)
+                && let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&contents)
+            {
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("ignored".into(), serde_json::Value::Array(Vec::new()));
+                }
+                let bytes = serde_json::to_vec_pretty(&value)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                AppConfig::atomic_write(&state_path, &bytes)
+            } else {
+                Ok(())
+            }
+        })();
+        match result {
+            Ok(()) => {
+                // 触碰当前栏配置以触发宿主热重载并立即重新应用桌面状态。
+                let _ = AppConfig::save_dock_bar(&self.path, &bar);
+                let msg = if reset_baseline {
+                    "已重置桌面基线，仅捕获之后新增的桌面项。"
+                } else {
+                    "已恢复当前桌面联动栏的所有隐藏项。"
+                };
+                self.flash_status(ui, msg, Duration::from_millis(2400));
+            }
+            Err(error) => {
+                eprintln!("Unable to update desktop sync state: {error}");
+                self.status(ui, "无法更新桌面联动状态文件。");
             }
         }
     }
@@ -1500,13 +1513,36 @@ impl Controller {
                     self.status(ui, "请输入六位 HEX 颜色，例如 #0080FF。");
                 }
             }
+            value if value.starts_with("lyrics-offset:") => {
+                if let Ok(delta) = value["lyrics-offset:".len()..].parse::<i32>() {
+                    self.apply(ui, Change::LyricsOffset(delta));
+                    let ms = self.state.borrow().file.config.lyrics.offset_ms;
+                    let sign = if ms > 0 { "+" } else { "" };
+                    self.status(ui, &format!("偏移已调至 {sign}{:.1}s", ms as f32 / 1000.0));
+                }
+            }
+            "lyrics-reset-layout" => {
+                self.apply(ui, Change::LyricsResetLayout);
+                self.status(ui, "已恢复默认布局（保留样式、字号与译文）");
+            }
+            value if value.starts_with("lyrics-wallpaper:") => {
+                let wp = &value["lyrics-wallpaper:".len()..];
+                if matches!(wp, "midnight" | "daylight" | "twilight" | "mist") {
+                    *self.lyrics_wallpaper.borrow_mut() = wp.into();
+                    ui.global::<Settings>().set_lyrics_wallpaper(wp.into());
+                    self.draw_lyrics(ui);
+                }
+            }
             "reset-page" => {
                 let page = self.state.borrow().page;
                 self.apply(ui, Change::Reset(page));
             }
             "add-dock" => self.update_docks(ui, true),
+            "add-desktop-sync-dock" => self.add_desktop_sync_dock(ui),
             "delete-dock" => self.update_docks(ui, false),
             "reset-docks" => self.reset_docks(ui),
+            "dock-restore-desktop-hidden" => self.update_desktop_sync_state(ui, false),
+            "dock-reset-desktop-baseline" => self.update_desktop_sync_state(ui, true),
             "dock-add-computer" => {
                 self.pin_dock_shortcut(ui, "shell:MyComputerFolder", "我的电脑");
             }
@@ -1542,6 +1578,8 @@ impl Controller {
         if self.closed.replace(true) { return; }
         self.frame_timer.stop();
         self.reload_timer.stop();
+        self.bundle_timer.stop();
+        self.bg_timer.stop();
         self.audio_timer.stop();
         self.display_timer.stop();
         self.status_timer.stop();
@@ -1604,10 +1642,27 @@ impl Controller {
         if state.page == DOCK_TAB {
             sync_dock_display_controls(&settings, config, dock);
         }
-        if settings.get_docks().row_count() != config.dock.bars.len() {
-            settings.set_docks(model(config.dock.bars.iter().enumerate().map(|(i, _)| {
-                format!("Dock {}", i + 1).into()
-            }).collect()));
+        let dock_labels: Vec<slint::SharedString> = config
+            .dock
+            .bars
+            .iter()
+            .enumerate()
+            .map(|(i, bar)| {
+                if bar.desktop_sync.as_ref().is_some_and(|sync| sync.enabled) {
+                    format!("Dock {}（桌面联动）", i + 1).into()
+                } else {
+                    format!("Dock {}", i + 1).into()
+                }
+            })
+            .collect();
+        let current_docks = settings.get_docks();
+        let docks_changed = current_docks.row_count() != dock_labels.len()
+            || dock_labels
+                .iter()
+                .enumerate()
+                .any(|(i, label)| current_docks.row_data(i).as_ref() != Some(label));
+        if docks_changed {
+            settings.set_docks(model(dock_labels));
         }
         self.sync_previews(ui, config);
         drop(state);
@@ -1864,6 +1919,12 @@ impl Controller {
                     state.file.config.island.companion_style(),
                 )
             };
+            if !bubble_ai.is_task_configured(lumi_core::config::AiTask::Refill) {
+                let msg = "未配置 AI 模型或 API Key，请先在「AI 调度」完成配置后再补货";
+                settings.set_bubble_ai_status(msg.into());
+                settings.invoke_notify_status(msg.into());
+                return;
+            }
             settings.set_bubble_ai_refilling(true);
             settings.set_bubble_ai_status("正在向模型渠道请求 L2 批量补货…".into());
             let weak_cb = weak.clone();
@@ -2115,7 +2176,8 @@ impl Controller {
         settings.set_active_theme_modified(
             lumi_core::theme_bundle::is_active_preset_modified(&state.file.config),
         );
-        settings.set_theme_can_undo(self.theme_undo.borrow().is_some());
+        self.sync_material(ui, &state.file.config);
+        self.sync_custom_background(ui, &state.file.config.general.settings_background_image);
         let w = &state.file.config.widgets;
         settings.set_widgets_enabled(w.enabled);
         settings.set_widgets_ambient(w.ambient);
@@ -2130,7 +2192,6 @@ impl Controller {
             .unwrap_or(0);
         ui.global::<Settings>().set_saved_accent(accent as i32);
         if !ui.global::<Settings>().get_appearance_open() {
-            slint_theme.set_dark_mode(match mode { 1 => false, 2 => true, _ => !theme::is_apps_light_theme() });
             slint_theme.set_accent_index(accent as i32);
         }
         slint_theme.set_anim_duration(if general.settings_animations && native::animations_enabled() { 260 } else { 0 });
@@ -2192,6 +2253,28 @@ impl Controller {
             None => "".into(),
         });
         settings.set_spectrum_has_color(rgb.is_some());
+        let lyr = &config.lyrics;
+        settings.set_lyrics_enabled(lyr.enabled);
+        settings.set_lyrics_floating(lyr.is_floating_layer());
+        settings.set_lyrics_unlocked(lyr.can_edit_layout());
+        settings.set_lyrics_style(lyr.style.as_str().into());
+        settings.set_lyrics_anchor(lyr.anchor.as_str().into());
+        settings.set_lyrics_width_mode(lyr.width_mode.as_str().into());
+        let sign = if lyr.offset_ms > 0 { "+" } else { "" };
+        settings.set_lyrics_offset_label(format!("{sign}{:.1}s", lyr.offset_ms as f32 / 1000.0).into());
+        settings.set_lyrics_wallpaper(self.lyrics_wallpaper.borrow().as_str().into());
+        let style_label = match lyr.style.as_str() {
+            "dual" => "经典双行交错",
+            "focus" => "极简聚焦",
+            "fluid" => "流体滚动",
+            "kinetic" => "动感逐词弹跳",
+            "editorial" => "杂志竖排诗笺",
+            "vinyl_ribbon" => "黑胶音轨胶囊",
+            "cinema" => "电影字幕遮幅",
+            _ => "流体滚动",
+        };
+        let layer_label = if lyr.is_floating_layer() { "悬浮置顶" } else { "桌面背景层" };
+        settings.set_lyrics_status(format!("{style_label} · {layer_label}").into());
     }
 
     fn sync_frame_timer(self: &Rc<Self>, ui: &SettingsCenter) {
@@ -2206,6 +2289,19 @@ impl Controller {
                     && !ui.window().is_minimized()
                 {
                     ctl.draw_island_preview(&ui);
+                }
+            });
+            return;
+        }
+        if page == LYRICS_TAB {
+            self.draw_lyrics(ui);
+            let ctl = Rc::downgrade(self);
+            let weak = ui.as_weak();
+            self.frame_timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
+                if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade())
+                    && !ui.window().is_minimized()
+                {
+                    ctl.draw_lyrics(&ui);
                 }
             });
             return;
@@ -2262,6 +2358,21 @@ impl Controller {
         };
         ui.global::<Settings>().set_spectrum_status(status.into());
         ui.global::<Settings>().set_spectrum_image(frame);
+    }
+
+    fn draw_lyrics(&self, ui: &SettingsCenter) {
+        let state = self.state.borrow();
+        if state.page != LYRICS_TAB { return; }
+        let lyr = &state.file.config.lyrics;
+        let wp = self.lyrics_wallpaper.borrow();
+        let wallpaper_light = matches!(wp.as_str(), "daylight" | "mist");
+        let mut canvas = self.lyrics_preview.borrow_mut();
+        let canvas = canvas.get_or_insert_with(LyricsCanvas::new);
+        let frame = match canvas.draw(lyr, self.start.elapsed().as_secs_f32(), wallpaper_light) {
+            Ok(frame) => frame,
+            Err(_) => slint::Image::default(),
+        };
+        ui.global::<Settings>().set_lyrics_image(frame);
     }
 
     fn refresh_audio(&self, _ui: &SettingsCenter) {
@@ -2524,6 +2635,79 @@ pub(crate) mod tests {
             bytes.extend_from_slice(&[pixel.r, pixel.g, pixel.b]);
         }
         std::fs::write(std::path::PathBuf::from(dir).join(format!("{label}-{width}.ppm")), bytes).unwrap();
+    }
+
+    #[test]
+    fn materials_render() {
+        let window = test_settings_window();
+        let ui = SettingsCenter::new().unwrap();
+        let s = ui.global::<Settings>();
+        let theme = ui.global::<Theme>();
+        theme.set_anim_duration(0);
+        ui.show().unwrap();
+        s.set_active_theme_preset("liquid_glass_light".into());
+        for (page, w, h) in [(10, 1420, 860), (17, 860, 700), (10, 860, 700), (17, 1420, 1160)] {
+            s.set_page(page);
+            window.set_size(slint::PhysicalSize::new(w, h));
+            for surface in 0..8 {
+                for dark in [false, true] {
+                    theme.set_surface(surface);
+                    theme.set_tone(surface);
+                    theme.set_dark_mode(dark || surface == 5);
+                    s.set_source_index(surface);
+                    s.set_material_dirty(surface != 0);
+                    s.set_material_follow(surface == 0);
+                    s.set_preview_id(match surface {
+                        2 => "forest_cream",
+                        3 => "anodized_studio",
+                        4 => "warm_paper",
+                        5 => "obsidian_midnight",
+                        6 => "editorial_borderless",
+                        _ => "liquid_glass_light",
+                    }.into());
+                    let mut pixels = vec![slint::Rgb8Pixel::default(); (w * h) as usize];
+                    ui.window().request_redraw();
+                    window.draw_if_needed(|r| { r.render(&mut pixels, w as usize); });
+                    assert!(pixels.windows(2).any(|p| p[0] != p[1]));
+                    capture_persona_frame(&format!("material-{page}-{surface}-{dark}"), w, h, &pixels);
+                }
+            }
+        }
+        // 同时验证自定义背景照片在液态玻璃/亚克力/无界悬浮下的渲染
+        let dir = std::env::temp_dir().join(format!("lumi-custom-bg-render-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let photo = dir.join("sunset_demo.png");
+        let img = image::ImageBuffer::from_fn(480, 300, |x, y| {
+            let fx = x as f32 / 480.0;
+            let fy = y as f32 / 300.0;
+            let r = (240.0 * (1.0 - fy * 0.45) + 15.0 * fx) as u8;
+            let g = (130.0 * (1.0 - fy * 0.3) + 85.0 * (1.0 - fx)) as u8;
+            let b = (110.0 + 130.0 * fy) as u8;
+            image::Rgba([r, g, b, 255])
+        });
+        img.save(&photo).unwrap();
+        let loaded = crate::bg_image::load_background_image(&photo).unwrap();
+        s.set_custom_bg_image(loaded.raw.to_slint_image());
+        s.set_custom_bg_soft(loaded.soft_blur.to_slint_image());
+        s.set_custom_bg_frosted(loaded.frosted_blur.to_slint_image());
+        s.set_custom_bg_name("sunset_demo.png".into());
+        s.set_custom_bg_has(true);
+        s.set_page(10);
+        window.set_size(slint::PhysicalSize::new(1420, 860));
+        for surface in [0, 1, 6] {
+            for dark in [false, true] {
+                theme.set_surface(surface);
+                theme.set_tone(surface);
+                theme.set_dark_mode(dark);
+                s.set_source_index(surface);
+                let mut pixels = vec![slint::Rgb8Pixel::default(); (1420 * 860) as usize];
+                ui.window().request_redraw();
+                window.draw_if_needed(|r| { r.render(&mut pixels, 1420); });
+                assert!(pixels.windows(2).any(|p| p[0] != p[1]));
+                capture_persona_frame(&format!("custombg-{surface}-{dark}"), 1420, 860, &pixels);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2825,8 +3009,12 @@ pub(crate) mod tests {
 
 #[path = "persona.rs"]
 mod persona;
+pub(crate) use persona::recall;
 #[path = "services.rs"]
 mod services;
+
+#[path = "material_controller.rs"]
+mod material_controller;
 
 #[path = "forms.rs"]
 mod forms;

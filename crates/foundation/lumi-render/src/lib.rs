@@ -4,6 +4,7 @@ pub mod canvas;
 pub mod device;
 pub mod layout;
 pub mod offscreen;
+pub mod surface;
 pub mod wallpaper;
 pub mod window;
 pub mod widgets;

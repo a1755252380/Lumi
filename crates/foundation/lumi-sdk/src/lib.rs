@@ -5,6 +5,7 @@ pub mod pipe;
 pub mod desktop_widget;
 pub mod native_panel;
 pub mod rpc;
+pub mod surface;
 #[cfg(feature = "panel")]
 pub mod panel;
 pub mod data_plugin;

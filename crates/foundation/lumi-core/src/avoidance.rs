@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn fullscreen_suspends_only_the_known_monitor() {
-        let primary = HMONITOR(1usize as *mut _);
+        let primary = HMONITOR(std::ptr::dangling_mut());
         let secondary = HMONITOR(2usize as *mut _);
         let active = ForegroundWindow {
             state: ForegroundState::Fullscreen,

@@ -51,9 +51,7 @@ impl IslandPreview {
         let mut state = IslandState::new(island);
         state.blank_slot_preview = slot_page;
         if slot_page {
-            state.toggle_expand();
             state.select_page(IslandPage::Companion);
-            state.advance(Duration::from_secs(1));
         }
         state.update_weather(sample_weather_snapshot(&config.weather));
         let now = Instant::now();
@@ -61,7 +59,7 @@ impl IslandPreview {
             state,
             surface: None,
             slot_page,
-            idle_preview: false,
+            idle_preview: true,
             devices: Vec::new(),
             simulated_window: false,
             pointer: None,
@@ -549,62 +547,6 @@ impl IslandPreview {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_preview_renders_and_accepts_clicks_on_the_squeezed_strip() {
-        let config = AppConfig::default();
-        let mut preview = IslandPreview::new(&config, false);
-        preview.state.sync_squeeze(Some((SqueezeLevel::Full, true)), &config.island);
-        let (frame, dpi) = preview.frame(&config);
-        let mut pixels = vec![0; (WIDTH * HEIGHT * 4) as usize];
-        let surface = OffscreenSurface::new(WIDTH, HEIGHT).unwrap();
-        surface
-            .draw_rgba(dpi, &mut pixels, |canvas| {
-                draw_island(canvas, &frame, &preview.state, &config.island)
-            })
-            .unwrap();
-        assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] > 0));
-        assert_eq!(pixels[3], 0);
-
-        let scale = dpi as f32 / 96.0;
-        preview.input(
-            &config,
-            "click",
-            (frame.x + frame.width / 2.0) * scale / WIDTH as f32,
-            (frame.y + frame.height / 2.0) * scale / HEIGHT as f32,
-        );
-        assert_eq!(preview.state.mode(), IslandMode::Expanded);
-        assert!(preview.state.is_click_expanded());
-        preview.state.sync_squeeze(Some((SqueezeLevel::Full, true)), &config.island);
-        assert_eq!(preview.state.current_size_dips().0, 96.0);
-    }
-
-    #[test]
-    fn squeezed_hover_uses_the_configured_dwell_and_leave_delay() {
-        let config = AppConfig::default();
-        let mut preview = IslandPreview::new(&config, false);
-        preview.state.set_interaction(true, true);
-        preview.state.sync_squeeze(Some((SqueezeLevel::Full, true)), &config.island);
-        let dwell = Duration::from_millis(config.island.hover_dwell_ms.into());
-        let leave = Duration::from_millis(config.island.leave_grace_ms.into());
-        let now = Instant::now();
-        assert!(!preview.state.update_hover(true, now, dwell));
-        assert!(preview.state.update_hover(true, now + dwell, dwell));
-        assert_eq!(preview.state.mode(), IslandMode::Expanded);
-        assert!(!preview.state.is_click_expanded());
-        assert!(!preview.state.update_hover(false, now + dwell, dwell));
-        assert!(
-            preview
-                .state
-                .update_hover(false, now + dwell + leave, dwell)
-        );
-        assert_eq!(preview.state.mode(), IslandMode::Idle);
-    }
-}
-
 fn sample_weather_snapshot(weather: &lumi_core::config::Weather) -> lumi_core::event::WeatherSnapshot {
     use lumi_core::event::{WeatherDailySlot, WeatherForecastSlot, WeatherSnapshot};
     let city = if weather.city.trim().is_empty() {
@@ -647,5 +589,61 @@ fn sample_weather_snapshot(weather: &lumi_core::config::Weather) -> lumi_core::e
             WeatherDailySlot { day: "周日".into(), code: 0, precip_prob: 0, min_c: 20.0, max_c: 28.0, sunrise: "06:34".into(), sunset: "18:12".into(), uv_max: 6.8 },
         ],
         error: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_preview_renders_and_accepts_clicks_on_the_squeezed_strip() {
+        let config = AppConfig::default();
+        let mut preview = IslandPreview::new(&config, false);
+        preview.state.sync_squeeze(Some((SqueezeLevel::Full, true)), &config.island);
+        let (frame, dpi) = preview.frame(&config);
+        let mut pixels = vec![0; (WIDTH * HEIGHT * 4) as usize];
+        let surface = OffscreenSurface::new(WIDTH, HEIGHT).unwrap();
+        surface
+            .draw_rgba(dpi, &mut pixels, |canvas| {
+                draw_island(canvas, &frame, &preview.state, &config.island)
+            })
+            .unwrap();
+        assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
+        assert_eq!(pixels[3], 0);
+
+        let scale = dpi as f32 / 96.0;
+        preview.input(
+            &config,
+            "click",
+            (frame.x + frame.width / 2.0) * scale / WIDTH as f32,
+            (frame.y + frame.height / 2.0) * scale / HEIGHT as f32,
+        );
+        assert_eq!(preview.state.mode(), IslandMode::Expanded);
+        assert!(preview.state.is_click_expanded());
+        preview.state.sync_squeeze(Some((SqueezeLevel::Full, true)), &config.island);
+        assert_eq!(preview.state.current_size_dips().0, 96.0);
+    }
+
+    #[test]
+    fn squeezed_hover_uses_the_configured_dwell_and_leave_delay() {
+        let config = AppConfig::default();
+        let mut preview = IslandPreview::new(&config, false);
+        preview.state.set_interaction(true, true);
+        preview.state.sync_squeeze(Some((SqueezeLevel::Full, true)), &config.island);
+        let dwell = Duration::from_millis(config.island.hover_dwell_ms.into());
+        let leave = Duration::from_millis(config.island.leave_grace_ms.into());
+        let now = Instant::now();
+        assert!(!preview.state.update_hover(true, now, dwell));
+        assert!(preview.state.update_hover(true, now + dwell, dwell));
+        assert_eq!(preview.state.mode(), IslandMode::Expanded);
+        assert!(!preview.state.is_click_expanded());
+        assert!(!preview.state.update_hover(false, now + dwell, dwell));
+        assert!(
+            preview
+                .state
+                .update_hover(false, now + dwell + leave, dwell)
+        );
+        assert_eq!(preview.state.mode(), IslandMode::Idle);
     }
 }

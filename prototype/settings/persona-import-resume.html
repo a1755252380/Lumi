@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"
+    />
+    <title>Lumi 设置中心 · 人格管理（精简续传原型）</title>
+    <link rel="stylesheet" href="persona-grid.css" />
+    <link rel="stylesheet" href="persona-import-resume.css" />
+  </head>
+  <body>
+    <aside class="sidebar" aria-label="设置导航">
+      <div class="brand">
+        <div class="logo" aria-hidden="true"><span></span></div>
+        <div>
+          <div class="brand-name">Lumi</div>
+          <div class="brand-ver">微光 · v3.0.0</div>
+        </div>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-label">默认</div>
+        <button class="nav-item" type="button">灵动岛</button>
+        <button class="nav-item" type="button">陪伴聊天</button>
+        <button class="nav-item" type="button">个性化</button>
+        <button class="nav-item" type="button">设备与音频</button>
+        <button class="nav-item" type="button">数据与服务</button>
+        <button class="nav-item active" type="button" aria-current="page">配置中心</button>
+        <button class="nav-item" type="button">通用与外观</button>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-label">拓展</div>
+        <button class="nav-item" type="button">扩展中心</button>
+        <button class="nav-item" type="button">静界</button>
+        <button class="nav-item" type="button">序曲</button>
+        <button class="nav-item" type="button">星语</button>
+      </div>
+
+      <div class="sidebar-footer">
+        <button id="themeToggle" class="theme-btn" type="button" aria-pressed="false">浅色</button>
+        <span class="proto-pill">精简原型</span>
+      </div>
+    </aside>
+
+    <main class="content">
+      <header class="page-header">
+        <h1>配置中心</h1>
+        <div class="segment" role="tablist" aria-label="配置中心子页面">
+          <button type="button" role="tab" aria-selected="false">AI 调度</button>
+          <button type="button" role="tab" aria-selected="true" class="active">人格管理</button>
+          <button type="button" role="tab" aria-selected="false">快捷键</button>
+        </div>
+      </header>
+
+      <section class="toolbar-card" aria-label="人格全局操作">
+        <div class="toolbar-row">
+          <div class="active-summary">
+            <span class="summary-label">当前启用</span>
+            <strong id="activeName">小雨</strong>
+            <span id="activeMeta" class="summary-meta">聊天记录提取 · 已定制 18/32 场景</span>
+          </div>
+          <div class="toolbar-actions">
+            <button id="btnNew" class="btn primary" type="button">新建</button>
+            <button id="btnHistory" class="btn" type="button">从聊天记录创建</button>
+            <button id="btnImport" class="btn" type="button">导入 JSON</button>
+            <button id="btnReset" class="btn" type="button">恢复默认</button>
+          </div>
+        </div>
+        <div class="divider"></div>
+        <div class="toggle-row">
+          <span class="toggle-text">允许声明人格绑定的独立窗口插件获取当前人格标识和切换通知</span>
+          <button
+            id="shareToggle"
+            class="switch on"
+            type="button"
+            role="switch"
+            aria-checked="true"
+            aria-label="向插件共享人格标识"
+          >
+            <span class="thumb"></span>
+          </button>
+        </div>
+      </section>
+
+      <section class="grid-controls" aria-label="筛选">
+        <div class="filter-pills" id="filterPills" role="group" aria-label="按来源筛选"></div>
+      </section>
+
+      <section id="personaGrid" class="persona-grid cols-auto" aria-label="人格列表"></section>
+
+      <!-- 原型调试栏（不进入正式界面，仅用于验证切模型续传与不同报错分支） -->
+      <footer class="proto-note sim-footer">
+        <span>原型模拟渠道（用于测试换模型接力）：</span>
+        <select id="modelSelect" class="sim-select" aria-label="模拟渠道">
+          <option value="deepseek-chat">deepseek-chat（正常）</option>
+          <option value="gpt-4o-mini">gpt-4o-mini（模拟 429 限流）</option>
+          <option value="local-7b">qwen-7b（模拟 JSON 校验失败）</option>
+        </select>
+      </footer>
+    </main>
+
+    <!-- 精简续传 Modal -->
+    <dialog id="resumeDialog" class="modal resume-modal" aria-labelledby="resumeTitle">
+      <div class="modal-head">
+        <div class="modal-head-left">
+          <div id="resumeAvatar" class="avatar lg"></div>
+          <div>
+            <div class="modal-title-row">
+              <h2 id="resumeTitle">继续导入</h2>
+              <span id="resumeStageBadge" class="badge incomplete">未完成</span>
+            </div>
+            <p id="resumeSub" class="modal-sub"></p>
+          </div>
+        </div>
+        <button id="resumeCloseX" class="icon-btn" type="button" aria-label="暂存并关闭">×</button>
+      </div>
+
+      <div class="resume-body">
+        <div class="progress-block">
+          <div class="progress-head">
+            <strong id="progressSummary"></strong>
+            <span id="progressPct" class="muted-text"></span>
+          </div>
+          <div class="progress-track" aria-hidden="true">
+            <div id="progressFill" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <!-- 单一状态区：运行中 / 失败与恢复 / 已完成 三选一 -->
+        <div id="runningBox" class="status-card running" hidden>
+          <div class="spinner" aria-hidden="true"></div>
+          <div class="status-text">
+            <strong id="runningTitle">正在继续…</strong>
+            <span id="runningDesc" class="muted-text"></span>
+          </div>
+          <button id="btnStopRun" class="btn sm" type="button">停止</button>
+        </div>
+
+        <div id="errorBox" class="status-card error" hidden>
+          <p id="errorMessage" class="error-msg"></p>
+          <div id="recoveryActions" class="recovery-actions"></div>
+        </div>
+
+        <div id="readyBox" class="status-card ready" hidden>
+          <strong id="readyTitle">已准备就绪</strong>
+          <span id="readyDesc" class="muted-text"></span>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <div class="modal-foot-left">
+          <button id="btnDiscardDraft" class="btn danger" type="button">放弃草稿</button>
+          <div id="discardConfirm" class="inline-confirm" hidden>
+            <span>确认删除进度？</span>
+            <button id="btnDiscardYes" class="btn danger sm" type="button">删除</button>
+            <button id="btnDiscardNo" class="btn sm" type="button">取消</button>
+          </div>
+        </div>
+        <div class="modal-foot-right">
+          <button id="btnStashClose" class="btn" type="button">暂存关闭</button>
+          <button id="btnPrimaryAction" class="btn primary" type="button">继续导入</button>
+        </div>
+      </div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <script src="persona-import-resume.js"></script>
+  </body>
+</html>

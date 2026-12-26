@@ -176,14 +176,14 @@ fn query(source: &QuotaSource, cancelled: &dyn Fn() -> bool) -> Result<Vec<Quota
                 subscriptions::grok(source, key, cancelled)
             }
             _ => {
-                let selected =
-                    if matches!(kind, Kind::Plan(_)) && matches!(endpoint, Some("cn" | "global")) {
-                        default
-                    } else if matches!(kind, Kind::Codex) {
-                        default
-                    } else {
-                        endpoint.unwrap_or(default)
-                    };
+                let selected = if (matches!(kind, Kind::Plan(_))
+                    && matches!(endpoint, Some("cn" | "global")))
+                    || matches!(kind, Kind::Codex)
+                {
+                    default
+                } else {
+                    endpoint.unwrap_or(default)
+                };
                 query_endpoint(source, kind, checked_url(selected)?, key, cancelled)
             }
         }

@@ -3082,7 +3082,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lumi"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "image",
  "lumi-audio",
@@ -3090,6 +3090,7 @@ dependencies = [
  "lumi-devices",
  "lumi-dock",
  "lumi-island",
+ "lumi-lyrics",
  "lumi-mail",
  "lumi-plugin-host",
  "lumi-quota",
@@ -3147,6 +3148,9 @@ dependencies = [
  "lumi-audio",
  "lumi-core",
  "lumi-render",
+ "notify",
+ "serde",
+ "serde_json",
  "windows 0.58.0",
  "windows-core 0.58.0",
 ]
@@ -3170,6 +3174,15 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "lumi-lyrics"
+version = "0.1.0"
+dependencies = [
+ "lumi-core",
+ "lumi-render",
  "windows 0.58.0",
 ]
 
@@ -3247,10 +3260,12 @@ version = "0.1.0"
 dependencies = [
  "aether-ui",
  "chrono",
+ "image",
  "lumi-audio",
  "lumi-core",
  "lumi-devices",
  "lumi-island",
+ "lumi-lyrics",
  "lumi-mail",
  "lumi-plugin-host",
  "lumi-quota",
@@ -4389,7 +4404,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plugin-moyu-buddy"
-version = "1.2.2"
+version = "1.2.4"
 dependencies = [
  "aether-ui",
  "lumi-core",
@@ -4405,7 +4420,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-netguard"
-version = "1.0.4"
+version = "1.0.6"
 dependencies = [
  "aether-ui",
  "lumi-sdk",
@@ -4420,7 +4435,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-notify"
-version = "2.0.3"
+version = "2.0.5"
 dependencies = [
  "lumi-sdk",
  "serde",
@@ -4430,7 +4445,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-salary"
-version = "2.2.2"
+version = "2.2.4"
 dependencies = [
  "chrono",
  "lumi-sdk",
@@ -4440,7 +4455,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-startup"
-version = "2.1.5"
+version = "2.1.7"
 dependencies = [
  "aether-ui",
  "chrono",
@@ -4455,8 +4470,9 @@ dependencies = [
 
 [[package]]
 name = "plugin-tarot"
-version = "1.1.3"
+version = "1.1.5"
 dependencies = [
+ "aether-ui",
  "image",
  "lumi-sdk",
  "rand 0.8.8",
@@ -4469,7 +4485,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-wallpaper"
-version = "3.0.4"
+version = "3.0.6"
 dependencies = [
  "aether-ui",
  "image",

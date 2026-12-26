@@ -1,3 +1,4 @@
+import { Theme } from "@aether-ui";
 export global TarotTheme {
     in-out property <bool> dark-mode: true;
 
@@ -6,12 +7,12 @@ export global TarotTheme {
     out property <string> font-sans: "Microsoft YaHei";
 
     // Page & Panel backgrounds
-    out property <brush> bg-page: dark-mode
+    out property <brush> bg-page: Theme.surface != 7 ? Theme.bg-canvas : dark-mode
         ? @linear-gradient(155deg, #1b213a 0%, #0b0d17 55%, #05060b 100%)
         : @linear-gradient(155deg, #fdf9f1 0%, #f3ece0 55%, #e6dac4 100%);
 
-    out property <color> panel-bg: dark-mode ? #0f121ecc : #fffcf6d9;
-    out property <color> panel-border: dark-mode ? #d8b67940 : #8b65303d;
+    out property <color> panel-bg: Theme.surface != 7 ? Theme.card-fill : dark-mode ? #0f121ecc : #fffcf6d9;
+    out property <color> panel-border: Theme.surface != 7 ? Theme.surface-edge : dark-mode ? #d8b67940 : #8b65303d;
     out property <color> panel-shadow: dark-mode ? #000000c8 : #4834182e;
 
     // Surface & Borders
@@ -25,7 +26,7 @@ export global TarotTheme {
     out property <color> text-muted: dark-mode ? #7c7468 : #93836e;
 
     // Gold accents
-    out property <color> gold: dark-mode ? #d8b679 : #8c652f;
+    out property <color> gold: Theme.surface != 7 ? Theme.accent-primary : dark-mode ? #d8b679 : #8c652f;
     out property <color> gold-bright: dark-mode ? #f5dea9 : #6a491b;
     out property <color> gold-soft: dark-mode ? #d8b67924 : #8b65301f;
     out property <color> gold-strong: dark-mode ? #d8b67942 : #8b653036;

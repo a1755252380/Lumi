@@ -2,8 +2,9 @@
   "manifest_version": 1,
   "id": "netguard",
   "name": "静界",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "kind": "sidecar",
+  "autostart": false,
   "runtime": "Sidecar",
   "entry": "plugin-netguard.exe",
   "icon": {
@@ -24,6 +25,7 @@
     "max": 1
   },
   "capabilities": [
+    "theme-surface-v1",
     "sidecar-anchor",
     "settings-sidebar",
     "native-panel",

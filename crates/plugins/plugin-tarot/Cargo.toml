@@ -1,7 +1,7 @@
 [package]
 name = "plugin-tarot"
-version = "1.1.4"
-metadata.lumi.package-source = "5bd7f6549492475a90a7f5a00355f73d5610ebdeb9f5e190bbfb53c972bd7a49"
+version = "1.1.5"
+metadata.lumi.package-source = "a931a654917fa7693a61f51a29bcfbc6dfe3f971d901f9a42c4b452c9b345b37"
 edition = "2021"
 description = "Lumi · 星语 — 1909 经典韦特 78 张塔罗占卜（典藏沉浸版）Sidecar 插件"
 
@@ -19,4 +19,5 @@ ureq = { version = "2", features = ["tls"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [build-dependencies]
+aether-ui = { path = "../../foundation/aether-ui", version = "=0.1.0" }
 slint-build = "1.8"

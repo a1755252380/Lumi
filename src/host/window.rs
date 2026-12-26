@@ -1,4 +1,5 @@
-use std::sync::mpsc;
+use super::mailbox::Mailbox;
+use std::sync::Arc;
 
 use lumi_core::{event::LumiEvent, settings_ipc::HOST_CLASS};
 use windows::{
@@ -152,15 +153,72 @@ pub fn set_timer(host: HWND, id: usize, millis: u32) -> WinResult<()> {
 
 #[derive(Clone)]
 pub struct EventSink {
-    pub sender: mpsc::Sender<LumiEvent>,
+    pub(crate) queue: Arc<Mailbox<LumiEvent>>,
     pub thread: u32,
 }
 
-impl EventSink {
-    pub fn send(&self, event: LumiEvent) {
-        if self.sender.send(event).is_ok() {
-            let _ =
-                unsafe { PostThreadMessageW(self.thread, SERVICE_EVENTS, WPARAM(0), LPARAM(0)) };
+fn snapshot(e: &LumiEvent) -> bool {
+    use LumiEvent::*;
+    matches!(
+        e,
+        ConfigChanged
+            | AudioEndpointsChanged
+            | AudioDefaultChanged { .. }
+            | DeviceUpdated(_)
+            | QuotaUpdated(_)
+            | WeatherUpdated(_)
+            | RecentFilesUpdated(_)
+            | WorkspaceUpdated(_)
+            | MediaUpdated(_)
+            | MediaProgressUpdated(_)
+            | SystemIndicator(_)
+            | WallpaperThemeChanged(_)
+            | DesktopWidgetsUpdated(_)
+            | IslandFileDragHover(_)
+    )
+}
+fn same_snapshot(a: &LumiEvent, b: &LumiEvent) -> bool {
+    use LumiEvent::*;
+    match (a, b) {
+        (SystemIndicator(x), SystemIndicator(y)) => {
+            std::mem::discriminant(x) == std::mem::discriminant(y)
         }
+        (AudioDefaultChanged { flow: x, .. }, AudioDefaultChanged { flow: y, .. }) => x == y,
+        _ => snapshot(a) && std::mem::discriminant(a) == std::mem::discriminant(b),
+    }
+}
+
+impl EventSink {
+    pub fn new(thread: u32) -> Self {
+        Self {
+            queue: Arc::new(Mailbox::new(thread, SERVICE_EVENTS, 256)),
+            thread,
+        }
+    }
+    pub fn send(&self, event: LumiEvent) {
+        self.queue.send(event, same_snapshot, snapshot);
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+    #[test]
+    fn stalled_ui_merges_snapshots_and_bounds_batches() {
+        let sink = EventSink::new(0);
+        for i in 0..100000 {
+            sink.send(LumiEvent::IslandFileDragHover(i % 2 == 0));
+        }
+        assert!(matches!(
+            sink.queue.take().as_slice(),
+            [LumiEvent::IslandFileDragHover(false)]
+        ));
+        for _ in 0..1000 {
+            sink.send(LumiEvent::OpenSettings);
+        }
+        for _ in 0..8 {
+            assert_eq!(sink.queue.take().len(), 32);
+        }
+        assert!(sink.queue.take().is_empty());
     }
 }

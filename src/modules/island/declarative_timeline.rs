@@ -1,4 +1,4 @@
-//! `.timeline.json` 声明式事件线通用运行时引擎（对齐 `docs/TIMELINE_SPEC.md` v1）。
+//! `.timeline.json` 声明式事件线通用运行时引擎（对齐 `docs/features/TIMELINE_SPEC.md` v1）。
 //!
 //! 支持全部 5 种标准互动形态：
 //! - `state_takeover`（状态接管型）

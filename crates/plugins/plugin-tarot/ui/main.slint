@@ -1,3 +1,4 @@
+import { Theme } from "@aether-ui";
 import { TarotTheme } from "theme.slint";
 import {
     DustParticle,
@@ -30,6 +31,13 @@ export component MainWindow inherits Window {
     // --- Window / Host Embed State ---
     in-out property <bool> embedded: false;
     in-out property <bool> dark-mode <=> TarotTheme.dark-mode;
+    changed dark-mode => { Theme.dark-mode = root.dark-mode; }
+    public function apply-surface(material: int, tone: int, dark: bool) {
+        Theme.surface = material;
+        Theme.tone = tone;
+        Theme.dark-mode = dark;
+        root.dark-mode = dark;
+    }
 
     // --- Stage: "setup" | "shuffle" | "cut" | "draw" | "reveal" ---
     in-out property <string> stage: "setup";

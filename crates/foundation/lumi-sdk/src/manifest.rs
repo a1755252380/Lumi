@@ -97,6 +97,9 @@ pub struct Manifest {
     #[serde(default)]
     pub version: String,
     pub kind: PluginKind,
+    /// 是否随宿主启动自动拉起；默认 false 表示按需启动，避免未打开的 Sidecar 后台常驻占用内存。
+    #[serde(default)]
+    pub autostart: bool,
     #[serde(default)]
     pub entry: PathBuf,
     pub protocol: ProtocolRange,
@@ -325,21 +328,18 @@ impl Manifest {
             if icon.key.len() > 64 {
                 return Err(invalid("invalid icon.key length"));
             }
-            if let Some(file) = &icon.file {
-                if !is_safe_relative_asset_path(Path::new(file)) || file.len() > 256 {
+            if let Some(file) = &icon.file
+                && (!is_safe_relative_asset_path(Path::new(file)) || file.len() > 256) {
                     return Err(invalid("invalid icon.file path"));
                 }
-            }
-            if let Some(sha) = &icon.sha256 {
-                if !is_valid_sha256_hex(sha) {
+            if let Some(sha) = &icon.sha256
+                && !is_valid_sha256_hex(sha) {
                     return Err(invalid("invalid icon.sha256"));
                 }
-            }
-            if let Some(accent) = &icon.accent {
-                if !is_valid_hex_color(accent) {
+            if let Some(accent) = &icon.accent
+                && !is_valid_hex_color(accent) {
                     return Err(invalid("invalid icon.accent hex color"));
                 }
-            }
         }
         if !self.desktop_widgets.is_empty() {
             if !self

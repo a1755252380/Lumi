@@ -87,13 +87,13 @@ impl Services {
         }
     }
 
-    pub(crate) fn configure_dev_plugins(&mut self, enabled: bool, thread: u32) {
-        if !enabled {
+    pub(crate) fn configure_dev_plugins(&mut self, config: &AppConfig, thread: u32) {
+        if !config.plugins.enabled {
             self.dev_plugins = None;
         } else if self.dev_plugins.is_none() {
-            match DevHost::start_with_slots(move || unsafe {
+            match DevHost::start_with_theme(move || unsafe {
                 PostThreadMessageW(thread, BRIDGE_EVENTS, WPARAM(0), LPARAM(0)).is_ok()
-            }) {
+            }, config) {
                 Ok(host) => self.dev_plugins = Some(host),
                 Err(error) => eprintln!("Unable to start the development plugin host: {error}"),
             }
@@ -261,24 +261,31 @@ impl Services {
             }
         }
 
-        if self.audio.is_none()
-            || previous.is_some_and(|old| old.audio.aliases != config.audio.aliases)
-        {
-            self.audio = None;
+        // 宿主只消费通知的设备方向，显示名称由 refresh_endpoints 按最新配置解析。
+        // 别名变化不需要销毁 COM 公寓或重新注册设备回调。
+        if self.audio.is_none() {
             let events = events.clone();
-            match AudioNotifier::new(&config.audio, Box::new(move |event| events.send(event))) {
+            match AudioNotifier::new(&Default::default(), Box::new(move |event| events.send(event))) {
                 Ok(audio) => self.audio = Some(audio),
                 Err(error) => eprintln!("Unable to watch audio endpoints: {error}"),
             }
         }
 
-        self.configure_dev_plugins(config.plugins.enabled, events.thread);
+        self.configure_dev_plugins(config, events.thread);
         if let Some(host) = &self.dev_plugins {
             host.sync_persona(config);
+            host.sync_surfaces(config);
         }
 
-        let needs_media = config.island.enabled
+        let needs_lyrics_widget = config.widgets.enabled
+            && config
+                .widgets
+                .shows(lumi_core::desktop_layout::LYRICS_WIDGET_INDEX);
+        let needs_timeline = config.island.enabled
+            || config.lyrics.enabled
             || (config.widgets.enabled && config.widgets.shows(1))
+            || needs_lyrics_widget;
+        let needs_media = needs_timeline
             || (config.visualizer.enabled && config.visualizer.sync_album_color);
         let with_indicators = config.island.enabled && config.island.show_system_indicators;
         if !needs_media {
@@ -291,7 +298,15 @@ impl Services {
         }
         if self.smtc.is_none()
             || previous.is_some_and(|old| {
-                old.island.enabled != config.island.enabled
+                let old_lyrics_widget = old.widgets.enabled
+                    && old
+                        .widgets
+                        .shows(lumi_core::desktop_layout::LYRICS_WIDGET_INDEX);
+                let old_timeline = old.island.enabled
+                    || old.lyrics.enabled
+                    || (old.widgets.enabled && old.widgets.shows(1))
+                    || old_lyrics_widget;
+                old_timeline != needs_timeline
                     || (old.island.enabled && old.island.show_system_indicators) != with_indicators
             })
         {
@@ -301,7 +316,7 @@ impl Services {
             let _ = unsafe { KillTimer(host, INDICATOR_TIMER) };
             let events = events.clone();
             let callback = move |event| events.send(event);
-            let result = if config.island.enabled {
+            let result = if needs_timeline {
                 SmtcMonitor::for_island(callback, with_indicators)
             } else {
                 SmtcMonitor::new(callback)
@@ -319,11 +334,10 @@ impl Services {
                     }
                 }
             }
-        } else if previous.is_none_or(|old| old.visualizer.source != config.visualizer.source) {
-            if let Some(smtc) = &self.smtc {
+        } else if previous.is_none_or(|old| old.visualizer.source != config.visualizer.source)
+            && let Some(smtc) = &self.smtc {
                 smtc.set_source(config.visualizer.source.clone());
             }
-        }
         Ok(())
     }
 

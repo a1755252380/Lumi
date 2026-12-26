@@ -45,7 +45,11 @@ use windows::{
 
 use crate::{
     appbar,
-    container::{DockLayout, ItemPosition, DrawData, Insertion, ResizeEdges, SHADOW_PAD, is_vertical},
+    container::{
+        DockLayout, DrawData, Insertion, ItemPosition, ResizeEdges, SHADOW_PAD,
+        draw_drag_ghost_plate, is_vertical,
+    },
+    desktop_sync,
     edge_hint::{EdgeHint, HintParams, Placement},
     icons::{Icons, RETRY_DELAY},
     shell::{self, DropQueue, DropRegistration, RunningWindow, WindowTracker},
@@ -307,6 +311,7 @@ struct Runtime {
     real_backdrop_blur: bool,
     glass_refraction: bool,
     glass_blur_strength: u32,
+    unified_material: String,
     capture: bool,
     visible: bool,
     animation: Option<Animation>,
@@ -319,6 +324,106 @@ struct Runtime {
     pending_edit: Option<edits::Pending>,
     undo: Vec<DockBarConfig>,
     saved_bars: std::collections::VecDeque<DockBarConfig>,
+    desktop_watcher: Option<desktop_sync::DesktopWatcher>,
+    desktop_snapshot: Option<desktop_sync::DesktopSnapshot>,
+    drag_ghost: Option<DragGhost>,
+}
+
+struct DragGhostSpec {
+    source_hwnd: HWND,
+    target: String,
+    screen: POINT,
+    grab_px: [f32; 2],
+    half_dip: f32,
+    fit: f32,
+}
+
+/// 跨 Dock 拖拽时跟随光标的置顶鼠标穿透浮层窗口，确保拖出源 Dock 边界后仍可见。
+struct DragGhost {
+    window: OverlayWindow,
+    target: String,
+    bounds: RECT,
+    dpi: u32,
+    light: bool,
+    capture: bool,
+    half_dip: f32,
+    fit: f32,
+    has_bitmap: bool,
+}
+
+impl DragGhost {
+    fn new(host: HWND, bounds: RECT) -> Result<Self> {
+        let mut window = OverlayWindow::new(host, bounds)?;
+        window.set_visible(false);
+        Ok(Self {
+            window,
+            target: String::new(),
+            bounds,
+            dpi: 0,
+            light: false,
+            capture: false,
+            half_dip: 0.0,
+            fit: 1.0,
+            has_bitmap: false,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sync(
+        &mut self,
+        device: &Device,
+        bounds: RECT,
+        dpi: u32,
+        target: &str,
+        half_dip: f32,
+        fit: f32,
+        light: bool,
+        capture: bool,
+        icons: &mut Option<Icons>,
+    ) -> Result<()> {
+        if self.capture != capture {
+            self.window.capture_excluded(capture)?;
+            self.capture = capture;
+        }
+        if self.bounds != bounds {
+            self.window.set_bounds(bounds)?;
+            self.bounds = bounds;
+        }
+        let needs_draw = self.target != target
+            || self.dpi != dpi
+            || self.light != light
+            || (self.half_dip - half_dip).abs() > 0.01
+            || (self.fit - fit).abs() > 0.01
+            || !self.has_bitmap;
+        if needs_draw {
+            let drawn = std::cell::Cell::new(false);
+            let drawn_ref = &drawn;
+            let target_owned = target.to_owned();
+            self.window.draw(device, move |canvas, width, height| {
+                let ok = draw_drag_ghost_plate(
+                    canvas,
+                    &target_owned,
+                    [width * 0.5, height * 0.5],
+                    half_dip,
+                    fit,
+                    light,
+                    icons,
+                )?;
+                drawn_ref.set(ok);
+                Ok(())
+            })?;
+            self.target.clear();
+            self.target.push_str(target);
+            self.dpi = dpi;
+            self.light = light;
+            self.half_dip = half_dip;
+            self.fit = fit;
+            self.has_bitmap = drawn.get();
+        }
+        self.window.set_topmost(true)?;
+        self.window.set_visible(true);
+        Ok(())
+    }
 }
 
 struct AppClick {
@@ -398,6 +503,16 @@ impl Runtime {
             .any(DockBar::has_edge_sensor)
             .then(|| EdgeHook::new(host))
             .transpose()?;
+        let desktop_sync_bars: Vec<&lumi_core::config::DockDesktopSyncConfig> = bars
+            .iter()
+            .filter_map(|bar| bar.config.desktop_sync.as_ref().filter(|s| s.enabled))
+            .collect();
+        let desktop_watcher = (!desktop_sync_bars.is_empty()).then(|| {
+            let include_public = desktop_sync_bars
+                .iter()
+                .any(|sync| sync.include_public_desktop);
+            desktop_sync::DesktopWatcher::start(host, include_public)
+        });
         let mut runtime = Self {
             host,
             bars,
@@ -417,6 +532,7 @@ impl Runtime {
             real_backdrop_blur: config.aesthetics.real_backdrop_blur,
             glass_refraction: config.aesthetics.glass_refraction,
             glass_blur_strength: config.aesthetics.glass_blur_strength,
+            unified_material: config.aesthetics.unified_material.clone(),
             capture: false,
             visible: false,
             animation: None,
@@ -429,6 +545,9 @@ impl Runtime {
             pending_edit: None,
             undo: Vec::new(),
             saved_bars: Default::default(),
+            desktop_watcher,
+            desktop_snapshot: None,
+            drag_ghost: None,
         };
         if runtime.has_widget(DockWidgetKind::MiniAudio) {
             runtime.refresh_audio(config);
@@ -442,14 +561,93 @@ impl Runtime {
             let targets = self
                 .bars
                 .iter()
-                .flat_map(|bar| &bar.config.containers)
-                .flat_map(|container| &container.items)
+                .flat_map(|bar| {
+                    bar.config
+                        .containers
+                        .iter()
+                        .flat_map(|container| container.items.iter())
+                        .chain(bar.synced_items.iter())
+                })
                 .filter_map(|item| match item {
                     DockItemConfig::App { target, .. } => Some(target.as_str()),
                     _ => None,
                 });
             icons.sync_targets(targets);
         }
+    }
+
+    fn apply_desktop_snapshot(&mut self, config_path: &Path) -> Result<()> {
+        let Some(snapshot) = self.desktop_snapshot.clone() else {
+            return Ok(());
+        };
+        let mut any_changed = false;
+        for bar in &mut self.bars {
+            let Some(sync_cfg) = bar.config.desktop_sync.clone().filter(|s| s.enabled) else {
+                if bar.apply_synced_items(Vec::new())? {
+                    any_changed = true;
+                }
+                continue;
+            };
+            let state_path = AppConfig::desktop_sync_state_path(config_path, &bar.config.id);
+            let state = desktop_sync::load_or_init_state(&state_path, &snapshot);
+            let items = desktop_sync::resolve_synced_items(&snapshot, &sync_cfg, &state);
+            if bar.apply_synced_items(items)? {
+                any_changed = true;
+            }
+        }
+        if any_changed {
+            self.refresh_pin_services()?;
+            self.update_visibility()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn hide_desktop_synced_item(
+        &mut self,
+        config_path: &Path,
+        bar_id: &str,
+        target: &str,
+    ) -> Result<()> {
+        let state_path = AppConfig::desktop_sync_state_path(config_path, bar_id);
+        let snapshot = self.desktop_snapshot.clone().unwrap_or_default();
+        let mut state = desktop_sync::load_or_init_state(&state_path, &snapshot);
+        let key = desktop_sync::normalize_path_key(Path::new(target));
+        if state.ignored.insert(key) {
+            let _ = desktop_sync::save_state(&state_path, &state);
+            crate::sounds::removed();
+            self.apply_desktop_snapshot(config_path)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn restore_desktop_synced_ignored(
+        &mut self,
+        config_path: &Path,
+        bar_id: &str,
+    ) -> Result<()> {
+        let state_path = AppConfig::desktop_sync_state_path(config_path, bar_id);
+        let snapshot = self.desktop_snapshot.clone().unwrap_or_default();
+        let mut state = desktop_sync::load_or_init_state(&state_path, &snapshot);
+        if !state.ignored.is_empty() {
+            state.ignored.clear();
+            let _ = desktop_sync::save_state(&state_path, &state);
+            self.apply_desktop_snapshot(config_path)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn reset_desktop_synced_baseline(
+        &mut self,
+        config_path: &Path,
+        bar_id: &str,
+    ) -> Result<()> {
+        let state_path = AppConfig::desktop_sync_state_path(config_path, bar_id);
+        let snapshot = self.desktop_snapshot.clone().unwrap_or_default();
+        let mut state = desktop_sync::load_or_init_state(&state_path, &snapshot);
+        state.baseline = snapshot.entries.iter().map(|e| e.key.clone()).collect();
+        let _ = desktop_sync::save_state(&state_path, &state);
+        self.apply_desktop_snapshot(config_path)?;
+        Ok(())
     }
 
     fn has_widget(&self, kind: DockWidgetKind) -> bool {
@@ -592,6 +790,11 @@ impl Runtime {
             let island_owns_pointer = cursor.is_some_and(|point| self.island_regions.iter()
                 .flatten().any(|&region| in_rect(region, point)));
             let now = Instant::now();
+            let cross_drag_active = self.bars.iter().any(|b| {
+                b.drag
+                    .as_ref()
+                    .is_some_and(|d| d.active && matches!(d.kind, DragKind::Item { .. }))
+            });
             for bar in &mut self.bars {
                 let offline = !bar.config.fallback_primary && bar.config.monitor_device_id.as_ref()
                     .is_some_and(|id| !self.displays.iter().any(|m| m.physical_displays.iter()
@@ -611,7 +814,13 @@ impl Runtime {
                         bar.finish_exit();
                     }
                 } else {
-                    bar.update_target(foreground, cursor, island_owns_pointer, now);
+                    bar.update_target(
+                        foreground,
+                        cursor,
+                        island_owns_pointer,
+                        cross_drag_active,
+                        now,
+                    );
                 }
                 bar.suspended = suspended;
             }
@@ -654,6 +863,9 @@ impl Runtime {
                 if self.icons.as_mut().is_some_and(Icons::collect) {
                     for bar in &mut self.bars {
                         bar.dirty |= bar.shown;
+                    }
+                    if let Some(ghost) = &mut self.drag_ghost {
+                        ghost.has_bitmap = false;
                     }
                     if self.icons.as_ref().is_some_and(Icons::has_failed) {
                         arm(
@@ -704,6 +916,16 @@ impl Runtime {
                 }
             }
             DROP_FILES => self.pin_drops(config_path)?,
+            desktop_sync::DESKTOP_SYNC_READY => {
+                if let Some(snapshot) = self
+                    .desktop_watcher
+                    .as_ref()
+                    .and_then(desktop_sync::DesktopWatcher::latest_snapshot)
+                {
+                    self.desktop_snapshot = Some(snapshot);
+                    self.apply_desktop_snapshot(config_path)?;
+                }
+            }
             DROP_HOVER if self.bar(hwnd).is_some() => {
                 let bar = self.bar_mut(hwnd).unwrap();
                 bar.hover(None);
@@ -733,8 +955,22 @@ impl Runtime {
                 }
             }
             POINTER_DRAG if self.bar(hwnd).is_some() => {
-                let bar = self.bars.iter_mut().find(|bar| bar.window.hwnd() == hwnd).unwrap();
-                bar.drag_to(overlay_point(msg.lParam), &self.displays)?;
+                let screen = overlay_point(msg.lParam);
+                let is_item_drag = {
+                    let bar = self
+                        .bars
+                        .iter_mut()
+                        .find(|bar| bar.window.hwnd() == hwnd)
+                        .unwrap();
+                    bar.drag_to(screen, &self.displays)?;
+                    bar.drag.as_ref().is_some_and(|drag| {
+                        drag.active && matches!(drag.kind, DragKind::Item { .. })
+                    })
+                };
+                if is_item_drag {
+                    self.sync_cross_drag(hwnd, screen)?;
+                    self.update_visibility()?;
+                }
             }
             POINTER_UP if self.bar(hwnd).is_some() => {
                 let screen = overlay_point(msg.lParam);
@@ -772,11 +1008,18 @@ impl Runtime {
                                 if hit == Some((container, Some(index)))
                         )
                     });
-                    if bar.finish_drag(config_path, screen, over_other_bar)? {
-                        let updated = bar.config.clone();
-                        self.saved_bars.push_back(updated);
-                        self.sync_icons();
+                    match bar.finish_drag(config_path, screen, over_other_bar)? {
+                        DragOutcome::SavedBar => {
+                            let updated = bar.config.clone();
+                            self.saved_bars.push_back(updated);
+                            self.sync_icons();
+                        }
+                        DragOutcome::HideSynced { bar_id, target } => {
+                            self.hide_desktop_synced_item(config_path, &bar_id, &target)?;
+                        }
+                        DragOutcome::None => {}
                     }
+                    self.clear_cross_drag();
                     self.update_visibility()?;
                 }
                 if click && let Some(point) = point {
@@ -796,6 +1039,7 @@ impl Runtime {
                         self.app_click = None;
                     }
                     self.bar_mut(hwnd).unwrap().cancel_drag()?;
+                    self.clear_cross_drag();
                     self.update_visibility()?;
                 }
             }
@@ -835,6 +1079,38 @@ impl Runtime {
 
     fn bar_mut(&mut self, hwnd: HWND) -> Option<&mut DockBar> {
         self.bars.iter_mut().find(|bar| bar.window.hwnd() == hwnd)
+    }
+
+    fn sync_cross_drag(&mut self, source_hwnd: HWND, screen: POINT) -> Result<()> {
+        let Some(target) = self
+            .bar(source_hwnd)
+            .and_then(DockBar::dragged_item_target)
+        else {
+            self.clear_cross_drag();
+            return Ok(());
+        };
+        for bar in &mut self.bars {
+            let next = if bar.window.hwnd() == source_hwnd {
+                None
+            } else {
+                bar.insertion_at(screen)
+                    .filter(|slot| bar.can_accept_external_target(slot.container, &target))
+            };
+            if bar.external_insertion != next {
+                bar.external_insertion = next;
+                bar.dirty = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_cross_drag(&mut self) {
+        for bar in &mut self.bars {
+            if bar.external_insertion.take().is_some() {
+                bar.dirty = true;
+            }
+        }
+        self.drag_ghost = None;
     }
 
     fn pin_drops(&mut self, path: &Path) -> Result<()> {
@@ -936,7 +1212,7 @@ impl Runtime {
         let mut screen = point;
         let _ = unsafe { ClientToScreen(hwnd, &mut screen) };
         if msg.message == CONTEXT_MENU && (item_index.is_none() || item_index.is_some_and(|i| {
-            matches!(bar.config.containers[container].items[i], DockItemConfig::App { .. })
+            matches!(bar.layout.containers[container].items[i].config, DockItemConfig::App { .. })
         })) {
             return self.edit_menu(path, hwnd, screen, container, item_index);
         }
@@ -1124,6 +1400,78 @@ impl Runtime {
         let point = (self.visible && self.bars.iter().any(|bar| bar.hint_placement().is_some()))
             .then(cursor)
             .flatten();
+        let ghost_spec = self.bars.iter().find_map(|bar| {
+            let drag = bar.drag.as_ref().filter(|d| d.active)?;
+            let DragKind::Item {
+                container,
+                index,
+                point,
+                grab,
+                ..
+            } = drag.kind
+            else {
+                return None;
+            };
+            let target = bar.dragged_item_target()?;
+            let (half_dip, fit) = bar.layout.drag_ghost_metrics(container, index)?;
+            let (_, scale_px) = bar.layout_transform();
+            Some(DragGhostSpec {
+                source_hwnd: bar.window.hwnd(),
+                target,
+                screen: point,
+                grab_px: [grab[0] * scale_px, grab[1] * scale_px],
+                half_dip,
+                fit,
+            })
+        });
+        let mut ghost_source = None;
+        if let Some(spec) = ghost_spec {
+            let dpi = self
+                .displays
+                .iter()
+                .find(|monitor| in_rect(monitor.area, spec.screen))
+                .map_or(96, |monitor| monitor.dpi.max(96));
+            let center_x = spec.screen.x + spec.grab_px[0].round() as i32;
+            let center_y = spec.screen.y + spec.grab_px[1].round() as i32;
+            let pad_dip = 6.0 * spec.fit;
+            let side_px = to_pixels((spec.half_dip + pad_dip) * 2.0, dpi).max(16);
+            let left = center_x - side_px / 2;
+            let top = center_y - side_px / 2;
+            let bounds = RECT {
+                left,
+                top,
+                right: left + side_px,
+                bottom: top + side_px,
+            };
+            let ghost_result = (|| -> Result<()> {
+                if device.is_none() {
+                    *device = Some(Device::new()?);
+                }
+                if self.drag_ghost.is_none() {
+                    self.drag_ghost = Some(DragGhost::new(self.host, bounds)?);
+                }
+                self.drag_ghost.as_mut().unwrap().sync(
+                    device.as_ref().unwrap(),
+                    bounds,
+                    dpi,
+                    &spec.target,
+                    spec.half_dip,
+                    spec.fit,
+                    self.light,
+                    self.capture,
+                    &mut self.icons,
+                )
+            })();
+            match ghost_result {
+                Ok(()) => ghost_source = Some(spec.source_hwnd),
+                Err(error) => {
+                    eprintln!("Unable to update Dock drag ghost: {error}");
+                    self.drag_ghost = None;
+                }
+            }
+        } else {
+            self.drag_ghost = None;
+        }
         for bar in &mut self.bars {
             let placement = self.visible.then(|| bar.hint_placement()).flatten();
             if let Some(placement) = placement {
@@ -1152,6 +1500,8 @@ impl Runtime {
                     self.real_backdrop_blur,
                     self.glass_refraction,
                     self.glass_blur_strength,
+                    &self.unified_material,
+                    ghost_source == Some(bar.window.hwnd()),
                     &mut self.icons,
                     &self.windows,
                     &self.widgets,
@@ -1282,6 +1632,26 @@ enum DragKind {
     },
 }
 
+enum DragOutcome {
+    None,
+    SavedBar,
+    HideSynced { bar_id: String, target: String },
+}
+
+/// 将持久化配置与运行时动态桌面同步项合并为渲染视图配置，绝不修改磁盘持久化源。
+fn merge_effective_config(
+    persisted: &DockBarConfig,
+    synced_items: &[DockItemConfig],
+) -> DockBarConfig {
+    let mut effective = persisted.clone();
+    if !synced_items.is_empty()
+        && let Some(first) = effective.containers.first_mut()
+    {
+        first.items.extend(synced_items.iter().cloned());
+    }
+    effective
+}
+
 struct Drag {
     kind: DragKind,
     origin: POINT,
@@ -1304,6 +1674,7 @@ struct DockBar {
     window: OverlayWindow,
     edge_hint: Option<EdgeHint>,
     config: DockBarConfig,
+    synced_items: Vec<DockItemConfig>,
     monitor: Monitor,
     refresh_hz: u32,
     layout: DockLayout,
@@ -1316,6 +1687,7 @@ struct DockBar {
     edge_deadline: Option<EdgeDeadline>,
     edge_anchor: Option<i32>,
     drag: Option<Drag>,
+    external_insertion: Option<Insertion>,
     pressed_widget: Option<(usize, usize)>,
     hover: Option<(usize, Option<usize>)>,
     pointer_over: bool,
@@ -1347,6 +1719,7 @@ impl DockBar {
             window,
             edge_hint: None,
             config: config.clone(),
+            synced_items: Vec::new(),
             monitor: monitor.clone(),
             refresh_hz: monitor_refresh_hz(monitor.handle),
             layout,
@@ -1359,6 +1732,7 @@ impl DockBar {
             edge_deadline: None,
             edge_anchor: None,
             drag: None,
+            external_insertion: None,
             pressed_widget: None,
             hover: None,
             pointer_over: false,
@@ -1481,9 +1855,22 @@ impl DockBar {
         })
     }
 
-    fn update_target(&mut self, active: ForegroundWindow, cursor: Option<POINT>, island_owns_pointer: bool, now: Instant) {
+    fn update_target(
+        &mut self,
+        active: ForegroundWindow,
+        cursor: Option<POINT>,
+        island_owns_pointer: bool,
+        cross_drag_active: bool,
+        now: Instant,
+    ) {
         if self.drag.is_some() || self._drop.hover().is_some() {
             self.edge_deadline = None;
+            return;
+        }
+        if self.external_insertion.is_some() {
+            self.edge_deadline = None;
+            self.set_promoted(true);
+            self.set_revealed(true);
             return;
         }
         let maximized = self.config.hide_on_maximized
@@ -1513,6 +1900,10 @@ impl DockBar {
                 self.reveal_sensors()
                     .find(|&sensor| in_rect(sensor, point))
                     .map(|sensor| (sensor, point))
+                    .or_else(|| {
+                        (cross_drag_active && in_rect(self.bounds, point))
+                            .then_some((self.bounds, point))
+                    })
             });
             let wants_reveal = hit.is_some() && (self.promoted || !island_owns_pointer);
             let timing = edge_timing(self.config.auto_hide_speed);
@@ -1521,6 +1912,8 @@ impl DockBar {
                 has_taskbar_on_edge(self.wake_edge(), self.monitor.area, self.monitor.work);
             let delay = if !wants_reveal {
                 timing.hide
+            } else if cross_drag_active {
+                Duration::ZERO
             } else if on_taskbar_edge
                 || hit.is_some_and(|(sensor, point)| {
                     self.seam_sensors(sensor).any(|segment| in_rect(segment, point))
@@ -1613,9 +2006,113 @@ impl DockBar {
         self.layout.step(Duration::from_secs(2));
     }
 
+    fn effective_config(&self) -> DockBarConfig {
+        merge_effective_config(&self.config, &self.synced_items)
+    }
+
+    pub(super) fn has_desktop_sync(&self) -> bool {
+        self.config
+            .desktop_sync
+            .as_ref()
+            .is_some_and(|sync| sync.enabled)
+    }
+
+    pub(super) fn synced_item_target(&self, container: usize, index: usize) -> Option<&str> {
+        if container != 0 {
+            return None;
+        }
+        let pinned_len = self.config.containers.first().map_or(0, |c| c.items.len());
+        let rel = index.checked_sub(pinned_len)?;
+        match self.synced_items.get(rel) {
+            Some(DockItemConfig::App { target, .. }) => Some(target.as_str()),
+            _ => None,
+        }
+    }
+
+    fn is_synced_slot(&self, container: usize, index: usize) -> bool {
+        container == 0
+            && index >= self.config.containers.first().map_or(0, |c| c.items.len())
+    }
+
+    fn dragged_item_target(&self) -> Option<String> {
+        let drag = self.drag.as_ref().filter(|d| d.active)?;
+        let DragKind::Item {
+            container, index, ..
+        } = drag.kind
+        else {
+            return None;
+        };
+        if let Some(target) = self.synced_item_target(container, index) {
+            return Some(target.to_owned());
+        }
+        match self.config.containers.get(container)?.items.get(index)? {
+            DockItemConfig::App { target, .. } => Some(target.clone()),
+            _ => None,
+        }
+    }
+
+    fn can_accept_external_target(&self, container: usize, target: &str) -> bool {
+        if self.config.locked || self.suspended || !self.shown {
+            return false;
+        }
+        let Some(group) = self.config.containers.get(container) else {
+            return false;
+        };
+        !group.items.iter().any(|entry| {
+            matches!(entry, DockItemConfig::App { target: existing, .. } if existing.eq_ignore_ascii_case(target))
+        })
+    }
+
+    fn apply_items_update(&mut self, updated: DockBarConfig) -> Result<()> {
+        let (old_origin, old_scale) = self.layout_transform();
+        let effective = merge_effective_config(&updated, &self.synced_items);
+        let starts = self
+            .layout
+            .replace_items(&effective, monitor_size_dips(&self.monitor), None);
+        self.hover(None);
+        self.dirty = true;
+        self.config = updated;
+        self.reposition()?;
+        let (new_origin, new_scale) = self.layout_transform();
+        for mut pose in starts {
+            for axis in 0..2 {
+                pose.center[axis] = (old_origin[axis] + pose.center[axis] * old_scale
+                    - new_origin[axis])
+                    / new_scale;
+            }
+            self.layout.slide_from(pose);
+        }
+        Ok(())
+    }
+
+    fn apply_synced_items(&mut self, items: Vec<DockItemConfig>) -> Result<bool> {
+        if self.synced_items == items {
+            return Ok(false);
+        }
+        self.synced_items = items;
+        let effective = self.effective_config();
+        let (old_origin, old_scale) = self.layout_transform();
+        let starts = self
+            .layout
+            .replace_items(&effective, monitor_size_dips(&self.monitor), None);
+        self.hover(None);
+        self.dirty = true;
+        self.reposition()?;
+        let (new_origin, new_scale) = self.layout_transform();
+        for mut pose in starts {
+            for axis in 0..2 {
+                pose.center[axis] = (old_origin[axis] + pose.center[axis] * old_scale
+                    - new_origin[axis])
+                    / new_scale;
+            }
+            self.layout.slide_from(pose);
+        }
+        Ok(true)
+    }
+
     fn rebuild(&mut self) {
         self.pressed_widget = None;
-        self.layout = DockLayout::new(&self.config, monitor_size_dips(&self.monitor));
+        self.layout = DockLayout::new(&self.effective_config(), monitor_size_dips(&self.monitor));
         self.hover = None;
         self.dirty = true;
     }
@@ -1633,9 +2130,10 @@ impl DockBar {
             return Ok(false);
         }
         let (old_origin, old_scale) = self.layout_transform();
+        let effective = merge_effective_config(&updated, &self.synced_items);
         let starts = self
             .layout
-            .replace_items(&updated, monitor_size_dips(&self.monitor), drag);
+            .replace_items(&effective, monitor_size_dips(&self.monitor), drag);
         self.hover(None);
         self.dirty = true;
         self.config = updated;
@@ -1929,13 +2427,13 @@ impl DockBar {
         self.update_window_bounds()
     }
 
-    fn finish_drag(&mut self, path: &Path, screen: POINT, over_other_bar: bool) -> Result<bool> {
+    fn finish_drag(&mut self, path: &Path, screen: POINT, over_other_bar: bool) -> Result<DragOutcome> {
         let Some(drag) = self.drag.take() else {
-            return Ok(false);
+            return Ok(DragOutcome::None);
         };
         self.dirty = true;
         if !drag.active {
-            return Ok(false);
+            return Ok(DragOutcome::None);
         }
         if let DragKind::Item {
             container,
@@ -1944,10 +2442,35 @@ impl DockBar {
             ..
         } = drag.kind
         {
+            if self.is_synced_slot(container, index) {
+                let preview = self.drag_preview((container, index), screen, grab, true);
+                let outside = !over_other_bar
+                    && self.insertion_at(screen).is_none()
+                    && !in_rect(
+                        padded_bounds_by(
+                            self.bounds,
+                            to_pixels(ITEM_REMOVE_DISTANCE, self.window.dpi()),
+                        ),
+                        screen,
+                    );
+                if outside
+                    && let Some(target) = self.synced_item_target(container, index).map(str::to_owned)
+                {
+                    return Ok(DragOutcome::HideSynced {
+                        bar_id: self.config.id.clone(),
+                        target,
+                    });
+                }
+                if let Some(pose) = preview {
+                    self.layout.slide_from(pose);
+                }
+                return Ok(DragOutcome::None);
+            }
             let mut updated = self.config.clone();
             let mut removed = false;
             if let Some(slot) = self.insertion_at(screen) {
-                move_item(&mut updated, container, index, slot.container, slot.index);
+                let clamped = slot.index.min(updated.containers[slot.container].items.len());
+                move_item(&mut updated, container, index, slot.container, clamped);
             } else if !over_other_bar
                 && !in_rect(
                     padded_bounds_by(
@@ -1965,16 +2488,20 @@ impl DockBar {
             if saved && removed {
                 crate::sounds::removed();
             }
-            return Ok(saved);
+            return Ok(if saved {
+                DragOutcome::SavedBar
+            } else {
+                DragOutcome::None
+            });
         }
         let moved = matches!(drag.kind, DragKind::Move { .. });
         if moved && drag.config.monitor_device_id.is_some() && self.config.monitor_device_id.is_none() {
             self.restore_drag(drag)?;
-            return Ok(false);
+            return Ok(DragOutcome::None);
         }
         if !moved && self.config == drag.config {
             self.reposition()?;
-            return Ok(false);
+            return Ok(DragOutcome::None);
         }
         if self.config.edge == DockEdge::Floating {
             // 计算悬浮坐标前释放原预留，否则会把旧的工作区偏移写入配置。
@@ -1992,14 +2519,14 @@ impl DockBar {
         }
         if self.config == drag.config {
             self.reposition()?;
-            return Ok(false);
+            return Ok(DragOutcome::None);
         }
         if !persist_bar(path, &self.config) {
             self.restore_drag(drag)?;
-            return Ok(false);
+            return Ok(DragOutcome::None);
         }
         self.reposition()?;
-        Ok(true)
+        Ok(DragOutcome::SavedBar)
     }
 
     fn cancel_drag(&mut self) -> Result<()> {
@@ -2303,6 +2830,7 @@ impl DockBar {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw(
         &mut self,
         device: &Device,
@@ -2310,6 +2838,8 @@ impl DockBar {
         real_backdrop_blur: bool,
         glass_refraction: bool,
         glass_blur_strength: u32,
+        unified_material: &str,
+        hide_drag_preview: bool,
         icons: &mut Option<Icons>,
         windows: &[RunningWindow],
         widgets: &Widgets,
@@ -2319,6 +2849,26 @@ impl DockBar {
         let plugin_geometry = self.plugin_draw_geometry();
         let dpi = self.window.dpi();
         self.update_hit_regions(&frame, dpi);
+        let live_wallpaper = lumi_render::wallpaper::has_live_wallpaper();
+        let dip_factor = 96.0 / dpi.max(1) as f32;
+        let mut win_rect = RECT::default();
+        let dock_wallpaper = if !live_wallpaper && unsafe { GetWindowRect(self.window.hwnd(), &mut win_rect).is_ok() } {
+            let monitor_size = [
+                ((self.monitor.area.right - self.monitor.area.left) as f32 * dip_factor).max(1.0),
+                ((self.monitor.area.bottom - self.monitor.area.top) as f32 * dip_factor).max(1.0),
+            ];
+            let win_origin = [
+                (win_rect.left - self.monitor.area.left) as f32 * dip_factor,
+                (win_rect.top - self.monitor.area.top) as f32 * dip_factor,
+            ];
+            Some(lumi_render::wallpaper::WallpaperViewport {
+                monitor_size,
+                card_origin: [win_origin[0] + frame.origin[0], win_origin[1] + frame.origin[1]],
+                card_scale: frame.scale.max(0.05),
+            })
+        } else {
+            None
+        };
         let layout = &self.layout;
         let resizing = self.drag.as_ref().and_then(|drag| match drag.kind {
             DragKind::Resize { container, .. } => Some(container),
@@ -2332,7 +2882,8 @@ impl DockBar {
                 _ => None,
             })
             .or_else(|| self._drop.hover())
-            .and_then(|point| self.insertion_at(point));
+            .and_then(|point| self.insertion_at(point))
+            .or(self.external_insertion);
         let dragging = self.drag.as_ref().and_then(|drag| match drag.kind {
             DragKind::Item {
                 container,
@@ -2355,10 +2906,14 @@ impl DockBar {
                             light,
                             real_backdrop_blur,
                             glass_refraction,
+                            unified_material,
+                            glass_intensity: glass_blur_strength,
+                            wallpaper: dock_wallpaper,
                             reveal_alpha: frame.alpha,
                             resizing,
                             hover,
                             dragging,
+                            hide_drag_preview,
                             icons,
                             windows,
                             widgets,
@@ -2387,7 +2942,7 @@ impl DockBar {
         lumi_core::desktop_layout::publish(self.window.hwnd(),self.bounds);
         self.show_at_layer()?;
         let active = if real_backdrop_blur && frame.alpha > 0.0 {
-            backdrop::sync(self, &frame, light, glass_blur_strength)
+            backdrop::sync(self, &frame, light, glass_blur_strength, unified_material)
                 .unwrap_or_else(|error| {
                     eprintln!("Dock backdrop unavailable: {error}");
                     false

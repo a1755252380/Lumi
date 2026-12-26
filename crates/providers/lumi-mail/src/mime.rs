@@ -106,8 +106,8 @@ pub(crate) fn format_date(raw: &str) -> String {
     // IMAP INTERNALDATE: "07-Dec-2026 03:45:00 +0800"
     if let Some((date_part, rest)) = trimmed.split_once(' ') {
         let pieces: Vec<_> = date_part.split('-').collect();
-        if pieces.len() == 3 {
-            if let (Ok(day), Some(month)) = (pieces[0].parse::<u32>(), parse_month(pieces[1])) {
+        if pieces.len() == 3
+            && let (Ok(day), Some(month)) = (pieces[0].parse::<u32>(), parse_month(pieces[1])) {
                 let time = rest.split_whitespace().next().unwrap_or_default();
                 let hm = time.get(..5).unwrap_or("");
                 if hm.len() == 5 && hm.as_bytes()[2] == b':' {
@@ -115,20 +115,18 @@ pub(crate) fn format_date(raw: &str) -> String {
                 }
                 return format!("{month:02}-{day:02}");
             }
-        }
     }
     // RFC 2822: "Mon, 7 Dec 2026 03:45:00 +0800" or "7 Dec 2026 03:45:00 +0800"
     let without_dow = trimmed.split_once(',').map_or(trimmed, |(_, r)| r).trim();
     let tokens: Vec<_> = without_dow.split_whitespace().collect();
-    if tokens.len() >= 4 {
-        if let (Ok(day), Some(month)) = (tokens[0].parse::<u32>(), parse_month(tokens[1])) {
+    if tokens.len() >= 4
+        && let (Ok(day), Some(month)) = (tokens[0].parse::<u32>(), parse_month(tokens[1])) {
             let hm = tokens[3].get(..5).unwrap_or("");
             if hm.len() == 5 && hm.as_bytes()[2] == b':' {
                 return format!("{month:02}-{day:02} {hm}");
             }
             return format!("{month:02}-{day:02}");
         }
-    }
     trimmed.chars().take(16).collect()
 }
 
@@ -541,11 +539,10 @@ pub(crate) fn clean_html(mut html: &str) -> String {
                         text.push('\n');
                     }
                 }
-                (true, "td" | "th") => {
-                    if !text.ends_with([' ', '\n']) {
+                (true, "td" | "th")
+                    if !text.ends_with([' ', '\n']) => {
                         text.push(' ');
                     }
-                }
                 _ => {}
             }
         } else {
@@ -813,10 +810,7 @@ fn push_safe_link(
 }
 
 fn strip_trailing_url_punct(mut url: &str) -> &str {
-    loop {
-        let Some(last) = url.chars().next_back() else {
-            break;
-        };
+    while let Some(last) = url.chars().next_back() {
         if matches!(
             last,
             '.' | ',' | ';' | ':' | '!' | '?' | '。' | '，' | '；' | '：' | '！' | '？' | '"' | '\'' | '>' | ']' | '】' | '）'

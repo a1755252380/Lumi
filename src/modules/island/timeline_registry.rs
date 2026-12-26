@@ -1,4 +1,4 @@
-//! 灵动岛统一表情事件线注册中心（对齐 `docs/TIMELINE_SPEC.md`）。
+//! 灵动岛统一表情事件线注册中心（对齐 `docs/features/TIMELINE_SPEC.md`）。
 //!
 //! 所有遵循 [`IslandTimeline`] 契约的新增/更新事件线模块（含 `.timeline.json` 声明式事件线），
 //! 均可由 `build/import_emoji_script.bat` 自动注册到 [`TimelineRegistry::build_default`]，
@@ -110,7 +110,7 @@ impl FacingPolicy {
     }
 }
 
-/// 喂给所有已注册事件线的统一只读上下文快照（对齐 `docs/TIMELINE_SPEC.md` 第 1 节）。
+/// 喂给所有已注册事件线的统一只读上下文快照（对齐 `docs/features/TIMELINE_SPEC.md` 第 1 节）。
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TimelineContext {

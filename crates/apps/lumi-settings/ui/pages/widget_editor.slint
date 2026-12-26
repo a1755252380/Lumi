@@ -1,35 +1,98 @@
-import { Theme, JellyToggle, QuietButton, TactileSlider, SettingInput } from "@aether-ui";
+import { Theme } from "@aether-ui";
 import { ScrollView } from "std-widgets.slint";
 
 export struct DesktopTile {
-    image: image, left: float, top: float, wide: float, tall: float,
-    title: string, active: bool, locked: bool, scale: int, kind: int,
+    image: image,
+    left: float,
+    top: float,
+    wide: float,
+    tall: float,
+    pad-x: float,
+    pad-top: float,
+    pad-bottom: float,
+    title: string,
+    active: bool,
+    locked: bool,
+    effective-ambient: bool,
+    scale: int,
+    kind: int,
 }
+
 export struct EditorTask { label: string, done: bool }
 
-component Caption inherits Text {
-    color: Theme.text-primary;
-    font-size: Theme.body-size;
+// 参考图 1（频谱工具栏 tools.slint）的深色半透明玻璃 HUD 调色板。
+// 与桌面组件自身明暗渲染完全解耦，面板内局部切换日月主题不影响桌面组件外观。
+global Hud {
+    in-out property <bool> dark-mode: true;
+    out property <color> surface: dark-mode ? #151926f4 : #f8fafcef;
+    out property <color> elevated: dark-mode ? #1e2336fa : #fffffff8;
+    out property <color> line: dark-mode ? #ffffff22 : #0f172a1c;
+    out property <color> shine: dark-mode ? #ffffff29 : #fffffff2;
+    out property <color> ink: dark-mode ? #fffffff2 : #0f172aeb;
+    out property <color> secondary: dark-mode ? #ffffffa6 : #0f172a94;
+    out property <color> muted: dark-mode ? #ffffff66 : #0f172a61;
+    out property <color> pill: dark-mode ? #ffffff13 : #0f172a0f;
+    out property <color> hover: dark-mode ? #ffffff21 : #0f172a1b;
+    out property <color> fill: dark-mode ? #7c8cff52 : #5b6bff38;
+    out property <color> tile: dark-mode ? #ffffff29 : #ffffffeb;
+    out property <color> accent: dark-mode ? #7c8cff : #5b6bff;
+    out property <color> accent-solid: dark-mode ? #6474f5 : #5262e8;
+    out property <color> accent-ink: #fffffff5;
+    out property <color> tip-bg: dark-mode ? #10131ff2 : #0f172ae8;
+    out property <color> tip-ink: #fffffff5;
+    out property <color> danger: #ef4444cc;
+    out property <color> danger-fill: #ef444438;
+    out property <color> ok: #34d399;
+    out property <length> small: 10.5px;
+    out property <length> body: 12px;
+    out property <duration> fade: 160ms;
+}
+
+component HudText inherits Text {
+    vertical-stretch: 0;
+    color: Hud.ink;
+    font-size: Hud.body;
     vertical-alignment: center;
     overflow: elide;
 }
 
-component Surface inherits Rectangle {
-    in property <bool> elevated: false;
+/// 图 1 风格主容器：20px 圆角深色半透明玻璃 + 1px 细描边 + 顶部微高光
+component HudCard inherits Rectangle {
     in property <bool> pill: false;
-    background: Theme.bg-card;
-    border-radius: root.pill ? self.height / 2 : Theme.card-radius;
+    in property <length> radius: 20px;
+    in property <bool> elevated: true;
+    background: Hud.surface;
+    border-radius: root.pill ? self.height / 2 : root.radius;
     border-width: 1px;
-    border-color: Theme.border-strong;
-    drop-shadow-color: root.elevated ? Theme.card-shadow : transparent;
+    border-color: Hud.line;
+    drop-shadow-color: root.elevated ? #00000048 : transparent;
     drop-shadow-blur: root.elevated ? 24px : 0px;
     drop-shadow-offset-y: root.elevated ? 8px : 0px;
+    // 顶部 1px 内高光线条（兼容 Slint 1.8，复刻 tools.slint 顶边光泽质感）
+    Rectangle {
+        visible: !root.pill;
+        x: root.radius * 0.7;
+        y: 1px;
+        width: max(0px, parent.width - root.radius * 1.4);
+        height: 1px;
+        background: Hud.shine;
+        opacity: 0.45;
+    }
 }
 
-/// 统一风格的 16×16 线性矢量图标（不依赖系统符号字体，任意 DPI 下清晰锐利）
+/// 面板内部凹槽分组卡片（复刻图 1 第 1 行轨道的暗槽层次）
+component HudSection inherits Rectangle {
+    vertical-stretch: 0;
+    border-radius: 14px;
+    background: Hud.pill;
+    border-width: 1px;
+    border-color: Hud.line;
+}
+
+/// 统一风格的 16×16 线性矢量图标
 component EditorGlyph inherits Rectangle {
     in property <string> icon;
-    in property <color> tint: Theme.text-primary;
+    in property <color> tint: Hud.ink;
     width: 16px;
     height: 16px;
     background: transparent;
@@ -114,99 +177,486 @@ component EditorGlyph inherits Rectangle {
         stroke: root.tint; stroke-width: 1.5px; fill: transparent;
         commands: "M 1.8 8 Q 8 2.5 14.2 8 Q 8 13.5 1.8 8 Z M 8 6.2 A 1.8 1.8 0 1 0 8 9.8 A 1.8 1.8 0 1 0 8 6.2";
     }
+    if root.icon == "undo": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 6.2 4.2 L 2.8 7.6 L 6.2 11 M 3.2 7.6 L 9.8 7.6 A 3.4 3.4 0 0 1 13.2 11 L 13.2 12.2";
+    }
+    if root.icon == "redo": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 9.8 4.2 L 13.2 7.6 L 9.8 11 M 12.8 7.6 L 6.2 7.6 A 3.4 3.4 0 0 0 2.8 11 L 2.8 12.2";
+    }
+    if root.icon == "layout": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 2.5 2.5 L 7.2 2.5 L 7.2 8.8 L 2.5 8.8 Z M 9.2 2.5 L 13.5 2.5 L 13.5 6.2 L 9.2 6.2 Z M 2.5 10.8 L 7.2 10.8 L 7.2 13.5 L 2.5 13.5 Z M 9.2 8.2 L 13.5 8.2 L 13.5 13.5 L 9.2 13.5 Z";
+    }
+    if root.icon == "sliders": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 2 4.5 L 5.5 4.5 M 8.5 4.5 L 14 4.5 M 5.5 3 L 8.5 3 L 8.5 6 L 5.5 6 Z M 2 11.5 L 8.5 11.5 M 11.5 11.5 L 14 11.5 M 8.5 10 L 11.5 10 L 11.5 13 L 8.5 13 Z";
+    }
+    if root.icon == "sun": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 8 5 A 3 3 0 1 0 8 11 A 3 3 0 1 0 8 5 M 8 1.5 L 8 3 M 8 13 L 8 14.5 M 1.5 8 L 3 8 M 13 8 L 14.5 8 M 3.4 3.4 L 4.5 4.5 M 11.5 11.5 L 12.6 12.6 M 12.6 3.4 L 11.5 4.5 M 4.5 11.5 L 3.4 12.6";
+    }
+    if root.icon == "moon": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 12.8 9.8 A 5.2 5.2 0 1 1 6.2 3.2 A 4.2 4.2 0 0 0 12.8 9.8 Z";
+    }
+    if root.icon == "close": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.6px; fill: transparent;
+        commands: "M 4 4 L 12 12 M 12 4 L 4 12";
+    }
+    if root.icon == "copy": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 5.5 5.5 L 13 5.5 L 13 13 L 5.5 13 Z M 3 10.5 L 3 3 L 10.5 3";
+    }
+    if root.icon == "trash": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 3 4.5 L 13 4.5 M 6 4.5 L 6 2.8 L 10 2.8 L 10 4.5 M 4.5 4.5 L 5.2 13.2 L 10.8 13.2 L 11.5 4.5";
+    }
+    if root.icon == "check": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.8px; fill: transparent;
+        commands: "M 3.2 8.4 L 6.6 11.8 L 12.8 4.4";
+    }
+    if root.icon == "opacity": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 8 2 A 6 6 0 1 0 8 14 A 6 6 0 1 0 8 2 M 8 2 L 8 14";
+    }
+    if root.icon == "scale": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 3 9.5 L 3 13 L 6.5 13 M 3.2 12.8 L 12.8 3.2 M 9.5 3 L 13 3 L 13 6.5";
+    }
+    if root.icon == "monitor": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
+        commands: "M 2 3 L 14 3 L 14 11 L 2 11 Z M 6 13.5 L 10 13.5 M 8 11 L 8 13.5";
+    }
 }
 
-/// 底部极简 Dock 圆形图标按钮
-component DockIconBtn inherits Rectangle {
+/// 图 1 风格 30×30 图标按钮
+component HudIconBtn inherits Rectangle {
     in property <string> icon;
-    in property <bool> active: false;
+    in property <bool> selected: false;
     in property <bool> danger: false;
-    in property <string> tip;
-    callback activated();
-    callback hover-changed(bool, string);
-    width: 34px;
-    height: 34px;
-    border-radius: 17px;
-    background: root.danger ? Theme.danger
-        : root.active ? Theme.accent-primary
-        : touch.has-hover ? Theme.accent-soft
+    in property <bool> enabled: true;
+    in property <length> icon-size: 15px;
+    in property <string> hint;
+    callback fire();
+    callback hover-changed(bool);
+    width: 30px;
+    height: 30px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 9px;
+    opacity: root.enabled ? 1 : 0.36;
+    background: root.danger ? Hud.danger-fill
+        : root.selected ? Hud.fill
+        : (root.enabled && area.has-hover) ? Hud.hover
         : transparent;
-    animate background { duration: 150ms; }
+    animate background { duration: Hud.fade; }
+    accessible-role: button;
+    accessible-label: root.hint;
+    accessible-action-default => { if root.enabled { root.fire(); } }
     EditorGlyph {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
+        width: root.icon-size;
+        height: root.icon-size;
         icon: root.icon;
-        tint: root.danger || root.active ? Theme.accent-ink
-            : touch.has-hover ? Theme.accent-primary
-            : Theme.text-secondary;
+        tint: root.danger ? Hud.danger
+            : root.selected ? Hud.accent
+            : (root.enabled && area.has-hover) ? Hud.ink
+            : Hud.secondary;
     }
-    touch := TouchArea {
-        mouse-cursor: pointer;
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.fire(); }
+        changed has-hover => { root.hover-changed(self.has-hover); }
+    }
+}
+
+/// 图 1 风格紧凑胶囊按钮
+component HudPillBtn inherits Rectangle {
+    in property <string> label;
+    in property <string> icon: "";
+    in property <bool> emphasized: false;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <length> font-size: 11.5px;
+    callback activated();
+    callback hover-changed(bool);
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    min-width: root.icon != "" ? 62px : max(44px, txt.preferred-width + 20px);
+    preferred-width: root.icon != "" ? max(64px, txt.preferred-width + 38px) : max(46px, txt.preferred-width + 22px);
+    height: 30px;
+    border-radius: 9px;
+    opacity: root.enabled ? 1 : 0.38;
+    background: root.primary ? Hud.accent-solid
+        : root.danger ? (root.enabled && area.has-hover ? Hud.danger : Hud.danger-fill)
+        : root.emphasized ? Hud.fill
+        : (root.enabled && area.has-hover) ? Hud.hover
+        : Hud.pill;
+    border-width: 1px;
+    border-color: root.primary ? Hud.accent
+        : root.danger ? Hud.danger
+        : root.emphasized ? Hud.accent.with-alpha(0.75)
+        : Hud.line;
+    animate background { duration: Hud.fade; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { if root.enabled { root.activated(); } }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 5px;
+        alignment: center;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            EditorGlyph {
+                width: 13px; height: 13px;
+                icon: root.icon;
+                tint: root.primary || root.danger ? Hud.accent-ink
+                    : root.emphasized ? Hud.ink
+                    : Hud.secondary;
+            }
+        }
+        txt := Text {
+            text: root.label;
+            font-size: root.font-size;
+            font-weight: root.primary || root.emphasized ? 600 : 500;
+            color: root.primary || (root.danger && area.has-hover) ? Hud.accent-ink
+                : root.danger ? #fca5a5
+                : root.emphasized ? Hud.ink
+                : Hud.secondary;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.activated(); }
-        changed has-hover => { root.hover-changed(self.has-hover, root.tip); }
+        changed has-hover => { root.hover-changed(self.has-hover); }
     }
 }
 
-/// 底部工具栏单行材质选择（宽屏工具栏用）
-component Materials inherits HorizontalLayout {
-    in property <int> current;
-    in property <bool> local;
+/// 图 1 风格填充式长条滑块（支持拖动与双击重置默认值）
+component HudScrub inherits Rectangle {
+    in property <string> label;
+    in property <string> icon: "";
+    in property <int> value;
+    in property <int> low: 0;
+    in property <int> high: 100;
+    in property <int> reset: 100;
+    in property <string> unit: "%";
+    in property <string> value-text: "";
+    in property <bool> enabled: true;
+    callback edited(int);
+    callback reset-requested();
+    height: 34px;
+    vertical-stretch: 0;
+    border-radius: 11px;
+    clip: true;
+    opacity: root.enabled ? 1 : 0.42;
+    background: (root.enabled && area.has-hover) ? Hud.hover : Hud.pill;
+    border-width: 1px;
+    border-color: Hud.line;
+    accessible-role: AccessibleRole.slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    // 左侧靛蓝进度填充条
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        height: parent.height;
+        width: max(0px, min(parent.width, parent.width * (root.value - root.low) / max(1, root.high - root.low)));
+        border-top-right-radius: 4px;
+        border-bottom-right-radius: 4px;
+        background: Hud.fill;
+        animate width { duration: 45ms; }
+    }
+    if root.icon != "": EditorGlyph {
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        width: 13px;
+        height: 13px;
+        icon: root.icon;
+        tint: Hud.ink;
+    }
+    Text {
+        x: root.icon != "" ? 29px : 11px;
+        height: parent.height;
+        text: root.label;
+        color: Hud.ink;
+        font-size: Hud.body;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 0px;
+        width: parent.width - 10px;
+        height: parent.height;
+        text: root.value-text != "" ? root.value-text : (root.value + root.unit);
+        color: Hud.ink;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? ew-resize : default;
+        function update() {
+            let v = root.low + (root.high - root.low) * self.mouse-x / max(1px, self.width);
+            root.edited(round(clamp(v, root.low, root.high)));
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                self.update();
+            }
+        }
+        moved => { if self.pressed { self.update(); } }
+        double-clicked => { root.edited(root.reset); root.reset-requested(); }
+    }
+}
+
+/// 图 1 风格深色紧凑切换开关
+component HudToggle inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 38px;
+    height: 22px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 11px;
+    opacity: root.enabled ? 1 : 0.42;
+    background: root.checked ? Hud.accent-solid : Hud.hover;
+    border-width: 1px;
+    border-color: root.checked ? Hud.accent : Hud.line;
+    animate background { duration: Hud.fade; }
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+    accessible-action-default => { if root.enabled { root.toggled(!root.checked); } }
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: #ffffff;
+        drop-shadow-color: #00000038;
+        drop-shadow-blur: 4px;
+        drop-shadow-offset-y: 1px;
+        animate x { duration: 150ms; easing: ease-out; }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+/// 图 1 色号框同款深色输入框
+component HudInput inherits Rectangle {
+    in property <string> input-label;
+    in property <string> placeholder-text;
+    in-out property <string> text;
+    callback edited(string);
+    callback accepted();
+    height: 32px;
+    vertical-stretch: 0;
+    border-radius: 10px;
+    background: field.has-focus ? Hud.elevated : Hud.pill;
+    border-width: 1px;
+    border-color: field.has-focus ? Hud.accent : Hud.line;
+    animate border-color { duration: Hud.fade; }
+    if root.text == "" && !field.has-focus: Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.placeholder-text;
+        color: Hud.muted;
+        font-size: 11.5px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    field := TextInput {
+        x: 10px;
+        y: 0px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text <=> root.text;
+        color: Hud.ink;
+        font-size: 11.5px;
+        single-line: true;
+        vertical-alignment: center;
+        accessible-label: root.input-label;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                self.clear-focus();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+/// 图 1 凹槽分段选择器（用于尺寸规格、组件样式）
+component HudSegmented inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current: 0;
+    in property <bool> enabled: true;
     callback choose(int);
-    spacing: 4px;
-    for name[i] in ["跟随","毛玻璃","云母","金属","暖纸","无界"]: QuietButton {
-        visible: i != 0 || root.local;
-        property <int> key-index: i < 2 ? i : i + 3;
-        label: name;
-        emphasized: self.key-index == root.current || (i == 1 && root.current == 2);
-        activated => { root.choose(self.key-index); }
+    height: 34px;
+    vertical-stretch: 0;
+    border-radius: 11px;
+    background: Hud.surface;
+    border-width: 1px;
+    border-color: Hud.line;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+        for opt[i] in root.options: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 8px;
+            background: i == root.current ? Hud.tile
+                : (root.enabled && seg-area.has-hover) ? Hud.hover
+                : transparent;
+            border-width: i == root.current ? 1px : 0px;
+            border-color: Hud.shine;
+            animate background { duration: Hud.fade; }
+            Text {
+                width: 100%; height: 100%;
+                text: opt;
+                font-size: 11px;
+                font-weight: i == root.current ? 600 : 400;
+                color: i == root.current || seg-area.has-hover ? Hud.ink : Hud.secondary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            seg-area := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+                clicked => { root.choose(i); }
+            }
+        }
     }
 }
 
-/// 属性面板 2×3 弹性网格材质选择，任意宽度下绝不截断
-component MaterialGrid inherits VerticalLayout {
+/// 规范 7 套物理材质 + 跟随选择器（索引严格对齐 `lumi_core::desktop_layout::MATERIALS`）
+component HudMaterialGrid inherits VerticalLayout {
     in property <int> current;
+    in property <bool> include-follow: true;
     callback choose(int);
     spacing: 6px;
-    HorizontalLayout {
+    if root.include-follow: HorizontalLayout {
         spacing: 6px;
-        min-height: 32px;
         for item in [
             { name: "跟随", key: 0 },
-            { name: "毛玻璃", key: 1 },
-            { name: "云母", key: 5 },
-        ]: QuietButton {
+            { name: "液态玻璃", key: 1 },
+            { name: "亚克力", key: 2 },
+            { name: "云母", key: 7 },
+        ]: HudPillBtn {
             horizontal-stretch: 1;
             label: item.name;
-            emphasized: item.key == root.current || (item.key == 1 && root.current == 2);
+            font-size: 11px;
+            emphasized: item.key == root.current;
             activated => { root.choose(item.key); }
         }
     }
-    HorizontalLayout {
+    if root.include-follow: HorizontalLayout {
         spacing: 6px;
-        min-height: 32px;
         for item in [
-            { name: "金属", key: 6 },
-            { name: "暖纸", key: 7 },
-            { name: "无界", key: 8 },
-        ]: QuietButton {
+            { name: "金属", key: 8 },
+            { name: "暖纸", key: 9 },
+            { name: "黑曜", key: 10 },
+            { name: "无界", key: 11 },
+        ]: HudPillBtn {
             horizontal-stretch: 1;
             label: item.name;
+            font-size: 11px;
+            emphasized: item.key == root.current;
+            activated => { root.choose(item.key); }
+        }
+    }
+    if !root.include-follow: HorizontalLayout {
+        spacing: 5px;
+        for item in [
+            { name: "液态玻璃", key: 1 },
+            { name: "亚克力", key: 2 },
+            { name: "云母", key: 7 },
+            { name: "金属", key: 8 },
+            { name: "暖纸", key: 9 },
+            { name: "黑曜", key: 10 },
+            { name: "无界", key: 11 },
+        ]: HudPillBtn {
+            label: item.name;
+            font-size: 11px;
             emphasized: item.key == root.current;
             activated => { root.choose(item.key); }
         }
     }
 }
 
-/// 共用的组件属性编辑内容，同时服务于全屏桌面编辑器与独立轻量属性浮窗。
-/// 通过严格绑定 `contents.width: scroll.visible-width` 保证滑块、按钮、输入框在任何宽度下均不截断。
+/// 共用的组件属性检视内容（服务于全屏桌面编辑器与独立轻量属性浮窗）
 component WidgetInspectorBody inherits Rectangle {
     in property <int> selected: -1;
     in property <bool> card-locked: false;
     in property <int> card-scale: 100;
     in property <int> material;
-    in property <int> global-material;
+    in property <string> material-label: "";
+    in property <int> card-theme-mode: 0;
+    in property <int> card-ambient-mode: 0;
+    in property <int> global-theme-mode: 0;
+    in property <bool> show-glass: false;
+    in property <int> card-glass: 62;
+    in property <bool> card-glass-custom: false;
+    in property <string> card-glass-text: "";
+    in property <int> global-glass: 62;
+    in property <bool> day-night: false;
+    in property <bool> show-opacity: true;
     in property <int> opacity-value;
-    in property <int> clock-style;
+    in property <[string]> size-options;
+    in property <int> size-index: 0;
+    in property <string> size-dim-text: "";
+    in property <[string]> variant-options;
+    in property <int> variant-index: 0;
+    in property <[string]> lyric-effects;
+    in property <int> lyric-effect;
+    in property <bool> lyric-controls;
+    in property <string> widget-hint;
+    in property <bool> weather-auto-ip: false;
+    in property <string> weather-city: "";
+    in property <bool> weather-fahrenheit: false;
+    in property <bool> weather-wind-ms: false;
+    in property <int> weather-interval-idx: 1;
+    in property <bool> weather-aqi: true;
+    in property <int> dev-low-threshold: 20;
+    in property <int> dev-poll-idx: 2;
+    in property <bool> dev-show-offline: true;
+    in property <bool> dev-earbuds-detail: true;
+    in property <bool> show-hide-btn: false;
     in property <bool> seconds;
     in property <bool> date-on;
     in property <bool> hide-done;
@@ -216,136 +666,497 @@ component WidgetInspectorBody inherits Rectangle {
     in property <bool> pause;
     in property <bool> ambient;
     in property <bool> avoid;
+    in property <bool> show-guides-toggle: false;
+    in property <bool> guides: false;
     in property <[EditorTask]> tasks;
     in-out property <string> event-name;
     in-out property <string> event-date;
     in-out property <string> task-text;
     callback action(string, int);
     callback resize-card(int, int);
+    callback toggle-guides();
+    out property <length> content-height: contents.preferred-height;
 
     scroll := ScrollView {
         width: 100%;
         height: 100%;
         content-width: self.visible-width;
-        content-height: max(self.visible-height, contents.preferred-height);
+        content-height: contents.preferred-height;
         contents := VerticalLayout {
             width: scroll.visible-width;
-            padding-right: 6px;
+            height: self.preferred-height;
+            alignment: start;
+            padding-right: 4px;
             padding-bottom: 8px;
-            spacing: Theme.item-gap;
-            if root.selected == -2: VerticalLayout {
-                spacing: Theme.item-gap;
-                HorizontalLayout { Caption { text: "静默环境态"; horizontal-stretch: 1; } JellyToggle { label: "静默环境态"; checked: root.ambient; changed(v) => { root.action("ambient", v ? 1 : 0); } } }
-                Caption { text: "静默态平时柔和半透明，悬停组件即可浮现胶囊并直接拖动、缩放或调整属性；按住 Alt 拖动可暂停边缘吸附。"; wrap: word-wrap; }
-                HorizontalLayout { Caption { text: "默认副屏"; horizontal-stretch: 1; } JellyToggle { label: "默认副屏"; checked: root.secondary; changed(v) => { root.action("monitor", v ? 1 : 0); } } }
-                HorizontalLayout { Caption { text: "全屏时暂停"; horizontal-stretch: 1; } JellyToggle { label: "全屏时暂停"; checked: root.pause; changed(v) => { root.action("pause", v ? 1 : 0); } } }
-                HorizontalLayout { Caption { text: "避让灵动岛与 Dock"; horizontal-stretch: 1; } JellyToggle { label: "避让灵动岛与 Dock"; checked: root.avoid; changed(v) => { root.action("avoid", v ? 1 : 0); } } }
-                Caption { text: "拖动组件至任意显示器时将记住其所在屏幕；副屏断开时临时回到主屏。"; wrap: word-wrap; }
+            spacing: 10px;
+
+            // 全局桌面选项
+            if root.selected == -2: HudSection {
+                VerticalLayout {
+                    alignment: start;
+                    padding: 12px;
+                    spacing: 10px;
+                    HudText { text: "显示与交互"; font-weight: 600; color: Hud.secondary; font-size: 11px; }
+                    HorizontalLayout {
+                        height: 26px; vertical-stretch: 0;
+                        HudText { text: "静默环境态"; horizontal-stretch: 1; }
+                        HudToggle { y: (parent.height - self.height) / 2; label: "静默环境态"; checked: root.ambient; toggled(v) => { root.action("ambient", v ? 1 : 0); } }
+                    }
+                    HudText {
+                        text: "静默态平时柔和淡出，悬停组件即可浮现胶囊并直接拖动、缩放或操作；按住 Alt 拖动暂停边缘吸附。";
+                        color: Hud.muted; font-size: 11px; wrap: word-wrap;
+                    }
+                    Rectangle { height: 1px; vertical-stretch: 0; background: Hud.line; }
+                    HorizontalLayout {
+                        height: 26px; vertical-stretch: 0;
+                        HudText { text: "默认副屏显示"; horizontal-stretch: 1; }
+                        HudToggle { y: (parent.height - self.height) / 2; label: "默认副屏显示"; checked: root.secondary; toggled(v) => { root.action("monitor", v ? 1 : 0); } }
+                    }
+                    HorizontalLayout {
+                        height: 26px; vertical-stretch: 0;
+                        HudText { text: "全屏应用/游戏时暂停"; horizontal-stretch: 1; }
+                        HudToggle { y: (parent.height - self.height) / 2; label: "全屏应用/游戏时暂停"; checked: root.pause; toggled(v) => { root.action("pause", v ? 1 : 0); } }
+                    }
+                    HorizontalLayout {
+                        height: 26px; vertical-stretch: 0;
+                        HudText { text: "避让灵动岛与 Dock"; horizontal-stretch: 1; }
+                        HudToggle { y: (parent.height - self.height) / 2; label: "避让灵动岛与 Dock"; checked: root.avoid; toggled(v) => { root.action("avoid", v ? 1 : 0); } }
+                    }
+                    HorizontalLayout {
+                        height: 26px; vertical-stretch: 0;
+                        HudText { text: "昼夜自动深浅切换"; horizontal-stretch: 1; }
+                        HudToggle { y: (parent.height - self.height) / 2; label: "昼夜自动深浅切换"; checked: root.day-night; toggled(v) => { root.action("day-night", v ? 1 : 0); } }
+                    }
+                    HudText { text: "全局组件色调"; color: Hud.muted; font-size: 11px; }
+                    HudSegmented {
+                        options: ["跟随", "白色", "暗色"];
+                        current: root.global-theme-mode;
+                        choose(idx) => { root.action("global-theme", idx); }
+                    }
+                    HudScrub {
+                        icon: "opacity";
+                        label: "全局玻璃感";
+                        low: 0; high: 100; reset: 62;
+                        value: root.global-glass;
+                        edited(v) => { root.action("global-glass", v); }
+                    }
+                    if root.show-guides-toggle: Rectangle { height: 1px; vertical-stretch: 0; background: Hud.line; }
+                    if root.show-guides-toggle: HorizontalLayout {
+                        height: 26px; vertical-stretch: 0;
+                        HudText { text: "显示避让参考框"; horizontal-stretch: 1; }
+                        HudToggle { y: (parent.height - self.height) / 2; label: "显示避让参考框"; checked: root.guides; toggled(v) => { root.toggle-guides(); } }
+                    }
+                    HudText {
+                        text: "拖动组件至任意显示器时将记住所在屏幕；副屏断开时临时回退主屏。";
+                        color: Hud.muted; font-size: 11px; wrap: word-wrap;
+                    }
+                }
             }
+
+            // 单组件属性：外观材质 / 规格样式与专属内容 / 尺寸与位置 / 所在显示器
             if root.selected >= 0: VerticalLayout {
-                spacing: Theme.item-gap;
-                Caption { text: "组件材质"; }
-                MaterialGrid { current: root.material; choose(k) => { root.action("material", k); } }
-                if root.material != 3 && root.material != 8 && (root.material != 0 || root.global-material != 8): VerticalLayout {
-                    spacing: 6px;
-                    Caption { text: "背景不透明度"; }
-                    TactileSlider { minimum: 10; value: root.opacity-value; unit: "%"; changed(v) => { root.action("opacity", v); } }
-                }
-                if root.screens.length > 2 || root.target-screen != 0: VerticalLayout {
-                    spacing: Theme.item-gap;
-                    Caption { text: root.target-screen < 0 ? "原显示器已断开，暂用主屏" : "所在显示器"; }
-                    for screen[i] in root.screens: QuietButton {
-                        label: screen;
-                        enabled: !root.card-locked;
-                        emphasized: root.target-screen == i;
-                        activated => {root.action("screen", i);}
-                    }
-                }
-                Caption { text: "尺寸与位置"; }
-                TactileSlider {
-                    minimum: 60; maximum: 180;
-                    value: root.card-scale; unit: "%";
-                    enabled: !root.card-locked;
-                    changed(v) => { root.resize-card(root.selected, v); }
-                }
-                for names[line] in [["左上","顶中","右上"],["左中","居中","右中"],["左下","底中","右下"]]: HorizontalLayout {
-                    min-height: 32px; spacing: 6px;
-                    for name[col] in names: QuietButton {
-                        horizontal-stretch: 1;
-                        label: name;
-                        enabled: !root.card-locked;
-                        activated => { root.action("anchor", line * 3 + col); }
-                    }
-                }
-                HorizontalLayout {
-                    min-height: 32px; spacing: 6px;
-                    QuietButton { horizontal-stretch: 1; label: "默认位置"; enabled: !root.card-locked; activated => { root.action("anchor", -1); } }
-                    QuietButton { horizontal-stretch: 1; label: "默认大小"; enabled: !root.card-locked; activated => { root.resize-card(root.selected, 100); } }
-                    QuietButton {
-                        horizontal-stretch: 1;
-                        label: root.card-locked ? "解锁" : "锁定";
-                        emphasized: root.card-locked;
-                        activated => { root.action("lock", root.selected); }
-                    }
-                }
-                if root.selected == 0: VerticalLayout {
-                    spacing: Theme.item-gap;
-                    HorizontalLayout {
-                        min-height: 32px; spacing: 6px;
-                        for name[i] in ["现代时钟","衬线时钟"]: QuietButton {
-                            horizontal-stretch: 1;
-                            label: name; emphasized: root.clock-style == i + 3;
-                            activated => { root.action("clock", i + 3); }
+                alignment: start;
+                spacing: 10px;
+
+                // 1) 外观与材质
+                HudSection {
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 12px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            height: 18px; vertical-stretch: 0;
+                            HudText { text: "外观与材质"; font-weight: 600; color: Hud.secondary; font-size: 11px; horizontal-stretch: 1; }
+                            if root.material-label != "": HudText { text: root.material-label; color: Hud.muted; font-size: 11px; }
+                        }
+                        HudText { text: "外观色调"; color: Hud.muted; font-size: 11px; }
+                        HudSegmented {
+                            options: ["跟随", "白色", "暗色"];
+                            current: root.card-theme-mode;
+                            choose(idx) => { root.action("card-theme", idx); }
+                        }
+                        HudText { text: "静默环境态"; color: Hud.muted; font-size: 11px; }
+                        HudSegmented {
+                            options: ["跟随", "开启", "关闭"];
+                            current: root.card-ambient-mode;
+                            choose(idx) => { root.action("card-ambient", idx); }
+                        }
+                        HudMaterialGrid {
+                            current: root.material;
+                            include-follow: true;
+                            choose(k) => { root.action("material", k); }
+                        }
+                        if root.show-glass: HorizontalLayout {
+                            height: 34px; vertical-stretch: 0;
+                            spacing: 6px;
+                            HudScrub {
+                                horizontal-stretch: 1;
+                                icon: "material";
+                                label: "玻璃感";
+                                low: 0; high: 100; reset: root.global-glass;
+                                value: root.card-glass;
+                                value-text: root.card-glass-text;
+                                edited(v) => { root.action("card-glass", v); }
+                                reset-requested => { root.action("glass-reset", 0); }
+                            }
+                            if root.card-glass-custom: HudPillBtn {
+                                y: 2px;
+                                height: 30px;
+                                font-size: 10.5px;
+                                label: "跟随";
+                                activated => { root.action("glass-reset", 0); }
+                            }
+                        }
+                        if root.show-opacity: HudScrub {
+                            icon: "opacity";
+                            label: "不透明度";
+                            low: 10; high: 100; reset: 100;
+                            value: root.opacity-value;
+                            edited(v) => { root.action("opacity", v); }
                         }
                     }
-                    HorizontalLayout {
-                        min-height: 32px; spacing: 6px;
-                        for name[i] in ["极简大字","翻页双卡","玻璃胶囊"]: QuietButton {
-                            horizontal-stretch: 1;
-                            label: name; emphasized: root.clock-style == i;
-                            activated => { root.action("clock", i); }
+                }
+
+                // 2) 规格与样式（与真实桌面渲染器 100% 对齐）
+                HudSection {
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 12px;
+                        spacing: 8px;
+                        HudText { text: "规格与内容"; font-weight: 600; color: Hud.secondary; font-size: 11px; }
+                        if root.size-options.length > 0: VerticalLayout {
+                            alignment: start;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                height: 16px; vertical-stretch: 0;
+                                HudText { text: "尺寸规格"; color: Hud.muted; font-size: 11px; horizontal-stretch: 1; }
+                                if root.size-dim-text != "": HudText { text: root.size-dim-text; color: Hud.muted; font-size: 10.5px; }
+                            }
+                            HudSegmented {
+                                options: root.size-options;
+                                current: root.size-index;
+                                choose(idx) => { root.action("size-class", idx); }
+                            }
+                        }
+                        if root.selected != 9 && root.variant-options.length > 0: VerticalLayout {
+                            alignment: start;
+                            spacing: 4px;
+                            HudText { text: "组件样式"; color: Hud.muted; font-size: 11px; }
+                            HudSegmented {
+                                options: root.variant-options;
+                                current: root.variant-index;
+                                choose(idx) => { root.action("variant", idx); }
+                            }
+                        }
+                        if root.selected == 9: VerticalLayout {
+                            alignment: start;
+                            spacing: 5px;
+                            HudText { text: "卡片外观"; color: Hud.muted; font-size: 11px; }
+                            HudSegmented {
+                                options: [root.variant-options[0], root.variant-options[1], root.variant-options[2], root.variant-options[3]];
+                                current: root.variant-index;
+                                choose(idx) => { root.action("variant", idx); }
+                            }
+                            HudSegmented {
+                                options: [root.variant-options[4], root.variant-options[5], root.variant-options[6]];
+                                current: root.variant-index - 4;
+                                choose(idx) => { root.action("variant", idx + 4); }
+                            }
+                            HudText { text: "歌词效果 · 所有歌词卡片"; color: Hud.muted; font-size: 11px; }
+                            for row in [0, 5]: HudSegmented {
+                                options: [root.lyric-effects[row], root.lyric-effects[row+1], root.lyric-effects[row+2], root.lyric-effects[row+3], root.lyric-effects[row+4]];
+                                current: root.lyric-effect - row;
+                                choose(idx) => { root.action("lyric-effect", row + idx); }
+                            }
+                            HorizontalLayout {
+                                height: 26px; vertical-stretch: 0;
+                                HudText { text: "显示音乐播控栏"; horizontal-stretch: 1; }
+                                HudToggle { label: "显示音乐播控栏"; checked: root.lyric-controls; toggled(v) => { root.action("lyric-controls", v ? 1 : 0); } }
+                            }
+                        }
+                        // 时钟专属选项
+                        if root.selected == 0: VerticalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            Rectangle { height: 1px; vertical-stretch: 0; background: Hud.line; }
+                            HorizontalLayout {
+                                height: 26px; vertical-stretch: 0;
+                                HudText { text: "显示秒数"; horizontal-stretch: 1; }
+                                HudToggle { y: (parent.height - self.height) / 2; label: "显示秒数"; checked: root.seconds; toggled(v) => { root.action("seconds", v ? 1 : 0); } }
+                            }
+                            HorizontalLayout {
+                                height: 26px; vertical-stretch: 0;
+                                HudText { text: "显示日期与星期"; horizontal-stretch: 1; }
+                                HudToggle { y: (parent.height - self.height) / 2; label: "显示日期与星期"; checked: root.date-on; toggled(v) => { root.action("date", v ? 1 : 0); } }
+                            }
+                        }
+                        // 倒数日专属选项
+                        if root.selected == 3: VerticalLayout {
+                            alignment: start;
+                            spacing: 6px;
+                            Rectangle { height: 1px; vertical-stretch: 0; background: Hud.line; }
+                            HudText { text: "事件名称"; color: Hud.muted; font-size: 11px; }
+                            HudInput {
+                                input-label: "事件名称";
+                                placeholder-text: "例如：新年倒计时";
+                                text <=> root.event-name;
+                                edited(v) => { root.action("event", 0); }
+                            }
+                            HudText { text: "目标日期"; color: Hud.muted; font-size: 11px; }
+                            HudInput {
+                                input-label: "目标日期";
+                                placeholder-text: "YYYY-MM-DD";
+                                text <=> root.event-date;
+                                edited(v) => { root.action("event", 0); }
+                                accepted => { root.action("event", 1); }
+                            }
+                        }
+                        // 待办事项专属选项
+                        if root.selected == 7: VerticalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            Rectangle { height: 1px; vertical-stretch: 0; background: Hud.line; }
+                            HorizontalLayout {
+                                height: 26px; vertical-stretch: 0;
+                                HudText { text: "隐藏已完成"; horizontal-stretch: 1; }
+                                HudToggle { y: (parent.height - self.height) / 2; label: "隐藏已完成"; checked: root.hide-done; toggled(v) => { root.action("hide", v ? 1 : 0); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                HudInput {
+                                    horizontal-stretch: 1;
+                                    input-label: "添加待办";
+                                    placeholder-text: "输入待办内容，回车添加";
+                                    text <=> root.task-text;
+                                    accepted => { root.action("add", 0); }
+                                }
+                                HudPillBtn {
+                                    label: "添加";
+                                    emphasized: true;
+                                    height: 32px;
+                                    activated => { root.action("add", 0); }
+                                }
+                            }
+                            for item[i] in root.tasks: Rectangle {
+                                height: 32px;
+                                border-radius: 9px;
+                                background: Hud.surface;
+                                border-width: 1px;
+                                border-color: Hud.line;
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    spacing: 6px;
+                                    HudIconBtn {
+                                        width: 24px; height: 24px; icon-size: 12px;
+                                        y: (parent.height - self.height) / 2;
+                                        icon: item.done ? "check" : "todo";
+                                        selected: item.done;
+                                        hint: item.done ? "标为未完成" : "标为完成";
+                                        fire => { root.action("done", i); }
+                                    }
+                                    HudText {
+                                        text: item.label;
+                                        color: item.done ? Hud.muted : Hud.ink;
+                                        horizontal-stretch: 1;
+                                        font-size: 11.5px;
+                                    }
+                                    HudIconBtn {
+                                        width: 24px; height: 24px; icon-size: 12px;
+                                        y: (parent.height - self.height) / 2;
+                                        icon: "trash";
+                                        danger: true;
+                                        hint: "删除";
+                                        fire => { root.action("delete", i); }
+                                    }
+                                }
+                            }
+                        }
+                        // 天气预报专属选项
+                        if root.selected == 5: VerticalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            Rectangle { height: 1px; vertical-stretch: 0; background: Hud.line; }
+                            HorizontalLayout {
+                                height: 20px; vertical-stretch: 0;
+                                HudText { text: "定位方式"; color: Hud.muted; font-size: 11px; horizontal-stretch: 1; }
+                                if root.weather-city != "": HudText { text: "当前：" + root.weather-city; color: Hud.secondary; font-size: 11px; }
+                            }
+                            HudSegmented {
+                                options: ["自动定位", "手动城市"];
+                                current: root.weather-auto-ip ? 0 : 1;
+                                choose(idx) => { root.action("weather-loc", idx); }
+                            }
+                            HudText { text: "温度单位"; color: Hud.muted; font-size: 11px; }
+                            HudSegmented {
+                                options: ["摄氏 °C", "华氏 °F"];
+                                current: root.weather-fahrenheit ? 1 : 0;
+                                choose(idx) => { root.action("weather-temp", idx); }
+                            }
+                            HudText { text: "风速单位"; color: Hud.muted; font-size: 11px; }
+                            HudSegmented {
+                                options: ["km/h", "m/s"];
+                                current: root.weather-wind-ms ? 1 : 0;
+                                choose(idx) => { root.action("weather-wind", idx); }
+                            }
+                            HudText { text: "刷新频率"; color: Hud.muted; font-size: 11px; }
+                            HudSegmented {
+                                options: ["15 分钟", "30 分钟", "60 分钟"];
+                                current: root.weather-interval-idx;
+                                choose(idx) => { root.action("weather-interval", idx); }
+                            }
+                            HorizontalLayout {
+                                height: 26px; vertical-stretch: 0;
+                                HudText { text: "空气质量 (AQI)"; horizontal-stretch: 1; }
+                                HudToggle { y: (parent.height - self.height) / 2; label: "空气质量 (AQI)"; checked: root.weather-aqi; toggled(v) => { root.action("weather-aqi", v ? 1 : 0); } }
+                            }
+                        }
+                        // 外设电量专属选项
+                        if root.selected == 6: VerticalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            Rectangle { height: 1px; vertical-stretch: 0; background: Hud.line; }
+                            HudScrub {
+                                icon: "battery";
+                                label: "低电量提醒阈值";
+                                low: 10; high: 50; reset: 20;
+                                value: root.dev-low-threshold;
+                                edited(v) => { root.action("dev-low", v); }
+                            }
+                            HudText { text: "轮询刷新周期"; color: Hud.muted; font-size: 11px; }
+                            HudSegmented {
+                                options: ["1 分钟", "2 分钟", "4 分钟", "10 分钟"];
+                                current: root.dev-poll-idx;
+                                choose(idx) => { root.action("dev-poll", idx); }
+                            }
+                            HorizontalLayout {
+                                height: 26px; vertical-stretch: 0;
+                                HudText { text: "显示离线设备"; horizontal-stretch: 1; }
+                                HudToggle { y: (parent.height - self.height) / 2; label: "显示离线设备"; checked: root.dev-show-offline; toggled(v) => { root.action("dev-offline", v ? 1 : 0); } }
+                            }
+                            HorizontalLayout {
+                                height: 26px; vertical-stretch: 0;
+                                HudText { text: "显示耳机分耳与充电盒"; horizontal-stretch: 1; }
+                                HudToggle { y: (parent.height - self.height) / 2; label: "显示耳机分耳与充电盒"; checked: root.dev-earbuds-detail; toggled(v) => { root.action("dev-earbuds", v ? 1 : 0); } }
+                            }
+                        }
+                        // 陪伴聊天专属入口
+                        if root.selected == 8: HudPillBtn {
+                            label: "打开陪伴聊天 ↗";
+                            icon: "companion";
+                            emphasized: true;
+                            activated => { root.action("open-chat", 0); }
+                        }
+                        if root.widget-hint != "": HudText {
+                            text: root.widget-hint;
+                            color: Hud.muted;
+                            font-size: 11px;
+                            wrap: word-wrap;
                         }
                     }
-                    HorizontalLayout { Caption { text: "显示秒数"; horizontal-stretch: 1; } JellyToggle { label: "显示秒数"; checked: root.seconds; changed(v) => { root.action("seconds", v ? 1 : 0); } } }
-                    HorizontalLayout { Caption { text: "显示日期与星期"; horizontal-stretch: 1; } JellyToggle { label: "显示日期与星期"; checked: root.date-on; changed(v) => { root.action("date", v ? 1 : 0); } } }
                 }
-                if root.selected == 3: VerticalLayout {
-                    spacing: Theme.item-gap;
-                    Caption { text: "倒数日标题和目标日期"; }
-                    SettingInput { input-label: "事件名称"; text <=> root.event-name; placeholder-text: "事件名称"; edited(v) => { root.action("event", 0); } }
-                    SettingInput { input-label: "目标日期"; text <=> root.event-date; placeholder-text: "YYYY-MM-DD"; edited(v) => { root.action("event", 0); } accepted => {root.action("event", 1);} }
+
+                // 3) 尺寸与位置
+                HudSection {
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 12px;
+                        spacing: 8px;
+                        HudText { text: "尺寸与位置"; font-weight: 600; color: Hud.secondary; font-size: 11px; }
+                        HudScrub {
+                            icon: "scale";
+                            label: "缩放比例";
+                            low: 60; high: 180; reset: 100;
+                            value: root.card-scale;
+                            enabled: !root.card-locked;
+                            edited(v) => { root.resize-card(root.selected, v); }
+                        }
+                        for names[line] in [["左上","顶中","右上"],["左中","居中","右中"],["左下","底中","右下"]]: HorizontalLayout {
+                            spacing: 6px;
+                            for name[col] in names: HudPillBtn {
+                                horizontal-stretch: 1;
+                                height: 28px;
+                                font-size: 11px;
+                                label: name;
+                                enabled: !root.card-locked;
+                                activated => { root.action("anchor", line * 3 + col); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            HudPillBtn {
+                                horizontal-stretch: 1;
+                                height: 28px;
+                                font-size: 11px;
+                                label: "默认位置";
+                                enabled: !root.card-locked;
+                                activated => { root.action("anchor", -1); }
+                            }
+                            HudPillBtn {
+                                horizontal-stretch: 1;
+                                height: 28px;
+                                font-size: 11px;
+                                label: "默认大小";
+                                enabled: !root.card-locked;
+                                activated => { root.resize-card(root.selected, 100); }
+                            }
+                            HudPillBtn {
+                                horizontal-stretch: 1;
+                                height: 28px;
+                                font-size: 11px;
+                                icon: root.card-locked ? "lock" : "unlock";
+                                label: root.card-locked ? "已锁定" : "锁定";
+                                emphasized: root.card-locked;
+                                activated => { root.action("lock", root.selected); }
+                            }
+                        }
+                        HudText {
+                            text: "锁定后空白区穿透桌面图标，内部功能按钮仍可直接点击。";
+                            color: Hud.muted; font-size: 10.5px; wrap: word-wrap;
+                        }
+                        if root.show-hide-btn: HudPillBtn {
+                            height: 28px;
+                            font-size: 11px;
+                            icon: "preview";
+                            label: "从桌面隐藏此组件";
+                            danger: true;
+                            activated => { root.action("hide-widget", 0); }
+                        }
+                    }
                 }
-                if root.selected == 7: VerticalLayout {
-                    spacing: Theme.item-gap;
-                    HorizontalLayout { Caption { text: "隐藏已完成"; horizontal-stretch: 1; } JellyToggle { label: "隐藏已完成"; checked: root.hide-done; changed(v) => { root.action("hide", v ? 1 : 0); } } }
-                    HorizontalLayout {
+
+                // 4) 所在显示器（仅多屏或绑定特定屏幕时展示）
+                if root.screens.length > 2 || root.target-screen != 0: HudSection {
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 12px;
                         spacing: 6px;
-                        SettingInput { input-label: "添加待办"; text <=> root.task-text; placeholder-text: "添加待办"; accepted => { root.action("add", 0); } }
-                        QuietButton { label: "添加"; activated => { root.action("add", 0); } }
+                        HorizontalLayout {
+                            height: 20px; vertical-stretch: 0;
+                            spacing: 6px;
+                            EditorGlyph { width: 13px; height: 13px; icon: "monitor"; tint: Hud.secondary; }
+                            HudText {
+                                text: root.target-screen < 0 ? "原显示器已断开，暂用主屏" : "所在显示器";
+                                font-weight: 600; color: Hud.secondary; font-size: 11px;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        for screen[i] in root.screens: HudPillBtn {
+                            height: 28px;
+                            font-size: 11px;
+                            label: screen;
+                            enabled: !root.card-locked;
+                            emphasized: root.target-screen == i;
+                            activated => { root.action("screen", i); }
+                        }
                     }
-                    for item[i] in root.tasks: HorizontalLayout {
-                        min-height: 32px; spacing: 6px;
-                        QuietButton { label: item.done ? "✓" : "○"; activated => { root.action("done", i); } }
-                        Caption { text: item.label; horizontal-stretch: 1; }
-                        QuietButton { label: "删除"; danger: true; activated => { root.action("delete", i); } }
-                    }
-                }
-                if root.selected == 8: VerticalLayout {
-                    spacing: Theme.item-gap;
-                    Caption { text: "自动跟随当前激活人格与灵动岛状态，切换主题包时保留开关与位置。"; wrap: word-wrap; }
-                    QuietButton { label: "打开陪伴聊天 ↗"; emphasized: true; activated => { root.action("open-chat", 0); } }
-                }
-                if root.selected == 1 || root.selected == 2 || root.selected == 5 || root.selected == 6: Caption {
-                    text: "调整样式、透明度、尺寸与位置后将即时应用到桌面组件。";
-                    wrap: word-wrap;
                 }
             }
-            Rectangle { vertical-stretch: 1; }
         }
     }
 }
 
-/// 独立轻量组件属性浮窗（点击桌面组件右上角齿轮时直接弹出，不最小化其他窗口）
+/// 独立轻量组件属性浮窗（点击日常桌面组件右上角齿轮弹出，采用图 1 深色 HUD 风格）
 export component WidgetPanelWindow inherits Window {
     title: "Lumi · 组件属性";
     no-frame: true;
@@ -356,9 +1167,37 @@ export component WidgetPanelWindow inherits Window {
     in property <bool> card-locked: false;
     in property <int> card-scale: 100;
     in property <int> material;
-    in property <int> global-material;
+    in property <string> material-label: "";
+    in property <int> card-theme-mode: 0;
+    in property <int> card-ambient-mode: 0;
+    in property <int> global-theme-mode: 0;
+    in property <bool> show-glass: false;
+    in property <int> card-glass: 62;
+    in property <bool> card-glass-custom: false;
+    in property <string> card-glass-text: "";
+    in property <int> global-glass: 62;
+    in property <bool> day-night: false;
+    in property <bool> show-opacity: true;
     in property <int> opacity-value;
-    in property <int> clock-style;
+    in property <[string]> size-options;
+    in property <int> size-index: 0;
+    in property <string> size-dim-text: "";
+    in property <[string]> variant-options;
+    in property <int> variant-index: 0;
+    in property <[string]> lyric-effects;
+    in property <int> lyric-effect;
+    in property <bool> lyric-controls;
+    in property <string> widget-hint;
+    in property <bool> weather-auto-ip: false;
+    in property <string> weather-city: "";
+    in property <bool> weather-fahrenheit: false;
+    in property <bool> weather-wind-ms: false;
+    in property <int> weather-interval-idx: 1;
+    in property <bool> weather-aqi: true;
+    in property <int> dev-low-threshold: 20;
+    in property <int> dev-poll-idx: 2;
+    in property <bool> dev-show-offline: true;
+    in property <bool> dev-earbuds-detail: true;
     in property <bool> seconds;
     in property <bool> date-on;
     in property <bool> hide-done;
@@ -375,24 +1214,32 @@ export component WidgetPanelWindow inherits Window {
     in-out property <string> event-date;
     in-out property <string> task-text;
     in-out property <bool> dark;
+    in-out property <bool> hud-dark: true;
+    // 面板主题模式：0=跟随系统，1=白色，2=暗色
+    in-out property <int> hud-mode: 2;
     in-out property <int> accent;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
     callback action(string, int);
     callback resize-card(int, int);
     callback close-panel();
     callback move-window(float, float);
     callback resize-panel(float);
-    changed dark => { Theme.dark-mode = root.dark; }
+    changed dark => {
+        Theme.dark-mode = root.dark;
+        if root.hud-mode == 0 { Hud.dark-mode = root.dark; }
+    }
+    changed hud-dark => { Hud.dark-mode = root.hud-dark; }
+    changed hud-mode => { Hud.dark-mode = root.hud-mode == 0 ? root.dark : root.hud-mode == 2; }
     changed accent => { Theme.accent-index = root.accent; }
     forward-focus: keys;
-    in property <bool> can-undo;
-    in property <bool> can-redo;
     keys := FocusScope {
         key-pressed(event) => {
             if event.modifiers.control && (event.text == "z" || event.text == "Z") {
-                root.action("undo",0); return accept;
+                root.action("undo", 0); return accept;
             }
             if event.modifiers.control && (event.text == "y" || event.text == "Y") {
-                root.action("redo",0); return accept;
+                root.action("redo", 0); return accept;
             }
             if event.text == Key.Escape {
                 root.close-panel();
@@ -402,21 +1249,21 @@ export component WidgetPanelWindow inherits Window {
         }
     }
 
-    // 外层 16px 透明留白用于完整承接柔和外阴影
-    card := Surface {
+    card := HudCard {
         elevated: true;
+        radius: 20px;
         x: 16px;
         y: 12px;
         width: max(300px, root.width - 32px);
         height: max(200px, root.height - 32px);
 
         VerticalLayout {
-            padding: Theme.row-inset;
-            spacing: Theme.item-gap;
+            padding: 14px;
+            spacing: 10px;
 
-            // 顶部标题栏：左键可拖拽移动整个属性浮窗
+            // 单行精致可拖拽顶栏
             Rectangle {
-                height: 34px;
+                height: 32px;
                 TouchArea {
                     mouse-cursor: move;
                     private property <length> start-x;
@@ -434,36 +1281,50 @@ export component WidgetPanelWindow inherits Window {
                     }
                 }
                 HorizontalLayout {
-                    spacing: 8px;
-                    Caption {
+                    spacing: 4px;
+                    VerticalLayout {
+                        alignment: center;
+                        EditorGlyph {
+                            width: 15px; height: 15px;
+                            icon: ["clock","music","hardware","countdown","calendar","weather","battery","todo","companion"][clamp(root.selected, 0, 8)];
+                            tint: Hud.accent;
+                        }
+                    }
+                    HudText {
                         text: root.card-title;
                         font-weight: 600;
-                        font-size: Theme.heading-size;
+                        font-size: 13.5px;
                         horizontal-stretch: 1;
                     }
-                    QuietButton {
-                        label: "关闭";
-                        activated => { root.close-panel(); }
+                    HudIconBtn { icon: "undo"; enabled: root.can-undo; hint: "撤销 (Ctrl+Z)"; fire => { root.action("undo", 0); } }
+                    HudIconBtn { icon: "redo"; enabled: root.can-redo; hint: "重做 (Ctrl+Y)"; fire => { root.action("redo", 0); } }
+                    HudIconBtn {
+                        icon: root.hud-mode == 0 ? "monitor" : root.hud-mode == 1 ? "sun" : "moon";
+                        hint: root.hud-mode == 0 ? "面板：跟随系统（点击切白色）" : root.hud-mode == 1 ? "面板：白色（点击切暗色）" : "面板：暗色（点击跟随系统）";
+                        fire => { root.hud-mode = root.hud-mode == 2 ? 0 : root.hud-mode + 1; }
                     }
+                    HudIconBtn { icon: "close"; hint: "关闭 (Esc)"; fire => { root.close-panel(); } }
                 }
             }
 
-            HorizontalLayout {
-                spacing: Theme.item-gap;
-                QuietButton { label: "撤销"; enabled: root.can-undo; activated => {root.action("undo",0);} }
-                QuietButton { label: "重做"; enabled: root.can-redo; activated => {root.action("redo",0);} }
-                if root.save-failed: QuietButton { label: "重试"; activated => {root.action("retry",0);} }
-                if root.save-failed: QuietButton { label: "放弃草稿"; activated => {root.action("discard",0);} }
+            if root.save-failed: HorizontalLayout {
+                spacing: 6px;
+                HudPillBtn { horizontal-stretch: 1; label: "重试保存"; emphasized: true; activated => { root.action("retry", 0); } }
+                HudPillBtn { horizontal-stretch: 1; label: "放弃草稿"; danger: true; activated => { root.action("discard", 0); } }
             }
+
             if root.error-message != "": Rectangle {
-                height: 36px;
-                border-radius: Theme.control-radius;
-                background: Theme.accent-soft;
-                Caption {
+                height: 32px;
+                border-radius: 10px;
+                background: Hud.fill;
+                border-width: 1px;
+                border-color: Hud.accent.with-alpha(0.5);
+                HudText {
                     x: 10px;
                     width: parent.width - 20px;
                     height: 100%;
                     text: root.error-message;
+                    font-size: 11px;
                     horizontal-alignment: center;
                 }
             }
@@ -474,9 +1335,38 @@ export component WidgetPanelWindow inherits Window {
                 card-locked: root.card-locked;
                 card-scale: root.card-scale;
                 material: root.material;
-                global-material: root.global-material;
+                material-label: root.material-label;
+                card-theme-mode: root.card-theme-mode;
+                card-ambient-mode: root.card-ambient-mode;
+                global-theme-mode: root.global-theme-mode;
+                show-glass: root.show-glass;
+                card-glass: root.card-glass;
+                card-glass-custom: root.card-glass-custom;
+                card-glass-text: root.card-glass-text;
+                global-glass: root.global-glass;
+                day-night: root.day-night;
+                show-opacity: root.show-opacity;
                 opacity-value: root.opacity-value;
-                clock-style: root.clock-style;
+                size-options: root.size-options;
+                size-index: root.size-index;
+                size-dim-text: root.size-dim-text;
+                variant-options: root.variant-options;
+                variant-index: root.variant-index;
+                lyric-effects: root.lyric-effects;
+                lyric-effect: root.lyric-effect;
+                lyric-controls: root.lyric-controls;
+                widget-hint: root.widget-hint;
+                weather-auto-ip: root.weather-auto-ip;
+                weather-city: root.weather-city;
+                weather-fahrenheit: root.weather-fahrenheit;
+                weather-wind-ms: root.weather-wind-ms;
+                weather-interval-idx: root.weather-interval-idx;
+                weather-aqi: root.weather-aqi;
+                dev-low-threshold: root.dev-low-threshold;
+                dev-poll-idx: root.dev-poll-idx;
+                dev-show-offline: root.dev-show-offline;
+                dev-earbuds-detail: root.dev-earbuds-detail;
+                show-hide-btn: true;
                 seconds: root.seconds;
                 date-on: root.date-on;
                 hide-done: root.hide-done;
@@ -495,7 +1385,7 @@ export component WidgetPanelWindow inherits Window {
             }
         }
 
-        // 右侧边缘隐形调宽拖拽热区（宽度灵活变化，340px..=560px）
+        // 右侧边缘拖拽调宽手柄
         resize-edge := TouchArea {
             x: parent.width - 8px;
             y: 48px;
@@ -519,14 +1409,15 @@ export component WidgetPanelWindow inherits Window {
                 width: 3px;
                 height: 44px;
                 border-radius: 2px;
-                background: resize-edge.has-hover || resize-edge.pressed ? Theme.accent-primary : Theme.border-strong;
+                background: resize-edge.has-hover || resize-edge.pressed ? Hud.accent : Hud.muted;
                 opacity: resize-edge.has-hover || resize-edge.pressed ? 0.9 : 0.35;
-                animate opacity { duration: 150ms; }
+                animate opacity { duration: Hud.fade; }
             }
         }
     }
 }
 
+/// 全屏桌面组件编辑模式：图 1 深色 HUD 风格 + 底部统一悬浮控制坞 + 无裁切阴影实时画布
 export component DesktopEditor inherits Window {
     title: "Lumi · 桌面组件编辑";
     no-frame: true;
@@ -540,9 +1431,38 @@ export component DesktopEditor inherits Window {
     in property <[EditorTask]> tasks;
     in property <int> selected: -1;
     in property <int> material;
+    in property <string> material-label: "";
+    in property <int> card-theme-mode: 0;
+    in property <int> card-ambient-mode: 0;
+    in property <int> global-theme-mode: 0;
+    in property <bool> show-glass: false;
+    in property <int> card-glass: 62;
+    in property <bool> card-glass-custom: false;
+    in property <string> card-glass-text: "";
+    in property <int> global-glass: 62;
+    in property <bool> day-night: false;
     in property <int> global-material;
+    in property <bool> show-opacity: true;
     in property <int> opacity-value;
-    in property <int> clock-style;
+    in property <[string]> size-options;
+    in property <int> size-index: 0;
+    in property <string> size-dim-text: "";
+    in property <[string]> variant-options;
+    in property <int> variant-index: 0;
+    in property <[string]> lyric-effects;
+    in property <int> lyric-effect;
+    in property <bool> lyric-controls;
+    in property <string> widget-hint;
+    in property <bool> weather-auto-ip: false;
+    in property <string> weather-city: "";
+    in property <bool> weather-fahrenheit: false;
+    in property <bool> weather-wind-ms: false;
+    in property <int> weather-interval-idx: 1;
+    in property <bool> weather-aqi: true;
+    in property <int> dev-low-threshold: 20;
+    in property <int> dev-poll-idx: 2;
+    in property <bool> dev-show-offline: true;
+    in property <bool> dev-earbuds-detail: true;
     in property <bool> seconds;
     in property <bool> date-on;
     in property <bool> hide-done;
@@ -558,61 +1478,82 @@ export component DesktopEditor inherits Window {
     in-out property <string> event-date;
     in-out property <string> task-text;
     in-out property <bool> dark;
+    in-out property <bool> hud-dark: true;
+    // 面板主题模式：0=跟随系统，1=白色，2=暗色
+    in-out property <int> hud-mode: 2;
     in-out property <int> accent;
-    private property <bool> guides: false;
+    in property <int> view-screen;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
     in-out property <bool> clean: false;
-    changed clean => { root.action("preview", -1); }
+    private property <bool> guides: false;
     private property <bool> confirm-reset: false;
     private property <bool> show-materials: false;
     private property <string> dock-tip: "";
-    private property <length> panel-width: 420px;
-    private property <bool> panel-left: root.selected >= 0 && root.tiles[root.selected].left * 1px > root.width / 2;
-    callback action(string,int);
-    callback place(int,float,float);
-    callback resize(int,int);
+    private property <length> panel-width: 396px;
+    private property <int> gesture: -1;
+    private property <bool> panel-left: root.selected >= 0 && root.selected < root.tiles.length && root.tiles[root.selected].left * 1px > root.width / 2;
+    private property <length> dock-w: min(root.width - 28px, 788px);
+    private property <length> dock-h: 108px;
+    private property <length> dock-y: root.height - self.dock-h - 16px;
+    callback action(string, int);
+    callback place(int, float, float);
+    callback resize(int, int);
     callback finish(bool);
-    changed dark => { Theme.dark-mode = root.dark; }
+    changed clean => { root.action("preview", -1); }
+    changed dark => {
+        Theme.dark-mode = root.dark;
+        if root.hud-mode == 0 { Hud.dark-mode = root.dark; }
+    }
+    changed hud-dark => { Hud.dark-mode = root.hud-dark; }
+    changed hud-mode => { Hud.dark-mode = root.hud-mode == 0 ? root.dark : root.hud-mode == 2; }
     changed accent => { Theme.accent-index = root.accent; }
     forward-focus: keys;
-    in property <bool> can-undo;
-    in property <bool> can-redo;
     keys := FocusScope {
         key-pressed(event) => {
             if root.trial {
-                if event.text == Key.Escape {root.action("discard-plan",0);}
+                if event.text == Key.Escape { root.action("discard-plan", 0); }
                 return accept;
             }
             if event.modifiers.control && (event.text == "z" || event.text == "Z") {
-                root.action("undo",0); return accept;
+                root.action("undo", 0); return accept;
             }
             if event.modifiers.control && (event.text == "y" || event.text == "Y") {
-                root.action("redo",0); return accept;
+                root.action("redo", 0); return accept;
             }
             if event.text == Key.Escape && !root.busy {
                 if root.gesture >= 0 { root.gesture = -1; }
-                else if root.clean {root.clean=false;}
-                else if root.selected != -1 {root.action("select",-1);}
-                else {root.finish(false);}
+                else if root.show-materials { root.show-materials = false; }
+                else if root.clean { root.clean = false; }
+                else if root.selected != -1 { root.action("select", -1); }
+                else { root.finish(false); }
                 return accept;
             }
-            if (event.text == "h" || event.text == "H") && root.selected < 0 {root.clean = !root.clean;return accept;}
+            if (event.text == "h" || event.text == "H") && root.selected < 0 {
+                root.clean = !root.clean;
+                return accept;
+            }
             return reject;
         }
     }
+
+    // 避让参考框
     if root.guides && !root.clean && !root.trial: Rectangle {
         for r in root.obstacles: Rectangle {
             x: r.left * 1px; y: r.top * 1px;
             width: r.wide * 1px; height: r.tall * 1px;
-            border-radius:Theme.control-radius; border-color:Theme.accent-primary; border-width:2px;
-            background: Theme.accent-primary.with-alpha(0.12);
+            border-radius: 10px;
+            border-color: Hud.accent;
+            border-width: 1.5px;
+            background: Hud.accent.with-alpha(0.14);
         }
     }
-    in property <int> view-screen;
-    private property <int> gesture: -1;
+
+    // 桌面组件实时画布（外扩阴影区域零裁切，与真实桌面 1:1 一致）
     for tile[i] in root.tiles: Rectangle {
         visible: tile.active && tile.wide > 0 && tile.tall > 0;
         property <bool> manipulating: root.gesture == i;
-        changed manipulating => {if !self.manipulating { self.dx=0px; self.dy=0px; self.factor=1; }}
+        changed manipulating => { if !self.manipulating { self.dx = 0px; self.dy = 0px; self.factor = 1; } }
         property <length> dx;
         property <length> dy;
         property <float> factor: 1;
@@ -620,18 +1561,32 @@ export component DesktopEditor inherits Window {
         y: tile.top * 1px + self.dy;
         width: tile.wide * self.factor * 1px;
         height: tile.tall * self.factor * 1px;
+
+        // 渲染含物理双层外阴影的真实离屏图像（绝不对父容器设置 clip: true）
         Image {
-            source:tile.image; width:100%;height:100%;image-fit:fill;
-            opacity: root.ambient && !drag.has-hover && root.selected != i ? 0.72 : 1.0;
-            animate opacity { duration: 240ms; easing: ease-out; }
+            source: tile.image;
+            x: -tile.pad-x * parent.factor * 1px;
+            y: -tile.pad-top * parent.factor * 1px;
+            width: (tile.wide + tile.pad-x * 2) * parent.factor * 1px;
+            height: (tile.tall + tile.pad-top + tile.pad-bottom) * parent.factor * 1px;
+            image-fit: fill;
+            opacity: tile.effective-ambient && !drag.has-hover && root.selected != i ? 0.72 : 1.0;
+            animate opacity { duration: 220ms; easing: ease-out; }
         }
-        border-radius:Theme.card-radius;
-        border-color: !root.clean && !root.trial && (drag.has-hover || root.selected == i) ? Theme.accent-primary : transparent;
-        border-width:1px;
+
+        // 悬停/选中高亮轮廓
+        Rectangle {
+            visible: !root.clean && !root.trial && (drag.has-hover || root.selected == i);
+            width: 100%; height: 100%;
+            border-radius: 18px;
+            border-color: root.selected == i ? Hud.accent : Hud.accent.with-alpha(0.65);
+            border-width: root.selected == i ? 1.5px : 1px;
+        }
+
         cycle-delay := Timer {
             interval: 350ms;
             running: false;
-            triggered => { self.running = false; if !root.clean && !root.trial && !root.busy {root.action("cycle",i);} }
+            triggered => { self.running = false; if !root.clean && !root.trial && !root.busy { root.action("cycle", i); } }
         }
         drag := TouchArea {
             enabled: !root.clean && !root.trial && !root.busy;
@@ -639,10 +1594,10 @@ export component DesktopEditor inherits Window {
             private property <length> start-x;
             private property <length> start-y;
             pointer-event(event) => {
-                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {root.action("select",i);}
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right { root.action("select", i); }
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                    root.gesture=i;
-                    self.start-x=self.mouse-x; self.start-y=self.mouse-y;
+                    root.gesture = i;
+                    self.start-x = self.mouse-x; self.start-y = self.mouse-y;
                 }
                 if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.gesture == i && !tile.locked {
                     parent.dx += self.mouse-x - self.start-x;
@@ -651,44 +1606,35 @@ export component DesktopEditor inherits Window {
                         cycle-delay.running = true;
                     }
                     if abs(parent.dx) + abs(parent.dy) > 2px {
-                        root.place(i,parent.x / 1px,parent.y / 1px);
+                        root.place(i, parent.x / 1px, parent.y / 1px);
                     }
-                    parent.dx=0px; parent.dy=0px;
+                    parent.dx = 0px; parent.dy = 0px;
                 }
-                if event.kind == PointerEventKind.cancel || event.kind == PointerEventKind.up {root.gesture=-1;}
+                if event.kind == PointerEventKind.cancel || event.kind == PointerEventKind.up { root.gesture = -1; }
             }
             moved => {
                 if self.pressed && root.gesture == i && !tile.locked {
-                    // 连续自由拖动，不再强制 8px 网格跳动，落点交由轻度边缘吸附处理
                     parent.dx = parent.dx + self.mouse-x - self.start-x;
                     parent.dy = parent.dy + self.mouse-y - self.start-y;
                 }
             }
-            double-clicked => { cycle-delay.running = false; root.action("select",i); }
+            double-clicked => { cycle-delay.running = false; root.action("select", i); }
         }
-        if !root.clean && !root.trial && i == 0 && root.clock-style >= 3: QuietButton {
-            x:parent.width - self.width - min(108px,parent.width / 3); y:14px; height:26px;
-            label:"切换字体"; activated=>{root.action("clock",root.clock-style == 3 ? 4 : 3);}
-        }
-        // 右上角图标胶囊：与日常桌面悬浮胶囊 1:1 视觉统一（设置齿轮 + 锁定/解锁）
-        if !root.clean && !root.trial: Rectangle {
+
+        // 右上角图 1 深色玻璃悬浮胶囊（设置齿轮 + 锁定/解锁）
+        if !root.clean && !root.trial: HudCard {
             visible: root.selected != i && (drag.has-hover || tools.has-hover || gear-btn.has-hover || lock-btn.has-hover);
-            height: 32px; width: 76px; x: parent.width - self.width + 10px; y: -12px;
-            background: Theme.bg-card;
-            border-radius: 16px;
-            border-width: 1px;
-            border-color: Theme.border-strong;
-            drop-shadow-color: Theme.card-shadow;
-            drop-shadow-blur: 14px;
-            drop-shadow-offset-y: 4px;
+            pill: true;
+            elevated: true;
+            height: 30px; width: 68px; x: parent.width - self.width + 6px; y: -12px;
             tools := TouchArea {}
             Rectangle {
-                x: 8px; y: 3px; width: 26px; height: 26px; border-radius: 13px;
-                background: gear-btn.has-hover ? Theme.accent-soft : transparent;
+                x: 5px; y: 3px; width: 24px; height: 24px; border-radius: 12px;
+                background: gear-btn.has-hover ? Hud.hover : transparent;
                 EditorGlyph {
-                    x: 5px; y: 5px;
+                    x: 4px; y: 4px; width: 16px; height: 16px;
                     icon: "gear";
-                    tint: gear-btn.has-hover ? Theme.accent-primary : #8B82AD;
+                    tint: gear-btn.has-hover ? Hud.ink : Hud.secondary;
                 }
                 gear-btn := TouchArea {
                     mouse-cursor: pointer;
@@ -696,12 +1642,12 @@ export component DesktopEditor inherits Window {
                 }
             }
             Rectangle {
-                x: 42px; y: 3px; width: 26px; height: 26px; border-radius: 13px;
-                background: lock-btn.has-hover ? Theme.accent-soft : transparent;
+                x: 39px; y: 3px; width: 24px; height: 24px; border-radius: 12px;
+                background: lock-btn.has-hover ? Hud.hover : transparent;
                 EditorGlyph {
-                    x: 5px; y: 5px;
+                    x: 4px; y: 4px; width: 16px; height: 16px;
                     icon: tile.locked ? "lock" : "unlock";
-                    tint: tile.locked ? Theme.accent-primary : #F58220;
+                    tint: tile.locked ? Hud.accent : #f59e0b;
                 }
                 lock-btn := TouchArea {
                     mouse-cursor: pointer;
@@ -710,259 +1656,594 @@ export component DesktopEditor inherits Window {
             }
         }
 
-        // 右下角圆弧缩放手柄：与日常桌面圆弧角标统一
+        // 右下角圆弧缩放手柄
         if !root.clean && !root.trial && !tile.locked: resize-corner := TouchArea {
             width: 22px; height: 22px; x: parent.width - 14px; y: parent.height - 14px;
             mouse-cursor: nwse-resize;
             Path {
                 width: 16px; height: 16px; x: 2px; y: 2px;
                 viewbox-width: 16; viewbox-height: 16;
-                stroke: resize-corner.has-hover || resize-corner.pressed ? Theme.accent-primary : Theme.text-secondary;
+                stroke: resize-corner.has-hover || resize-corner.pressed ? Hud.accent : Hud.secondary;
                 stroke-width: resize-corner.has-hover || resize-corner.pressed ? 2.4px : 2.0px;
                 fill: transparent;
                 commands: "M 13 4 A 9 9 0 0 1 4 13";
             }
             private property <length> start;
-            pointer-event(e)=>{
-                if e.kind==PointerEventKind.down {root.gesture=i; self.start=self.mouse-x + self.mouse-y;}
-                if e.kind==PointerEventKind.up && root.gesture == i {root.resize(i,round(tile.scale * parent.factor));parent.factor=1;root.gesture=-1;}
-                if e.kind==PointerEventKind.cancel {parent.factor=1;root.gesture=-1;}
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down { root.gesture = i; self.start = self.mouse-x + self.mouse-y; }
+                if e.kind == PointerEventKind.up && root.gesture == i { root.resize(i, round(tile.scale * parent.factor)); parent.factor = 1; root.gesture = -1; }
+                if e.kind == PointerEventKind.cancel { parent.factor = 1; root.gesture = -1; }
             }
-            moved=>{
-                if self.pressed && root.gesture == i {parent.factor=clamp(parent.factor + (self.mouse-x + self.mouse-y - self.start) / ((tile.wide + tile.tall)*1px),60/tile.scale,180/tile.scale);}
-            }
-            double-clicked=>{root.resize(i,100);}
-        }
-    }
-
-    if !root.clean && !root.trial: Surface {
-        elevated: true;
-        pill: true;
-        x:14px;y:12px;width:214px;height:42px;
-        HorizontalLayout {padding-left:8px;padding-right:8px;padding-top:5px;padding-bottom:5px;spacing:6px;
-            QuietButton {horizontal-stretch:1;label:"桌面布局";emphasized:root.selected==-3;activated=>{root.action("select",root.selected==-3 ? -1 : -3);}}
-            QuietButton {horizontal-stretch:1;label:"桌面选项";emphasized:root.selected==-2;activated=>{root.action("select",root.selected==-2 ? -1 : -2);}}
-        }
-    }
-    if !root.clean && !root.trial && root.width >= 560px: Surface {
-        elevated: true;
-        pill: true;
-        x: root.width / 2 - self.width / 2; y:12px; width:144px; height:42px;
-        HorizontalLayout {padding-left:8px;padding-right:8px;padding-top:5px;padding-bottom:5px;spacing:6px;
-            QuietButton {horizontal-stretch:1;label:"撤销"; enabled:root.can-undo && !root.busy; activated=>{root.action("undo",0);}}
-            QuietButton {horizontal-stretch:1;label:"重做"; enabled:root.can-redo && !root.busy; activated=>{root.action("redo",0);}}
-        }
-    }
-    if !root.clean && !root.trial: Surface {
-        elevated: true;
-        pill: true;
-        x:root.width - self.width - 14px;y:12px;width:152px;height:42px;
-        HorizontalLayout {padding-left:8px;padding-right:8px;padding-top:5px;padding-bottom:5px;spacing:6px;
-            QuietButton {horizontal-stretch:1;label:"取消";activated=>{root.finish(false);}}
-            QuietButton {horizontal-stretch:1;label:root.busy?"保存中":"完成";emphasized:true;activated=>{root.finish(true);}}
-        }
-    }
-    if root.trial: Surface {
-        pill: true;
-        x:(root.width - self.width)/2;y:Theme.row-inset;
-        width:min(root.width - 24px,380px);height:Theme.row-height + Theme.item-gap * 2;
-        elevated:true;
-        HorizontalLayout {
-            padding-left: 14px; padding-right: 10px; padding-top: 6px; padding-bottom: 6px; spacing: Theme.item-gap;
-            Caption {text:"布局预览";horizontal-stretch:1;}
-            QuietButton {label:"返回";activated=>{root.action("discard-plan",0);}}
-            QuietButton {label:"应用布局";emphasized:true;activated=>{root.action("apply-plan",0);}}
-        }
-    }
-    if root.clean: Surface {
-        elevated: true; pill: true;
-        x: 14px; y: 12px; width: 132px; height: 40px;
-        HorizontalLayout { padding: 5px; QuietButton { horizontal-stretch: 1; label: "返回编辑 (H)"; activated => { root.clean = false; } } }
-    }
-
-    // 底部 Dock 悬停小胶囊提示
-    if !root.clean && !root.trial && !root.show-materials && root.dock-tip != "": Surface {
-        elevated: true;
-        pill: true;
-        x: root.width / 2 - self.width / 2;
-        y: root.height - 102px;
-        width: max(120px, tip-label.preferred-width + 26px);
-        height: 30px;
-        tip-label := Caption {
-            width: 100%; height: 100%;
-            text: root.dock-tip;
-            horizontal-alignment: center;
-            font-size: 12px;
-        }
-    }
-
-    // 按需弹出的全局材质极简浮层（点击底部材质图标展开，选完自动收起）
-    if !root.clean && !root.trial && root.show-materials: Surface {
-        elevated: true;
-        pill: true;
-        x: root.width / 2 - self.width / 2;
-        y: root.height - 114px;
-        width: min(root.width - 28px, 440px);
-        height: 44px;
-        HorizontalLayout {
-            padding-left: 10px; padding-right: 10px; padding-top: 6px; padding-bottom: 6px; spacing: 6px;
-            Materials {
-                current: root.global-material;
-                choose(k) => { root.action("global", k); root.show-materials = false; }
-            }
-            Rectangle { width: 1px; background: Theme.border-subtle; }
-            QuietButton {
-                label: "全部跟随";
-                activated => { root.action("follow-all", 0); root.show-materials = false; }
-            }
-        }
-    }
-
-    // 极简单行图标 Dock（图标代替冗长文字，风格与桌面悬浮胶囊统一）
-    if !root.clean && !root.trial: Surface {
-        elevated: true;
-        pill: true;
-        x: root.width / 2 - self.width / 2;
-        y: root.height - self.height - 16px;
-        width: min(root.width - 28px, 566px);
-        height: 50px;
-        HorizontalLayout {
-            padding-left: 12px; padding-right: 12px; padding-top: 8px; padding-bottom: 8px;
-            spacing: 6px;
-            for item[i] in [
-                { icon: "clock", name: "艺术时钟" },
-                { icon: "music", name: "音乐唱片" },
-                { icon: "hardware", name: "硬件监控" },
-                { icon: "countdown", name: "倒数日" },
-                { icon: "calendar", name: "极简日历" },
-                { icon: "weather", name: "天气预报" },
-                { icon: "battery", name: "外设电量" },
-                { icon: "todo", name: "待办事项" },
-                { icon: "companion", name: "陪伴聊天" },
-            ]: DockIconBtn {
-                icon: item.icon;
-                active: i < root.tiles.length && root.tiles[i].active;
-                tip: item.name + (i < root.tiles.length && root.tiles[i].active ? " · 已开启" : " · 点击添加");
-                activated => { root.action("toggle", i); }
-                hover-changed(h, t) => { root.dock-tip = h ? t : ""; }
-            }
-            Rectangle { width: 1px; height: 22px; y: 6px; background: Theme.border-strong; }
-            DockIconBtn {
-                icon: "material";
-                active: root.show-materials;
-                tip: "全局材质与全部跟随";
-                activated => { root.show-materials = !root.show-materials; }
-                hover-changed(h, t) => { root.dock-tip = h ? t : ""; }
-            }
-            DockIconBtn {
-                icon: "ambient";
-                active: root.ambient;
-                tip: root.ambient ? "静默环境态 · 已开启（点击切清晰态）" : "清晰交互态（点击切静默态）";
-                activated => { root.action("ambient", root.ambient ? 0 : 1); }
-                hover-changed(h, t) => { root.dock-tip = h ? t : ""; }
-            }
-            DockIconBtn {
-                icon: "reset";
-                danger: root.confirm-reset;
-                tip: root.confirm-reset ? "再次点击确认重置全部布局" : "重置布局";
-                activated => {
-                    if root.confirm-reset { root.action("reset", 0); }
-                    root.confirm-reset = !root.confirm-reset;
+            moved => {
+                if self.pressed && root.gesture == i {
+                    parent.factor = clamp(parent.factor + (self.mouse-x + self.mouse-y - self.start) / ((tile.wide + tile.tall) * 1px), 60 / tile.scale, 180 / tile.scale);
                 }
-                hover-changed(h, t) => { root.dock-tip = h ? t : ""; }
             }
-            DockIconBtn {
-                icon: "preview";
-                tip: "纯净预览 (H)";
-                activated => { root.show-materials = false; root.clean = true; root.action("select", -1); }
-                hover-changed(h, t) => { root.dock-tip = h ? t : ""; }
-            }
+            double-clicked => { root.resize(i, 100); }
         }
     }
-    if root.selected != -1 && !root.clean && !root.trial: Surface {
-        elevated: true;
-        x: root.panel-left ? 14px : root.width - self.width - 14px;
-        width: clamp(root.panel-width, 340px, min(560px, root.width - 28px));
-        y: 62px;
-        height: max(180px, root.height - 172px);
+
+    // 布局预览模式底部胶囊
+    if root.trial: HudCard {
+        pill: true;
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height - 18px;
+        width: min(root.width - 24px, 340px);
+        height: 46px;
+        HorizontalLayout {
+            padding-left: 16px; padding-right: 10px; spacing: 8px; alignment: center;
+            HudText { text: "布局预览"; font-weight: 600; horizontal-stretch: 1; }
+            HudPillBtn { label: "返回"; activated => { root.action("discard-plan", 0); } }
+            HudPillBtn { label: "应用布局"; primary: true; activated => { root.action("apply-plan", 0); } }
+        }
+    }
+
+    // 纯净预览模式底部返回胶囊
+    if root.clean: HudCard {
+        pill: true;
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height - 18px;
+        width: 146px;
+        height: 42px;
+        HorizontalLayout {
+            padding: 6px;
+            HudPillBtn { horizontal-stretch: 1; label: "返回编辑 (H)"; emphasized: true; activated => { root.clean = false; } }
+        }
+    }
+
+    // 底部控制坞上方按需弹出的全局材质条（7 套规范物理材质 + 全部跟随 + 全局色调 + 全局玻璃感）
+    if !root.clean && !root.trial && root.show-materials: HudCard {
+        radius: 16px;
+        x: (root.width - self.width) / 2;
+        y: root.dock-y - self.height - 10px;
+        width: min(root.width - 28px, max(440px, mat-bar.preferred-width));
+        height: 134px;
         VerticalLayout {
-            padding: Theme.row-inset;
-            spacing: Theme.item-gap;
+            padding: 10px;
+            spacing: 8px;
+            mat-bar := HorizontalLayout {
+                height: 30px;
+                vertical-stretch: 0;
+                spacing: 6px;
+                HudMaterialGrid {
+                    include-follow: false;
+                    current: root.global-material;
+                    choose(k) => { root.action("global", k); }
+                }
+                Rectangle { width: 1px; height: 18px; y: 6px; horizontal-stretch: 0; background: Hud.line; }
+                HudPillBtn {
+                    label: "全部跟随";
+                    font-size: 11px;
+                    activated => { root.action("follow-all", 0); root.show-materials = false; }
+                }
+            }
             HorizontalLayout {
-                Caption {
-                    text: root.selected == -3 ? "桌面布局" : root.selected < 0 ? "桌面选项" : root.tiles[root.selected].title;
-                    font-weight: 600;
-                    font-size: Theme.heading-size;
+                height: 34px;
+                vertical-stretch: 0;
+                spacing: 8px;
+                HudText { text: "全局色调"; color: Hud.secondary; font-size: 11px; horizontal-stretch: 0; width: 52px; }
+                HudSegmented {
                     horizontal-stretch: 1;
-                }
-                QuietButton { label: "关闭"; activated => { root.action("select", -1); } }
-            }
-            if root.selected <= -2 && root.screens.length > 2: HorizontalLayout {
-                Caption { text: "编辑屏幕"; }
-                for screen[i] in root.screens: QuietButton {
-                    visible: i > 0;
-                    label: "屏幕 " + i;
-                    emphasized: root.view-screen == i;
-                    activated => { root.action("view",i); }
+                    options: ["跟随", "白色", "暗色"];
+                    current: root.global-theme-mode;
+                    choose(idx) => { root.action("global-theme", idx); }
                 }
             }
-            if root.selected == -2: QuietButton {label:"避让范围";emphasized:root.guides;activated=>{root.guides=!root.guides;}}
-            if root.selected >= 0: HorizontalLayout {
-                spacing: Theme.item-gap;
-                QuietButton {label:"复制组件";activated=>{root.action("duplicate",root.selected);}}
-                QuietButton {label:"从桌面隐藏";activated=>{root.action("toggle",root.selected);}}
+            HudScrub {
+                icon: "material";
+                label: "全局玻璃感（通透度与折射）";
+                low: 0; high: 100; reset: 62;
+                value: root.global-glass;
+                edited(v) => { root.action("global-glass", v); }
             }
-            if root.selected == -3: layout-scroll := ScrollView {
-                vertical-stretch:1;
-                content-width:self.visible-width;
-                content-height:max(self.visible-height,layout-items.preferred-height);
-                layout-items := VerticalLayout {
-                    width:layout-scroll.visible-width;
-                    spacing:Theme.item-gap;
-                    padding-right:Theme.item-gap;
-                    Caption {text:"官方方案 · 先预览，再应用到当前屏幕";font-weight:600;}
-                    for names[row] in [["极简","工作","音乐"],["游戏","专注","陪伴"]]: HorizontalLayout {
-                        spacing:Theme.item-gap;
-                        for name[col] in names: QuietButton {
-                            label:name;horizontal-stretch:1;
-                            activated=>{root.action("preset",row*3+col);}
+        }
+    }
+
+    // 底部悬停小提示气泡
+    if !root.clean && !root.trial && !root.show-materials && root.error-message == "" && root.dock-tip != "": Rectangle {
+        property <length> bubble-w: max(84px, tip-label.preferred-width + 22px);
+        x: (root.width - self.bubble-w) / 2;
+        y: root.dock-y - self.height - 10px;
+        width: self.bubble-w;
+        height: 26px;
+        border-radius: 8px;
+        background: Hud.tip-bg;
+        border-width: 1px;
+        border-color: #ffffff24;
+        drop-shadow-color: #00000044;
+        drop-shadow-blur: 10px;
+        drop-shadow-offset-y: 2px;
+        tip-label := Text {
+            text: root.dock-tip;
+            color: Hud.tip-ink;
+            font-size: 11px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // 自动消失的状态/错误提示浮层（位于底坞上方）
+    if root.error-message != "": HudCard {
+        radius: 12px;
+        x: (root.width - self.width) / 2;
+        y: root.dock-y - self.height - 10px;
+        width: min(root.width - 32px, 440px);
+        height: 36px;
+        HudText {
+            x: 12px;
+            width: parent.width - 24px;
+            height: 100%;
+            text: root.error-message;
+            font-size: 11.5px;
+            horizontal-alignment: center;
+        }
+    }
+
+    // 底部居中统一悬浮控制坞（完全复刻图 1 的双层深色玻璃 HUD 风格）
+    if !root.clean && !root.trial: HudCard {
+        radius: 20px;
+        x: (root.width - root.dock-w) / 2;
+        y: root.dock-y;
+        width: root.dock-w;
+        height: root.dock-h;
+
+        VerticalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 8px;
+
+            // 第 1 行：9 个组件开关磁贴轨道 + 4 个快捷功能图标（固定槽位计算，复刻图 1 均匀平铺）
+            HorizontalLayout {
+                height: 46px;
+                vertical-stretch: 0;
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 46px;
+                    border-radius: 14px;
+                    background: Hud.pill;
+                    border-width: 1px;
+                    border-color: Hud.line;
+                    clip: true;
+                    property <length> tile-w: max(54px, (self.width - 8px - 24px) / 9);
+                    for item[i] in [
+                        { icon: "clock", name: "时钟" },
+                        { icon: "music", name: "音乐" },
+                        { icon: "hardware", name: "硬件" },
+                        { icon: "countdown", name: "倒数日" },
+                        { icon: "calendar", name: "日历" },
+                        { icon: "weather", name: "天气" },
+                        { icon: "battery", name: "电量" },
+                        { icon: "todo", name: "待办" },
+                        { icon: "companion", name: "陪伴" },
+                    ]: Rectangle {
+                        x: 4px + i * (parent.tile-w + 3px);
+                        y: 4px;
+                        width: parent.tile-w;
+                        height: 38px;
+                        property <bool> is-on: i < root.tiles.length && root.tiles[i].active;
+                        border-radius: 10px;
+                        background: self.is-on ? Hud.tile : tile-area.has-hover ? Hud.hover : transparent;
+                        border-width: self.is-on ? 1px : 0px;
+                        border-color: Hud.shine;
+                        animate background { duration: Hud.fade; }
+                        EditorGlyph {
+                            x: (parent.width - self.width) / 2;
+                            y: 5px;
+                            width: 15px;
+                            height: 15px;
+                            icon: item.icon;
+                            tint: parent.is-on || tile-area.has-hover ? Hud.ink : Hud.secondary;
+                        }
+                        Text {
+                            x: 0px;
+                            y: 22px;
+                            width: parent.width;
+                            height: 14px;
+                            text: item.name;
+                            font-size: Hud.small;
+                            font-weight: parent.is-on ? 600 : 400;
+                            color: parent.is-on || tile-area.has-hover ? Hud.ink : Hud.secondary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        tile-area := TouchArea {
+                            mouse-cursor: pointer;
+                            pointer-event(e) => {
+                                if e.kind == PointerEventKind.down && e.button == PointerEventButton.right && parent.is-on {
+                                    root.action("select", i);
+                                }
+                            }
+                            clicked => { root.action("toggle", i); }
+                            changed has-hover => {
+                                root.dock-tip = self.has-hover
+                                    ? (item.name + (parent.is-on ? " · 点击隐藏 / 右键属性" : " · 点击显示"))
+                                    : "";
+                            }
                         }
                     }
-                    HorizontalLayout {
-                        Caption {text:"根据壁纸增强文字对比度";horizontal-stretch:1;}
-                        JellyToggle {label:"壁纸适配";checked:root.adaptive;changed(on)=>{root.action("adaptive",on?1:0);}}
+                }
+                Rectangle {
+                    width: 132px;
+                    height: 46px;
+                    horizontal-stretch: 0;
+                    HudIconBtn {
+                        x: 0px; y: 8px;
+                        icon: "material";
+                        selected: root.show-materials;
+                        hint: "全局材质与全部跟随";
+                        fire => { root.show-materials = !root.show-materials; }
+                        hover-changed(on) => { root.dock-tip = on ? "全局材质（7 套物理材质）" : ""; }
                     }
-                    Caption {text:"我的布局 · 限本屏，完成后保存";font-weight:600;}
-                    HorizontalLayout {
-                        spacing:Theme.item-gap;
-                        SettingInput {horizontal-stretch:1;input-label:"布局名称";placeholder-text:"另存或改名，最多 24 字";text <=> root.plan-name;}
-                        QuietButton {label:"另存为";activated=>{root.action("save-plan",0);}}
+                    HudIconBtn {
+                        x: 34px; y: 8px;
+                        icon: "ambient";
+                        selected: root.ambient;
+                        hint: "静默环境态";
+                        fire => { root.action("ambient", root.ambient ? 0 : 1); }
+                        hover-changed(on) => { root.dock-tip = on ? (root.ambient ? "静默环境态：已开启" : "静默环境态：已关闭") : ""; }
                     }
-                    for name[i] in root.plans: HorizontalLayout {
-                        spacing:Theme.item-gap;
-                        Caption {text:name;horizontal-stretch:1;}
-                        QuietButton {label:"预览";activated=>{root.action("try-plan",i);}}
-                        QuietButton {label:"改名";activated=>{root.action("rename-plan",i);}}
-                        QuietButton {label:"删除";danger:true;activated=>{root.action("delete-plan",i);}}
+                    HudIconBtn {
+                        x: 68px; y: 8px;
+                        icon: "preview";
+                        hint: "纯净预览 (H)";
+                        fire => { root.show-materials = false; root.clean = true; root.action("select", -1); }
+                        hover-changed(on) => { root.dock-tip = on ? "纯净预览 (H)" : ""; }
                     }
-                    Caption {text:"组件实例 · 内容保留，可随时恢复";font-weight:600;}
-                    for tile[i] in root.tiles: HorizontalLayout {
-                        spacing:Theme.item-gap;
-                        Caption {text:tile.title;horizontal-stretch:1;}
-                        QuietButton {label:"复制";activated=>{root.action("duplicate",i);}}
-                        QuietButton {label:tile.active?"隐藏":"显示";emphasized:tile.active;activated=>{root.action("toggle",i);}}
+                    HudIconBtn {
+                        x: 102px; y: 8px;
+                        icon: root.hud-mode == 0 ? "monitor" : root.hud-mode == 1 ? "sun" : "moon";
+                        hint: "切换面板主题（暗色/白色/跟随系统）";
+                        fire => { root.hud-mode = root.hud-mode == 2 ? 0 : root.hud-mode + 1; }
+                        hover-changed(on) => {
+                            root.dock-tip = on
+                                ? (root.hud-mode == 0 ? "面板：跟随系统（点击切白色）" : root.hud-mode == 1 ? "面板：白色（点击切暗色）" : "面板：暗色（点击跟随系统）")
+                                : "";
+                        }
                     }
                 }
             }
-            if root.selected != -3: WidgetInspectorBody {
+
+            // 分割线
+            Rectangle { height: 1px; vertical-stretch: 0; background: Hud.line; }
+
+            // 第 2 行：桌面布局 / 桌面选项 / 多屏 / 撤销 / 重做 / 重置 / 取消 / 完成
+            HorizontalLayout {
+                height: 30px;
+                vertical-stretch: 0;
+                spacing: 6px;
+                HudPillBtn {
+                    icon: "layout";
+                    label: "桌面布局";
+                    emphasized: root.selected == -3;
+                    activated => { root.action("select", root.selected == -3 ? -1 : -3); }
+                }
+                HudPillBtn {
+                    icon: "sliders";
+                    label: "桌面选项";
+                    emphasized: root.selected == -2;
+                    activated => { root.action("select", root.selected == -2 ? -1 : -2); }
+                }
+                if root.screens.length > 2: Rectangle { width: 1px; height: 16px; y: 7px; horizontal-stretch: 0; background: Hud.line; }
+                if root.screens.length > 2: HorizontalLayout {
+                    horizontal-stretch: 0;
+                    spacing: 0px;
+                    for screen[i] in root.screens: HorizontalLayout {
+                        visible: i > 0;
+                        horizontal-stretch: 0;
+                        padding-left: i > 1 ? 4px : 0px;
+                        if i > 0: HudPillBtn {
+                            label: "屏 " + i;
+                            font-size: 11px;
+                            emphasized: root.view-screen == i;
+                            activated => { root.action("view", i); }
+                        }
+                    }
+                }
+                Rectangle { width: 1px; height: 16px; y: 7px; horizontal-stretch: 0; background: Hud.line; }
+                HudIconBtn {
+                    icon: "undo";
+                    enabled: root.can-undo && !root.busy;
+                    hint: "撤销 (Ctrl+Z)";
+                    fire => { root.action("undo", 0); }
+                    hover-changed(on) => { root.dock-tip = on ? "撤销 (Ctrl+Z)" : ""; }
+                }
+                HudIconBtn {
+                    icon: "redo";
+                    enabled: root.can-redo && !root.busy;
+                    hint: "重做 (Ctrl+Y)";
+                    fire => { root.action("redo", 0); }
+                    hover-changed(on) => { root.dock-tip = on ? "重做 (Ctrl+Y)" : ""; }
+                }
+                HudIconBtn {
+                    icon: "reset";
+                    danger: root.confirm-reset;
+                    hint: "重置位置与大小";
+                    fire => {
+                        if root.confirm-reset { root.action("reset", 0); }
+                        root.confirm-reset = !root.confirm-reset;
+                    }
+                    hover-changed(on) => {
+                        root.dock-tip = on ? (root.confirm-reset ? "再次点击确认重置全部布局" : "重置全部位置与大小") : "";
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                HudPillBtn {
+                    label: "取消";
+                    activated => { root.finish(false); }
+                }
+                HudPillBtn {
+                    label: root.busy ? "保存中…" : "完成";
+                    primary: true;
+                    enabled: !root.busy;
+                    activated => { root.finish(true); }
+                }
+            }
+        }
+    }
+
+    // 侧边属性/布局抽屉（自适应内容高度，图 1 深色玻璃 HUD 风格）
+    if root.selected != -1 && !root.clean && !root.trial: HudCard {
+        radius: 20px;
+        x: root.panel-left ? 16px : root.width - self.width - 16px;
+        width: clamp(root.panel-width, 340px, min(540px, root.width - 32px));
+        y: 16px;
+        height: min(
+            max(220px, root.dock-y - 28px),
+            root.selected == -2 ? 520px
+            : root.selected == -3 ? (300px + root.tiles.length * 42px + root.plans.length * 44px)
+            : (root.selected == 7 ? (720px + root.tasks.length * 38px) : 760px),
+        );
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            // 抽屉标题栏
+            HorizontalLayout {
+                height: 30px;
+                vertical-stretch: 0;
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    EditorGlyph {
+                        width: 15px; height: 15px;
+                        icon: root.selected == -3 ? "layout"
+                            : root.selected == -2 ? "sliders"
+                            : ["clock","music","hardware","countdown","calendar","weather","battery","todo","companion"][clamp(root.selected < root.tiles.length ? root.tiles[root.selected].kind : 0, 0, 8)];
+                        tint: Hud.accent;
+                    }
+                }
+                HudText {
+                    text: root.selected == -3 ? "桌面布局"
+                        : root.selected == -2 ? "桌面选项"
+                        : root.selected < root.tiles.length ? root.tiles[root.selected].title
+                        : "组件属性";
+                    font-weight: 600;
+                    font-size: 13.5px;
+                    horizontal-stretch: 1;
+                }
+                if root.selected >= 0: HudIconBtn {
+                    icon: "copy";
+                    hint: "复制组件";
+                    fire => { root.action("duplicate", root.selected); }
+                }
+                if root.selected >= 0: HudIconBtn {
+                    icon: "preview";
+                    hint: "从桌面隐藏";
+                    fire => { root.action("toggle", root.selected); }
+                }
+                HudIconBtn { icon: "close"; hint: "关闭面板 (Esc)"; fire => { root.action("select", -1); } }
+            }
+
+            // 桌面布局面板（已移除图 4 官方方案，按图 1 深色 HUD 风格分组重构）
+            if root.selected == -3: layout-scroll := ScrollView {
                 vertical-stretch: 1;
-                selected: root.selected >= 0 ? root.tiles[root.selected].kind : root.selected;
-                card-locked: root.selected >= 0 ? root.tiles[root.selected].locked : false;
-                card-scale: root.selected >= 0 ? root.tiles[root.selected].scale : 100;
+                content-width: self.visible-width;
+                content-height: layout-items.preferred-height;
+                layout-items := VerticalLayout {
+                    width: layout-scroll.visible-width;
+                    height: self.preferred-height;
+                    alignment: start;
+                    spacing: 10px;
+                    padding-right: 4px;
+                    padding-bottom: 8px;
+
+                    // 显示增强
+                    HudSection {
+                        VerticalLayout {
+                            alignment: start;
+                            padding: 12px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                height: 26px; vertical-stretch: 0;
+                                HudText { text: "根据壁纸增强文字对比度"; horizontal-stretch: 1; }
+                                HudToggle {
+                                    y: (parent.height - self.height) / 2;
+                                    label: "壁纸适配";
+                                    checked: root.adaptive;
+                                    toggled(on) => { root.action("adaptive", on ? 1 : 0); }
+                                }
+                            }
+                            HudText {
+                                text: "自动采样卡片正下方壁纸亮度，保障复杂壁纸下的可读性。";
+                                color: Hud.muted; font-size: 11px; wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // 我的布局 · 限本屏
+                    HudSection {
+                        VerticalLayout {
+                            alignment: start;
+                            padding: 12px;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                height: 20px; vertical-stretch: 0;
+                                HudText { text: "我的布局 · 限本屏"; font-weight: 600; color: Hud.secondary; font-size: 11px; horizontal-stretch: 1; }
+                                HudText { text: root.plans.length + " 个"; color: Hud.muted; font-size: 11px; }
+                            }
+                            HorizontalLayout {
+                                height: 32px; vertical-stretch: 0;
+                                spacing: 6px;
+                                HudInput {
+                                    horizontal-stretch: 1;
+                                    input-label: "布局名称";
+                                    placeholder-text: "另存或改名，最多 24 字";
+                                    text <=> root.plan-name;
+                                    accepted => { root.action("save-plan", 0); }
+                                }
+                                HudPillBtn {
+                                    label: "另存为";
+                                    emphasized: true;
+                                    height: 32px;
+                                    activated => { root.action("save-plan", 0); }
+                                }
+                            }
+                            if root.plans.length == 0: HudText {
+                                text: "暂未保存本屏布局。调整好位置后输入名称点击「另存为」即可备份。";
+                                color: Hud.muted; font-size: 11px; wrap: word-wrap;
+                            }
+                            for name[i] in root.plans: Rectangle {
+                                height: 34px;
+                                vertical-stretch: 0;
+                                border-radius: 9px;
+                                background: Hud.surface;
+                                border-width: 1px;
+                                border-color: Hud.line;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 6px;
+                                    spacing: 4px;
+                                    HudText { text: name; horizontal-stretch: 1; font-size: 11.5px; }
+                                    HudPillBtn { y: (parent.height - self.height) / 2; height: 24px; font-size: 10.5px; label: "预览"; activated => { root.action("try-plan", i); } }
+                                    HudPillBtn { y: (parent.height - self.height) / 2; height: 24px; font-size: 10.5px; label: "改名"; activated => { root.action("rename-plan", i); } }
+                                    HudIconBtn {
+                                        width: 24px; height: 24px; icon-size: 12px;
+                                        y: (parent.height - self.height) / 2;
+                                        icon: "trash"; danger: true; hint: "删除布局";
+                                        fire => { root.action("delete-plan", i); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 组件实例 · 内容保留
+                    HudSection {
+                        VerticalLayout {
+                            alignment: start;
+                            padding: 12px;
+                            spacing: 6px;
+                            HudText { text: "组件实例 · 内容保留，可随时恢复"; font-weight: 600; color: Hud.secondary; font-size: 11px; }
+                            for tile[i] in root.tiles: Rectangle {
+                                height: 36px;
+                                vertical-stretch: 0;
+                                border-radius: 9px;
+                                background: tile.active ? Hud.surface : transparent;
+                                border-width: 1px;
+                                border-color: tile.active ? Hud.line : transparent;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        EditorGlyph {
+                                            width: 14px; height: 14px;
+                                            icon: ["clock","music","hardware","countdown","calendar","weather","battery","todo","companion"][clamp(tile.kind, 0, 8)];
+                                            tint: tile.active ? Hud.accent : Hud.muted;
+                                        }
+                                    }
+                                    HudText {
+                                        text: tile.title;
+                                        color: tile.active ? Hud.ink : Hud.secondary;
+                                        font-size: 12px;
+                                        horizontal-stretch: 1;
+                                    }
+                                    HudPillBtn {
+                                        y: (parent.height - self.height) / 2;
+                                        height: 24px;
+                                        font-size: 10.5px;
+                                        label: "复制";
+                                        activated => { root.action("duplicate", i); }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        HudToggle {
+                                            label: tile.title;
+                                            checked: tile.active;
+                                            toggled(on) => { root.action("toggle", i); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 单组件属性 / 桌面选项
+            if root.selected != -3: inspector-body := WidgetInspectorBody {
+                vertical-stretch: 1;
+                selected: root.selected >= 0 && root.selected < root.tiles.length ? root.tiles[root.selected].kind : root.selected;
+                card-locked: root.selected >= 0 && root.selected < root.tiles.length ? root.tiles[root.selected].locked : false;
+                card-scale: root.selected >= 0 && root.selected < root.tiles.length ? root.tiles[root.selected].scale : 100;
                 material: root.material;
-                global-material: root.global-material;
+                material-label: root.material-label;
+                card-theme-mode: root.card-theme-mode;
+                card-ambient-mode: root.card-ambient-mode;
+                global-theme-mode: root.global-theme-mode;
+                show-glass: root.show-glass;
+                card-glass: root.card-glass;
+                card-glass-custom: root.card-glass-custom;
+                card-glass-text: root.card-glass-text;
+                global-glass: root.global-glass;
+                day-night: root.day-night;
+                show-opacity: root.show-opacity;
                 opacity-value: root.opacity-value;
-                clock-style: root.clock-style;
+                size-options: root.size-options;
+                size-index: root.size-index;
+                size-dim-text: root.size-dim-text;
+                variant-options: root.variant-options;
+                variant-index: root.variant-index;
+                lyric-effects: root.lyric-effects;
+                lyric-effect: root.lyric-effect;
+                lyric-controls: root.lyric-controls;
+                widget-hint: root.widget-hint;
+                weather-auto-ip: root.weather-auto-ip;
+                weather-city: root.weather-city;
+                weather-fahrenheit: root.weather-fahrenheit;
+                weather-wind-ms: root.weather-wind-ms;
+                weather-interval-idx: root.weather-interval-idx;
+                weather-aqi: root.weather-aqi;
+                dev-low-threshold: root.dev-low-threshold;
+                dev-poll-idx: root.dev-poll-idx;
+                dev-show-offline: root.dev-show-offline;
+                dev-earbuds-detail: root.dev-earbuds-detail;
                 seconds: root.seconds;
                 date-on: root.date-on;
                 hide-done: root.hide-done;
@@ -972,16 +2253,19 @@ export component DesktopEditor inherits Window {
                 pause: root.pause;
                 ambient: root.ambient;
                 avoid: root.avoid;
+                show-guides-toggle: root.selected == -2;
+                guides: root.guides;
                 tasks: root.tasks;
                 event-name <=> root.event-name;
                 event-date <=> root.event-date;
                 task-text <=> root.task-text;
                 action(a, n) => { root.action(a, a == "lock" ? root.selected : n); }
                 resize-card(i, s) => { root.resize(root.selected, s); }
+                toggle-guides => { root.guides = !root.guides; }
             }
         }
 
-        // 内侧边缘拖拽手柄：支持无级调节属性面板宽度（340px..=560px）
+        // 内侧边缘无级调宽手柄
         edge-drag := TouchArea {
             x: root.panel-left ? parent.width - 8px : -2px;
             y: 44px;
@@ -999,7 +2283,7 @@ export component DesktopEditor inherits Window {
                     root.panel-width = clamp(
                         root.panel-width + (root.panel-left ? (self.mouse-x - self.start-x) : (self.start-x - self.mouse-x)),
                         340px,
-                        min(560px, root.width - 28px),
+                        min(540px, root.width - 32px),
                     );
                 }
             }
@@ -1009,16 +2293,11 @@ export component DesktopEditor inherits Window {
                 width: 3px;
                 height: 44px;
                 border-radius: 2px;
-                background: edge-drag.has-hover || edge-drag.pressed ? Theme.accent-primary : Theme.border-strong;
+                background: edge-drag.has-hover || edge-drag.pressed ? Hud.accent : Hud.muted;
                 opacity: edge-drag.has-hover || edge-drag.pressed ? 0.9 : 0.35;
-                animate opacity { duration: 150ms; }
+                animate opacity { duration: Hud.fade; }
             }
         }
-    }
-    if root.error-message != "": Surface {
-        elevated: true;
-        x:(root.width - self.width)/2; y:64px; width:min(root.width - 32px,460px);height:48px;
-        Caption {text:root.error-message;horizontal-alignment:center;wrap:word-wrap;}
     }
     if root.busy: TouchArea {}
 }

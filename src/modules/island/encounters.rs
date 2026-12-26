@@ -146,12 +146,6 @@ impl Story {
         }
     }
 
-    /// 沿用既有空闲节奏和持续时间，不新增轮询。休息优先，不抢占工作或系统提示。
-    #[cfg(test)]
-    pub fn idle(&mut self, cfg: &Island, original: Face, now: Instant) -> Face {
-        self.idle_with_busy(cfg, original, false, now)
-    }
-
     /// 连续忙碌时保持安静克制，避免活泼表情分散注意力。
     pub fn idle_with_busy(
         &mut self,

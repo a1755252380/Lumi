@@ -2,8 +2,9 @@
   "manifest_version": 1,
   "id": "startup",
   "name": "序曲",
-  "version": "2.1.6",
+  "version": "2.1.7",
   "kind": "sidecar",
+  "autostart": false,
   "runtime": "Sidecar",
   "entry": "plugin-startup.exe",
   "icon": {
@@ -24,6 +25,7 @@
     "max": 1
   },
   "capabilities": [
+    "theme-surface-v1",
     "sidecar-anchor",
     "settings-sidebar",
     "standalone-window"

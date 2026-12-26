@@ -1,9 +1,15 @@
 //! BlurBehind 作用于整个 HWND。只裁剪独立的穿透背景窗，前景保留阴影、拖动和名称提示空间。
-use crate::window::OverlayWindow;
+use crate::{
+    surface::{DEFAULT_SQUIRCLE_SMOOTHING, sample_squircle_polygon},
+    window::OverlayWindow,
+};
 use windows::{
     Win32::{
-        Foundation::RECT,
-        Graphics::{Direct2D::D2D1_ROUNDED_RECT, Gdi::*},
+        Foundation::{POINT, RECT},
+        Graphics::{
+            Direct2D::{Common::D2D_RECT_F, D2D1_ROUNDED_RECT},
+            Gdi::*,
+        },
         UI::WindowsAndMessaging::*,
     },
     core::{Error, Result},
@@ -46,13 +52,34 @@ impl Drop for Region {
 
 fn union(shapes: &[[i32; 5]]) -> Result<Region> {
     // SAFETY: 每次合并均检查句柄及返回值，失败时不显示未裁剪的背景。
+    // 使用与前景 Direct2D 完全同源的 G2 超椭圆轮廓采样构造 `CreatePolygonRgn`，
+    // 消除普通圆角矩形 `CreateRoundRectRgn` 与超椭圆之间的圆角溢边或内切。
     unsafe {
         let result = Region(CreateRectRgn(0, 0, 0, 0));
         if result.0.is_invalid() {
             return Err(Error::from_win32());
         }
         for &[x, y, right, bottom, d] in shapes {
-            let part = Region(CreateRoundRectRgn(x, y, right + 1, bottom + 1, d, d));
+            let bounds = D2D_RECT_F {
+                left: x as f32,
+                top: y as f32,
+                right: right as f32,
+                bottom: bottom as f32,
+            };
+            let radius = (d.max(0) as f32) * 0.5;
+            let sampled = sample_squircle_polygon(bounds, radius, DEFAULT_SQUIRCLE_SMOOTHING, 6);
+            let part = if sampled.len() >= 3 {
+                let pts: Vec<POINT> = sampled
+                    .into_iter()
+                    .map(|[px, py]| POINT {
+                        x: px.round() as i32,
+                        y: py.round() as i32,
+                    })
+                    .collect();
+                Region(CreatePolygonRgn(&pts, WINDING))
+            } else {
+                Region(CreateRoundRectRgn(x, y, right + 1, bottom + 1, d, d))
+            };
             if part.0.is_invalid() || CombineRgn(result.0, result.0, part.0, RGN_OR).0 == 0 {
                 return Err(Error::from_win32());
             }

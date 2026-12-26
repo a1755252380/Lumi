@@ -1,5 +1,9 @@
 # Lumi 设置中心交互原型
 
+[主题中心布局重构原型 v3](theme-center-v3.html)（独立隔离，保留 `index.html` 基线）用于确认方案 A 的布局重构：主预览舞台卡片 + 紧凑主题画廊（自定义主题胶囊 + 8 套官方预设 `4×2` / 窄窗 `2×4`）+ 默认收起的分组「应用范围」+ 独立小卡片网格「桌面小组件」。顶部测试栏支持 `1520 × 920`、`1260 × 760`、`860 × 610` 视口切换、浅/深色与 5 种窗口材质预览。所有导入导出、跳转、保存与桌面联动均为纯内存模拟，对应正式文件 [personalization.slint](../../crates/apps/lumi-settings/ui/pages/personalization.slint) 及 Aether UI 组件（`Card`、`JellySegment`、`JellyToggle`、`QuietButton`、`Theme`）。验证命令：`node prototype/settings/tests/theme-center-v3.cjs`。
+
+[导入与记忆引用](persona-recall.html) 使用五条虚构材料、本地预设结果和关键词模拟，刷新重置。Edge 验证脚本为 `tests/persona-recall.cjs`。
+
 [人格与共同记忆 P6–P8](persona-archive.html) 使用虚构记录和预设分析结果。浏览器只保留当前页面的内存状态，不读取真实文件、不持久化、不请求模型。安装 playwright-core 和 Edge 后运行 `node prototype/settings/tests/persona-archive.cjs`。
 
 - P6 在材料页勾选提取共同经历，审核时逐条选择。QQ 和朋友圈对同一次躲雨经历只有一个候选。删除后恢复旧人格也不会恢复该记忆。实际导入时需要根据日期、人物和事件消歧，示例用预设事件编号模拟。

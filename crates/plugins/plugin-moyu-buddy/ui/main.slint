@@ -21,7 +21,13 @@ export struct FaceOverlay {
 
 export component MoyuPreviewWindow inherits Window {
     in property <bool> embedded: false;
-    in property <bool> dark-mode: true;
+    public function apply-surface(material: int, tone: int, dark: bool) {
+        Theme.surface = material;
+        Theme.tone = tone;
+        Theme.dark-mode = dark;
+        root.dark-mode = dark;
+    }
+    in-out property <bool> dark-mode: true;
     in property <int> accent-index: 0;
     changed dark-mode => { Theme.dark-mode = root.dark-mode; }
     changed accent-index => { Theme.accent-index = root.accent-index; }
@@ -88,7 +94,10 @@ export component MoyuPreviewWindow inherits Window {
     callback hide-preview();
 
     VerticalLayout {
-        padding: 16px;
+        padding-left: root.embedded ? 6px : 16px;
+        padding-right: root.embedded ? 18px : 16px;
+        padding-top: 16px;
+        padding-bottom: 16px;
         spacing: 12px;
 
         // 顶部状态与模拟 Lumi 小表情栏
@@ -894,7 +903,13 @@ export component MoyuPreviewWindow inherits Window {
 
 /// 独立实时预览悬浮窗：离开设置中心后仍可随时查看摄像头画面与识别框，支持窗口置顶。
 export component LivePreviewWindow inherits Window {
-    in property <bool> dark-mode: true;
+    public function apply-surface(material: int, tone: int, dark: bool) {
+        Theme.surface = material;
+        Theme.tone = tone;
+        Theme.dark-mode = dark;
+        root.dark-mode = dark;
+    }
+    in-out property <bool> dark-mode: true;
     in property <int> accent-index: 0;
     changed dark-mode => { Theme.dark-mode = root.dark-mode; }
     changed accent-index => { Theme.accent-index = root.accent-index; }

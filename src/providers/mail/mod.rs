@@ -50,10 +50,7 @@ impl ProviderModule for MailboxProvider {
         };
         if self.worker.is_none() {
             let (send, receive) = mpsc::sync_channel(4);
-            let events = EventSink {
-                sender: ctx.events.sender.clone(),
-                thread: ctx.ui_thread(),
-            };
+            let events = ctx.events.clone();
             if thread::Builder::new()
                 .name("lumi-island-mail".into())
                 .spawn(move || run(receive, events))

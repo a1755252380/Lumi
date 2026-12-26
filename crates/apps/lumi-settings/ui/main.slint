@@ -15,6 +15,7 @@ import { IslandMotionPage, IslandSlotsSection, IslandSimulation } from "pages/is
 import { IslandLookPage } from "pages/island_look.slint";
 import { BubbleLanguagePage, AiServicePage } from "pages/bubble_language.slint";
 import { SpectrumPage } from "pages/spectrum.slint";
+import { LyricsPage } from "pages/lyrics.slint";
 import { TaskbarSystemPage, TaskbarFocus } from "pages/taskbar_system.slint";
 import { DockPage } from "pages/dock.slint";
 import { AudioPage } from "pages/audio.slint";
@@ -71,6 +72,403 @@ component WindowButton inherits Rectangle {
 struct NavigationTab { label: string, page: int, section: int }
 struct NavigationGroup { label: string, icon: string, tabs: [NavigationTab], options: [OptionItem] }
 
+component CompareMaterial inherits FocusScope {
+    width: 90px; height: 32px;
+    accessible-role: button;
+    accessible-label: "按住对比";
+    private property <bool> held;
+    private property <bool> comparing: ((touch.pressed && touch.has-hover) || root.held) && root.has-focus;
+    changed comparing => { Settings.comparing = root.comparing; Settings.material-action("compare"); }
+    changed has-focus => { if !self.has-focus { self.held = false; } }
+    key-pressed(event) => {
+        if event.text == " " || event.text == Key.Return { self.held = true; return accept; }
+        return reject;
+    }
+    key-released(event) => { self.held = false; return reject; }
+    Rectangle {
+        background: root.comparing ? Theme.accent-soft : Theme.bg-control;
+        border-radius: Theme.control-radius; border-width: 1px;
+        border-color: root.has-focus ? Theme.accent-primary : Theme.border-subtle;
+        Text { text: "按住对比"; color: Theme.text-primary; font-size: Theme.body-size; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    touch := TouchArea { pointer-event(event) => { if event.kind == PointerEventKind.down { root.focus(); } } }
+}
+
+component MaterialPicker inherits FieldCard {
+    callback open-themes();
+    in property <bool> compact;
+    private property <int> columns: root.compact ? 4 : 8;
+    private property <[string]> ids: ["liquid_glass","acrylic","mica","metal","paper","obsidian","borderless","original"];
+    private property <[string]> names: ["液态玻璃","Win11 亚克力","哑光云母","阳极金属","墨水暖纸","暗夜黑曜","无界悬浮","原生"];
+    VerticalLayout {
+        padding: Theme.row-inset; spacing: Theme.item-gap;
+        HorizontalLayout {
+            spacing: Theme.item-gap;
+            Text { text: "设置中心材质"; font-size: Theme.heading-size; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: "窗口 · " + root.names[Settings.source-index]; color: Theme.text-secondary; font-size: Theme.body-size; vertical-alignment: center; }
+        }
+        HorizontalLayout {
+            spacing: Theme.item-gap;
+            QuietButton { label: "跟随主题中心"; emphasized: Settings.material-follow; activated => { Settings.material-action("follow"); } }
+            Text { text: (Settings.material-follow ? "随主题 · " : "独立指定 · ") + root.names[Settings.source-index]; color: Theme.text-secondary; font-size: Theme.body-size; vertical-alignment: center; }
+
+            QuietButton { label: "主题中心 →"; ghost: true; activated => { root.open-themes(); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        for row in (root.compact ? 2 : 1): HorizontalLayout {
+            spacing: 10px;
+            for col in root.columns: sample := VisualCard {
+                property <int> idx: row * root.columns + col;
+                height: root.compact ? 88px : 122px;
+                horizontal-stretch: 1;
+                label: root.names[self.idx];
+                active: Settings.source-index == self.idx;
+                activated => { Settings.material-action(root.ids[self.idx]); }
+                Rectangle {
+                    x: 5px; y: 5px; width: parent.width - 10px; height: parent.height - 36px;
+                    border-radius: Theme.control-radius; background: Theme.window-samples[sample.idx]; clip: true;
+                    drop-shadow-color: Theme.seamless ? Theme.float-shadow : transparent;
+                    drop-shadow-offset-y: 3px;
+                    drop-shadow-blur: 10px;
+                    if sample.idx == 0: Rectangle {
+                        width: parent.width * 0.9; height: parent.height * 0.9;
+                        x: parent.width * 0.35; y: -parent.height * 0.35;
+                        border-radius: self.width / 2;
+                        background: Theme.dark-mode ? @radial-gradient(circle, #2563c2aa 0%, transparent 72%)
+                            : @radial-gradient(circle, #7cb6ffaa 0%, transparent 72%);
+                    }
+                    if sample.idx == 1: Rectangle {
+                        width: parent.width * 0.95; height: parent.height * 0.95;
+                        x: parent.width * 0.25; y: -parent.height * 0.2;
+                        border-radius: self.width / 2;
+                        background: Theme.dark-mode ? @radial-gradient(circle, #1d55a6bb 0%, transparent 72%)
+                            : @radial-gradient(circle, #5997f7bb 0%, transparent 72%);
+                    }
+                    Rectangle {
+                        width: 72%; height: 68%; x: parent.width * 0.14; y: parent.height * 0.16;
+                        border-radius: Theme.control-radius;
+                        border-width: sample.idx == 6 || sample.idx == 7 ? 0px : 1px;
+                        border-color: sample.idx == 0 ? (Theme.dark-mode ? #ffffff70 : #ffffffdd)
+                            : sample.idx == 1 ? (Theme.dark-mode ? #ffffff28 : #0f172a18)
+                            : #ffffff80;
+                        background: Theme.sample-panel[sample.idx];
+                        drop-shadow-color: sample.idx == 6 ? transparent : #15243728;
+                        drop-shadow-blur: 6px;
+                        for line in 2: Rectangle {
+                            x: parent.width * 0.14; y: parent.height * 0.5 + line * 10px - 7px;
+                            width: parent.width * (line == 0 ? 0.42 : 0.68); height: 4px; border-radius: 2px;
+                            background: sample.idx == 7 && line == 0 ? #9380ed
+                                : sample.idx == 4 ? (Theme.dark-mode ? #f0e2c8cc : #423729b0)
+                                : (sample.idx == 5 || sample.idx == 6 || Theme.dark-mode) ? #ffffffcc : #182334aa;
+                            opacity: line == 0 ? 0.92 : 0.46;
+                        }
+                    }
+                }
+                if sample.idx == Settings.saved-surface: Rectangle {
+                    x: 8px; y: 8px;
+                    width: current-tag.preferred-width + 12px; height: 18px;
+                    border-radius: 9px;
+                    background: Theme.dark-mode ? #101828e8 : #f4f7fce8;
+                    border-width: 1px; border-color: Theme.dark-mode ? #ffffff2e : #0f172a1f;
+                    current-tag := Text {
+                        width: parent.width; height: parent.height;
+                        text: "当前"; font-size: 10px; font-weight: 600;
+                        color: Theme.text-primary;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                if sample.active: Rectangle {
+                    width: 20px; height: 20px; x: sample.width - 28px; y: 8px; border-radius: 10px; background: Theme.accent-primary;
+                    Path {
+                        x: 4px; y: 4px; width: 12px; height: 12px;
+                        viewbox-width: 12; viewbox-height: 12;
+                        stroke: Theme.accent-ink;
+                        stroke-width: 2px;
+                        fill: transparent;
+                        commands: "M 2.2 6.2 L 5.0 9.0 L 10.0 3.2";
+                    }
+                }
+                Text { y: parent.height - 26px; width: parent.width; horizontal-alignment: center; font-size: Theme.caption-size; font-weight: parent.active && Theme.seamless ? 650 : 400; color: parent.active ? (Theme.seamless ? Theme.text-primary : Theme.accent-text) : Theme.text-primary; text: root.names[parent.idx]; }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.item-gap;
+            CompareMaterial { enabled: Settings.material-dirty; opacity: self.enabled ? 1 : 0.48; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Rectangle { height: 1px; background: Theme.surface-edge; }
+        HorizontalLayout {
+            spacing: Theme.item-gap;
+            Text { text: "已应用 · " + root.names[Settings.saved-surface]; color: Theme.text-secondary; font-size: Theme.body-size; vertical-alignment: center; horizontal-stretch: 1; }
+            QuietButton { label: "撤销上次应用"; enabled: Settings.material-undo; activated => { Settings.material-action("undo"); } }
+            QuietButton { label: "放弃修改"; enabled: Settings.material-dirty; ghost: true; activated => { Settings.material-action("discard"); } }
+            QuietButton { label: "应用材质"; emphasized: true; enabled: Settings.material-dirty && !Settings.form-busy; activated => { Settings.material-action("apply"); } }
+        }
+    }
+}
+
+component CustomBackgroundCard inherits FieldCard {
+    HorizontalLayout {
+        padding: Theme.row-inset;
+        spacing: 14px;
+
+        Rectangle {
+            width: 68px;
+            height: 42px;
+            border-radius: 9px;
+            clip: true;
+            background: Settings.custom-bg-has ? transparent : Theme.window-samples[Settings.source-index];
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            if Settings.custom-bg-has: Image {
+                width: parent.width;
+                height: parent.height;
+                source: Settings.custom-bg-image;
+                image-fit: cover;
+            }
+            if !Settings.custom-bg-has: Text {
+                width: parent.width;
+                height: parent.height;
+                text: "默认";
+                font-size: 11px;
+                font-weight: 600;
+                color: (Theme.dark-mode || Settings.source-index == 5 || Settings.source-index == 6) ? #FFFFFFE0 : #182334C8;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Text {
+                text: "自定义窗口背景照片";
+                font-size: Theme.body-size;
+                font-weight: 600;
+                color: Theme.text-primary;
+            }
+            Text {
+                text: Settings.custom-bg-busy ? "正在处理照片并适配当前材质..."
+                    : Settings.custom-bg-has ? "当前：" + Settings.custom-bg-name + " · 已按材质自动适配磨砂与对比度"
+                    : "导入本地照片作为窗口底图（支持 PNG / JPG / WebP / BMP），仅本机保存";
+                font-size: Theme.caption-size;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            HorizontalLayout {
+                spacing: 8px;
+                if Settings.custom-bg-has: QuietButton {
+                    label: "恢复默认";
+                    ghost: true;
+                    enabled: !Settings.form-busy && !Settings.custom-bg-busy;
+                    activated => { Settings.clear-settings-bg(); }
+                }
+                QuietButton {
+                    label: Settings.custom-bg-has ? "更换照片" : "导入照片";
+                    emphasized: !Settings.custom-bg-has;
+                    enabled: !Settings.form-busy && !Settings.custom-bg-busy;
+                    activated => { Settings.import-settings-bg(); }
+                }
+            }
+        }
+    }
+}
+
+// 整窗物理材质底图 + 自定义照片底图合成层（1:1 对照 theme-materials-p0.css）。
+component WindowMaterialBackdrop inherits Rectangle {
+    clip: true;
+    background: Theme.bg-canvas;
+
+    // 分支 A：用户已导入自定义背景照片
+    if Settings.custom-bg-has: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: Theme.glass ? Settings.custom-bg-soft
+                : (Theme.acrylic || Theme.mica || Theme.seamless) ? Settings.custom-bg-frosted
+                : Settings.custom-bg-image;
+            image-fit: cover;
+        }
+        // 按材质校准可读性雾面遮罩，确保 13px 表单文字在任意照片上都清晰锐利
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: Theme.bg-canvas.with-alpha(
+                Theme.glass ? (Theme.dark-mode ? 0.34 : 0.30)
+                : Theme.acrylic ? (Theme.dark-mode ? 0.54 : 0.48)
+                : Theme.seamless ? (Theme.dark-mode ? 0.72 : 0.74)
+                : Theme.mica ? (Theme.dark-mode ? 0.76 : 0.72)
+                : Theme.obsidian ? 0.68
+                : (Theme.dark-mode ? 0.56 : 0.52)
+            );
+        }
+    }
+
+    // 分支 B：各材质默认整窗底图
+    // 0: 液态玻璃（含默认 / 赛博霓虹 tone=8 / macOS Studio tone=9 三档色温）
+    if !Settings.custom-bg-has && Theme.glass: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.dark-mode
+            ? (Theme.tone == 8 ? @linear-gradient(132deg, #061b2b 0%, #0d1a36 52%, #241442 100%)
+                : Theme.tone == 9 ? @linear-gradient(132deg, #0a162b 0%, #17203d 52%, #291d3d 100%)
+                : @linear-gradient(135deg, #060d1c 0%, #0e1e3d 50%, #171538 100%))
+            : (Theme.tone == 8 ? @linear-gradient(132deg, #a8dff5 0%, #cfe4fc 52%, #d2c2f7 100%)
+                : Theme.tone == 9 ? @linear-gradient(132deg, #adc4eb 0%, #d8d8f5 52%, #e0cad9 100%)
+                : @linear-gradient(132deg, #9ec5fa 0%, #dcebff 50%, #c8c4f8 100%));
+
+        // 右上主光斑
+        Rectangle {
+            width: parent.width * 1.05; height: parent.height * 1.05;
+            x: parent.width * 0.36; y: -parent.height * 0.46;
+            border-radius: self.width / 2;
+            background: Theme.dark-mode
+                ? (Theme.tone == 8 ? @radial-gradient(circle, #108aa8c4 0%, transparent 68%)
+                    : Theme.tone == 9 ? @radial-gradient(circle, #4d3982bd 0%, transparent 70%)
+                    : @radial-gradient(circle, #2563c2c4 0%, #1a3e7a66 46%, transparent 74%))
+                : (Theme.tone == 8 ? @radial-gradient(circle, #5ee0f5b8 0%, transparent 68%)
+                    : Theme.tone == 9 ? @radial-gradient(circle, #c8b6f2bf 0%, transparent 70%)
+                    : @radial-gradient(circle, #7cb6ff 0%, #b5d7ff99 44%, transparent 74%));
+        }
+        // 左下漫射光斑
+        Rectangle {
+            width: parent.width * 1.0; height: parent.height * 1.1;
+            x: -parent.width * 0.42; y: parent.height * 0.38;
+            border-radius: self.width / 2;
+            background: Theme.dark-mode
+                ? (Theme.tone == 8 ? @radial-gradient(circle, #642ea3b8 0%, transparent 70%)
+                    : Theme.tone == 9 ? @radial-gradient(circle, #1c4c8ab8 0%, transparent 70%)
+                    : @radial-gradient(circle, #127d9eb8 0%, #10456159 48%, transparent 76%))
+                : (Theme.tone == 8 ? @radial-gradient(circle, #b394fab3 0%, transparent 70%)
+                    : Theme.tone == 9 ? @radial-gradient(circle, #98c4f7b8 0%, transparent 70%)
+                    : @radial-gradient(circle, #7ce0f5 0%, #b6ebfa8c 46%, transparent 76%));
+        }
+        // 中部柔和折射紫光
+        Rectangle {
+            width: parent.width * 0.85; height: parent.height * 0.85;
+            x: parent.width * 0.1; y: parent.height * 0.04;
+            border-radius: self.width / 2;
+            background: Theme.dark-mode
+                ? @radial-gradient(circle, #5934a880 0%, transparent 72%)
+                : @radial-gradient(circle, #cbb8fa88 0%, transparent 72%);
+        }
+        // 玻璃透色雾面层（浅 26% / 深 24%）
+        Rectangle {
+            width: parent.width; height: parent.height;
+            background: Theme.bg-canvas.with-alpha(Theme.dark-mode ? 0.24 : 0.26);
+        }
+    }
+
+    // 1: Win11 亚克力（原生 Bloom 光晕 + 厚实磨砂雾化层）
+    if !Settings.custom-bg-has && Theme.acrylic: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.dark-mode
+            ? @linear-gradient(135deg, #0b0e14 0%, #121722 52%, #131926 100%)
+            : @linear-gradient(135deg, #d7e4f5 0%, #ebf1f8 52%, #cfdcf0 100%);
+        Rectangle {
+            width: parent.width * 0.92; height: parent.height * 0.96;
+            x: parent.width * 0.28; y: -parent.height * 0.1;
+            border-radius: self.width / 2;
+            background: Theme.dark-mode
+                ? @radial-gradient(circle, #1d55a6d1 0%, #16376b7a 46%, transparent 72%)
+                : @radial-gradient(circle, #5997f7d9 0%, #8fc0ff8c 44%, transparent 72%);
+        }
+        Rectangle {
+            width: parent.width * 0.86; height: parent.height * 0.92;
+            x: -parent.width * 0.18; y: parent.height * 0.30;
+            border-radius: self.width / 2;
+            background: Theme.dark-mode
+                ? @radial-gradient(circle, #184a7cc4 0%, #142e4d66 48%, transparent 74%)
+                : @radial-gradient(circle, #8ac4f7c9 0%, #c1defa73 48%, transparent 74%);
+        }
+        Rectangle {
+            width: parent.width; height: parent.height;
+            background: Theme.bg-canvas.with-alpha(Theme.dark-mode ? 0.54 : 0.50);
+        }
+    }
+
+    // 2: 哑光云母
+    if !Settings.custom-bg-has && Theme.mica: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: @linear-gradient(135deg, #76a693 0%, #c9dac2 34%, #ede6c5 56%, #a2c5b4 80%, #5c9985 100%);
+        Rectangle {
+            width: parent.width * 0.9; height: parent.height * 0.9;
+            x: parent.width * 0.42; y: -parent.height * 0.42;
+            border-radius: self.width / 2;
+            background: @radial-gradient(circle, #f9d994 0%, transparent 56%);
+        }
+        Rectangle {
+            width: parent.width; height: parent.height;
+            background: Theme.bg-canvas.with-alpha(Theme.dark-mode ? 0.82 : 0.54);
+        }
+    }
+
+    // 3: 阳极金属
+    if !Settings.custom-bg-has && Theme.metal: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.dark-mode
+            ? @linear-gradient(122deg, #1d232c 0%, #313946 46%, #202731 80%, #2b3340 100%)
+            : @linear-gradient(122deg, #98a6b9 0%, #eff3fa 46%, #a5b2c4 80%, #cfd8e4 100%);
+        Rectangle {
+            width: parent.width; height: parent.height;
+            background: Theme.bg-canvas.with-alpha(Theme.dark-mode ? 0.62 : 0.36);
+        }
+    }
+
+    // 5: 暗夜黑曜
+    if !Settings.custom-bg-has && Theme.obsidian: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: @linear-gradient(135deg, #111321 0%, #080910 100%);
+        Rectangle {
+            width: parent.width * 0.9; height: parent.height * 0.9;
+            x: parent.width * 0.36; y: -parent.height * 0.44;
+            border-radius: self.width / 2;
+            background: @radial-gradient(circle, #303550cc 0%, transparent 62%);
+        }
+    }
+
+    // 6: 无界悬浮（画廊级纯净连续空间画布）
+    if !Settings.custom-bg-has && Theme.seamless: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: Theme.dark-mode
+            ? @linear-gradient(145deg, #0b0f18 0%, #101623 54%, #131826 100%)
+            : @linear-gradient(145deg, #f6f8fc 0%, #fbfcfe 54%, #eff3fb 100%);
+        Rectangle {
+            width: parent.width * 1.05; height: parent.height * 0.95;
+            x: parent.width * 0.36; y: -parent.height * 0.42;
+            border-radius: self.width / 2;
+            background: Theme.dark-mode
+                ? @radial-gradient(circle, #1b2944b8 0%, #131d3359 50%, transparent 76%)
+                : @radial-gradient(circle, #ffffff 0%, #f5f8ff99 50%, transparent 78%);
+        }
+        Rectangle {
+            width: parent.width * 1.0; height: parent.height * 0.96;
+            x: -parent.width * 0.36; y: parent.height * 0.44;
+            border-radius: self.width / 2;
+            background: Theme.dark-mode
+                ? @radial-gradient(circle, #1a223db3 0%, #12182b4d 52%, transparent 78%)
+                : @radial-gradient(circle, #e1ecfc 0%, #eef4fd80 52%, transparent 78%);
+        }
+        Rectangle {
+            width: parent.width; height: parent.height;
+            background: Theme.bg-canvas.with-alpha(Theme.dark-mode ? 0.64 : 0.68);
+        }
+    }
+}
+
 export component SettingsCenter inherits Window {
     title: "Lumi 设置中心";
     icon: @image-url("../../../../assets/Lumi_Glass_Icons/03_settings_center/lumi_settings_64x64.png");
@@ -85,9 +483,11 @@ export component SettingsCenter inherits Window {
 
     out property <length> extension-content-x: content.x;
     out property <length> extension-content-y: header.height;
-    out property <length> plugin-panel-x: content.x;
+    // 侧边栏右侧阴影模糊半径为 18px，嵌入插件子窗口需留出对应左偏移，避免裁切侧边栏阴影。
+    private property <length> plugin-panel-left-inset: 18px;
+    out property <length> plugin-panel-x: content.x + root.plugin-panel-left-inset;
     out property <length> plugin-panel-y: header.height;
-    out property <length> plugin-panel-width: max(0px, content.width - 6px);
+    out property <length> plugin-panel-width: max(0px, content.width - root.plugin-panel-left-inset - 6px);
     out property <length> plugin-panel-height: max(0px, content.height - header.height - 6px);
     out property <bool> panel-covered: root.covered;
     private property <string> extensions-icon: "M 4 4 H 10 V 10 H 4 Z M 14 4 H 20 V 10 H 14 Z M 4 14 H 10 V 20 H 4 Z M 14 14 H 20 V 20 H 14 Z";
@@ -107,31 +507,31 @@ export component SettingsCenter inherits Window {
             ]
         },
         {
-            label: "陪伴聊天",
+            label: "轻语",
             icon: "M 5 4 H 19 Q 21 4 21 6 V 15 Q 21 17 19 17 H 11 L 6 21 V 17 H 5 Q 3 17 3 15 V 6 Q 3 4 5 4 Z M 8 10 H 16",
             tabs: [
-                { label: "陪伴聊天", page: 18, section: 0 }
+                { label: "轻语", page: 18, section: 0 }
             ],
             options: [
-                { label: "陪伴聊天", enabled: true }
+                { label: "轻语", enabled: true }
             ]
         },
         {
-            label: "个性化",
+            label: "桌面美学",
             icon: "M 3 4 H 21 V 17 H 3 Z M 8 21 H 16 M 12 17 V 21",
             tabs: [
                 { label: "主题中心", page: 17, section: 0 }, { label: "Dock 栏", page: 4, section: 0 },
                 { label: "桌面效果", page: 17, section: 1 }, { label: "任务栏", page: 3, section: 0 },
-                { label: "桌面频谱", page: 2, section: 0 }
+                { label: "桌面频谱", page: 2, section: 0 }, { label: "桌面歌词", page: 19, section: 0 }
             ],
             options: [
                 { label: "主题中心", enabled: true }, { label: "Dock 栏", enabled: true },
                 { label: "桌面效果", enabled: true }, { label: "任务栏", enabled: true },
-                { label: "桌面频谱", enabled: true }
+                { label: "桌面频谱", enabled: true }, { label: "桌面歌词", enabled: true }
             ]
         },
         {
-            label: "设备与音频",
+            label: "外设声场",
             icon: "M 4 18 V 12 A 8 8 0 0 1 20 12 V 18 M 4 13 H 8 V 20 H 4 Z M 16 13 H 20 V 20 H 16 Z",
             tabs: [
                 { label: "无线外设", page: 6 }, { label: "音频与快捷键", page: 5 }
@@ -141,7 +541,7 @@ export component SettingsCenter inherits Window {
             ]
         },
         {
-            label: "数据与服务",
+            label: "日常管家",
             icon: "M 3 6 A 9 3 0 1 0 21 6 A 9 3 0 1 0 3 6 M 3 6 V 17 A 9 3 0 0 0 21 17 V 6 M 3 12 A 9 3 0 0 0 21 12",
             tabs: [
                 { label: "AI 额度", page: 9 }, { label: "邮箱监控", page: 8, section: 0 }, { label: "天气服务", page: 8, section: 2 }, { label: "日常工具", page: 8, section: 1 }
@@ -151,7 +551,7 @@ export component SettingsCenter inherits Window {
             ]
         },
         {
-            label: "配置中心",
+            label: "智脑",
             icon: "M 7 7 H 17 V 17 H 7 Z M 10 10 H 14 V 14 H 10 Z M 10 3 V 7 M 14 3 V 7 M 10 17 V 21 M 14 17 V 21 M 3 10 H 7 M 3 14 H 7 M 17 10 H 21 M 17 14 H 21",
             tabs: [
                 { label: "AI 调度", page: 13 }, { label: "人格管理", page: 14 }, { label: "快捷键", page: 15 }
@@ -161,7 +561,7 @@ export component SettingsCenter inherits Window {
             ]
         },
         {
-            label: "通用与外观",
+            label: "偏好",
             icon: "M 4 6 H 20 M 4 12 H 20 M 4 18 H 20 M 8 3 V 9 M 16 9 V 15 M 10 15 V 21",
             tabs: [
                 { label: "界面与主题", page: 10 }, { label: "常规", page: 10, section: 1 },
@@ -183,7 +583,7 @@ export component SettingsCenter inherits Window {
     }
     private property <int> group: page == 0 || page == 1 ? 0
         : page == 18 ? 1
-        : page == 2 || page == 3 || page == 4 || page == 17 ? 2
+        : page == 2 || page == 3 || page == 4 || page == 17 || page == 19 ? 2
         : page == 5 || page == 6 ? 3
         : page == 8 || page == 9 ? 4
         : page == 13 || page == 14 || page == 15 ? 5 : 6;
@@ -192,11 +592,11 @@ export component SettingsCenter inherits Window {
     private property <[NavigationTab]> tabs: nav[group].tabs;
     out property <bool> nav-tabs-visible: root.default-nav-active && root.tabs.length > 1;
     private property <int> section;
-    private property <int> slot-mode;
+    private property <int> slot-mode: 1;
     private property <int> expr-category;
     private property <int> active-tab: group == 0 ? (page == 0 ? 2 : section == 2 ? 3 : section == 3 ? 4 : section == 4 ? 5 : section)
         : group == 1 ? 0
-        : group == 2 ? (page == 17 && section == 0 ? 0 : page == 4 ? 1 : page == 17 && section == 1 ? 2 : page == 3 ? 3 : 4)
+        : group == 2 ? (page == 17 && section == 0 ? 0 : page == 4 ? 1 : page == 17 && section == 1 ? 2 : page == 3 ? 3 : page == 2 ? 4 : 5)
         : group == 3 ? (page == 5 ? 1 : 0)
         : group == 4 ? (page == 9 ? 0 : section == 2 ? 2 : section == 1 ? 3 : 1)
         : group == 5 ? (page == 14 ? 1 : page == 15 ? 2 : 0) : section;
@@ -212,6 +612,10 @@ export component SettingsCenter inherits Window {
         }
         let tab = root.tabs[index];
         root.section = tab.section;
+        if root.group == 0 {
+            root.slot-mode = 1;
+            Settings.island-preview-input("slots-idle", 0, 0);
+        }
         scroll.content-y = 0px;
         if tab.page != Settings.page { Settings.navigate(tab.page); }
     }
@@ -233,7 +637,7 @@ export component SettingsCenter inherits Window {
         if ok && root.pending-leave-kind != "" { root.proceed-pending(); }
         else { root.clear-pending(); }
     }
-    private property <bool> has-unsaved: Extensions.dirty || Settings.channel-dirty
+    private property <bool> has-unsaved: Settings.material-dirty || Extensions.dirty || Settings.channel-dirty
         || (root.page == 8 && root.section == 0 && Settings.mail-rules-dirty);
     private property <string> pending-leave-kind;
     private property <int> pending-leave-page;
@@ -286,7 +690,9 @@ export component SettingsCenter inherits Window {
         root.pending-leave-page = target-page;
         root.pending-leave-section = target-section;
         root.pending-leave-plugin = target-plugin;
-        Settings.unsaved-message = kind == "close"
+        Settings.unsaved-message = Settings.material-dirty
+            ? "当前外观还在预览，要先应用再继续吗？"
+            : kind == "close"
             ? "关闭前还有未保存的配置修改，是否先保存？"
             : kind == "drawer"
                 ? "当前插件配置尚未保存，关闭抽屉将丢失修改。是否先保存？"
@@ -300,7 +706,8 @@ export component SettingsCenter inherits Window {
         let target-section = root.pending-leave-section;
         let target-plugin = root.pending-leave-plugin;
         root.clear-pending();
-        if kind == "provider" {
+        if kind == "import" { Settings.import-theme-bundle(); }
+        else if kind == "provider" {
             Settings.bubble-ai-select-provider(target-plugin);
         } else if kind == "page" {
             root.section = target-section;
@@ -321,7 +728,13 @@ export component SettingsCenter inherits Window {
         }
     }
 
+    function go-material(page: int) {
+        if root.has-unsaved { root.prompt-unsaved("page", page, 0, ""); }
+        else { root.section = 0; scroll.content-y = 0px; Settings.navigate(page); }
+    }
+
     function discard-and-proceed() {
+        if Settings.material-dirty { Settings.material-action("discard"); }
         if Settings.persona-open {
             Settings.persona-action("close", 0);
             root.clear-pending();
@@ -340,6 +753,7 @@ export component SettingsCenter inherits Window {
     }
 
     function save-and-proceed() {
+        if Settings.material-dirty { Settings.material-action("apply"); return; }
         if Settings.persona-open {
             root.clear-pending();
             Settings.persona-action("save", 0);
@@ -399,24 +813,44 @@ export component SettingsCenter inherits Window {
     }
 
     changed covered => { if root.covered { TooltipHost.dismiss(); } }
+    WindowMaterialBackdrop {
+        width: parent.width;
+        height: parent.height;
+    }
     page-focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape && Settings.material-dirty {
+                root.prompt-unsaved("escape", 0, 0, ""); return accept;
+            }
+            return reject;
+        }
         enabled: !root.covered;
         width: parent.width;
         height: parent.height;
 
         sidebar := Rectangle {
-            x: Theme.shell-inset;
-            y: Theme.shell-inset;
-            width: Theme.sidebar-width;
-            height: parent.height - 2 * Theme.shell-inset;
-            border-radius: Theme.panel-radius;
-            background: Theme.bg-sidebar;
-            drop-shadow-color: Theme.panel-shadow;
+            x: Theme.seamless ? 0px : Theme.shell-inset;
+            y: Theme.seamless ? 0px : Theme.shell-inset;
+            width: Theme.seamless ? Theme.sidebar-width + Theme.shell-inset : Theme.sidebar-width;
+            height: Theme.seamless ? parent.height : parent.height - 2 * Theme.shell-inset;
+            border-radius: Theme.seamless ? 0px : Theme.panel-radius;
+            background: Theme.sidebar-brush;
+            border-width: Theme.card-border-width;
+            border-color: Theme.card-border-color;
+            drop-shadow-color: Theme.seamless ? transparent : Theme.panel-shadow;
+            if Theme.glass || Theme.acrylic || Theme.metal: Rectangle {
+                x: 10px; y: 1px; width: max(0px, parent.width - 20px); height: 1px;
+                background: @linear-gradient(90deg, transparent 0%, Theme.card-top-highlight 18%, Theme.card-top-highlight 82%, transparent 100%);
+            }
+            if Theme.seamless: Rectangle { x: parent.width - 1px; width: 1px; height: parent.height; background: Theme.border-subtle; }
             drop-shadow-offset-y: 5px;
-            drop-shadow-blur: 18px;
+            drop-shadow-blur: Theme.glass ? 24px : Theme.acrylic ? 20px : 18px;
 
             VerticalLayout {
-                padding: Theme.shell-inset;
+                padding-top: Theme.seamless ? 22px : Theme.shell-inset;
+                padding-bottom: Theme.seamless ? 18px : Theme.shell-inset;
+                padding-left: Theme.seamless ? 16px : Theme.shell-inset;
+                padding-right: Theme.seamless ? 16px : Theme.shell-inset;
                 spacing: 10px;
 
                 Rectangle {
@@ -432,6 +866,7 @@ export component SettingsCenter inherits Window {
                     }
                     SidebarBrand {
                         width: parent.width;
+                        icon: @image-url("../../../../assets/Lumi_Glass_Icons/03_settings_center/lumi_settings_64x64.png");
                         subtitle: Settings.app-version != "" ? "微光 · v" + Settings.app-version : "微光 · 设置中心";
                     }
                 }
@@ -444,7 +879,7 @@ export component SettingsCenter inherits Window {
                             x: 12px;
                             width: parent.width - 24px;
                             height: parent.height;
-                            text: "默认";
+                            text: "核心";
                             font-size: 11px;
                             font-weight: 600;
                             color: Theme.text-muted;
@@ -885,6 +1320,14 @@ export component SettingsCenter inherits Window {
                     if root.page == 4: VerticalLayout {
                         alignment: center;
                         QuietButton {
+                            label: "+ 桌面联动栏";
+                            width: 104px; height: 28px;
+                            activated => { Settings.action("add-desktop-sync-dock"); }
+                        }
+                    }
+                    if root.page == 4: VerticalLayout {
+                        alignment: center;
+                        QuietButton {
                             label: "删除容器";
                             danger: true;
                             width: 80px; height: 28px;
@@ -906,7 +1349,10 @@ export component SettingsCenter inherits Window {
                         QuietButton {
                             label: "导入方案";
                             width: self.min-width; height: 28px;
-                            activated => { Settings.import-theme-bundle(); }
+                            activated => {
+                                if Settings.material-dirty { root.prompt-unsaved("import", 0, 0, ""); }
+                                else { Settings.import-theme-bundle(); }
+                            }
                         }
                     }
                     if root.page == 17 && root.section == 0: VerticalLayout {
@@ -932,12 +1378,16 @@ export component SettingsCenter inherits Window {
                     if root.page < 11 && root.page != 4 && root.page != 8 && root.page != 9 && !(root.page == 1 && root.section == 3) && !(root.page == 10 && root.section == 3): VerticalLayout {
                         alignment: center;
                         QuietButton {
-                            label: root.page == 3 ? "恢复任务栏设置" : "恢复当前页默认";
+                            label: root.page == 10 && root.section == 0 ? "恢复材质跟随" : root.page == 3 ? "恢复任务栏设置" : "恢复当前页默认";
                             property <bool> requested: TaskbarFocus.returning && TaskbarFocus.origin == "page";
                             changed requested => { if self.requested { self.focus(); TaskbarFocus.clear(); } }
                             ghost: true;
                             width: 110px; height: 28px;
                             activated => { let name = root.tabs[root.active-tab].label;
+                                if root.page == 10 && root.section == 0 {
+                                    Settings.material-action("follow");
+                                    return;
+                                }
                                 if root.page == 3 {
                                     TaskbarFocus.origin = "page";
                                     Settings.confirm("reset-page", "恢复任务栏设置",
@@ -1054,6 +1504,7 @@ export component SettingsCenter inherits Window {
                     }
                     if Settings.page == 1 && root.section == 4: BubbleLanguagePage {}
                     if Settings.page == 2: SpectrumPage {}
+                    if Settings.page == 19: LyricsPage {}
                     if Settings.page == 3: TaskbarSystemPage {}
                     if Settings.page == 4: DockPage {}
                     if Settings.page == 5: AudioPage {}
@@ -1066,43 +1517,26 @@ export component SettingsCenter inherits Window {
                     if Settings.page == 8 && root.section == 1: FieldList { start: 1; end: Settings.section-offsets[1]; }
                     if Settings.page == 9: QuotaPage {}
                     if Settings.page == 10 && root.section == 0: FieldCard {
-                        VerticalLayout {
-                            padding: Theme.row-inset;
-                            spacing: 12px;
-                            Text { text: "界面主题"; color: Theme.text-secondary; font-size: 12.5px; font-weight: 600; }
-                            HorizontalLayout {
-                                spacing: 12px;
-                                for label[index] in ["浅色", "深色", "跟随系统"]: VisualCard {
-                                    property <int> mode: index == 2 ? 0 : index + 1;
-                                    horizontal-stretch: 1;
-                                    height: 102px;
-                                    label: label;
-                                    active: Settings.theme-mode == self.mode;
-                                    activated => { Settings.change-theme(self.mode); }
-                                    Rectangle {
-                                        x: 12px; y: 12px; width: parent.width - 24px; height: 56px;
-                                        border-radius: 8px;
-                                        border-width: 1px;
-                                        border-color: Theme.border-subtle;
-                                        background: index == 0 ? #EEF0F5 : index == 1 ? #141519 : @linear-gradient(90deg, #EEF0F5 50%, #141519 50%);
-                                        HorizontalLayout {
-                                            padding: 8px; spacing: 6px;
-                                            Rectangle { width: 20px; border-radius: 4px; background: index == 0 ? #FFFFFF : #202128; }
-                                            Rectangle { horizontal-stretch: 1; border-radius: 4px; background: index == 0 ? #FFFFFFBF : #202128BF; }
-                                        }
-                                    }
-                                    Text {
-                                        text: label;
-                                        color: Settings.theme-mode == parent.mode ? Theme.accent-text : Theme.text-primary;
-                                        font-size: 12px;
-                                        font-weight: Settings.theme-mode == parent.mode ? 600 : 500;
-                                        y: 77px; width: parent.width; horizontal-alignment: center;
-                                    }
+                        HorizontalLayout {
+                            height: Theme.row-height; padding-left: Theme.row-inset; padding-right: Theme.row-inset;
+                            Text { text: "界面主题"; color: Theme.text-primary; font-size: Theme.body-size; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
+                            VerticalLayout {
+                                alignment: center;
+                                JellySegment {
+                                    inline-control: true; width: 244px;
+                                    options: [{ label: "浅色", enabled: true }, { label: "深色", enabled: true }, { label: "跟随系统", enabled: true }];
+                                    selected: Settings.theme-mode == 0 ? 2 : Settings.theme-mode - 1;
+                                    changed(index) => { Settings.change-theme(mod(index + 1, 3)); }
                                 }
                             }
                         }
                     }
-                    if root.page == 10 && root.section == 0: FieldCard {
+                    if root.page == 10 && root.section == 0: MaterialPicker {
+                        compact: root.width <= 1140px;
+                        open-themes => { root.go-material(17); }
+                    }
+                    if root.page == 10 && root.section == 0: CustomBackgroundCard {}
+                    if root.page == 10 && root.section == 0 && Settings.source-index == 7: FieldCard {
                         HorizontalLayout {
                             height: Theme.row-height; spacing: 12px;
                             padding-left: Theme.row-inset; padding-right: Theme.row-inset;
@@ -1279,7 +1713,7 @@ export component SettingsCenter inherits Window {
                     }
                     if Settings.page == 11 && !Extensions.web-active: ExtensionsPage {}
                     if Settings.page == 12: BuiltinFeaturePage {}
-                    if Settings.page == 17 && root.section == 0: ThemeCenterPage {}
+                    if Settings.page == 17 && root.section == 0: ThemeCenterPage { open-material => { root.go-material(10); } }
                     if Settings.page == 17 && root.section == 1: DesktopEffectsPage {
                         open-island-motion => {
                             root.section = 0;
@@ -1308,7 +1742,7 @@ export component SettingsCenter inherits Window {
         if Settings.drawer == "bubble-pool": SettingsDrawerForm {
             submit-label: Settings.bubble-ai-refilling ? "补货中…" : "立即补货";
             alternate-label: "刷新";
-            submit-enabled: !Settings.bubble-ai-testing && !Settings.bubble-ai-refilling;
+            submit-enabled: Settings.refill-model-ready && !Settings.bubble-ai-testing && !Settings.bubble-ai-refilling;
             alternate-enabled: !Settings.bubble-ai-refilling;
             dismissed => { root.close-drawer(); }
             alternate => { Settings.bubble-ai-refresh-pool(); }
@@ -1333,7 +1767,7 @@ export component SettingsCenter inherits Window {
                     width: parent.width - 24px;
                     height: parent.height;
                     x: 12px;
-                    text: "暂无缓存文案，点击「立即补货」生成";
+                    text: Settings.refill-model-ready ? "暂无缓存文案，点击「立即补货」生成" : "未配置 AI 模型，请先前往「AI 调度」完成配置后再补货";
                     color: Theme.text-muted;
                     font-size: 12.5px;
                     horizontal-alignment: center;

@@ -315,6 +315,8 @@
   const activeMetaEl = document.getElementById("activeMeta");
   const toastEl = document.getElementById("toast");
   const dialogEl = document.getElementById("detailDialog");
+  const deletePrompt = document.getElementById("deletePrompt");
+  const footerClose = document.getElementById("footerClose");
 
   let toastTimer = null;
   function showToast(msg) {
@@ -471,6 +473,10 @@
   }
 
   function renderModalTab(p) {
+    if (deletePrompt) {
+      document.getElementById("sourceActions").hidden =
+        state.detailTab !== "archive" || p.kind === "default";
+    }
     const body = document.getElementById("modalBody");
     if (state.detailTab === "overview") {
       body.innerHTML = `
@@ -630,6 +636,14 @@
     document.getElementById("modalCopy").hidden = p.kind === "default";
     document.getElementById("modalExport").hidden = p.kind === "default";
     document.getElementById("modalDelete").hidden = p.kind !== "custom";
+    if (deletePrompt) {
+      const current = p.id === state.activeId;
+      footerClose.hidden = current;
+      document.getElementById("modalEdit").hidden = p.kind === "default";
+      const primary = document.getElementById("modalActivate");
+      primary.disabled = false;
+      primary.textContent = current ? "关闭" : "设为当前人格";
+    }
 
     dialogEl.showModal();
   }
@@ -727,7 +741,7 @@
 
   document.getElementById("modalClose").addEventListener("click", () => dialogEl.close());
   document.getElementById("modalActivate").addEventListener("click", () => {
-    if (state.detailId) activate(state.detailId);
+    if (state.detailId && state.detailId !== state.activeId) activate(state.detailId);
     dialogEl.close();
   });
   document.getElementById("modalEdit").addEventListener("click", () => {
@@ -742,9 +756,41 @@
     showToast("原型模拟：已导出人格 JSON");
   });
   document.getElementById("modalDelete").addEventListener("click", () => {
+    if (deletePrompt) {
+      const p = personas.find(x => x.id === state.detailId && x.kind === "custom");
+      if (!p) return;
+      deletePrompt.dataset.id = p.id;
+      document.getElementById("deleteTitle").textContent = `删除人格「${p.name}」？`;
+      document.getElementById("deleteMessage").textContent =
+        (p.id === state.activeId ? "删除后将切换到「跟随原有风格」。" : "当前启用的人格不会改变。") +
+        "此操作无法撤销。";
+      deletePrompt.showModal();
+      return;
+    }
     dialogEl.close();
     showToast("原型模拟：已触发删除确认");
   });
+
+  if (deletePrompt) {
+    footerClose.onclick = () => dialogEl.close();
+    document.getElementById("cancelDelete").onclick = () => deletePrompt.close();
+    document.getElementById("confirmDelete").onclick = () => {
+      if (!deletePrompt.open) return;
+      const id = deletePrompt.dataset.id;
+      const index = personas.findIndex(x => x.id === id && x.kind === "custom");
+      deletePrompt.close();
+      if (index < 0 || state.detailId !== id) return;
+      const [removed] = personas.splice(index, 1);
+      if (state.activeId === id) state.activeId = "default";
+      if (state.filter === "custom" && !personas.some(x => x.kind === "custom")) {
+        state.filter = "all";
+      }
+      dialogEl.close();
+      state.detailId = null;
+      render();
+      showToast(`原型模拟：已删除「${removed.name}」`);
+    };
+  }
 
   render();
 })();

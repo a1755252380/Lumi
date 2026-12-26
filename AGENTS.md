@@ -13,7 +13,7 @@
 3. **官方方案先验证扩展能力。** 在模块设计记录中预留将来的入口位置，写清可调项的归属、默认值、边界、覆盖顺序、兼容与恢复方式。优先复用现有组件和配置。只有实际方案需要时才抽取共用能力，禁止为预留提前改变配置格式、公共接口或插件协议。
 4. **成熟后逐项开放。** 高级编辑器、自由布局和创作分享留到收尾阶段。正式界面只展示可用操作，不放空入口或“敬请期待”。新视觉与交互仍执行第 3 节，设置中心仍须先做隔离原型并经用户确认。
 
-各模块顺序、验收方法和记录模板见[《Lumi 产品精修与验收计划》](docs/plans/2026-12-21-lumi-refinement.md)。计划中的待办不代表已获准修改设计、架构或协议。
+各模块顺序、验收方法和记录模板见本地计划 `docs/plans/project/2026-12-21-lumi-refinement.md`（如有）。计划中的待办不代表已获准修改设计、架构或协议。
 
 ## 2. 强制约束
 
@@ -25,14 +25,16 @@
 - 复杂逻辑、公共接口和安全边界使用中文注释，解释原因及约束。
 - 不得擅自改变用户配置格式、公共接口、扩展协议或项目架构。
 - 不得提交密钥、令牌、个人数据或无关改动。
-- 查找符号定义、调用方/被调用方、修改影响面或模块结构时，优先使用codegraph，禁止先大范围 grep 或递归遍历目录。仅在以下情况回退到原生搜索/读文件：`codegraph` 返回空或报错；目标是 `.slint`、`Cargo.toml`、`*.md` 等非代码索引文件；已通过 `codegraph` 定位到目标文件，需要读取具体源码行来修改
+- 按第 9 节使用 CodeGraph，按[贡献流程](docs/development/CONTRIBUTING.md)保护工作区已有修改。
+- 保存、迁移、重置、导入和卸载须明确作用范围、提交点和失败恢复路径。遵循 [Rust 编码规范](docs/development/RUST_GUIDELINES.md)，不得静默覆盖用户数据。
 
 ### 2.1 AI 服务复用与上下文隔离
 
 1. 新增 AI 功能必须优先复用统一服务。第一方 Rust 模块在工作线程使用 `lumi_core::ai::AiService::for_task` 选择渠道，单轮文本使用 `generate`，指定温度使用 `generate_with`，JSON 对象使用 `generate_json`。示例见 [AiService](crates/foundation/lumi-core/src/ai/service.rs) 的可编译文档测试。禁止在业务模块重复实现模型请求、密钥读取、路由或额度管理。现有能力不足时优先扩展统一服务，保持向后兼容，公共接口和插件协议变更仍须先确认。
 2. 每次请求仅携带当前任务所需的 Prompt、输入、历史和参数。不得跨模块复用会话或写入其他模块的记忆。人格风格共享必须单独授权，不包含聊天历史和长期记忆。
 3. 用 `AiTask` 选择渠道，用 `UsageKind` 标明用量来源。新功能使用默认渠道时可用 `AiService::from_selected`，缺少对应来源时在账本中登记分类并测试，不借用聊天或气泡分类。每次实际调用只预留和结算一次用量。仅已在外层处理额度的流程使用 `send_reserved`，重试须重新预留。验证独立请求、路由、失败释放和用量归属，测试不得使用真实凭据。
-4. 外部插件只能通过宿主已开放且经授权的 SDK 能力调用 AI。不得向插件传递密钥或允许插件指定宿主请求地址。当前内部服务不代表已开放插件 AI RPC，详见 [插件开发指南](docs/PLUGIN_DEVELOPMENT_GUIDE.md)。
+4. 外部插件只能通过宿主已开放且经授权的 SDK 能力调用 AI。不得向插件传递密钥或允许插件指定宿主请求地址。当前 `ai.generate`、`ai.chat`、`ai.stream` 仅向通过身份与授权校验、声明 `ai-generate` 的正式安装 Sidecar 开放。能力、撤权和计费细节见[插件开发指南](docs/plugins/PLUGIN_DEVELOPMENT_GUIDE.md)。
+5. 敏感材料按用途最小化，明确发送范围和接收方。人格绑定、风格共享和私人记忆分别核对授权，禁止由一项推定其余权限。模型输出须校验，执行系统动作须经过原有权限与确认流程。取消、断流和重试须处理旧结果、费用及重复执行风险。
 
 ## 3. UI 设计与实现约束
 
@@ -60,127 +62,54 @@
 
 ## 4. AI 开发流程
 
-1. 阅读本文件、相关专项规范及现有源码，确认实际目录、依赖和组件接口。
+1. 先检查工作区及相关文件已有差异，按任务查阅专项规范和现有实现。保留用户及其他会话的改动，出现并发修改时重新读取并合并。
 2. 明确任务范围、验收条件、影响模块；重大架构变更先征得确认。
 3. 优先最小可维护改动；先查找可复用组件，再决定是否新增。
 4. 实现完整状态及错误处理，不以假数据或空回调冒充已完成功能。
-5. 执行适用的格式化、静态检查、测试和 Windows UI 验收。
+5. 按[测试规范](docs/development/TESTING.md)选择受影响的验证范围，复核本次差异。区分已实现、编译通过、自动化验证、实机验证和用户体验确认。
 6. 汇报改动文件、验证结果、未验证事项及剩余风险，不虚构测试结果。
 
 ## 5. 专项规范索引
 
-- [产品精修与验收计划](docs/plans/2026-12-21-lumi-refinement.md)
-- [架构规范](docs/ARCHITECTURE.md)
-- [技术栈](docs/TECH_STACK.md)
-- [设计系统](docs/DESIGN_SYSTEM.md)
-- [表单填写、保存与提交](docs/FORM_GUIDELINES.md)
-- [组件库](docs/COMPONENTS.md)
-- [Rust 编码](docs/RUST_GUIDELINES.md)
-- [Slint 编码](docs/SLINT_GUIDELINES.md)
-- [扩展安全](docs/EXTENSIONS.md)
-- [性能](docs/PERFORMANCE.md)
-- [测试](docs/TESTING.md)
-- 任务栏改进路线图与验收（本地资料，若有）`docs/plan/TASKBAR_ROADMAP.md`。通用要求见第 3.1 节及[测试规范](docs/TESTING.md)。
-- [贡献流程](docs/CONTRIBUTING.md)
+### 文档归档规则
+
+- 开发、架构、测试和贡献规范放在 `docs/development/`，设计系统、表单与通用组件放在 `docs/components/`，具体功能说明与行为规范放在 `docs/features/`，插件与扩展规范放在 `docs/plugins/`。跨范围文档按主要用途归档，其他入口使用相对链接。
+- 计划书、路线图、阶段设计稿、审计报告及验收附件统一放在 `docs/plans/<功能名>/`。优先复用已有功能目录，新目录用小写英文和短横线，计划文件建议命名为 `YYYY-MM-DD-主题.md`。全项目计划归入 `project/`。
+- `docs/plans/` 仅保留在本地，禁止强制添加或提交。长期有效的规范单独整理到对应分类，提交的文档应能独立阅读。保留旧目录 `docs/plan/`，不在其中新增计划。
+- 移动文档时同步更新索引、正文引用和附件路径。分类入口见[文档目录](docs/README.md)。
+
+### 按任务查阅
+
+- 需求和归属见[架构](docs/development/ARCHITECTURE.md)、[项目结构](docs/development/PROJECT_STRUCTURE.md)和[技术栈](docs/development/TECH_STACK.md)。
+- UI 见[设计系统](docs/components/DESIGN_SYSTEM.md)、[组件选型](docs/components/COMPONENTS.md)、[表单](docs/components/FORM_GUIDELINES.md)和[桌面面板](docs/components/DESKTOP_PANELS.md)。
+- 编码与资源见 [Rust](docs/development/RUST_GUIDELINES.md)、[Slint](docs/development/SLINT_GUIDELINES.md) 和[性能](docs/development/PERFORMANCE.md)。
+- 插件见[扩展安全](docs/plugins/EXTENSIONS.md)和[开发指南](docs/plugins/PLUGIN_DEVELOPMENT_GUIDE.md)。
+- 交付见[测试与验收](docs/development/TESTING.md)和[贡献流程](docs/development/CONTRIBUTING.md)。任务栏另查第 3.1 节及本地 `docs/plan/TASKBAR_ROADMAP.md`（如有）。
 
 ## 6. 规范维护
 
-本规范为项目级默认约束。专项规范补充细节；冲突时先报告并确认，不自行选择破坏性方案。建议值须经实测确认。视觉参数由最新确认的设计资料决定，不能由旧版工程规范覆盖。目录示例不要求强制搬迁现有代码。
+根规范维护全局约束、审批边界和交付责任。专项文档维护各自的操作步骤和验收条件，其他入口引用主文档。描述当前行为时核对源码、清单和工作流，涉及变更目标时以用户最新确认的要求为准。历史方案和待办仅供追溯。遇到冲突先报告差异与影响，需用户决定的变更经确认后执行。建议值须经实测确认。
 
-## 7. 模块化目录规范与新功能接入流程
+## 7. 功能归属与接入
 
-本项目采用「四层 Cargo Workspace + 轻量宿主注册中心」架构（详见 `docs/PROJECT_STRUCTURE.md`）。当用户要求新增功能、或直接把新功能源码粘贴到目录中要求接入时，**必须遵循以下规范**：
-
-1. **严格按职责放置源码，禁止向 `src/main.rs` 或 `src/runtime/app.rs` 堆砌业务逻辑**
-
-   - **纯数据源 / 后台服务 / 系统动作**（如壁纸切换、天气、系统信息、外部 API）：放在 `src/providers/<功能名>/` 下；若体量较大且需要独立依赖/增量编译，可演进为 `crates/providers/aether-<功能名>/`。
-   - **桌面浮窗 / UI 业务模块**（如番茄钟、快捷启动、桌面便签、新组件）：放在 `src/modules/<功能名>/` 下；若体量较大，可演进为 `crates/modules/aether-<功能名>/`。
-   - **底层通用能力**（配置、事件、物理动画、窗口渲染底座）：放在 `crates/foundation/lumi-core/` 或 `crates/foundation/lumi-render/`；Win32 宿主基础设施放在 `src/host/`。
-   - **独立进程或 DLL**：放在 `crates/apps/`，并在根 `Cargo.toml` 的 `[workspace].members` 中对应分组登记。
-
-2. **新功能统一通过 `src/runtime/` 契约接入（最小侵入 4 步法）**
-
-   - **Step 1（配置扩展，按需）**：在 `crates/foundation/lumi-core/src/config.rs` 的 `AppConfig` 中新增对应模块配置结构体（必须带 `#[serde(default, deny_unknown_fields)]` 与合理的 `Default` 实现，保证旧配置文件向后兼容）。
-   - **Step 2（事件扩展，按需）**：若模块需要跨模块通信，在 `crates/foundation/lumi-core/src/event.rs` 的 `LumiEvent` 中新增事件变体，通过 `RuntimeContext::emit(...)` 发布。
-   - **Step 3（实现接入 Trait）**：在 `src/providers/<name>/mod.rs` 实现 `crate::runtime::ProviderModule`，或在 `src/modules/<name>/mod.rs` 实现 `crate::runtime::FeatureModule`，并在 `src/providers/mod.rs` 或 `src/modules/mod.rs` 导出。
-   - **Step 4（单点注册）**：在 `src/runtime/registry.rs` 的 `ModuleRegistry::build_default()` 中添加一行 `registry.add_provider(...)` 或 `registry.add_feature(...)`；如需托盘菜单项，在 `src/host/tray.rs` 挂接入口。
-
-3. **新增子 Crate 时的路径规范**
-
-   - 位于 `crates/{foundation,providers,modules,apps}/<crate-name>/` 的子 crate 互相依赖时，使用准确的相对路径（跨层使用 `../../<layer>/<crate-name>`，同层使用 `../<crate-name>`）。
-   - 引用根目录 `assets/` 或 `scripts/windows/build_rc.rs` 时，按引用文件所在位置计算相对路径。
-
-4. **每个新模块必须提供对应的设置界面**
-
-   - 在 `crates/apps/lumi-settings/` 中为新模块增加可从设置中心访问的页面或明确命名的设置分区，并接通该模块的用户可配置项、账户关联或管理操作。
-   - 模块交付前验证设置中心入口可达、设置保存后会被模块读取、重启后能恢复。托盘入口和手动编辑配置文件可以作为补充入口。
-
----
+1. 新需求或外来源码先检查现有职责归属。已有功能优先沿用原模块的状态、设置和生命周期。按[架构选型](docs/development/ARCHITECTURE.md)判断数据归属、启停责任、独立发布需求和 SDK 能力。禁止向 `src/main.rs` 或 `src/runtime/app.rs` 堆砌业务逻辑。
+2. 新增宿主注册模块走[项目结构与接入步骤](docs/development/PROJECT_STRUCTURE.md)。独立插件走[清单、SDK 与打包流程](docs/plugins/PLUGIN_DEVELOPMENT_GUIDE.md)。配置格式、公共接口、架构和协议调整仍须先确认。
+3. 每个新业务模块须提供从设置中心可达的页面或明确命名的管理分区，接通配置、账户或管理操作。插件优先复用扩展中心的表单或面板。验证入口、保存后实际生效和重启恢复。托盘和手动编辑配置只能作为补充。
 
 ## 8. UI 交互规范
 
-1. **轻量提示小弹窗（Toast / 状态浮层）必须自动消失**
-   - 凡用于展示操作反馈、保存成功、校验失败或错误提示的轻量浮层小弹窗（例如设置中心右下角 `Settings.status` 状态气泡、灵动岛提示气泡等），**禁止常驻屏幕不消失**，必须通过单次定时器在短时间后自动关闭（建议 `1.6s ~ 3s`，如默认 `2.4s`）。
-   - 连续触发新提示时，必须先停止并重置上一次的自动消失计时器，防止旧计时器提前清除新提示；窗口关闭或模块销毁时须停止计时器。
-
----
+轻量反馈（含设置中心状态气泡和灵动岛提示）必须短时自动消失。新消息停止并重置单次定时器，窗口隐藏、关闭或模块销毁时清理。需处理的错误在对应页面保留可重试信息。控件和时长见[组件使用指南](docs/components/AETHER_UI.md)及[设计系统](docs/components/DESIGN_SYSTEM.md)。
 
 ## 9. 代码更新后的校验、构建分工与 CodeGraph 图谱维护
 
 每当对本项目进行任何代码修改或内容更新（包括新增、修改、重构或删除源码/配置）后，**必须遵循以下收尾流程**，无需等待用户再次提醒：
 
-1. **编译校验与 Release 构建分工**
+1. **检查与构建**。Rust 改动执行相关 `cargo check` 或 `cargo test`。未经用户明确委托，禁止自动构建 Release、release-fast 或运行发布脚本。代码改动交付时提示用户按需运行 [build/build_release.bat](build/build_release.bat)。该脚本会尝试强制结束相关进程并清理调试输出，模式见[贡献流程](docs/development/CONTRIBUTING.md)。
+2. **CodeGraph 查询**。项目根目录有 `.codegraph/` 时，定位符号、理解调用和影响范围前先用 MCP `codegraph_explore` 或 `codegraph explore`，禁止先大范围搜索或遍历。查询无结果、报错、图谱未覆盖（如 Slint、Cargo 清单、Markdown）或已定位具体源码后，可直接读取或搜索。没有索引目录时跳过查询和更新，由用户决定是否初始化。
+3. **索引更新**。已建索引的项目完成任何内容修改后，在根目录运行 `codegraph index`。遇写入锁冲突，自动运行 `.\unlock_codegraph.bat` 检查本仓库残留锁。解锁成功后立即重试索引。仍有写入进程或锁状态无法确认时保留锁并报告。
+4. **功能变更记录（CHANGELOG.md）**。日常记录与发布交接见[贡献流程](docs/development/CONTRIBUTING.md)。
 
-   - **禁止自动执行 `cargo build --release`**（Release 配置开启了 `lto = "fat"` 与 `codegen-units = 1`，耗时较长），除非用户明确要求代为编译 Release。
-   - 修改 Rust 代码后，按需执行 `cargo check`（或相关 `cargo test`）进行快速语法与类型校验，确保代码可正常通过检查。
-   - Release 版本统一由用户自行双击或运行 [build/build_release.bat](build/build_release.bat) 进行编译（该脚本会自动停止运行中的 `lumi.exe`，然后执行 `cargo build --release`）。Agent 完成代码修改后，在回复中提示用户运行该脚本即可。
-
-2. **查询与更新 CodeGraph 代码图谱**
-
-   - 根目录已有 `.codegraph/` 时，查找或理解代码前先使用 MCP `codegraph_explore`，也可运行 `codegraph explore`。图谱未覆盖的文件可以直接读取。
-
-   - 根目录没有 `.codegraph/` 时，跳过 CodeGraph 查询和索引。由用户决定是否初始化。
-
-   - 完成项目修改后，在已建索引的项目根目录执行：
-
-     ```powershell
-     codegraph index
-     ```
-
-   - 确保 `.codegraph/` 中的代码图谱与最新源码保持同步。
-
-3. **遇锁进程自动解锁并重试**
-
-   - 如果 `codegraph index` 因锁文件或残留写入进程失败（例如提示 `.codegraph\writer.pid` 锁冲突 / already locked / writer lock 等错误），**自动执行**项目根目录的 `unlock_codegraph.bat` 检查本仓库残留锁。遇到仍在运行的写入进程或无法确认锁状态时，保留锁并报告：
-
-     ```powershell
-     .\unlock_codegraph.bat
-     ```
-
-   - 解锁成功后，立即重新执行 `codegraph index` 验证代码图谱更新完成。
-
-4. **功能变更记录（CHANGELOG.md）**
-
-所有用户可感知的功能新增、修复、优化及删除，新增内容需要更加详细的记录以及功能解释，均需记录在 `Releases\CHANGELOG.md` 中。
-
+- 用户可感知的功能新增、修复、优化及删除写入 `Releases\CHANGELOG.md`。新增功能详细说明用途和使用方法。
 - **无需记录**：微小的视觉/样式调整（如字体、间距、对齐微调）或无感知的内部代码整理。
 - **合并规则**：按日期（`YYYY-MM-DD`）分组记录；同一天内的多次变更必须合并到同一个日期与对应分类下，避免重复出现相同日期或空分类。
-- **记录模板**：
-
-YYYY-MM-DD
-
-✨ 新增功能
-
-- 简明描述新增的功能点
-
-🐛 问题修复
-
-- 简明描述修复的具体问题
-
-⚡ 优化改进
-
-- 简明描述体验或性能上的优化
-
-🗑️ 功能移除
-
-- 简明描述下线或删除的功能（若无则省略该分类）
+- 按现有模板使用「✨ 新增功能」「🐛 问题修复」「⚡ 优化改进」「🗑️ 功能移除」，说明场景、用户可见变化和必要操作，省略空分类。

@@ -201,6 +201,7 @@ pub fn draw_visualizer(
     if let Some(mut config) = VisualizerConfig::from_core(config) {
         config.color_rgb = custom.or(album);
         if let Some(state) = &state.borderless {
+            canvas.sync_spectrum_theme(light_mode);
             let mut backend = Direct2d { canvas, result: Ok(()) };
             let render = || {
                 VisualizerRenderer::render(&mut backend, RenderViewport { width, height }, state, &config, mode);
@@ -247,6 +248,63 @@ pub fn draw_drag_frame(canvas: &Canvas, width: f32, height: f32) -> Result<()> {
     Ok(())
 }
 
+struct Direct2d<'a, 'd> {
+    canvas: &'a Canvas<'d>,
+    result: Result<()>,
+}
+
+impl Direct2d<'_, '_> {
+    fn draw(&mut self, draw: impl FnOnce(&Canvas<'_>) -> Result<()>) {
+        if self.result.is_ok() {
+            self.result = draw(self.canvas);
+        }
+    }
+}
+
+fn rgba(color: Rgba) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r: color.r, g: color.g, b: color.b, a: color.a }
+}
+
+fn rounded(x: f32, y: f32, w: f32, h: f32, radius: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h },
+        radiusX: radius, radiusY: radius,
+    }
+}
+
+impl CanvasBackend for Direct2d<'_, '_> {
+    fn clear_transparent(&mut self) {}
+
+    fn fill_vertical_gradient_rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, top: Rgba, bottom: Rgba) {
+        self.draw(|canvas| canvas.linear_round_rect(
+            rounded(x, y, w, h, radius),
+            D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F {x, y}, endPoint: D2D_POINT_2F {x, y: y + h},
+            },
+            &[
+                D2D1_GRADIENT_STOP {position: 0.0, color: rgba(top)},
+                D2D1_GRADIENT_STOP {position: 1.0, color: rgba(bottom)},
+            ],
+        ));
+    }
+
+    fn fill_rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Rgba) {
+        self.draw(|canvas| canvas.solid_round_rect(rounded(x, y, w, h, radius), rgba(color)));
+    }
+
+    fn fill_radial_glow(&mut self, x: f32, y: f32, rx: f32, ry: f32, inner: Rgba, outer: Rgba) {
+        self.draw(|canvas| canvas.radial_ellipse(D2D_POINT_2F {x, y}, rx, ry, rgba(inner), rgba(outer)));
+    }
+
+    fn fill_wave_polygon(&mut self, points: &[(f32, f32)], bottom_y: f32, top: Rgba, bottom: Rgba) {
+        self.draw(|canvas| canvas.fill_linear_polygon(points, bottom_y, rgba(top), rgba(bottom)));
+    }
+
+    fn stroke_polyline(&mut self, points: &[(f32, f32)], width: f32, color: Rgba) {
+        self.draw(|canvas| canvas.stroke_polyline(points, width, rgba(color)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,7 +325,7 @@ mod tests {
                 surface.draw_rgba(96, &mut pixels, |canvas| {
                     draw_visualizer(canvas, 960., 190., &state, &config, false)
                 })?;
-                assert!(pixels.chunks_exact(4).any(|p| p[3] > 0));
+                assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
             }
             eprintln!("{style}: {:?}/frame", start.elapsed() / 30);
         }
@@ -296,7 +354,7 @@ mod tests {
                 surface.draw_rgba(96, &mut pixels, |canvas| {
                     draw_visualizer(canvas, width as f32, height as f32, &state, &config, false)
                 }).unwrap_or_else(|error| panic!("{style}, idle={idle}: {error}"));
-                assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] > 0), "{style}, idle={idle}");
+                assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0), "{style}, idle={idle}");
             }
         }
         Ok(())
@@ -414,62 +472,5 @@ mod tests {
             .fold(0.0_f32, f32::max);
         assert!(first_peak < 0.02, "first idle frame jumped too high: {first_peak}");
         assert!(steady_peak > first_peak, "breathing did not fade in: {first_peak} -> {steady_peak}");
-    }
-}
-
-struct Direct2d<'a, 'd> {
-    canvas: &'a Canvas<'d>,
-    result: Result<()>,
-}
-
-impl Direct2d<'_, '_> {
-    fn draw(&mut self, draw: impl FnOnce(&Canvas<'_>) -> Result<()>) {
-        if self.result.is_ok() {
-            self.result = draw(self.canvas);
-        }
-    }
-}
-
-fn rgba(color: Rgba) -> D2D1_COLOR_F {
-    D2D1_COLOR_F { r: color.r, g: color.g, b: color.b, a: color.a }
-}
-
-fn rounded(x: f32, y: f32, w: f32, h: f32, radius: f32) -> D2D1_ROUNDED_RECT {
-    D2D1_ROUNDED_RECT {
-        rect: D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h },
-        radiusX: radius, radiusY: radius,
-    }
-}
-
-impl CanvasBackend for Direct2d<'_, '_> {
-    fn clear_transparent(&mut self) {}
-
-    fn fill_vertical_gradient_rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, top: Rgba, bottom: Rgba) {
-        self.draw(|canvas| canvas.linear_round_rect(
-            rounded(x, y, w, h, radius),
-            D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: D2D_POINT_2F {x, y}, endPoint: D2D_POINT_2F {x, y: y + h},
-            },
-            &[
-                D2D1_GRADIENT_STOP {position: 0.0, color: rgba(top)},
-                D2D1_GRADIENT_STOP {position: 1.0, color: rgba(bottom)},
-            ],
-        ));
-    }
-
-    fn fill_rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Rgba) {
-        self.draw(|canvas| canvas.solid_round_rect(rounded(x, y, w, h, radius), rgba(color)));
-    }
-
-    fn fill_radial_glow(&mut self, x: f32, y: f32, rx: f32, ry: f32, inner: Rgba, outer: Rgba) {
-        self.draw(|canvas| canvas.radial_ellipse(D2D_POINT_2F {x, y}, rx, ry, rgba(inner), rgba(outer)));
-    }
-
-    fn fill_wave_polygon(&mut self, points: &[(f32, f32)], bottom_y: f32, top: Rgba, bottom: Rgba) {
-        self.draw(|canvas| canvas.fill_linear_polygon(points, bottom_y, rgba(top), rgba(bottom)));
-    }
-
-    fn stroke_polyline(&mut self, points: &[(f32, f32)], width: f32, color: Rgba) {
-        self.draw(|canvas| canvas.stroke_polyline(points, width, rgba(color)));
     }
 }

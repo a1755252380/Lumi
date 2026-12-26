@@ -88,8 +88,8 @@ pub(super) fn collections(instance: &str) -> Vec<Collection> {
             continue;
         }
         let interface = interface.or(parent_interface);
-        if bus == "HID" && supported_collection(node, interface) {
-            if let Some(paths) = present_paths(PCWSTR(id.as_ptr())) {
+        if bus == "HID" && supported_collection(node, interface)
+            && let Some(paths) = present_paths(PCWSTR(id.as_ptr())) {
                 collections.extend(
                     paths
                         .split_inclusive(|&unit| unit == 0)
@@ -97,7 +97,6 @@ pub(super) fn collections(instance: &str) -> Vec<Collection> {
                         .filter_map(|path| collection_for(path, interface)),
                 );
             }
-        }
         let mut child = 0;
         if unsafe { CM_Get_Child(&mut child, node, 0) } == CR_SUCCESS {
             loop {

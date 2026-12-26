@@ -668,5 +668,62 @@ export component DockPage inherits VerticalLayout {
                 FieldRow { index: 30; }
             }
         }
+
+        FieldCard {
+            HorizontalLayout {
+                height: 44px;
+                padding-left: Theme.row-inset;
+                padding-right: Theme.row-inset;
+                Text {
+                    text: "桌面联动（快捷方式与文件）";
+                    color: Theme.text-secondary;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+            FieldRow { index: 31; divided: false; }
+            if Settings.fields.length > 31 && Settings.fields[31].on: VerticalLayout {
+                FieldRow { index: 32; segment-width: 204px; }
+                FieldRow { index: 33; }
+                FieldRow { index: 34; }
+                Rectangle {
+                    height: 1px;
+                    background: @linear-gradient(0deg, transparent 0%, Theme.border-subtle 12%, Theme.border-subtle 88%, transparent 100%);
+                }
+                HorizontalLayout {
+                    height: Theme.row-height;
+                    padding-left: Theme.row-inset;
+                    padding-right: Theme.row-inset;
+                    spacing: 8px;
+                    Text {
+                        text: "同步状态维护";
+                        color: Theme.text-primary;
+                        font-size: 13px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        QuietButton {
+                            label: "恢复已隐藏项";
+                            width: self.min-width;
+                            height: 28px;
+                            activated => { Settings.action("dock-restore-desktop-hidden"); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        QuietButton {
+                            label: "重置桌面基线";
+                            width: self.min-width;
+                            height: 28px;
+                            activated => { Settings.action("dock-reset-desktop-baseline"); }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

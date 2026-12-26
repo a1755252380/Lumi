@@ -59,7 +59,7 @@ export component JellyToggle inherits Rectangle {
         x: root.checked ? root.width - self.width - 3px : 3px;
         y: (root.height - self.height) / 2;
         border-radius: self.height / 2;
-        background: #FFFFFF;
+        background: root.checked && Theme.surface != 7 ? Theme.accent-ink : #FFFFFF;
         drop-shadow-color: Theme.card-shadow;
         drop-shadow-offset-y: 1px;
         drop-shadow-blur: 4px;
@@ -94,9 +94,9 @@ export component JellySegment inherits Rectangle {
     max-height: self.preferred-height;
     vertical-stretch: 0;
     border-radius: inline-control ? 10px : 11px;
-    border-width: 1px;
-    border-color: Theme.dark-mode ? #FFFFFF0D : #1F24300A;
-    background: Theme.bg-control;
+    border-width: Theme.seamless ? 0px : 1px;
+    border-color: Theme.surface != 7 ? Theme.border-subtle : (Theme.dark-mode ? #FFFFFF0D : #1F24300A);
+    background: Theme.segment-track-brush;
 
     property <bool> moving;
     navigation := OptionNavigation {
@@ -142,14 +142,12 @@ export component JellySegment inherits Rectangle {
         x: max(3px, min(root.width - self.width - 3px, self.center-x - self.width / 2));
         y: (root.height - self.height) / 2;
         border-radius: root.inline-control ? 7.5px : 8.5px;
-        background: Theme.dark-mode
-            ? @linear-gradient(180deg, #2D303EEB 0%, #21232EEB 100%)
-            : @linear-gradient(180deg, #FFFFFFF0 0%, #F6F7FCD6 100%);
+        background: Theme.segment-thumb-brush;
         border-width: 1px;
-        border-color: Theme.dark-mode ? #FFFFFF1A : #FFFFFFE6;
-        drop-shadow-color: Theme.dark-mode ? #00000073 : #1F243018;
-        drop-shadow-offset-y: 2px;
-        drop-shadow-blur: 9px;
+        border-color: Theme.segment-thumb-border;
+        drop-shadow-color: Theme.segment-thumb-shadow;
+        drop-shadow-offset-y: Theme.seamless ? 3px : 2px;
+        drop-shadow-blur: Theme.seamless ? 14px : 9px;
         animate height { duration: Theme.anim-duration == 0ms ? 0ms : 110ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     }
 

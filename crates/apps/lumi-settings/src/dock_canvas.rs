@@ -78,10 +78,22 @@ pub fn build_layout(
                 .iter()
                 .map(|container| container.items.len())
                 .sum();
+            let is_desktop_sync = bar
+                .desktop_sync
+                .as_ref()
+                .is_some_and(|sync| sync.enabled);
             DockSummary {
                 index,
-                name: format!("Dock {}", index + 1),
-                short_name: format!("D{}", index + 1),
+                name: if is_desktop_sync {
+                    format!("Dock {} · 桌面联动", index + 1)
+                } else {
+                    format!("Dock {}", index + 1)
+                },
+                short_name: if is_desktop_sync {
+                    format!("D{}·桌", index + 1)
+                } else {
+                    format!("D{}", index + 1)
+                },
                 edge_label: edge_label(bar.edge),
                 hide_label: hide_mode_label(bar.hide_mode),
                 edge: bar.edge,
@@ -519,5 +531,27 @@ mod tests {
         assert!((layout.items[0].y - layout.items[1].y).abs() > 0.05);
         assert!(layout.items[2].offline);
         assert!(layout.items[2].detail.contains("离线"));
+    }
+
+    #[test]
+    fn desktop_sync_bar_is_labeled_on_dock_canvas() {
+        let mut sync_bar = DockBarConfig {
+            id: "desktop-sync".into(),
+            edge: DockEdge::Right,
+            hide_mode: DockHideMode::AutoHide,
+            desktop_sync: Some(lumi_core::config::DockDesktopSyncConfig {
+                enabled: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let layout = build_layout(&[DockBarConfig::default(), sync_bar.clone()], 1, &[]);
+        assert_eq!(layout.items[0].name.as_str(), "Dock 1");
+        assert_eq!(layout.items[1].name.as_str(), "Dock 2 · 桌面联动");
+        assert_eq!(layout.items[1].short_name.as_str(), "D2·桌");
+
+        sync_bar.desktop_sync.as_mut().unwrap().enabled = false;
+        let disabled = build_layout(&[sync_bar], 0, &[]);
+        assert_eq!(disabled.items[0].name.as_str(), "Dock 1");
     }
 }

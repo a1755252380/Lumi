@@ -357,10 +357,15 @@ impl AppIdentity {
                 .eq_ignore_ascii_case("shell:AppsFolder\\")
                 .then(|| id.to_lowercase())
         });
-        Self {
-            names: vec![normalized(&resolved)],
-            aumid,
+        let primary = normalized(&resolved);
+        let mut names = vec![primary.clone()];
+        // 微信 3.x（WeChat.exe）与 4.x（Weixin.exe）的快捷方式可能并存，双向兼容匹配。
+        match primary.rsplit('\\').next() {
+            Some("wechat.exe") => names.push("weixin.exe".into()),
+            Some("weixin.exe") => names.push("wechat.exe".into()),
+            _ => {}
         }
+        Self { names, aumid }
     }
 
     pub fn needs_aumid(&self) -> bool {
@@ -778,30 +783,69 @@ impl RunningWindow {
         let Some(hwnd) = self.current() else { return };
         // SAFETY: 已校验窗口进程归属，异步显示并置前，避免阻塞 UI 线程。
         unsafe {
+            let _ = AllowSetForegroundWindow(self.pid);
             let _ = ShowWindowAsync(hwnd, SW_SHOW);
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindowAsync(hwnd, SW_RESTORE);
             }
-            if SetForegroundWindow(hwnd).as_bool() {
-                crate::sounds::opened();
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            crate::sounds::opened();
+            if GetForegroundWindow() == hwnd {
+                return;
             }
         }
+        // 部分客户端（如 Qt 版微信 4.x）不会在同毫秒完成 SW_SHOW，放到后台短线程补做异步置前。
+        let cloned = self.clone();
+        let _ = thread::Builder::new()
+            .name("dock-restore".into())
+            .spawn(move || {
+                thread::sleep(std::time::Duration::from_millis(60));
+                let Some(hwnd) = cloned.current() else { return };
+                unsafe {
+                    let _ = AllowSetForegroundWindow(cloned.pid);
+                    let _ = BringWindowToTop(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
+                    if GetForegroundWindow() != hwnd {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS,
+                        );
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND_NOTOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
+                        );
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+                }
+            });
     }
 }
 
 /// 过滤系统托盘隐藏主窗口：要求具备标准应用窗口样式且非工具/免激活/被拥有窗口，
-/// 排除托盘消息窗、自绘标题栏辅助窗和 IME 窗口。
+/// 兼容微信 4.2.x（0x86C70000，含 WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX，不含 WS_SYSMENU），
+/// 排除托盘消息窗、电源消息窗和 IME 窗口。
 fn is_hidden_app_window_style(style: u32, ex_style: u32, has_owner: bool) -> bool {
-    let required = WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0;
     !has_owner
         && (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0)
-        && (style & required == required)
+        && (style & WS_MINIMIZEBOX.0 != 0)
+        && (style & (WS_CAPTION.0 | WS_SYSMENU.0 | WS_THICKFRAME.0) != 0)
 }
 
 struct HiddenSearch<'a> {
     identity: &'a AppIdentity,
     names: HashMap<u32, Option<String>>,
-    found: Option<RunningWindow>,
+    found: Option<(RunningWindow, i64)>,
 }
 
 fn hidden_main_window(identity: &AppIdentity) -> Option<RunningWindow> {
@@ -821,7 +865,7 @@ fn hidden_main_window(identity: &AppIdentity) -> Option<RunningWindow> {
             LPARAM((&mut state as *mut HiddenSearch<'_>) as isize),
         )
     };
-    state.found
+    state.found.map(|(window, _)| window)
 }
 
 unsafe extern "system" fn find_hidden_window(
@@ -850,12 +894,15 @@ unsafe extern "system" fn find_hidden_window(
             return true.into();
         }
         let mut rect = RECT::default();
-        if GetWindowRect(hwnd, &mut rect).is_err()
-            || rect.right <= rect.left
-            || rect.bottom <= rect.top
-        {
+        if GetWindowRect(hwnd, &mut rect).is_err() {
             return true.into();
         }
+        let width = i64::from(rect.right - rect.left);
+        let height = i64::from(rect.bottom - rect.top);
+        if width < 200 || height < 150 {
+            return true.into();
+        }
+        let area = width * height;
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid == 0 || pid == std::process::id() {
@@ -881,8 +928,13 @@ unsafe extern "system" fn find_hidden_window(
                 .flatten(),
         };
         if state.identity.matches(&candidate) {
-            state.found = Some(candidate);
-            return false.into();
+            if state
+                .found
+                .as_ref()
+                .is_none_or(|(_, best_area)| area > *best_area)
+            {
+                state.found = Some((candidate, area));
+            }
         }
         true.into()
     }
@@ -901,6 +953,16 @@ pub(crate) fn activate(
         })
     }) {
         window.focus(true);
+    } else if let Some(live) = identity.and_then(|id| {
+        running_windows(id.needs_aumid()).into_iter().find(|w| {
+            id.matches(w)
+                && w.current().is_some_and(|hwnd| {
+                    !id.is_explorer()
+                        || (unsafe { IsWindowVisible(hwnd).as_bool() } && is_folder_window(hwnd))
+                })
+        })
+    }) {
+        live.focus(true);
     } else if let Some(hidden) = identity.and_then(hidden_main_window) {
         hidden.restore_hidden();
     } else {
@@ -1107,13 +1169,38 @@ mod tests {
 
     #[test]
     fn hidden_app_window_filter_accepts_tray_main_window_and_rejects_helpers() {
-        // 标准托盘隐藏主窗口（如 Weixin / Telegram 主窗）
+        // 标准托盘隐藏主窗口（如 Telegram 主窗）
         assert!(is_hidden_app_window_style(0x06cf_0000, 0x0000_0100, false));
-        // 托盘消息窗口 / 自绘标题栏辅助窗（缺少 WS_SYSMENU / WS_MINIMIZEBOX）
+        // 微信 4.2.x 托盘隐藏主窗口（不含 WS_SYSMENU，但含 WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX）
+        assert!(is_hidden_app_window_style(0x86c7_0000, 0x0000_0100, false));
+        // 托盘消息窗口 / 自绘标题栏辅助窗 / 电源消息窗口（缺少 WS_MINIMIZEBOX）
         assert!(!is_hidden_app_window_style(0x04c0_0000, 0x0000_0100, false));
         assert!(!is_hidden_app_window_style(0x04c0_0000, 0x0808_0120, false));
+        assert!(!is_hidden_app_window_style(0x8400_0000, 0x0800_0000, false));
         // 工具窗口或被其他窗口拥有的辅助窗（如 IME）
         assert!(!is_hidden_app_window_style(0x06cf_0000, WS_EX_TOOLWINDOW.0, false));
         assert!(!is_hidden_app_window_style(0x06cf_0000, 0x0000_0100, true));
+    }
+
+    #[test]
+    fn wechat_and_weixin_identities_match_each_other() {
+        let legacy = AppIdentity::new(r"D:\soft\WeChat\WeChat.exe");
+        let modern = AppIdentity::new(r"D:\soft\WeChat\Weixin\Weixin.exe");
+        let weixin_win = RunningWindow {
+            hwnd: 1,
+            pid: 100,
+            active: false,
+            exe: Some(r"d:\soft\wechat\weixin\weixin.exe".into()),
+            aumid: None,
+        };
+        let wechat_win = RunningWindow {
+            hwnd: 2,
+            pid: 101,
+            active: false,
+            exe: Some(r"d:\soft\wechat\wechat.exe".into()),
+            aumid: None,
+        };
+        assert!(legacy.matches(&weixin_win));
+        assert!(modern.matches(&wechat_win));
     }
 }

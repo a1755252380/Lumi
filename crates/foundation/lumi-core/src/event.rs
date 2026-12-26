@@ -333,6 +333,15 @@ pub struct RecentFileEntry {
     pub modified_unix: u64,
 }
 
+/// 桌面组件或宿主发出的统一媒体播放控制命令。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MediaControlCommand {
+    TogglePlayPause,
+    Previous,
+    Next,
+    Seek(f64),
+}
+
 #[derive(Debug)]
 pub enum LumiEvent {
     ConfigChanged,
@@ -361,11 +370,15 @@ pub enum LumiEvent {
     PluginPayload(PluginUiPayload),
     MediaUpdated(Option<MediaSessionInfo>),
     MediaProgressUpdated(Option<MediaProgress>),
+    LyricsUpdated(Option<Arc<crate::lyrics::SharedLyrics>>),
+    MediaControl(MediaControlCommand),
     SystemIndicator(SystemIndicatorEvent),
     WallpaperThemeChanged(Option<bool>),
     WallpaperApplied { id: Option<String>, title: String, light: Option<bool> },
     DesktopWidgetsUpdated(Box<crate::config::DesktopWidgets>),
+    DesktopLyricsUpdated(Box<crate::config::DesktopLyrics>),
     CompanionStatus { persona: String, message: String, status: String },
+    OpenCompanionChat,
     OpenSettings,
     Quit,
 }

@@ -10,6 +10,8 @@ export component Modal inherits FocusScope {
     in property <string> message;
     in property <string> confirm-label: "确认";
     in property <string> cancel-label: "取消";
+    in property <string> leading-danger-label;
+    callback leading-danger-activated;
     in property <string> secondary-label;
     in property <bool> secondary-danger;
     in property <bool> danger;
@@ -26,7 +28,7 @@ export component Modal inherits FocusScope {
     focus-on-tab-navigation: false;
     focus-on-click: false;
     forward-focus: cancel;
-    changed opened => { if self.opened { cancel.focus(); root.presented(); } }
+    changed opened => { if self.opened { if cancel.visible { cancel.focus(); } else { submit.focus(); } root.presented(); } }
     // 二级详情返回后恢复发起动作，不能重新执行 presented（可能覆盖表单草稿）。
     private property <bool> inspecting: false;
     changed enabled => {
@@ -116,9 +118,20 @@ export component Modal inherits FocusScope {
             @children
             HorizontalLayout {
                 // 隐藏动作仍在焦点树中，间距只分配给实际显示的动作。
+                if root.leading-danger-label != "": QuietButton {
+                    label: root.leading-danger-label;
+                    danger: true;
+                    enabled: root.opened && root.enabled;
+                    activated => { root.leading-danger-activated(); }
+                }
                 Rectangle { horizontal-stretch: root.danger && secondary.visible ? 0 : 1; }
-                cancel := QuietButton { enabled: root.opened && root.enabled; label: root.cancel-label; activated => { root.dismissed(); } }
-                Rectangle { width: secondary.visible ? Theme.item-gap : 0px; }
+                cancel := QuietButton {
+                    visible: root.cancel-label != "";
+                    enabled: root.opened && root.enabled && self.visible;
+                    label: root.cancel-label;
+                    activated => { root.dismissed(); }
+                }
+                Rectangle { width: cancel.visible && secondary.visible ? Theme.item-gap : 0px; }
                 secondary := QuietButton {
                     visible: root.secondary-label != "";
                     enabled: root.opened && root.enabled && self.visible;

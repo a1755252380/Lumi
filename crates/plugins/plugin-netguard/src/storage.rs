@@ -109,7 +109,7 @@ pub fn save_store(data_dir: Option<&PathBuf>, store: &RuleStore) -> io::Result<(
     }
     let tmp = path.with_extension("json.tmp");
     let data = serde_json::to_string_pretty(store)
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+        .map_err(io::Error::other)?;
     std::fs::write(&tmp, data)?;
     std::fs::rename(tmp, path)?;
     Ok(())
@@ -124,7 +124,7 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     let parse = |s: &str| -> Vec<u64> {
         s.trim()
             .trim_start_matches(['v', 'V'])
-            .split(|c: char| c == '.' || c == '-' || c == '+')
+            .split(['.', '-', '+'])
             .filter_map(|part| part.parse::<u64>().ok())
             .collect()
     };

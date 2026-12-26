@@ -1,7 +1,8 @@
-# AetherBar 通用表情事件线制作与引入规范
+# Lumi 表情事件线制作与导入操作
 
-本文档是 AetherBar 灵动岛小表情事件线的**通用制作与引入标准**。  
-后续无论是**新增事件线**、**更新已有事件线**，还是区分**自动随机事件线 / 确定性事件线**，只要按本规范准备好 `.json`（以及可选的 `.rs`）文件，直接双击或拖拽至 `build\import_emoji_script.bat`，在菜单中选择对应操作即可完成引入。
+字段、信号、仲裁和 Rust 接入以[事件线接入规范](../docs/features/TIMELINE_SPEC.md)为准，既有触发行为见[表情时间线](../docs/features/ROBOT_EXPRESSION_TIMELINE.md)。本文说明文件准备、脚本预演与导入操作。
+
+准备好 `.json` 和配套的可选 `.rs` 后，双击或拖拽至 `build/import_emoji_script.bat`，在菜单中选择对应操作。
 
 ---
 
@@ -343,4 +344,4 @@
 2. **正式引入 / 更新**：在菜单中选 `[1] 新增事件线` 或 `[2] 更新已有事件线`。
 3. **验证与构建**：
    - 执行 `cargo check` 确认全部 Rust 源码编译无误。
-   - 双击 `build\build_release.bat` 构建 Release 版本。
+   - 需要发布构建时按[项目构建分工](../AGENTS.md)由用户运行 `build\build_release.bat`。

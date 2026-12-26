@@ -110,9 +110,11 @@ export struct PersonaEventPreview {
 }
 export struct PersonaCardItem {
     index: int,
+    persona-id: string,
+    task-id: string,
     name: string,
     avatar: string,
-    // 0 = 系统默认, 1 = 内置预设, 2 = 自定义
+    // 0 = 系统默认, 1 = 内置预设, 2 = 自定义, 3 = 未完成导入
     kind: int,
     source-label: string,
     identity: string,
@@ -126,6 +128,10 @@ export struct PersonaCardItem {
     boundaries: string,
     backstory: string,
     events-count: int,
+    progress-pct: int,
+    stage-text: string,
+    error-short: string,
+    updated-label: string,
     accent: color,
     accent-bg: color,
     speech: int,
@@ -304,6 +310,16 @@ export global Settings {
     in property <int> spectrum-position-section;
     in property <int> spectrum-color-section;
     in property <int> spectrum-position-revision;
+    in property <image> lyrics-image;
+    in property <string> lyrics-status;
+    in property <bool> lyrics-enabled;
+    in property <bool> lyrics-floating;
+    in property <bool> lyrics-unlocked;
+    in property <string> lyrics-style;
+    in property <string> lyrics-anchor;
+    in property <string> lyrics-width-mode;
+    in property <string> lyrics-offset-label;
+    in property <string> lyrics-wallpaper;
     in property <[MailRow]> mail-accounts;
     in property <bool> follow-system-proxy: true;
     in property <bool> mail-busy;
@@ -383,10 +399,26 @@ export global Settings {
     callback toggle-dock-edge-hint(bool);
     callback change-theme(int);
     callback change-accent(int);
-    callback apply-theme-scoped(string, bool, bool, bool, bool);
-    callback save-custom-theme();
-    callback reset-active-theme();
-    callback undo-theme-apply();
+    in property <bool> material-dirty;
+    in property <bool> material-follow;
+    in property <bool> material-undo;
+    in property <string> preview-id;
+    in property <string> import-name;
+    in property <int> desktop-index;
+    in property <int> preview-desktop-index;
+    in property <int> source-index;
+    in property <int> saved-surface;
+    in-out property <bool> comparing;
+    in property <bool> custom-bg-has;
+    in property <bool> custom-bg-busy;
+    in property <string> custom-bg-name;
+    in property <image> custom-bg-image;
+    in property <image> custom-bg-soft;
+    in property <image> custom-bg-frosted;
+    callback import-settings-bg();
+    callback clear-settings-bg();
+    callback material-action(string);
+    callback preview-theme(string, bool, bool, bool, bool, bool, bool, bool, bool);
     callback toggle-quick-widget(int, bool);
     callback toggle-osd-takeover(bool);
     callback export-theme-bundle();
@@ -419,6 +451,15 @@ export global Settings {
     in-out property <string> persona-probability;
     in-out property <string> persona-cooldown;
     callback history-action(string);
+    callback history-task-action(string, string);
+    in-out property <string> history-task-id;
+    in-out property <bool> history-resume-only;
+    in-out property <string> history-resume-name;
+    in-out property <int> history-done-steps;
+    in-out property <int> history-total-steps;
+    in-out property <string> history-failed-kind;
+    in-out property <string> history-failed-stage;
+    in-out property <bool> history-can-split;
     in-out property <string> history-draft;
     in-out property <string> history-style;
     in-out property <string> history-habits;
@@ -515,6 +556,15 @@ export global Settings {
     in-out property <bool> bond-busy;
     in property <bool> local-memory;
     in property <bool> local-adaptive;
+    in property <int> proactivity-level: 2;
+    in property <string> proactivity-summary;
+    in property <bool> busy-mute: true;
+    in property <bool> fullscreen-mute: true;
+    in property <bool> chat-sync-enabled: true;
+    in property <int> chat-sync-mode: 0;
+    in property <string> chat-sync-hint;
+    in property <bool> click-to-chat: true;
+    in property <bool> chat-sync-privacy: true;
     in property <int> global-interval;
     in property <string> global-interval-text;
     in property <int> personal-interval;
@@ -532,10 +582,12 @@ export global Settings {
     in-out property <[PersonaCardItem]> persona-cards;
     in-out property <[int]> persona-visible-indices;
     in-out property <int> persona-filter;
+    in-out property <int> persona-incomplete-count;
+    in-out property <string> persona-delete-task-id;
     in-out property <bool> persona-detail-open;
     in-out property <int> persona-detail-index;
     in-out property <int> persona-detail-tab;
-    in-out property <bool> persona-detail-confirm;
+    in-out property <string> persona-delete-id;
     callback pa-action(string,int);
     in-out property <bool> pa-open;
     in-out property <bool> pa-memory;
@@ -555,7 +607,6 @@ export global Settings {
     in-out property <string> pa-target;
     in-out property <string> pa-start;
     in-out property <string> pa-end;
-    in-out property <string> pa-preview;
     in-out property <string> pa-detail;
     in-out property <string> pa-info;
     in-out property <string> pa-address;
@@ -565,6 +616,13 @@ export global Settings {
     in-out property <[string]> pa-events;
     in-out property <[string]> pa-addresses;
     in-out property <[string]> pa-chats;
+    in-out property <[string]> pa-lines;
+    in-out property <[bool]> pa-include;
+    in-out property <bool> history-memory;
+    in-out property <[bool]> pa-share;
+    in-out property <[string]> pa-evidence;
+    in-out property <string> pa-query;
+    in-out property <string> pa-match;
     in-out property <[bool]> pa-picked;
     out property <bool> pa-dirty: pa-address != pa-old-address || pa-chat != pa-old-chat || pa-lock-address != pa-old-la || pa-lock-chat != pa-old-lc;
     in-out property <bool> persona-open;
@@ -582,6 +640,8 @@ export global Settings {
     in property <bool> bubble-ai-fetching-models: false;
     in property <bool> bubble-ai-testing: false;
     in property <bool> bubble-ai-refilling: false;
+    in property <bool> refill-model-ready: false;
+    in property <bool> live-model-ready: false;
     in property <string> bubble-ai-status;
     in-out property <string> pool-context;
     in property <string> bubble-ai-pool-summary;
