@@ -9,10 +9,11 @@ on:
       - "docs/**"
       - "prototype/**"
       - "Releases/**"
+      - ".github/workflows/release-*.yml"
   pull_request:
     branches:
       - main
-  paths-ignore:
+    paths-ignore:
       - "**/*.md"
       - "docs/**"
       - "prototype/**"

@@ -188,11 +188,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git push --force $authUrl --tags
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          
-        #新增信息
-      # 新增信息
-     - name: Create Gitee Release and upload assets
-       shell: pwsh
+
+      - name: Create Gitee Release and upload assets
+        shell: pwsh
         env:
           GITEE_REPO: ${{ vars.GITEE_REPO || secrets.GITEE_REPO }}
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
@@ -203,7 +201,6 @@ jobs:
           }
           Write-Host "::add-mask::$($env:GITEE_TOKEN)"
 
-          # 从 GITEE_REPO 解析 owner 和 repo
           $cleanUrl = $env:GITEE_REPO.Trim() -replace '\.git$', ''
           $match = [regex]::Match($cleanUrl, 'gitee\.com/([^/]+)/([^/]+)$')
           if (-not $match.Success) {
@@ -213,13 +210,11 @@ jobs:
           $repo  = $match.Groups[2].Value
           $tag   = $env:TAG_NAME
 
-          # 读取已提取的更新日志
           $body = "Release $tag"
           if (Test-Path -LiteralPath ".\dist\release-notes.md") {
             $body = Get-Content -LiteralPath ".\dist\release-notes.md" -Raw -Encoding UTF8
           }
 
-          # 1. 创建 Release（若同名 Tag 的 Release 已存在，则直接获取其 ID）
           $releaseId = $null
           try {
             $existing = Invoke-RestMethod -Method Get -Uri "https://gitee.com/api/v5/repos/$owner/$repo/releases/tags/$tag?access_token=$($env:GITEE_TOKEN)"
@@ -242,7 +237,6 @@ jobs:
             Write-Host "Created Gitee Release for $tag (ID: $releaseId)."
           }
 
-          # 2. 上传 dist 下的 .exe 和 .exe.sha256
           $files = Get-ChildItem -LiteralPath ".\dist" -File | Where-Object {
             $_.Name -like "*.exe" -or $_.Name -like "*.exe.sha256"
           }
