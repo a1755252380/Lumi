@@ -49,6 +49,10 @@ pub struct Reader {
 }
 
 impl Reader {
+    pub fn invalidate(&mut self) {
+        self.at = None;
+    }
+
     pub fn poll(&mut self, source: &str) -> Option<(u32, bool)> {
         if source.is_empty() {
             self.source.clear();
@@ -85,6 +89,13 @@ fn executable(source: &str) -> Option<String> {
         "qqmusic" | "tencent.qqmusic" => Some("qqmusic.exe".into()),
         "spotify" => Some("spotify.exe".into()),
         "汽水音乐" => Some("sodamusic.exe".into()),
+        "chrome" => Some("chrome.exe".into()),
+        "msedge" => Some("msedge.exe".into()),
+        "firefox" => Some("firefox.exe".into()),
+        "brave" => Some("brave.exe".into()),
+        "opera" => Some("opera.exe".into()),
+        "vivaldi" => Some("vivaldi.exe".into()),
+        "potplayer" | "potplayermini64" => Some("potplayermini64.exe".into()),
         _ if source.ends_with(".exe") && !source.contains(['\\', '/']) => Some(source),
         _ => None,
     }
@@ -255,6 +266,8 @@ mod tests {
             ("Tencent.QQMusic", "qqmusic.exe"),
             ("kugou", "kugou.exe"),
             ("汽水音乐", "sodamusic.exe"),
+            ("Chrome", "chrome.exe"),
+            ("MSEdge", "msedge.exe"),
         ] {
             assert_eq!(executable(source).as_deref(), Some(exe));
         }

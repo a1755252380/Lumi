@@ -95,11 +95,8 @@ fn select(raw: &str, title: &str, artist: &str, duration: f64) -> Option<Lyrics>
     }
     let offset = header(raw, "offset")
         .and_then(|s| s.parse::<i32>().ok())
-        .unwrap_or_default() as f32
-        / 1000.0;
-    for line in &mut lyrics.lines {
-        line.t = (line.t + offset).max(0.0);
-    }
+        .unwrap_or_default();
+    crate::lyrics::shift_lyrics(&mut lyrics, offset);
     Some(lyrics)
 }
 

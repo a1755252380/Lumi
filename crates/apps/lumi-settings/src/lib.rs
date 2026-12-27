@@ -7,6 +7,7 @@ mod chat_memory;
 mod chat;
 pub use chat::run_chat;
 mod controller;
+mod daily_tools;
 mod device_audit;
 mod diagnostics;
 mod dock_canvas;

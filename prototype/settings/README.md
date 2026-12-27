@@ -1,5 +1,7 @@
 # Lumi 设置中心交互原型
 
+[日常工具（倒数日与待办）原型 v1](daily-tools-v1.html)（独立隔离，纯内存模拟，不改动正式 Rust/Slint）演示「日常管家 → 日常工具」的倒数日多条记录管理（增删改、`YYYY-MM-DD` 严格校验、快捷日期、设为桌面同步）、待办事项编辑与筛选（增删改、勾选、筛选、`hide_done` 联动、清理已完成）、原有剪贴板历史开关，以及底部「模拟桌面层」的双向实时联动（桌面待办勾选和眼睛按钮反向同步回设置页，并演示全局桌面组件总开关关闭时的提示与一键开启）。正式版对应 `crates/apps/lumi-settings/`（`pages.rs`、`main.slint`、新增 `daily_tools.slint`）及 `crates/foundation/lumi-core/src/config.rs` 中的 `DesktopWidgets`（计划向后兼容扩展 `countdown_items` + `countdown_active_index`，复用现有 `todos` 与 `cards[7].hide_done`）。验证命令：`node prototype/settings/tests/daily-tools-v1.cjs`。
+
 [主题中心布局重构原型 v3](theme-center-v3.html)（独立隔离，保留 `index.html` 基线）用于确认方案 A 的布局重构：主预览舞台卡片 + 紧凑主题画廊（自定义主题胶囊 + 8 套官方预设 `4×2` / 窄窗 `2×4`）+ 默认收起的分组「应用范围」+ 独立小卡片网格「桌面小组件」。顶部测试栏支持 `1520 × 920`、`1260 × 760`、`860 × 610` 视口切换、浅/深色与 5 种窗口材质预览。所有导入导出、跳转、保存与桌面联动均为纯内存模拟，对应正式文件 [personalization.slint](../../crates/apps/lumi-settings/ui/pages/personalization.slint) 及 Aether UI 组件（`Card`、`JellySegment`、`JellyToggle`、`QuietButton`、`Theme`）。验证命令：`node prototype/settings/tests/theme-center-v3.cjs`。
 
 [导入与记忆引用](persona-recall.html) 使用五条虚构材料、本地预设结果和关键词模拟，刷新重置。Edge 验证脚本为 `tests/persona-recall.cjs`。

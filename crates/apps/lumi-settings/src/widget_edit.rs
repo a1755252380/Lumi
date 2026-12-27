@@ -210,6 +210,8 @@ pub(crate) fn merge(
         countdown_enabled,
         countdown_title,
         countdown_target_date,
+        countdown_items,
+        countdown_active_index,
         countdown_x_pct,
         countdown_y_pct,
         calendar_enabled,
@@ -282,8 +284,8 @@ pub(crate) fn merge(
 
 #[derive(Default)]
 pub(crate) struct History {
-    past: Vec<DesktopWidgets>,
-    future: Vec<DesktopWidgets>,
+    past: Vec<(DesktopWidgets, Vec<bool>)>,
+    future: Vec<(DesktopWidgets, Vec<bool>)>,
     group: Option<(String, usize, Instant)>,
 }
 
@@ -302,7 +304,19 @@ impl History {
         key: &str,
         index: usize,
     ) {
-        if old == *new {
+        self.record_with_locks(old, Vec::new(), new, &[], key, index);
+    }
+
+    pub(crate) fn record_with_locks(
+        &mut self,
+        old: DesktopWidgets,
+        old_locks: Vec<bool>,
+        new: &DesktopWidgets,
+        new_locks: &[bool],
+        key: &str,
+        index: usize,
+    ) {
+        if old == *new && old_locks.as_slice() == new_locks {
             return;
         }
         let continuous = matches!(key, "opacity" | "resize" | "event" | "glass" | "card-glass" | "global-glass" | "dev-low");
@@ -314,21 +328,34 @@ impl History {
             if self.past.len() == 40 {
                 self.past.remove(0);
             }
-            self.past.push(old);
+            self.past.push((old, old_locks));
         }
         self.future.clear();
         self.group = continuous.then(|| (key.into(), index, Instant::now()));
     }
 
     pub(crate) fn step(&mut self, current: &mut DesktopWidgets, redo: bool) {
+        let mut locks = Vec::new();
+        self.step_with_locks(current, &mut locks, redo);
+    }
+
+    pub(crate) fn step_with_locks(
+        &mut self,
+        current: &mut DesktopWidgets,
+        current_locks: &mut Vec<bool>,
+        redo: bool,
+    ) {
         self.group = None;
         let (from, to) = if redo {
             (&mut self.future, &mut self.past)
         } else {
             (&mut self.past, &mut self.future)
         };
-        if let Some(next) = from.pop() {
-            to.push(std::mem::replace(current, next));
+        if let Some((next, next_locks)) = from.pop() {
+            to.push((
+                std::mem::replace(current, next),
+                std::mem::replace(current_locks, next_locks),
+            ));
         }
     }
 }

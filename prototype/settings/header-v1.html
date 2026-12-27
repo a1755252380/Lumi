@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"
+  />
+  <title>Lumi 设置中心 · 品牌抬头预览（请勿填写真实凭据）</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="focus-v1/focus.css" />
+  <style>
+    .brand { padding-left: 0; flex-shrink: 0; }
+    .brand img { width: 100%; height: auto; }
+    .brand .night, .dark .brand .day { display: none; }
+    .dark .brand .night { display: block; }
+  </style>
+  <body>
+    <template id="brand-preview">
+      <img class="day" src="../../assets/icons/lumi-logo-horizontal.svg" alt="Lumi 微光 Desktop Companion" />
+      <img class="night" src="../../assets/icons/lumi-logo-horizontal-dark.svg" alt="Lumi 微光 Desktop Companion" />
+    </template>
+    <aside></aside>
+    <main>
+      <header></header>
+      <article></article>
+    </main>
+    <dialog></dialog>
+    <output role="status" hidden></output>
+    <script src="header-v1.js"></script>
+    <script src="catalog.js"></script>
+    <script src="controls.js"></script>
+    <script src="desktop.js"></script>
+    <script src="services.js"></script>
+    <script src="personal.js"></script>
+    <script src="widget-launcher.js"></script><script src="app.js"></script>
+    <script src="focus-v1/focus.js"></script>
+  </body>
+</html>
+
+

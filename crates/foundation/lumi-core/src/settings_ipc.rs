@@ -14,6 +14,14 @@ use windows::core::{PCWSTR, w};
 
 /// Window class of the resident host window in `lumi.exe`.
 pub const HOST_CLASS: PCWSTR = w!("Lumi.Host");
+/// 宿主窗口只公开任务栏检测结果，设置进程可请求复查，不能指定检测结论。
+pub const TASKBAR_STATUS: PCWSTR = w!("Lumi.Taskbar.Compatibility");
+pub const TASKBAR_RECHECK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 51;
+pub const TASKBAR_CHECKING: usize = 1;
+pub const TASKBAR_REPLACED: usize = 2;
+pub const TASKBAR_UNKNOWN: usize = 3;
+pub const TASKBAR_ENHANCED: usize = 4;
+
 /// Window class of the visible settings window in the settings subprocess.
 pub const SETTINGS_CLASS: PCWSTR = w!("Lumi.Settings");
 /// Title of the Slint top-level settings window.

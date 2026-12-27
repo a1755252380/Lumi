@@ -112,6 +112,11 @@ component EditorGlyph inherits Rectangle {
         stroke: root.tint; stroke-width: 1.6px; fill: transparent;
         commands: "M 9.2 7.2 L 9.2 4.6 A 2.6 2.6 0 0 1 14 4.2 M 3.5 7.2 L 11.8 7.2 L 11.8 13.5 L 3.5 13.5 Z M 7.6 9.8 L 7.6 11.4";
     }
+    if root.icon == "close": Path {
+        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
+        stroke: root.tint; stroke-width: 1.7px; fill: transparent;
+        commands: "M 4 4 L 12 12 M 12 4 L 4 12";
+    }
     if root.icon == "clock": Path {
         width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
         stroke: root.tint; stroke-width: 1.5px; fill: transparent;
@@ -1621,12 +1626,12 @@ export component DesktopEditor inherits Window {
             double-clicked => { cycle-delay.running = false; root.action("select", i); }
         }
 
-        // 右上角图 1 深色玻璃悬浮胶囊（设置齿轮 + 锁定/解锁）
+        // 右上角图 1 深色玻璃悬浮胶囊（设置齿轮 + 锁定/解锁 + 快速关闭）
         if !root.clean && !root.trial: HudCard {
-            visible: root.selected != i && (drag.has-hover || tools.has-hover || gear-btn.has-hover || lock-btn.has-hover);
+            visible: root.selected != i && (drag.has-hover || tools.has-hover || gear-btn.has-hover || lock-btn.has-hover || close-btn.has-hover);
             pill: true;
             elevated: true;
-            height: 30px; width: 68px; x: parent.width - self.width + 6px; y: -12px;
+            height: 30px; width: 96px; x: parent.width - self.width + 6px; y: -12px;
             tools := TouchArea {}
             Rectangle {
                 x: 5px; y: 3px; width: 24px; height: 24px; border-radius: 12px;
@@ -1642,7 +1647,7 @@ export component DesktopEditor inherits Window {
                 }
             }
             Rectangle {
-                x: 39px; y: 3px; width: 24px; height: 24px; border-radius: 12px;
+                x: 36px; y: 3px; width: 24px; height: 24px; border-radius: 12px;
                 background: lock-btn.has-hover ? Hud.hover : transparent;
                 EditorGlyph {
                     x: 4px; y: 4px; width: 16px; height: 16px;
@@ -1652,6 +1657,19 @@ export component DesktopEditor inherits Window {
                 lock-btn := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.action("lock", i); }
+                }
+            }
+            Rectangle {
+                x: 67px; y: 3px; width: 24px; height: 24px; border-radius: 12px;
+                background: close-btn.has-hover ? #ef444438 : transparent;
+                EditorGlyph {
+                    x: 4px; y: 4px; width: 16px; height: 16px;
+                    icon: "close";
+                    tint: close-btn.has-hover ? #f87171 : Hud.secondary;
+                }
+                close-btn := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.action("toggle", i); }
                 }
             }
         }

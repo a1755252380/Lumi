@@ -448,8 +448,11 @@ pub(crate) fn snapshot(smart: bool) -> Vec<(TaskbarWindow, TaskbarContext)> {
         taskbars: Vec::new(),
     };
     let _ = unsafe { EnumWindows(Some(visit), LPARAM((&raw mut scan) as isize)) };
+    let shell = super::tap_bridge::shell_pid();
     scan.taskbars
         .into_iter()
+        // 同名的第三方副屏窗口不能进入材质、布局和 TAP 请求。
+        .filter(|(bar, _)| Some(bar.pid()) == shell)
         .map(|(bar, monitor)| (bar, scan.monitors.context(monitor)))
         .collect()
 }

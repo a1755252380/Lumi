@@ -499,7 +499,7 @@ fn set_workarea(rect: RECT) -> bool {
     }
 }
 
-fn system_autohide_enabled() -> bool {
+pub(super) fn system_autohide_enabled() -> bool {
     use windows::Win32::UI::Shell::{ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
     let mut data = APPBARDATA {
         cbSize: size_of::<APPBARDATA>() as u32,

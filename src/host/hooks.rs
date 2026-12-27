@@ -13,7 +13,53 @@ use windows::{
     core::Result as WinResult,
 };
 
-use super::window::{CHECK_FOREGROUND, HOVER_CHANGED, OUTSIDE_CLICK};
+use super::{
+    mailbox::Mailbox,
+    window::{CHECK_FOREGROUND, HOVER_CHANGED, OUTSIDE_CLICK},
+};
+
+thread_local! {
+    // OUTOFCONTEXT 回调在注册钩子的宿主线程执行。处理时重新读取前台状态，
+    // 同一批窗口创建、移动和销毁只需一次唤醒，不保存可能已失效的 HWND。
+    static FOREGROUND_CHECK: Mailbox<()> =
+        Mailbox::new(unsafe { GetCurrentThreadId() }, CHECK_FOREGROUND, 1);
+}
+
+pub(crate) fn recover_foreground_check() {
+    FOREGROUND_CHECK.with(Mailbox::recover);
+}
+
+pub(crate) fn take_foreground_check() -> bool {
+    FOREGROUND_CHECK.with(|queue| !queue.take().is_empty())
+}
+
+#[test]
+fn startup_window_burst_coalesces_and_recovers_a_consumed_wake() {
+    // 在独立线程上模拟托盘模态循环吞掉唤醒，不安装真实系统钩子。
+    std::thread::spawn(|| {
+        let pop = || unsafe {
+            PeekMessageW(&mut MSG::default(), None, CHECK_FOREGROUND, CHECK_FOREGROUND, PM_REMOVE)
+                .as_bool()
+        };
+        assert!(!pop()); // 建立线程消息队列
+        let notify = || unsafe {
+            window_event(HWINEVENTHOOK::default(), EVENT_SYSTEM_FOREGROUND, HWND::default(), 0, 0, 0, 0);
+        };
+        for _ in 0..1_000 {
+            notify();
+        }
+        assert!(pop());
+        assert!(!pop());
+        recover_foreground_check();
+        assert!(pop());
+        assert!(take_foreground_check());
+        assert!(!take_foreground_check());
+        notify();
+        assert!(pop() && take_foreground_check());
+    })
+    .join()
+    .unwrap();
+}
 
 pub struct WinEventHook(HWINEVENTHOOK);
 
@@ -60,8 +106,7 @@ unsafe extern "system" fn window_event(
                 && (matches!(event, EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY)
                     || GetAncestor(hwnd, GA_ROOT) == hwnd))
         {
-            let _ =
-                PostThreadMessageW(GetCurrentThreadId(), CHECK_FOREGROUND, WPARAM(0), LPARAM(0));
+            FOREGROUND_CHECK.with(|queue| queue.send((), |_, _| true, |_| true));
         }
     }
 }

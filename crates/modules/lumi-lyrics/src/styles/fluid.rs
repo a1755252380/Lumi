@@ -31,6 +31,8 @@ use crate::{
 
 /// 离屏高斯模糊缓存上限（防止极长歌词列表无限增长显存）。
 const MAX_BLUR_CACHE_ENTRIES: usize = 64;
+// 高 DPI 下同一行的像素数会成倍增长，按实际 BGRA 像素再限制每个引擎的驻留量。
+const MAX_BLUR_BYTES: u64 = 24 * 1024 * 1024;
 
 /// 单行离屏高斯模糊缓存键：
 /// `(device_generation, line_index, text_hash, font_size_bits, width_bits, light_mode, align, blur_bucket)`
@@ -49,6 +51,8 @@ struct BlurCacheKey {
 struct CachedBlurRow {
     bitmap: ID2D1Bitmap,
     pad: f32,
+    bytes: u64,
+    last_used: u64,
 }
 
 fn align_tag(align: DWRITE_TEXT_ALIGNMENT) -> u8 {
@@ -232,6 +236,7 @@ pub struct FluidRenderer {
     last_track_key: Option<(String, String, usize)>,
     last_active: Option<usize>,
     blur_cache: HashMap<BlurCacheKey, CachedBlurRow>,
+    blur_clock: u64,
     last_device_gen: Option<u64>,
     last_width_bits: Option<u32>,
     last_font_size_bits: Option<u32>,
@@ -241,6 +246,30 @@ pub struct FluidRenderer {
 }
 
 impl FluidRenderer {
+    fn cache_row(&mut self, key: BlurCacheKey, bitmap: ID2D1Bitmap, pad: f32) {
+        // SAFETY: 位图在当前渲染线程创建，查询的是包含模糊边距的物理尺寸。
+        let size = unsafe { bitmap.GetPixelSize() };
+        let bytes = u64::from(size.width) * u64::from(size.height) * 4;
+        if bytes > MAX_BLUR_BYTES {
+            return;
+        }
+        let mut used: u64 = self.blur_cache.values().map(|row| row.bytes).sum();
+        while self.blur_cache.len() >= MAX_BLUR_CACHE_ENTRIES || used + bytes > MAX_BLUR_BYTES {
+            let Some((&oldest, row)) = self.blur_cache.iter().min_by_key(|(_, row)| row.last_used)
+            else {
+                break;
+            };
+            used -= row.bytes;
+            self.blur_cache.remove(&oldest);
+        }
+        self.blur_cache.insert(key, CachedBlurRow {
+            bitmap,
+            pad,
+            bytes,
+            last_used: self.blur_clock,
+        });
+    }
+
     fn sync_color_invalidation(&mut self, lit: Option<[u8; 3]>, dim: Option<[u8; 3]>) {
         if self.last_lit_color != lit || self.last_dim_color != dim {
             self.blur_cache.clear();
@@ -502,7 +531,9 @@ impl LyricStyleRenderer for FluidRenderer {
                         align: align_tag(align),
                         blur_bucket: bucket,
                     };
-                    let cached_ok = if let Some(entry) = self.blur_cache.get(&key) {
+                    self.blur_clock = self.blur_clock.wrapping_add(1);
+                    let cached_ok = if let Some(entry) = self.blur_cache.get_mut(&key) {
+                        entry.last_used = self.blur_clock;
                         let origin = D2D_POINT_2F {
                             x: rect.left - entry.pad,
                             y: rect.top - entry.pad,
@@ -528,15 +559,12 @@ impl LyricStyleRenderer for FluidRenderer {
                             pad,
                         ) {
                             Ok(bitmap) => {
-                                if self.blur_cache.len() >= MAX_BLUR_CACHE_ENTRIES {
-                                    self.blur_cache.clear();
-                                }
                                 let origin = D2D_POINT_2F {
                                     x: rect.left - pad,
                                     y: rect.top - pad,
                                 };
                                 let drew = canvas.blur_bitmap(&bitmap, origin, effective_blur);
-                                self.blur_cache.insert(key, CachedBlurRow { bitmap, pad });
+                                self.cache_row(key, bitmap, pad);
                                 drew.is_ok()
                             }
                             Err(_) => false,
@@ -588,15 +616,26 @@ impl LyricStyleRenderer for FluidRenderer {
                         bottom,
                         ..rect
                     };
+                    let bg_progress = if is_active && input.render_mode == "yrc"
+                        && let Some(bg) = &line.bg_vocal
+                    {
+                        crate::tokenize::voice_progress(bg, &line.bg_spans, input.pos_secs).map(|p| {
+                            let units = extra.encode_utf16().count() as f32;
+                            let bg_units = bg.encode_utf16().count() as f32;
+                            (units - 1.0 - bg_units * (1.0 - p)) / units
+                        })
+                    } else {
+                        None
+                    };
                     canvas.draw_swept_text(
                         extra,
                         extra_rect,
                         extra_font_size,
                         DWRITE_FONT_WEIGHT_NORMAL,
                         align,
-                        None,
+                        bg_progress,
                         sub_col,
-                        sub_col,
+                        if bg_progress.is_some() { dim } else { sub_col },
                         palette.shadow,
                     )?;
                 }
@@ -609,6 +648,40 @@ impl LyricStyleRenderer for FluidRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blur_cache_respects_pixel_budget_and_keeps_recent_rows() -> Result<()> {
+        use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
+        use windows::core::Interface;
+        let surface = lumi_render::offscreen::OffscreenSurface::new(1, 1)?;
+        surface.draw_rgba(96, &mut [0; 4], |canvas| {
+            let mut renderer = FluidRenderer::default();
+            let key = |line_index| BlurCacheKey {
+                device_generation: canvas.device_generation(),
+                line_index,
+                text_hash: 0,
+                font_size_bits: 0,
+                width_bits: 0,
+                light_mode: false,
+                align: 0,
+                blur_bucket: 1,
+            };
+            // 用同一张位图模拟不同缓存键，避免测试本身占用大量显存。
+            let size = D2D_SIZE_U { width: 512, height: 512 };
+            let bitmap: ID2D1Bitmap = canvas.bitmap(size, &vec![0; 1024 * 1024])?.cast()?;
+            let limit = (MAX_BLUR_BYTES / (1024 * 1024)) as usize;
+            for i in 0..limit {
+                renderer.blur_clock += 1;
+                renderer.cache_row(key(i), bitmap.clone(), 1.);
+            }
+            renderer.blur_cache.get_mut(&key(0)).unwrap().last_used = renderer.blur_clock + 1;
+            renderer.cache_row(key(limit), bitmap, 1.);
+            assert_eq!(renderer.blur_cache.len(), limit);
+            assert!(renderer.blur_cache.contains_key(&key(0)));
+            assert!(!renderer.blur_cache.contains_key(&key(1)));
+            Ok(())
+        })
+    }
 
     #[test]
     fn blur_scales_with_distance_and_clears_on_hover() {

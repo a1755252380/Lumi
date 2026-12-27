@@ -2,6 +2,7 @@ mod clock;
 pub(crate) use clock::LyricClock;
 mod editor;
 pub mod placement;
+mod screens;
 
 use std::{
     sync::Arc,
@@ -63,6 +64,9 @@ pub struct DesktopLyricsModule {
     artwork: Option<Arc<lumi_core::event::ArtworkBitmap>>,
     wallpaper_light: Option<bool>,
     fullscreen: bool,
+    screens: screens::Screens,
+    last_line: Option<usize>,
+    last_hold: Option<usize>,
     alt_temp_unlocked: bool,
     hover_point: Option<[f32; 2]>,
     dodge_opacity: f32,
@@ -97,6 +101,9 @@ impl Default for DesktopLyricsModule {
             artwork: None,
             wallpaper_light: None,
             fullscreen: false,
+            screens: Default::default(),
+            last_line: None,
+            last_hold: None,
             alt_temp_unlocked: false,
             hover_point: None,
             dodge_opacity: 1.0,
@@ -140,6 +147,11 @@ impl DesktopLyricsModule {
         self.drag = None;
         self.hits.clear();
         self.window = None;
+        self.screens = Default::default();
+        self.device = None;
+        self.engine = LyricsEngine::new();
+        self.last_line = None;
+        self.last_hold = None;
         self.placement = None;
         self.last_passthrough = None;
         self.last_layer_floating = None;
@@ -158,7 +170,7 @@ impl DesktopLyricsModule {
     }
 
     fn effective_pos_secs(&self, now: Instant) -> f32 {
-        self.clock.display(now, self.config.offset_ms)
+        self.clock.display_with_lyrics(self.lyrics.as_deref(), now, self.config.offset_ms)
     }
 
     fn editing(&self) -> bool {
@@ -220,7 +232,7 @@ impl DesktopLyricsModule {
         }
         if self.placement.is_none() {
             let Some(next_placement) = LyricsPlacement::for_monitor(
-                None,
+                &self.screens.all,
                 &self.config,
                 &self.visualizer,
             ) else {
@@ -299,6 +311,9 @@ impl DesktopLyricsModule {
                 || self.config.position != next.position
                 || self.config.size != next.size;
             let layer_changed = self.config.layer != next.layer;
+            if layout_changed || self.config.display != next.display {
+                self.screens.mirrors.clear();
+            }
             self.config = next.clone();
             if layout_changed && !preserve_placement && self.drag.is_none() {
                 self.placement = None;
@@ -324,7 +339,9 @@ impl FeatureModule for DesktopLyricsModule {
         _ctx: &mut RuntimeContext<'_>,
     ) {
         let prev_enabled = self.config.enabled;
-        let style_or_layout_changed = self.config.style != config.lyrics.style
+        let style_or_layout_changed = self.config.display != config.lyrics.display
+            || self.config.mirror != config.lyrics.mirror
+            || self.config.style != config.lyrics.style
             || self.config.layer != config.lyrics.layer
             || self.config.anchor != config.lyrics.anchor
             || self.config.width_mode != config.lyrics.width_mode
@@ -334,6 +351,9 @@ impl FeatureModule for DesktopLyricsModule {
             || self.visualizer.height_px != config.visualizer.height_px;
         let capture_changed = self.exclude_from_capture != config.general.exclude_from_capture;
 
+        if style_or_layout_changed || capture_changed {
+            self.screens.mirrors.clear();
+        }
         self.config = config.lyrics.clone();
         self.visualizer = config.visualizer.clone();
         self.exclude_from_capture = config.general.exclude_from_capture;
@@ -411,7 +431,8 @@ impl FeatureModule for DesktopLyricsModule {
             }
             LumiEvent::MediaProgressUpdated(progress) => {
                 self.clock.sample(*progress);
-                if enabled && self.clock.is_playing {
+                // 播放中由帧调度检测换行、停顿和扫色，采样本身不强制重绘。
+                if enabled && !self.clock.is_playing {
                     self.dirty = true;
                 }
             }
@@ -427,18 +448,9 @@ impl FeatureModule for DesktopLyricsModule {
                     self.dirty = true;
                 }
             }
-            LumiEvent::FullscreenStateChanged(full) => {
-                self.fullscreen = *full;
-                if enabled {
-                    if *full && self.config.pause_fullscreen {
-                        if let Some(window) = &mut self.window {
-                            window.set_visible(false);
-                        }
-                        self.editor.hide();
-                    } else {
-                        self.dirty = true;
-                    }
-                }
+            LumiEvent::FullscreenStateChanged(_) => {
+                self.screens.foreground_at = None;
+                self.dirty |= enabled;
             }
             LumiEvent::WallpaperThemeChanged(light) => {
                 self.wallpaper_light = *light;
@@ -456,6 +468,7 @@ impl FeatureModule for DesktopLyricsModule {
             && name == "reattach"
         {
             self.last_layer_floating = None;
+            self.screens.checked = None;
             self.dirty = true;
             return true;
         }
@@ -479,8 +492,11 @@ impl FeatureModule for DesktopLyricsModule {
 
         match message {
             OVERLAY_DPI_CHANGED => {
-                self.drag = None;
-                self.placement = None;
+                // 跨屏拖动会同步收到 DPI 消息，松手后再按新工作区确认位置。
+                self.screens.checked = None;
+                if self.drag.is_none() {
+                    self.placement = None;
+                }
                 self.dirty = true;
             }
             OVERLAY_MOUSE_LEAVE => {
@@ -513,7 +529,10 @@ impl FeatureModule for DesktopLyricsModule {
                         self.dirty = true;
                         return true;
                     }
-                    if let Some((next_p, bounds)) = drag.update_from_cursor()
+                    let mut cursor = POINT::default();
+                    if unsafe { GetCursorPos(&mut cursor) }.is_ok()
+                        && let Some((next_p, bounds)) =
+                            drag.compute_at_cursor(&self.screens.all, cursor)
                         && let Some(window) = &self.window
                     {
                         let before_size = self.placement.as_ref().map(|p| placement::rect_size(p.bounds));
@@ -546,6 +565,9 @@ impl FeatureModule for DesktopLyricsModule {
                         let mut next = self.config.clone();
                         next.anchor = "floating".into();
                         next.width_mode = "standard".into();
+                        if let Some(m) = self.screens.all.iter().find(|m| m.handle == p.monitor) {
+                            next.display = screens::identity(m).to_owned();
+                        }
                         next.position = Some(layout.position);
                         next.size = Some(layout.size);
                         self.apply_config_update(next, true, ctx);
@@ -586,7 +608,7 @@ impl FeatureModule for DesktopLyricsModule {
     fn wants_idle_tick(&self) -> bool {
         self.config.enabled
             && (self.window.is_some()
-                || self.clock.is_playing
+                || (self.clock.is_playing && self.source_allowed && self.lyrics.is_some())
                 || self.config.can_edit_layout()
                 || self.editing()
                 || self.dirty)
@@ -596,17 +618,22 @@ impl FeatureModule for DesktopLyricsModule {
         if !self.config.enabled {
             return false;
         }
-        if self.fullscreen && self.config.pause_fullscreen {
-            return false;
-        }
         if !self.should_be_awake(now) {
             self.sleep_window();
             return false;
         }
 
         self.refresh_power_status(now);
+        self.refresh_screens(now);
         self.sync_window_mode(ctx.host);
-        let Some(placement) = self.placement.clone() else {
+        let Some(primary) = self.placement.as_ref().map(|p| p.monitor) else {
+            return false;
+        };
+
+        if !self.sync_mirrors(ctx.host, primary) {
+            return false;
+        }
+        let Some(placement) = self.placement.as_ref() else {
             return false;
         };
 
@@ -658,13 +685,13 @@ impl FeatureModule for DesktopLyricsModule {
         }
 
         // V3 玻璃悬停工具条轮询（非穿透、或解锁/Alt 临时解锁时响应）
-        let allow_toolbar = !self.config.click_through
+        let allow_toolbar = !self.fullscreen && (!self.config.click_through
             || self.config.can_edit_layout()
-            || self.alt_temp_unlocked;
+            || self.alt_temp_unlocked);
         let light_mode = self.effective_light();
         let hwnd = self.window.as_ref().map(|w| w.hwnd());
         if let Some(updated) = self.editor.poll(
-            &placement,
+            placement,
             hwnd,
             &self.config,
             light_mode,
@@ -674,8 +701,8 @@ impl FeatureModule for DesktopLyricsModule {
             self.apply_config_update(updated, false, ctx);
         }
         if self.editor.take_calibrate_request() {
-            if let Some(p) = self.clock.progress {
-                self.clock.sample(Some(p));
+            if self.clock.progress.is_some() {
+                self.clock.align_sample();
                 self.dirty = true;
             } else {
                 self.auto_calibrate_from_hint(now, true);
@@ -705,35 +732,69 @@ impl FeatureModule for DesktopLyricsModule {
         let has_content = self.lyrics.is_some() && self.source_allowed && quiet_alpha > 0.0;
         let should_show = has_content || show_frame || self.editing();
 
+        if !has_content {
+            for copy in &mut self.screens.mirrors {
+                copy.window.set_visible(false);
+            }
+        }
         if !should_show {
             if let Some(window) = &mut self.window {
                 window.set_visible(false);
+            }
+            // 解锁但没有内容时继续保留鼠标命中窗口，释放隐藏的歌词位图和绘制设备。
+            if self.device.take().is_some() {
+                self.engine = LyricsEngine::new();
+                for copy in &mut self.screens.mirrors {
+                    copy.engine = LyricsEngine::new();
+                }
+                self.last_frame_at = None;
             }
             self.dirty = false;
             return false;
         }
 
-        // 帧节流：电池省电 30Hz；静止且无脏位保持 0 FPS 不重绘。
-        let min_interval = if self.config.battery_saver && self.on_battery {
-            BATTERY_FRAME_INTERVAL
-        } else {
-            NORMAL_FRAME_INTERVAL
-        };
-        if self.clock.is_playing && has_content {
-            if self
-                .last_frame_at
-                .is_none_or(|last| now.duration_since(last) >= min_interval)
+        // 使用同一帧的时钟快照驱动全部屏幕。静态行只在换行和交互时重绘。
+        let pos_secs = self.effective_pos_secs(now);
+        let active = self
+            .lyrics
+            .as_ref()
+            .and_then(|l| l.active_index_at(pos_secs));
+        let line = active.and_then(|i| self.lyrics.as_ref()?.lines.get(i));
+        let (cadence, hold) = line.map_or((None, None), |line| {
+            let schedule = refresh_interval(&self.config, line, pos_secs);
+            // 无逐字时间的长间隔，亮完后仅保留原画面。带持续动画的样式继续运行。
+            if line.spans.is_empty() && pos_secs - line.t >= 3.0
+                && !line.is_interlude
+                && !matches!(self.config.style.as_str(), "cinema" | "vinyl_ribbon" | "kinetic")
+                && let (Some(lyrics), Some(i)) = (self.lyrics.as_ref(), active)
+                && lyrics.line_progress_at(i, pos_secs, self.clock.duration_secs()) >= 1.0
             {
-                self.dirty = true;
-            } else {
-                return true;
+                return (None, Some(0));
             }
+            schedule
+        });
+        let changed = active != self.last_line || hold != self.last_hold;
+        let playing = self.clock.is_playing && has_content;
+        let moving = playing && cadence.is_some();
+        let mut interval = if self.dirty || changed {
+            NORMAL_FRAME_INTERVAL
+        } else {
+            cadence.unwrap_or(NORMAL_FRAME_INTERVAL)
+        };
+        if self.config.battery_saver && self.on_battery {
+            interval = interval.max(BATTERY_FRAME_INTERVAL);
         }
-
-        if !self.dirty {
+        if self.device.is_some() && !self.dirty && !changed && !moving {
             return dodge_animating;
         }
-
+        if self
+            .last_frame_at
+            .is_some_and(|last| now.duration_since(last) < interval)
+        {
+            return true;
+        }
+        self.last_line = active;
+        self.last_hold = hold;
         let dt_secs = self
             .last_frame_at
             .map_or(0.016, |last| now.duration_since(last).as_secs_f32())
@@ -752,14 +813,13 @@ impl FeatureModule for DesktopLyricsModule {
             }
         }
 
-        let pos_secs = self.effective_pos_secs(now);
         let duration_secs = self.clock.duration_secs();
         let elapsed_secs = now.duration_since(self.started_at).as_secs_f32();
         let effective_opacity =
             (self.config.opacity * self.dodge_opacity * quiet_alpha).clamp(0.0, 1.0);
-        let style = self.config.style.clone();
-        let render_mode = self.config.render_mode.clone();
-        let align = self.config.align.clone();
+        let style = &self.config.style;
+        let render_mode = &self.config.render_mode;
+        let align = &self.config.align;
         let font_size = self.config.font_size as f32;
         let show_translation = self.config.show_translation;
         let is_playing = self.clock.is_playing;
@@ -782,16 +842,17 @@ impl FeatureModule for DesktopLyricsModule {
         let draw_once = |window: &mut OverlayWindow,
                          device: &Device,
                          engine: &mut LyricsEngine,
+                         mirror: bool,
                          out_slot: &mut Option<lumi_lyrics::LyricsFrameOutput>| {
             window.draw(device, |canvas, width, height| {
                 let input = LyricsFrameInput {
                     width,
                     height,
-                    style: &style,
-                    render_mode: &render_mode,
-                    align: &align,
+                    style,
+                    render_mode,
+                    align,
                     font_size,
-                    opacity: effective_opacity,
+                    opacity: if mirror { self.config.opacity * quiet_alpha } else { effective_opacity },
                     show_translation,
                     light_mode,
                     accent_rgb,
@@ -804,31 +865,46 @@ impl FeatureModule for DesktopLyricsModule {
                     is_playing,
                     dt_secs,
                     elapsed_secs,
-                    hover_point,
+                    hover_point: if mirror { None } else { hover_point },
                 };
                 if has_content {
                     *out_slot = Some(engine.draw(canvas, &input)?);
                 }
-                if show_frame {
+                if show_frame && !mirror {
                     draw_drag_frame(canvas, width, height, alt_temp)?;
                 }
                 Ok(())
             })
         };
 
-        if let Err(error) = draw_once(window, device, &mut self.engine, &mut frame_out) {
-            window.release_surface();
-            if Device::is_loss(error.code()) {
-                if device.recreate_if_lost(error.code()).is_ok() {
-                    let _ = draw_once(window, device, &mut self.engine, &mut frame_out);
+        let mut render = |window: &mut OverlayWindow,
+                          engine: &mut LyricsEngine,
+                          mirror,
+                          output: &mut _| {
+            let mut result = draw_once(window, device, engine, mirror, output);
+            if let Err(error) = &result {
+                window.release_surface();
+                if Device::is_loss(error.code()) && device.recreate_if_lost(error.code()).is_ok() {
+                    result = draw_once(window, device, engine, mirror, output);
                 }
-            } else {
+            }
+            window.set_visible(result.is_ok());
+            if let Err(error) = result {
                 eprintln!("Desktop lyrics draw failed: {error}");
             }
+        };
+        if !self.fullscreen {
+            render(window, &mut self.engine, false, &mut frame_out);
         }
-        window.set_visible(true);
+        if has_content {
+            for copy in self.screens.mirrors.iter_mut().filter(|copy| !copy.hidden) {
+                let mut output = None;
+                render(&mut copy.window, &mut copy.engine, true, &mut output);
+                self.dirty |= output.is_some_and(|frame| frame.animating);
+            }
+        }
 
-        let mut keep_animating = dodge_animating || (is_playing && has_content);
+        let mut keep_animating = dodge_animating || moving || self.dirty;
         if let Some(out) = frame_out {
             self.hits = if self.clock.can_seek { out.hits } else { Vec::new() };
             keep_animating |= out.animating;
@@ -845,6 +921,40 @@ impl FeatureModule for DesktopLyricsModule {
         }
         keep_animating
     }
+}
+
+/// 停顿用已完成的字数标识。进入和离开停顿各绘制一次，跳转到不同停顿也能更新。
+fn refresh_interval(
+    config: &DesktopLyrics,
+    line: &lumi_core::lyrics::LyricsLine,
+    pos: f32,
+) -> (Option<Duration>, Option<usize>) {
+    if line.is_interlude || matches!(config.style.as_str(), "cinema" | "vinyl_ribbon" | "kinetic") {
+        return (Some(NORMAL_FRAME_INTERVAL), None);
+    }
+    if config.render_mode != "yrc" {
+        // 长行需要持续平移，为窄窗口和大字号预留空间。
+        let width = config.size.map_or(400.0, |size| size[0]);
+        let scrolling =
+            line.text.chars().count() as f32 * config.font_size as f32 * 1.4 > width - 80.0;
+        return (scrolling.then_some(Duration::from_millis(32)), None);
+    }
+    let ms = (pos * 1000.0) as u32;
+    if config.style == "fluid" && line.bg_spans.last().is_some_and(|s| s.end_ms > ms) {
+        return (Some(NORMAL_FRAME_INTERVAL), None);
+    }
+    if !line.spans.is_empty() {
+        let index = line.spans.partition_point(|span| span.end_ms <= ms);
+        let Some(span) = line.spans.get(index).filter(|span| span.start_ms <= ms) else {
+            return (None, Some(index));
+        };
+        match span.end_ms.saturating_sub(span.start_ms) {
+            0..250 => return (Some(NORMAL_FRAME_INTERVAL), None),
+            1500.. => return (Some(Duration::from_millis(64)), None),
+            _ => {}
+        }
+    }
+    (Some(Duration::from_millis(32)), None)
 }
 
 fn cursor_for_edges(h: ResizeEdge, v: ResizeEdge) -> OverlayCursor {
@@ -988,6 +1098,7 @@ mod tests {
                     spans: vec![],
                     translation: None,
                     bg_vocal: None,
+                    bg_spans: Vec::new(),
                     is_duet: false,
                     is_interlude: false,
                 },
@@ -997,6 +1108,7 @@ mod tests {
                     spans: vec![],
                     translation: None,
                     bg_vocal: None,
+                    bg_spans: Vec::new(),
                     is_duet: false,
                     is_interlude: false,
                 },
@@ -1006,6 +1118,7 @@ mod tests {
                     spans: vec![],
                     translation: None,
                     bg_vocal: None,
+                    bg_spans: Vec::new(),
                     is_duet: false,
                     is_interlude: false,
                 },
@@ -1020,6 +1133,110 @@ mod tests {
         assert!(module.auto_calibrate_from_hint(now, false));
         let calibrated = module.effective_pos_secs(now);
         assert!((calibrated - 128.0).abs() < 0.05, "expected 128.0s, got {calibrated}");
+    }
+
+    #[test]
+    fn sustained_note_and_pause_frame_budget() {
+        use lumi_core::lyrics::{LyricsLine, TimedSpan};
+        let mut cfg = DesktopLyrics::default();
+        let line = LyricsLine {
+            text: "延音".into(),
+            t: 0.0,
+            spans: vec![
+                TimedSpan {
+                    from: 0,
+                    to: 3,
+                    start_ms: 0,
+                    end_ms: 10_000,
+                },
+                TimedSpan {
+                    from: 3,
+                    to: 6,
+                    start_ms: 12_000,
+                    end_ms: 12_200,
+                },
+            ],
+            translation: None,
+            bg_vocal: None,
+            bg_spans: Vec::new(),
+            is_duet: false,
+            is_interlude: false,
+        };
+        let mut last = None;
+        let mut frames = [0; 3];
+        let mut held = None;
+        for ms in (0..12_200u64).step_by(16) {
+            let (interval, hold) = refresh_interval(&cfg, &line, ms as f32 / 1000.0);
+            if hold != held
+                || interval.is_some_and(|d| last.is_none_or(|t| Duration::from_millis(ms - t) >= d))
+            {
+                frames[usize::from(ms >= 10_000) + usize::from(ms >= 12_000)] += 1;
+                last = Some(ms);
+                held = hold;
+            }
+        }
+        assert_eq!(frames, [157, 1, 13]);
+        if let Ok(mode) = std::env::var("LUMI_LYRICS_HOLD_BENCH") {
+            let lyrics = SharedLyrics {
+                format: lumi_core::lyrics::LyricFormat::WordSynced,
+                lines: vec![line.clone()],
+                ..Default::default()
+            };
+            let mut engine = LyricsEngine::new();
+            let surface = lumi_render::offscreen::OffscreenSurface::new(400, 120).unwrap();
+            let mut pixels = vec![0; 400 * 120 * 4];
+            let mut previous = None;
+            let mut animating = true;
+            let mut count = 0;
+            let mut phase = None;
+            for ms in (0..12_200u64).step_by(16) {
+                let pos = ms as f32 / 1000.0;
+                let (cadence, hold) = refresh_interval(&cfg, &line, pos);
+                let dt = Duration::from_millis(ms - previous.unwrap_or(0));
+                if mode == "adaptive"
+                    && !animating
+                    && phase == hold
+                    && cadence.is_none_or(|interval| dt < interval)
+                {
+                    continue;
+                }
+                phase = hold;
+                previous = Some(ms);
+                count += 1;
+                surface
+                    .draw_rgba(96, &mut pixels, |canvas| {
+                        let input = LyricsFrameInput {
+                            width: 400.0,
+                            height: 120.0,
+                            style: "focus",
+                            render_mode: "yrc",
+                            align: "center",
+                            font_size: 23.0,
+                            opacity: 1.0,
+                            show_translation: true,
+                            light_mode: false,
+                            accent_rgb: None,
+                            lit_color_rgb: None,
+                            dim_color_rgb: None,
+                            artwork: None,
+                            lyrics: Some(&lyrics),
+                            pos_secs: pos,
+                            duration_secs: Some(12.2),
+                            is_playing: true,
+                            dt_secs: dt.as_secs_f32().min(0.05),
+                            elapsed_secs: pos,
+                            hover_point: None,
+                        };
+                        animating = engine.draw(canvas, &input)?.animating;
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            eprintln!("{mode} {count} frames");
+            assert!(pixels.chunks_exact(4).any(|p| p[3] > 0));
+        }
+        cfg.render_mode = "lrc".into();
+        assert_eq!(refresh_interval(&cfg, &line, 1.0), (None, None));
     }
 
     #[test]
@@ -1046,6 +1263,7 @@ mod tests {
                 spans: vec![],
                 translation: None,
                 bg_vocal: None,
+                bg_spans: Vec::new(),
                 is_duet: false,
                 is_interlude: false,
             }],

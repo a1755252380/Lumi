@@ -57,7 +57,7 @@ pub use indicators::{IndicatorMonitor, IndicatorThrottle};
 pub use mailbox::MailFilter;
 pub use motion::{Gesture, SqueezeLevel};
 pub use music::{music_compat, music_volume};
-pub use smtc::{SmtcMonitor, extract_dominant_rgb, parse_domestic_lyric};
+pub use smtc::{native_highlight, qq_highlight, SmtcMonitor, extract_dominant_rgb, parse_domestic_lyric};
 pub use state::{DockEdge, IslandMode, IslandPage, IslandState, IslandToast, angular_frequency_for_duration_ms};
 pub use bubble::{
     BubbleAnchorMode, BubbleChannel, BubbleRequest, BubbleState, BubbleStyle, BubbleStyleMode,

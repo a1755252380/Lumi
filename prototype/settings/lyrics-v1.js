@@ -46,7 +46,9 @@
     ["mist", "晨雾"],
   ];
 
+  const multiPreview = new URLSearchParams(location.search).has("screens");
   const state = {
+    mirror: false,
     enabled: true,
     layer: "floating",
     style: "fluid",
@@ -241,6 +243,10 @@
     const isBackground = state.layer === "background";
     const coreCard = card(
       row("开启桌面歌词", lyrToggle("enabled", "开启桌面歌词"), "纯歌词展示，不包含任何播放控制按钮"),
+      ...(multiPreview ? [
+        row("同步到其他屏幕", lyrToggle("mirror", "同步到其他屏幕"),
+          state.mirror ? "模拟主屏和副屏同步显示，全屏时仅隐藏所在屏幕的歌词" : "拖动歌词可记住所选屏幕，断开时暂回主屏"),
+      ] : []),
       row("挂载层级", lyrSelect("layer", LAYERS), "悬浮置顶盖在窗口上方；桌面背景层位于工作窗口之下"),
       row("歌词设计", lyrSelect("style", LYRIC_STYLES), "Phase 2A 首批落地前 3 式，其余 4 式将于 Phase 2B 接入"),
       row("动效模式", lyrSelect("render_mode", RENDER_MODES)),

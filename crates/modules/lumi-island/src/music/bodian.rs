@@ -745,9 +745,7 @@ fn decode_lyrics(bytes: &[u8]) -> Option<crate::lyrics::Lyrics> {
     if !offset.is_finite() || offset.abs() > 86_400_000.0 {
         return None;
     }
-    for line in &mut lyrics.lines {
-        line.t = (line.t + offset / 1000.0).max(0.0);
-    }
+    crate::lyrics::shift_lyrics(&mut lyrics, offset.round() as i32);
     lyrics.synced.then_some(lyrics)
 }
 

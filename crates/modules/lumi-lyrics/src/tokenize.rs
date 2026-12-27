@@ -34,6 +34,12 @@ pub(crate) fn token_ranges(text: &str) -> impl Iterator<Item = (usize, usize)> +
 fn weight(token: &str) -> f32 {
     if token.trim().is_empty() {
         0.15
+    } else if matches!(
+        token,
+        "，" | "," | "、" | "；" | "。" | "！" | "？" | "…" | "!" | "?"
+    ) {
+        // 仅用于无逐字数据的行，为句读预留短暂停顿。
+        0.65
     } else if token.chars().all(|c| !c.is_alphanumeric()) {
         0.35
     } else {
@@ -60,6 +66,34 @@ pub fn estimate_token_weights(text: &str) -> Vec<TokenSpan> {
         .collect()
 }
 
+/// 声部内按半开区间求值。长音使用真实时长，换气停在上一音节末尾。
+pub(crate) fn voice_progress(
+    text: &str,
+    spans: &[lumi_core::lyrics::TimedSpan],
+    pos_secs: f32,
+) -> Option<f32> {
+    if spans.is_empty() || text.is_empty() || !pos_secs.is_finite() {
+        return None;
+    }
+    let ms = pos_secs * 1000.0;
+    let n = spans.partition_point(|s| s.start_ms as f32 <= ms);
+    if n == 0 {
+        return Some(0.0);
+    }
+    let span = &spans[n - 1];
+    let end = spans
+        .get(n)
+        .map_or(span.end_ms, |next| next.start_ms.min(span.end_ms));
+    if n == spans.len() && ms >= end as f32 {
+        return Some(1.0);
+    }
+    let fraction = ((ms - span.start_ms as f32) / end.saturating_sub(span.start_ms).max(1) as f32)
+        .clamp(0.0, 1.0);
+    let prefix = text.get(..span.from)?.encode_utf16().count();
+    let units = text.get(span.from..span.to)?.encode_utf16().count();
+    Some((prefix as f32 + units as f32 * fraction) / text.encode_utf16().count() as f32)
+}
+
 /// 归一化到 DirectWrite 的 UTF-16 位置，绘制时再按字形簇实际宽度定位。
 pub fn compute_sweep_progress(
     line: &LyricsLine,
@@ -76,26 +110,8 @@ pub fn compute_sweep_progress(
         let start = text[..a].encode_utf16().count() as f32;
         (start + text[a..b].encode_utf16().count() as f32 * fraction) / length
     };
-    if !line.spans.is_empty() && pos_secs.is_finite() {
-        let ms = pos_secs * 1000.0;
-        let mut prev = 0;
-        for span in &line.spans {
-            if span.from < prev || span.to <= span.from || text.get(span.from..span.to).is_none() {
-                continue;
-            }
-            if ms < span.start_ms as f32 {
-                return Some(at(prev, prev, 0.0));
-            }
-            if ms < span.end_ms as f32 {
-                let f = (ms - span.start_ms as f32)
-                    / span.end_ms.saturating_sub(span.start_ms).max(1) as f32;
-                return Some(at(span.from, span.to, f));
-            }
-            prev = span.to;
-        }
-        if prev > 0 {
-            return Some(1.0);
-        }
+    if let Some(value) = voice_progress(text, &line.spans, pos_secs) {
+        return Some(value);
     }
     let t = if line_progress.is_finite() {
         line_progress.clamp(0.0, 1.0)
@@ -109,7 +125,12 @@ pub fn compute_sweep_progress(
     for (a, b) in token_ranges(text) {
         let w = weight(&text[a..b]);
         if remaining <= w {
-            return Some(at(a, b, remaining / w));
+            let fraction = if text[a..b].chars().all(|ch| !ch.is_alphanumeric()) {
+                (remaining / w * 2.0).min(1.0)
+            } else {
+                remaining / w
+            };
+            return Some(at(a, b, fraction));
         }
         remaining -= w;
     }
@@ -122,12 +143,48 @@ mod tests {
     use lumi_core::lyrics::TimedSpan;
 
     #[test]
+    fn fast_overlapping_syllables_advance_without_skipping() {
+        let spans = [
+            TimedSpan {
+                from: 0,
+                to: 1,
+                start_ms: 0,
+                end_ms: 200,
+            },
+            TimedSpan {
+                from: 1,
+                to: 2,
+                start_ms: 100,
+                end_ms: 180,
+            },
+            TimedSpan {
+                from: 2,
+                to: 3,
+                start_ms: 200,
+                end_ms: 300,
+            },
+        ];
+        for (ms, units) in [
+            (50, 0.5),
+            (100, 1.0),
+            (140, 1.5),
+            (199, 2.0),
+            (200, 2.0),
+            (250, 2.5),
+        ] {
+            let p = voice_progress("ABC", &spans, ms as f32 / 1000.0).unwrap();
+            assert!((p * 3.0 - units).abs() < 0.001);
+        }
+    }
+
+    #[test]
     fn mixed_words_follow_utf16_positions_and_hold_between_notes() {
         let mut line = LyricsLine {
             t: 0.0,
             text: "光Wi🌙".into(),
             translation: None,
             bg_vocal: None,
+            bg_spans: Vec::new(),
             is_duet: false,
             is_interlude: false,
             spans: vec![

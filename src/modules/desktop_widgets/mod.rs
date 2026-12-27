@@ -60,6 +60,8 @@ struct CardActionHit {
 struct MonitorCanvas {
     name: String,
     work: RECT,
+    // 窗口可只覆盖组件，布局、壁纸和命中区域仍以完整工作区为基准。
+    viewport: RECT,
     full: RECT,
     dpi: u32,
     window: OverlayWindow,
@@ -73,7 +75,73 @@ struct MonitorCanvas {
     visible: bool,
 }
 
+/// 一次按静态布局取并集，预留缩放、阴影、悬停抬升及编辑胶囊的空间。
+/// 全屏粒子和跨屏拖拽需要完整画布，避免逐帧改交换链尺寸。
+fn widget_viewport(
+    work: RECT,
+    dpi: u32,
+    positions: &[Area],
+    cfg: &DesktopWidgets,
+    full: bool,
+) -> RECT {
+    if full {
+        return work;
+    }
+    let scale = dpi as f32 / 96.0;
+    let mut bounds = RECT {
+        left: work.right,
+        top: work.bottom,
+        right: work.left,
+        bottom: work.top,
+    };
+    for (index, area) in positions.iter().enumerate() {
+        if area.w <= 0.0 || area.h <= 0.0 {
+            continue;
+        }
+        let zoom = area.w / cfg.base_size(index)[0].max(1.);
+        let padding = (48. * zoom).max(40.) + 0.02 * area.w.max(area.h) + 8.;
+        let left_pad = padding.max(chrome::PILL_W + 16. - area.w);
+        bounds.left = bounds.left.min(work.left + ((area.x - left_pad) * scale).floor() as i32);
+        bounds.top = bounds.top.min(work.top + ((area.y - padding) * scale).floor() as i32);
+        bounds.right = bounds.right.max(work.left + ((area.x + area.w + padding) * scale).ceil() as i32);
+        bounds.bottom = bounds.bottom.max(work.top + ((area.y + area.h + padding) * scale).ceil() as i32);
+    }
+    // 原点同时对齐物理像素和整数 DIP，避免分数缩放时文字基线的二次取整。
+    let mut step = dpi.max(1);
+    let mut divisor = 96;
+    while divisor != 0 {
+        (step, divisor) = (divisor, step % divisor);
+    }
+    let grid = (dpi.max(1) / step) as i32;
+    bounds.left = work.left + (bounds.left - work.left).max(0) / grid * grid;
+    bounds.top = work.top + (bounds.top - work.top).max(0) / grid * grid;
+    bounds.right = bounds.right.min(work.right);
+    bounds.bottom = bounds.bottom.min(work.bottom);
+    if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+        return work;
+    }
+    bounds
+}
+
 impl MonitorCanvas {
+    fn draw_viewport(
+        &mut self,
+        device: &Device,
+        bounds: RECT,
+        draw: impl FnOnce(&Canvas) -> windows::core::Result<()>,
+    ) -> windows::core::Result<()> {
+        let factor = 96.0 / self.dpi as f32;
+        let dx = ((self.work.left - bounds.left) as f32 * factor).round();
+        let dy = ((self.work.top - bounds.top) as f32 * factor).round();
+        let result = self.window.draw_in_bounds(bounds, self.dpi, device, |canvas, _, _| {
+            canvas.with_translation(dx, dy, || draw(canvas))
+        });
+        if result.is_ok() {
+            self.viewport = bounds;
+        }
+        result
+    }
+
     fn hide(&mut self) {
         self.window.set_visible(false);
         self.visible = false;
@@ -103,7 +171,7 @@ impl MonitorCanvas {
         }
     }
 
-    fn sync_hit_regions(&mut self, cfg: &DesktopWidgets, dragging: bool) {
+    fn sync_hit_regions(&mut self, cfg: &DesktopWidgets, dragging: bool, pill_visible: &[bool]) {
         let mut rects = Vec::new();
         if cfg.enabled {
             let screen = self.screen_dip();
@@ -112,7 +180,15 @@ impl MonitorCanvas {
                     continue;
                 }
                 let chrome = ChromeLayout::for_card(area, screen);
-                chrome.push_hit_rects(area, cfg.card(i).locked, self.work, self.dpi, &mut rects);
+                let show_pill = pill_visible.get(i).copied().unwrap_or(false);
+                chrome.push_hit_rects(
+                    area,
+                    cfg.card(i).locked,
+                    show_pill,
+                    self.work,
+                    self.dpi,
+                    &mut rects,
+                );
             }
             // 已锁定卡片本体继续 100% 穿透桌面图标，但保留卡片内部 ActionHit 按钮热区可点击。
             for hit in &self.action_hits {
@@ -182,6 +258,7 @@ pub struct DesktopWidgetsModule {
     fullscreen: bool,
     motion: [Motion; desktop_layout::CAPACITY],
     chrome_alpha: [f32; desktop_layout::CAPACITY],
+    chrome_hover: [ChromeHover; desktop_layout::CAPACITY],
     hovered_hit: Option<ChromeHit>,
     hovered_action: Option<(usize, String)>,
     hover_pointer: Option<(usize, [f32; 2])>,
@@ -220,6 +297,58 @@ pub struct DesktopWidgetsModule {
     time_sample: Option<(Instant, [u16; 6])>,
     particles: Vec<Particle>,
     dirty: bool,
+}
+
+/// 与桌面频谱一致的右上角悬浮胶囊显隐延迟：
+/// 未锁定 150ms、已锁定 600ms 防误触，移出后保留 250ms 宽限期。
+const CHROME_SHOW_DELAY_UNLOCKED_MS: u128 = 150;
+const CHROME_SHOW_DELAY_LOCKED_MS: u128 = 600;
+const CHROME_HIDE_GRACE_MS: u128 = 250;
+
+#[derive(Clone, Copy, Default)]
+struct ChromeHover {
+    hover_since: Option<Instant>,
+    leave_since: Option<Instant>,
+    shown: bool,
+}
+
+impl ChromeHover {
+    fn update(&mut self, now: Instant, hovering: bool, locked: bool, active_op: bool) -> bool {
+        if active_op {
+            self.hover_since = Some(now);
+            self.leave_since = None;
+            self.shown = true;
+            return true;
+        }
+        if hovering {
+            self.leave_since = None;
+            if !self.shown {
+                let delay = if locked {
+                    CHROME_SHOW_DELAY_LOCKED_MS
+                } else {
+                    CHROME_SHOW_DELAY_UNLOCKED_MS
+                };
+                let since = *self.hover_since.get_or_insert(now);
+                if now.saturating_duration_since(since).as_millis() >= delay {
+                    self.shown = true;
+                }
+            }
+        } else {
+            self.hover_since = None;
+            if self.shown {
+                let leave = *self.leave_since.get_or_insert(now);
+                if now.saturating_duration_since(leave).as_millis() > CHROME_HIDE_GRACE_MS {
+                    self.shown = false;
+                    self.leave_since = None;
+                }
+            }
+        }
+        self.shown
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -307,6 +436,7 @@ impl Default for DesktopWidgetsModule {
             fullscreen: false,
             motion: Default::default(),
             chrome_alpha: [0.0; desktop_layout::CAPACITY],
+            chrome_hover: [ChromeHover::default(); desktop_layout::CAPACITY],
             hovered_hit: None,
             hovered_action: None,
             hover_pointer: None,
@@ -391,14 +521,27 @@ impl DesktopWidgetsModule {
         matches!(self.interaction, Interaction::Dragging { .. })
     }
 
+    fn hide_canvases(&mut self) {
+        for canvas in &mut self.canvases {
+            canvas.hide();
+        }
+        // 离屏歌词位图也持有 D2D 资源，必须同时释放，恢复时按最新进度绘制。
+        self.lyrics_engines.clear();
+        self.lyrics_frame = None;
+        self.device = None;
+    }
+
     fn teardown(&mut self) {
         self.cancel_gesture();
         self.motion = Default::default();
         self.chrome_alpha = [0.0; desktop_layout::CAPACITY];
+        self.chrome_hover = [ChromeHover::default(); desktop_layout::CAPACITY];
         self.hovered_hit = None;
         self.interaction = Interaction::None;
         self.canvases.clear();
         self.monitors.clear();
+        self.lyrics_engines.clear();
+        self.lyrics_frame = None;
         self.device = None;
         self.particles.clear();
         self.last_particle_frame = None;
@@ -431,9 +574,7 @@ impl DesktopWidgetsModule {
             self.editing = editing;
             if editing {
                 self.cancel_gesture();
-                for canvas in &mut self.canvases {
-                    canvas.hide();
-                }
+                self.hide_canvases();
             }
             self.dirty = true;
         }
@@ -536,6 +677,7 @@ impl DesktopWidgetsModule {
                     self.canvases.push(MonitorCanvas {
                         name: monitor.name.clone(),
                         work: bounds,
+                        viewport: bounds,
                         full: monitor.area,
                         dpi: monitor.dpi,
                         window: win,
@@ -617,7 +759,9 @@ impl DesktopWidgetsModule {
             }
             canvas.positions = positions;
             canvas.layout_size = Some(screen);
-            canvas.sync_hit_regions(&effective_cfg, dragging_idx.is_some());
+            let pill_visible: [bool; desktop_layout::CAPACITY] =
+                std::array::from_fn(|i| self.chrome_hover[i].shown);
+            canvas.sync_hit_regions(&effective_cfg, dragging_idx.is_some(), &pill_visible);
         }
     }
 
@@ -783,7 +927,14 @@ impl DesktopWidgetsModule {
                     }
                     let chrome = ChromeLayout::for_card(area, screen);
                     // 悬停只负责发现控件，正文仍透传给桌面。
-                    let hit = chrome.hit_test(i, area, self.config.card(i).locked, x, y);
+                    let hit = chrome.hit_test(
+                        i,
+                        area,
+                        self.config.card(i).locked,
+                        self.chrome_hover[i].shown,
+                        x,
+                        y,
+                    );
                     if hit.is_none() && chrome::point_in_area(area, x, y) {
                         return Some((c_idx, ChromeHit::Card(i), false));
                     }
@@ -807,7 +958,14 @@ impl DesktopWidgetsModule {
                 continue;
             }
             let chrome = ChromeLayout::for_card(area, screen);
-            if let Some(hit) = chrome.hit_test(i, area, self.config.card(i).locked, x, y) {
+            if let Some(hit) = chrome.hit_test(
+                i,
+                area,
+                self.config.card(i).locked,
+                self.chrome_hover[i].shown,
+                x,
+                y,
+            ) {
                 return Some(hit);
             }
         }
@@ -861,6 +1019,16 @@ impl DesktopWidgetsModule {
             return;
         }
         match action_id {
+            "countdown.prev" | "countdown.next" => {
+                if slot < desktop_layout::COUNT {
+                    let delta = if action_id == "countdown.next" { 1 } else { -1 };
+                    if self.config.step_active_countdown(delta) {
+                        self.dirty = true;
+                        self.render();
+                        self.persist_config(ctx);
+                    }
+                }
+            }
             "music.toggle" => ctx.emit(LumiEvent::MediaControl(MediaControlCommand::TogglePlayPause)),
             "music.prev" => ctx.emit(LumiEvent::MediaControl(MediaControlCommand::Previous)),
             "music.next" => ctx.emit(LumiEvent::MediaControl(MediaControlCommand::Next)),
@@ -1084,7 +1252,12 @@ impl DesktopWidgetsModule {
                 let hit = self.hit_in_canvas(c_idx, screen_pt);
                 let action_hit = if matches!(
                     hit,
-                    Some(ChromeHit::Settings(_) | ChromeHit::Lock(_) | ChromeHit::Resize(_))
+                    Some(
+                        ChromeHit::Settings(_)
+                            | ChromeHit::Lock(_)
+                            | ChromeHit::Close(_)
+                            | ChromeHit::Resize(_)
+                    )
                 ) {
                     None
                 } else {
@@ -1137,7 +1310,7 @@ impl DesktopWidgetsModule {
 
     fn set_hover_cursor(hit: Option<ChromeHit>) {
         let id = match hit {
-            Some(ChromeHit::Settings(_) | ChromeHit::Lock(_)) => IDC_HAND,
+            Some(ChromeHit::Settings(_) | ChromeHit::Lock(_) | ChromeHit::Close(_)) => IDC_HAND,
             Some(ChromeHit::Resize(_)) => IDC_SIZENWSE,
             Some(ChromeHit::Card(_)) => IDC_SIZEALL,
             None => IDC_ARROW,
@@ -1154,7 +1327,7 @@ impl DesktopWidgetsModule {
     }
 
     fn render_layers(&mut self, particles_only: bool) {
-        if self.editing || self.canvases.is_empty() {
+        if self.editing || self.canvases.is_empty() || (self.fullscreen && self.config.fullscreen_pause) {
             return;
         }
         if self.device.is_none() {
@@ -1205,7 +1378,7 @@ impl DesktopWidgetsModule {
             .lyrics_browse
             .and_then(|(i, _)| lyrics_ref?.lines.get(i));
         let lyrics_pos = browsing.map_or_else(
-            || self.lyrics_clock.display(now, self.lyrics_prefs.offset_ms),
+            || self.lyrics_clock.display_with_lyrics(lyrics_ref, now, self.lyrics_prefs.offset_ms),
             |line| line.t,
         );
         let lyrics_prefs = &self.lyrics_prefs;
@@ -1226,6 +1399,8 @@ impl DesktopWidgetsModule {
         let live_wallpaper = lumi_render::wallpaper::has_live_wallpaper();
         let motion = self.motion;
         let chrome_alpha = self.chrome_alpha;
+        let pill_visible: [bool; desktop_layout::CAPACITY] =
+            std::array::from_fn(|i| self.chrome_hover[i].shown);
         let hovered_hit = self.hovered_hit;
         let dragging_idx = match &self.interaction {
             Interaction::Dragging { index, .. } => Some(*index),
@@ -1268,7 +1443,14 @@ impl DesktopWidgetsModule {
             let screen = canvas_item.screen_dip();
 
             let mut pending_hits: Vec<CardActionHit> = Vec::new();
-            let _drawn = canvas_item.window.draw(device, |canvas, _width, _height| {
+            let bounds = widget_viewport(
+                monitor_area,
+                canvas_item.dpi,
+                &positions,
+                &cfg,
+                draw_particles_here || dragging_idx.is_some() || resizing_idx.is_some(),
+            );
+            let drawn = canvas_item.draw_viewport(device, bounds, |canvas| {
                 if draw_particles_here {
                     draw_particles(canvas, particle_mode, particles, light)?;
                 }
@@ -1500,9 +1682,18 @@ impl DesktopWidgetsModule {
                 }
                 Ok(())
             });
+            if let Err(error) = drawn {
+                canvas_item.window.release_surface();
+                if Device::is_loss(error.code()) {
+                    self.device = None;
+                    self.lyrics_engines.clear();
+                }
+                self.dirty = true;
+                return;
+            }
             if canvas_item.action_hits != pending_hits {
                 canvas_item.action_hits = pending_hits;
-                canvas_item.sync_hit_regions(&cfg, dragging_idx.is_some());
+                canvas_item.sync_hit_regions(&cfg, dragging_idx.is_some(), &pill_visible);
             }
             let became_visible = visible && !canvas_item.visible;
             if became_visible {
@@ -1524,7 +1715,7 @@ impl FeatureModule for DesktopWidgetsModule {
     fn on_config(
         &mut self,
         config: &AppConfig,
-        _previous: Option<&AppConfig>,
+        previous: Option<&AppConfig>,
         ctx: &mut RuntimeContext<'_>,
     ) {
         if self.config != config.widgets {
@@ -1532,6 +1723,7 @@ impl FeatureModule for DesktopWidgetsModule {
             self.hovered_hit = None;
             self.hover_pointer = None;
             self.chrome_alpha.fill(0.);
+            self.chrome_hover = [ChromeHover::default(); desktop_layout::CAPACITY];
             self.motion = Default::default();
         }
         self.config = config.widgets.clone();
@@ -1566,22 +1758,26 @@ impl FeatureModule for DesktopWidgetsModule {
         self.particles_mode = config.aesthetics.ambient_particles.clone();
         self.last_bounds = None;
         if self.needs_window() {
+            // 冷启动先让宿主进入消息循环。已有组件定时器会在首帧统一建窗、
+            // 采样时间与系统指标，并绘制这期间到达的媒体、天气等最新状态。
+            if previous.is_none() && self.canvases.is_empty() {
+                self.dirty = true;
+                return;
+            }
             self.ensure_windows(ctx.host, self.is_dragging());
             self.recompute_layouts();
             let now = Instant::now();
             self.poll_system_metrics(now);
             if self.active_particles() != "off"
                 && let Some(first) = self.canvases.iter().find(|c| c.particle_target)
-                && let Ok((w, h)) = first.window.client_size_dips()
             {
+                let [w, h] = first.screen_dip();
                 self.ensure_particles(w, h);
             }
             self.dirty = true;
             // 全屏状态不变时切换暂停开关，不会再收到全屏事件，必须同步隐藏旧帧。
             if self.editing || (self.fullscreen && self.config.fullscreen_pause) {
-                for canvas in &mut self.canvases {
-                    canvas.hide();
-                }
+                self.hide_canvases();
             } else {
                 self.render();
                 self.last_particle_frame = Some(now);
@@ -1598,9 +1794,7 @@ impl FeatureModule for DesktopWidgetsModule {
                 if self.config.fullscreen_pause {
                     if *full {
                         self.cancel_gesture();
-                        for canvas in &mut self.canvases {
-                            canvas.hide();
-                        }
+                        self.hide_canvases();
                     } else {
                         // 先重绘当前时间和最新布局，避免恢复时闪出暂停前的内容。
                         self.last_bounds = None;
@@ -1742,8 +1936,8 @@ impl FeatureModule for DesktopWidgetsModule {
             let canvas = &self.canvases[idx];
             let local = lumi_render::window::overlay_point(lparam);
             let pt = POINT {
-                x: canvas.work.left + local.x,
-                y: canvas.work.top + local.y,
+                x: canvas.viewport.left + local.x,
+                y: canvas.viewport.top + local.y,
             };
             // SAFETY: 只比较当前命中窗口的句柄，不持有窗口引用。
             if unsafe { WindowFromPoint(pt) } != canvas.window.hwnd()
@@ -1762,7 +1956,7 @@ impl FeatureModule for DesktopWidgetsModule {
                 .map(|(i, _)| i)
                 .or_else(|| {
                     lines.active_index_at(
-                        self.lyrics_clock.display(now, self.lyrics_prefs.offset_ms),
+                        self.lyrics_clock.display_with_lyrics(Some(lines), now, self.lyrics_prefs.offset_ms),
                     )
                 })
                 .unwrap_or(0);
@@ -1785,7 +1979,7 @@ impl FeatureModule for DesktopWidgetsModule {
 
         // 消息异步转发。实时光标可能已经离开原按钮，必须使用事件发生时的客户区坐标。
         let local = lumi_render::window::overlay_point(lparam);
-        let work = self.canvases[c_idx].work;
+        let work = self.canvases[c_idx].viewport;
         let screen_pt = POINT {
             x: work.left + local.x,
             y: work.top + local.y,
@@ -1820,6 +2014,7 @@ impl FeatureModule for DesktopWidgetsModule {
                     let index = match hit {
                         ChromeHit::Settings(i)
                         | ChromeHit::Lock(i)
+                        | ChromeHit::Close(i)
                         | ChromeHit::Resize(i)
                         | ChromeHit::Card(i) => i,
                     };
@@ -1831,7 +2026,12 @@ impl FeatureModule for DesktopWidgetsModule {
                 // 优先响应右上角胶囊与右下角缩放手柄；其次响应卡片内部 ActionHit（绝不误触拖动）；最后才是卡片拖动带。
                 if !matches!(
                     chrome_hit,
-                    Some(ChromeHit::Settings(_) | ChromeHit::Lock(_) | ChromeHit::Resize(_))
+                    Some(
+                        ChromeHit::Settings(_)
+                            | ChromeHit::Lock(_)
+                            | ChromeHit::Close(_)
+                            | ChromeHit::Resize(_)
+                    )
                 ) && let Some((slot, action_id)) = self.action_hit_in_canvas(c_idx, screen_pt)
                 {
                     self.hovered_action = Some((slot, action_id.clone()));
@@ -1843,7 +2043,7 @@ impl FeatureModule for DesktopWidgetsModule {
                     self.hovered_hit = Some(hit);
                     Self::set_hover_cursor(Some(hit));
                     match hit {
-                        ChromeHit::Settings(_) | ChromeHit::Lock(_) => {
+                        ChromeHit::Settings(_) | ChromeHit::Lock(_) | ChromeHit::Close(_) => {
                             self.interaction = Interaction::PressedButton { hit };
                         }
                         ChromeHit::Card(index) if !self.config.card(index).locked => {
@@ -1934,6 +2134,19 @@ impl FeatureModule for DesktopWidgetsModule {
                                     self.config.card_mut(index).locked =
                                         !self.config.card(index).locked;
                                     self.recompute_layouts();
+                                    self.render();
+                                    self.persist_config(ctx);
+                                }
+                                ChromeHit::Close(index) if index < self.config.slot_count() => {
+                                    self.config.set_slot(index, false);
+                                    self.chrome_hover[index].reset();
+                                    self.chrome_alpha[index] = 0.0;
+                                    self.hovered_hit = None;
+                                    self.hovered_action = None;
+                                    self.hover_pointer = None;
+                                    self.recompute_layouts();
+                                    self.last_bounds = None;
+                                    self.ensure_windows(ctx.host, false);
                                     self.render();
                                     self.persist_config(ctx);
                                 }
@@ -2064,6 +2277,7 @@ impl FeatureModule for DesktopWidgetsModule {
                 Some(
                     ChromeHit::Settings(i)
                     | ChromeHit::Lock(i)
+                    | ChromeHit::Close(i)
                     | ChromeHit::Resize(i)
                     | ChromeHit::Card(i),
                 ) => Some(i),
@@ -2074,9 +2288,24 @@ impl FeatureModule for DesktopWidgetsModule {
                 .map(|(_, hit, _)| match hit {
                     ChromeHit::Settings(i)
                     | ChromeHit::Lock(i)
+                    | ChromeHit::Close(i)
                     | ChromeHit::Resize(i)
                     | ChromeHit::Card(i) => i,
                 });
+            let active_op_card = match self.interaction {
+                Interaction::Dragging { index, .. } | Interaction::Resizing { index, .. } => {
+                    Some(index)
+                }
+                Interaction::PressedButton { hit } => Some(match hit {
+                    ChromeHit::Settings(i)
+                    | ChromeHit::Lock(i)
+                    | ChromeHit::Close(i)
+                    | ChromeHit::Resize(i)
+                    | ChromeHit::Card(i) => i,
+                }),
+                Interaction::PressedAction { .. } | Interaction::None => None,
+            };
+            let mut hit_regions_dirty = false;
 
             for (i, motion) in self
                 .motion
@@ -2088,8 +2317,18 @@ impl FeatureModule for DesktopWidgetsModule {
                 let is_press = pressed_card == Some(i);
                 animating |= motion.step(now, is_hover, is_press);
 
-                // 悬浮胶囊平滑淡入淡出
-                let target_alpha = if is_hover { 1.0 } else { 0.0 };
+                // 与桌面频谱一致：悬浮延时后才显示右上角胶囊并同步热区，防止误触
+                let prev_shown = self.chrome_hover[i].shown;
+                let pill_shown = self.chrome_hover[i].update(
+                    now,
+                    is_hover,
+                    self.config.card(i).locked,
+                    active_op_card == Some(i),
+                );
+                if prev_shown != pill_shown {
+                    hit_regions_dirty = true;
+                }
+                let target_alpha = if pill_shown { 1.0 } else { 0.0 };
                 let diff = target_alpha - self.chrome_alpha[i];
                 if diff.abs() > 0.02 {
                     self.chrome_alpha[i] += diff * 0.28;
@@ -2098,6 +2337,15 @@ impl FeatureModule for DesktopWidgetsModule {
                     self.chrome_alpha[i] = target_alpha;
                     animating = true;
                 }
+            }
+            if hit_regions_dirty {
+                let pill_visible: [bool; desktop_layout::CAPACITY] =
+                    std::array::from_fn(|i| self.chrome_hover[i].shown);
+                let dragging = self.is_dragging();
+                for canvas in &mut self.canvases {
+                    canvas.sync_hit_regions(&self.config, dragging, &pill_visible);
+                }
+                self.dirty = true;
             }
             self.dirty |= animating;
         }
@@ -2365,6 +2613,31 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
 
     #[test]
+    fn startup_widgets_defer_first_frame_and_allow_immediate_disable() {
+        let mut cfg = AppConfig::default();
+        cfg.widgets.enabled = true;
+        cfg.widgets.clock_enabled = true;
+        cfg.aesthetics.ambient_particles = "off".into();
+        let events = crate::host::EventSink::new(0);
+        let mut module = DesktopWidgetsModule::default();
+        let mut ctx = RuntimeContext {
+            host: HWND::default(),
+            config: &cfg,
+            config_path: std::path::Path::new(""),
+            events: &events,
+        };
+        module.on_config(&cfg, None, &mut ctx);
+        assert!(module.needs_window() && module.dirty);
+        assert!(module.last_bounds.is_none() && module.canvases.is_empty() && module.device.is_none());
+        let mut disabled = cfg.clone();
+        disabled.widgets.enabled = false;
+        ctx.config = &disabled;
+        module.on_config(&disabled, Some(&cfg), &mut ctx);
+        assert!(!module.tick_and_render(Instant::now(), &mut ctx));
+        assert!(module.canvases.is_empty() && module.device.is_none());
+    }
+
+    #[test]
     fn desktop_widgets_hit_regions_respect_lock_and_body() {
         let card = Area {
             x: 120.,
@@ -2374,25 +2647,160 @@ mod tests {
         };
         let chrome = ChromeLayout::for_card(card, [900., 600.]);
         for locked in [false, true] {
-            let mut regions = vec![];
-            chrome.push_hit_rects(card, locked, RECT::default(), 144, &mut regions);
-            assert_eq!(regions.len(), if locked { 1 } else { 3 });
-            assert_eq!(
-                chrome.hit_test(0, card, locked, 140., 90.),
-                (!locked).then_some(ChromeHit::Card(0))
-            );
-            assert_eq!(chrome.hit_test(0, card, locked, 200., 180.), None);
+            let mut hidden_regions = vec![];
+            chrome.push_hit_rects(card, locked, false, RECT::default(), 144, &mut hidden_regions);
+            assert_eq!(hidden_regions.len(), if locked { 0 } else { 2 });
             assert_eq!(
                 chrome.hit_test(
                     0,
                     card,
                     locked,
+                    false,
+                    chrome.close_center[0],
+                    chrome.close_center[1]
+                ),
+                (!locked).then_some(ChromeHit::Card(0))
+            );
+
+            let mut regions = vec![];
+            chrome.push_hit_rects(card, locked, true, RECT::default(), 144, &mut regions);
+            assert_eq!(regions.len(), if locked { 1 } else { 3 });
+            assert_eq!(
+                chrome.hit_test(0, card, locked, true, 140., 90.),
+                (!locked).then_some(ChromeHit::Card(0))
+            );
+            assert_eq!(chrome.hit_test(0, card, locked, true, 200., 180.), None);
+            assert_eq!(
+                chrome.hit_test(
+                    0,
+                    card,
+                    locked,
+                    true,
+                    chrome.settings_center[0],
+                    chrome.settings_center[1]
+                ),
+                Some(ChromeHit::Settings(0))
+            );
+            assert_eq!(
+                chrome.hit_test(
+                    0,
+                    card,
+                    locked,
+                    true,
                     chrome.lock_center[0],
                     chrome.lock_center[1]
                 ),
                 Some(ChromeHit::Lock(0))
             );
+            assert_eq!(
+                chrome.hit_test(
+                    0,
+                    card,
+                    locked,
+                    true,
+                    chrome.close_center[0],
+                    chrome.close_center[1]
+                ),
+                Some(ChromeHit::Close(0))
+            );
         }
+    }
+
+    #[test]
+    #[ignore = "需要 Windows Direct3D 离屏绘制"]
+    fn widget_crop_matches_full_canvas_pixels() -> windows::core::Result<()> {
+        use lumi_render::offscreen::OffscreenSurface;
+        let cfg = DesktopWidgets {
+            enabled: true,
+            adaptive_ink: false,
+            material: "metal".into(),
+            ..Default::default()
+        };
+        let work = RECT { left: 0, top: 0, right: 1280, bottom: 800 };
+        let [w, h] = cfg.base_size(8);
+        let mut positions = [Area::default(); 9];
+        positions[8] = Area { x: 195., y: 120., w, h };
+        let full = OffscreenSurface::new(1280, 800)?;
+        for dpi in [96, 120, 144, 168, 192] {
+            let bounds = widget_viewport(work, dpi, &positions, &cfg, false);
+            let width = (bounds.right - bounds.left) as usize;
+            let height = (bounds.bottom - bounds.top) as usize;
+            assert!(width * height < 1280 * 800);
+            let small = OffscreenSurface::new(width as u32, height as u32)?;
+            let mut original = vec![0; 1280 * 800 * 4];
+            let mut cropped = vec![0; width * height * 4];
+            let draw = |c: &Canvas| {
+                c.with_translation(195., 120., || {
+                    widgets::draw_with_state(
+                        c, &cfg, 8, false, &widgets::Data::default(),
+                        widgets::WidgetFrameState::default(),
+                    )
+                })
+            };
+            full.draw_rgba(dpi, &mut original, draw)?;
+            let factor = 96. / dpi as f32;
+            small.draw_rgba(dpi, &mut cropped, |c| {
+                let dx = (-bounds.left as f32 * factor).round();
+                let dy = (-bounds.top as f32 * factor).round();
+                c.with_translation(dx, dy, || draw(c))
+            })?;
+            assert!(cropped.iter().any(|&byte| byte > 0));
+            let mut restored = vec![0; original.len()];
+            for (y, row) in cropped.chunks_exact(width * 4).enumerate() {
+                let start = ((bounds.top as usize + y) * 1280 + bounds.left as usize) * 4;
+                restored[start..start + row.len()].copy_from_slice(row);
+            }
+            let delta = restored.iter().zip(original).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+            assert!(delta <= 1, "dpi={dpi} delta={delta}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn widget_viewport_keeps_chrome_and_fullscreen_effects_on_negative_monitor() {
+        let cfg = AppConfig::default().widgets;
+        let work = RECT { left: -2560, top: -200, right: 0, bottom: 1192 };
+        let area = Area { x: 420., y: 220., w: 260., h: 140. };
+        for dpi in [96, 120, 144, 192] {
+            let crop = widget_viewport(work, dpi, &[area], &cfg, false);
+            let scale = dpi as f32 / 96.;
+            assert!(crop.left > work.left && crop.right < work.right);
+            assert!(crop.top > work.top && crop.bottom < work.bottom);
+            let chrome = ChromeLayout::for_card(area, [2560. / scale, 1392. / scale]);
+            for region in [area, chrome.pill, chrome.resize_handle] {
+                assert!(crop.left <= work.left + (region.x * scale).floor() as i32);
+                assert!(crop.top <= work.top + (region.y * scale).floor() as i32);
+                assert!(crop.right >= work.left + ((region.x + region.w) * scale).ceil() as i32);
+                assert!(crop.bottom >= work.top + ((region.y + region.h) * scale).ceil() as i32);
+            }
+            assert_eq!(widget_viewport(work, dpi, &[area], &cfg, true), work);
+        }
+    }
+
+    #[test]
+    fn desktop_widgets_chrome_hover_delay_matches_spectrum() {
+        let now = Instant::now();
+
+        // 未锁定：150ms 后显现，离开后 250ms 宽限期
+        let mut h = ChromeHover::default();
+        assert!(!h.update(now, true, false, false));
+        assert!(!h.update(now, false, false, false));
+        assert!(!h.update(now, true, false, false));
+        assert!(!h.update(now + Duration::from_millis(149), true, false, false));
+        assert!(h.update(now + Duration::from_millis(150), true, false, false));
+        assert!(h.update(now + Duration::from_millis(160), false, false, false));
+        assert!(h.update(now + Duration::from_millis(400), false, false, false));
+        assert!(!h.update(now + Duration::from_millis(420), false, false, false));
+
+        // 已锁定：600ms 后显现
+        let mut locked = ChromeHover::default();
+        assert!(!locked.update(now, true, true, false));
+        assert!(!locked.update(now + Duration::from_millis(599), true, true, false));
+        assert!(locked.update(now + Duration::from_millis(600), true, true, false));
+
+        // 拖拽/缩放等主动操作时立即显示
+        let mut active = ChromeHover::default();
+        assert!(active.update(now, false, false, true));
     }
 
     #[test]
@@ -2445,16 +2853,14 @@ mod tests {
         let events = crate::host::EventSink::new(0);
         let mut module = DesktopWidgetsModule::default();
         let apply = |module: &mut DesktopWidgetsModule, config: &AppConfig| {
-            module.on_config(
+            let mut ctx = RuntimeContext {
+                host: HWND::default(),
                 config,
-                None,
-                &mut RuntimeContext {
-                    host: HWND::default(),
-                    config,
-                    config_path: std::path::Path::new(""),
-                    events: &events,
-                },
-            );
+                config_path: std::path::Path::new(""),
+                events: &events,
+            };
+            module.on_config(config, None, &mut ctx);
+            module.tick_and_render(Instant::now(), &mut ctx);
         };
         module.fullscreen = true;
         apply(&mut module, &cfg);
@@ -2465,6 +2871,7 @@ mod tests {
         cfg.widgets.fullscreen_pause = true;
         apply(&mut module, &cfg);
         assert!(!visible());
+        assert!(module.device.is_none() && module.lyrics_engines.is_empty());
         let mut ctx = RuntimeContext {
             host: HWND::default(),
             config: &cfg,
@@ -2477,17 +2884,20 @@ mod tests {
         assert!(visible() && !module.dirty);
         let source = WPARAM(hwnd.0 as usize);
         let area = module.canvases[0].positions[0];
-        let pointer = |x: f32, y: f32| {
-            let scale = module.canvases[0].dpi as f32 / 96.;
-            LPARAM(((x * scale) as isize & 0xffff) | (((y * scale) as isize & 0xffff) << 16))
+        let pointer = |canvas: &MonitorCanvas, x: f32, y: f32| {
+            let point = canvas.dip_to_screen(x, y);
+            let local_x = point.x - canvas.viewport.left;
+            let local_y = point.y - canvas.viewport.top;
+            LPARAM((local_x as isize & 0xffff) | ((local_y as isize & 0xffff) << 16))
         };
-        let down = pointer(area.x + 16., area.y + 12.);
-        let up = pointer(area.x + 96., area.y + 44.);
+        let down = pointer(&module.canvases[0], area.x + 16., area.y + 12.);
         assert!(module.on_window_message(OVERLAY_MOUSE_PRESS, source, down, &mut ctx));
         assert!(module.is_dragging());
-        assert!(module.on_window_message(OVERLAY_CAPTURE_LOST, source, up, &mut ctx));
+        assert!(module.on_window_message(OVERLAY_CAPTURE_LOST, source, LPARAM(0), &mut ctx));
         assert!(module.config.card(0).center.is_none());
+        let down = pointer(&module.canvases[0], area.x + 16., area.y + 12.);
         assert!(module.on_window_message(OVERLAY_MOUSE_PRESS, source, down, &mut ctx));
+        let up = pointer(&module.canvases[0], area.x + 96., area.y + 44.);
         assert!(module.on_window_message(OVERLAY_MOUSE_CLICK, source, up, &mut ctx));
         assert!(module.config.card(0).center.is_some());
         cfg.widgets.ambient = true;

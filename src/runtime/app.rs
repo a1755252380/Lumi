@@ -48,7 +48,7 @@ use crate::{
     modules::{island::Scene, visualizer::DesktopSpectrum},
     providers::{
         ExternalMedia, Lyrics, MediaSource, Services, SpectrumCapture, cycle_audio,
-        select_endpoint, toggle_output_mute, wheel_volume,
+        select_endpoint, toggle_music_or_output_mute, wheel_volume,
     },
     runtime::{ModuleAction, ModuleRegistry, RuntimeContext},
 };
@@ -60,7 +60,7 @@ fn sync_feature_tick_timer(
     animating: bool,
     needs_idle_tick: bool,
     current_ms: &mut Option<u32>,
-) {
+) -> bool {
     let has_widgets = config.widgets.enabled && config.widgets.slots().contains(&true);
     let desired = if animating {
         Some(16)
@@ -75,17 +75,22 @@ fn sync_feature_tick_timer(
         None
     };
     if *current_ms == desired {
-        return;
+        return true;
     }
     match desired {
         Some(ms) => {
-            let _ = set_timer(host, FEATURE_TICK_TIMER, ms);
+            if let Err(error) = set_timer(host, FEATURE_TICK_TIMER, ms) {
+                // 保留实际周期，下次同步时仍可重试。
+                eprintln!("无法设置桌面组件刷新定时器：{error}");
+                return false;
+            }
         }
         None => {
             let _ = unsafe { KillTimer(host, FEATURE_TICK_TIMER) };
         }
     }
     *current_ms = desired;
+    true
 }
 
 fn format_startup_connected_devices(devices: &[WirelessDevice]) -> Option<String> {
@@ -172,18 +177,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut light_taskbar = theme::is_system_light_theme();
     lumi_taskbar::recover_layout();
     let mut taskbar = TaskbarController::new(host.0);
-    let mut taskbar_mouse = None;
-    let mut sync_taskbar_mouse = |options: &lumi_core::config::Taskbar| {
-        if options.gestures_enabled() {
-            if taskbar_mouse.is_none() {
-                match crate::host::MouseHook::new() {
-                    Ok(hook) => taskbar_mouse = Some(hook),
-                    Err(error) => eprintln!("任务栏手势无法启动：{error}"),
-                }
-            }
-        } else { taskbar_mouse = None; }
-    };
-    sync_taskbar_mouse(&config.taskbar);
+    let mut taskbar_feedback = super::taskbar::Feedback::default();
     taskbar.configure(
         &config.taskbar,
         config.general.game_mode_suspend,
@@ -226,14 +220,17 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             events: &events,
         };
         registry.on_config(&config, None, &mut ctx);
+        if !sync_feature_tick_timer(
+            host.0,
+            &config,
+            false,
+            registry.wants_idle_tick(),
+            &mut feature_tick_ms,
+        ) {
+            // 定时器耗尽时仍绘制首帧，避免已启用的组件一直不可见。
+            registry.tick_features(Instant::now(), &mut ctx);
+        }
     }
-    sync_feature_tick_timer(
-        host.0,
-        &config,
-        false,
-        registry.wants_idle_tick(),
-        &mut feature_tick_ms,
-    );
 
     let mut available_update: Option<String> = None;
     let (update_tx, update_rx) = mpsc::channel::<String>();
@@ -255,6 +252,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 
     let mut message = MSG::default();
     loop {
+        taskbar_feedback.sync(host.0, &taskbar, &config, &mut scene, &mut tray);
         if let Ok(new_version) = update_rx.try_recv() {
             available_update = Some(new_version.clone());
             let title = format!("发现新版本 v{new_version}");
@@ -281,6 +279,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             scene.redraw(host.0, &config.island)?;
         }
         events.queue.recover();
+        crate::host::hooks::recover_foreground_check();
         if let Some(wnp) = &services.wnp {
             wnp.events.recover();
         }
@@ -1110,6 +1109,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 None
             }
             CHECK_FOREGROUND | SETTINGS_CHANGED => {
+                // 先取走本批通知，刷新过程中出现的窗口变化可再次唤醒。
+                if message.message == CHECK_FOREGROUND && !crate::host::hooks::take_foreground_check() {
+                    continue;
+                }
                 if message.message == SETTINGS_CHANGED {
                     scene.refresh_companion_motion(&config.island);
                     scene.refresh_dock_displays(&config);
@@ -1318,7 +1321,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 None
             }
             OVERLAY_MOUSE_PRESS if scene.matches_window(message.wParam) => {
-                scene.press(host.0, &config.island, overlay_point(message.lParam))?;
+                scene.press(host.0, &config.island, overlay_point(message.lParam), &services)?;
                 None
             }
             OVERLAY_MOUSE_CLICK if scene.matches_window(message.wParam) => {
@@ -1501,9 +1504,15 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                             crate::providers::media::focus_player(media);
                         }
                     }
-                    Some(IslandHit::ToggleOutputMute) => toggle_output_mute(&mut scene.state),
+                    Some(IslandHit::ToggleOutputMute) => {
+                        toggle_music_or_output_mute(&mut scene.state, services.smtc.as_ref())
+                    }
                     Some(IslandHit::SetOutputVolume { fraction }) => {
-                        crate::providers::audio::set_output_volume(&mut scene.state, fraction);
+                        crate::providers::audio::set_music_or_output_volume(
+                            &mut scene.state,
+                            services.smtc.as_ref(),
+                            fraction,
+                        );
                     }
                     Some(IslandHit::TogglePanelLyrics) => {
                         scene.state.show_lyric_controls = !scene.state.show_lyric_controls;
@@ -1547,7 +1556,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             OVERLAY_MOUSE_MOVE | OVERLAY_MOUSE_LEAVE if scene.matches_window(message.wParam) => {
                 let point =
                     (message.message == OVERLAY_MOUSE_MOVE).then(|| overlay_point(message.lParam));
-                if scene.hover(point) {
+                if scene.hover(point, &services) {
                     scene.redraw(host.0, &config.island)?;
                 }
                 None
@@ -1572,7 +1581,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 {
                     false
                 } else if volume {
-                    wheel_volume(&mut scene.state, hit, delta)
+                    wheel_volume(&mut scene.state, services.smtc.as_ref(), hit, delta)
                 } else if let Some(changed) = scene.slot_wheel(point, delta < 0) {
                     scene.sync_managed_slot_timer(host.0)?;
                     changed
@@ -1879,7 +1888,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 if config.taskbar != updated.taskbar
                     || config.general.game_mode_suspend != updated.general.game_mode_suspend
                 {
-                    sync_taskbar_mouse(&updated.taskbar);
                     taskbar.configure(
                         &updated.taskbar,
                         updated.general.game_mode_suspend,

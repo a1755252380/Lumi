@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+<title>轻语 · 设置中心材质预览</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  body {
+    display: grid;
+    grid-template-rows: auto 1fr;
+    gap: 14px;
+    padding: 8px 24px 16px;
+    background: var(--wall);
+    --sheet: color-mix(in srgb, var(--card) 58%, transparent);
+    --surface: color-mix(in srgb, var(--control) 66%, transparent);
+    --edge: #ffffff80;
+  }
+  body[data-kind="acrylic"] { --sheet: color-mix(in srgb,var(--card) 74%,transparent); }
+  body[data-kind="mica"] { --sheet: color-mix(in srgb,var(--card) 91%,transparent); }
+  body[data-kind="metal"] { --sheet: linear-gradient(var(--card),var(--control),var(--side)); }
+  body[data-kind="paper"] { --sheet: color-mix(in srgb,var(--card) 86%,#e8c885); }
+  body[data-kind="obsidian"] { --sheet: #1b1c24ed; --edge: #ffffff26; }
+  body[data-kind="borderless"] { --sheet: transparent; --edge: transparent; }
+  body[data-kind="original"] { --sheet: var(--canvas); --edge: var(--line); }
+  body[data-kind="glass"] {
+    --sheet: linear-gradient(135deg, color-mix(in srgb,var(--visual) 65%,transparent),
+      color-mix(in srgb,var(--card) 24%,transparent) 46%, color-mix(in srgb,var(--side) 48%,transparent));
+  }
+  [data-kind="glass"] .conversation {
+    box-shadow: inset 0 1px var(--edge), 0 5px 18px var(--shadow);
+    backdrop-filter: blur(18px);
+  }
+  [data-kind="glass"] :is(.head,.composer) {
+    background: linear-gradient(135deg,var(--edge),transparent 60%,var(--surface));
+    border-color: var(--edge);
+  }
+  .dark body[data-kind="glass"] { --edge: #ffffff30; }
+  [data-kind="borderless"] .head { background: transparent; border: 0; }
+  [data-kind="borderless"] .composer {
+    margin: 0 8px 8px;
+    background: color-mix(in srgb,var(--visual) 92%,transparent);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: 0 3px 12px var(--shadow);
+  }
+  [data-kind="borderless"] .history .face { background: var(--visual); }
+  .bar, .row { display: flex; align-items: center; gap: 10px; }
+  .bar strong { font-size: 16px; }
+  .spacer { flex: 1; }
+  .bar label { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .bar input { width: 16px; height: 16px; min-height: 0; }
+  .conversation {
+    min-height: 0;
+    display: grid;
+    grid-template-rows: 52px 1fr auto;
+    background: var(--sheet);
+    border: 1px solid var(--edge);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .head, .composer {
+    background: color-mix(in srgb,var(--visual) 44%,transparent);
+    padding: 0 14px;
+  }
+  .head { border-bottom: 1px solid var(--line); }
+  .face { display: inline-grid; place-content: center; font-weight: bold; letter-spacing: 2px; }
+  .face::after { content: ""; width: 5px; height: 3px; border-radius: 4px; background: var(--accent); margin: auto; }
+  .history { display: grid; place-items: center; text-align: center; min-height: 0; }
+  .history .face { width: 48px; height: 48px; background: var(--sheet); border-radius: 16px; box-shadow: 0 4px 16px var(--shadow); }
+  .history p { font-size: 15px; margin: 10px; }
+  .history div, small { color: var(--sub); }
+  .composer { border-top: 1px solid var(--line); padding-block: 6px 10px; }
+  .quote, .chip { background: var(--surface); border-radius: 9px; padding: 5px 10px; font-size: 12px; }
+  .quote { margin-top: 4px; }
+  .composer textarea {
+    min-height: 0;
+    display: block;
+    width: 100%;
+    height: 62px;
+    padding: 6px 0;
+    border: none;
+    background: transparent;
+    resize: none;
+    outline: none;
+    font-size: 13.5px;
+  }
+  textarea:focus::placeholder { color: transparent; }
+  #send { background: var(--ink); color: var(--visual); min-width: 68px; height: 30px; }
+  #send:disabled { opacity: .36; }
+  dialog { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); }
+  dialog p { max-width: 420px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
+</style>
+<body>
+  <div class="bar">
+    <strong>轻语</strong>
+    <span class="spacer"></span>
+    <small>离线模拟 · 仅使用示例消息</small>
+    <select aria-label="预览材质">
+      <option value="glass">液态玻璃</option>
+      <option value="acrylic">Win11 亚克力</option>
+      <option value="mica">哑光云母</option>
+      <option value="metal">阳极金属</option>
+      <option value="paper">墨水暖纸</option>
+      <option value="obsidian">暗夜黑曜</option>
+      <option value="borderless">无界悬浮</option>
+      <option value="original">原生</option>
+    </select>
+    <label><input type="checkbox" id="dark"> 深色</label>
+    <label><input type="checkbox" id="reply"> 引用消息</label>
+  </div>
+  <div class="conversation">
+    <div class="row head">
+      <span class="face">••</span>
+      <div class="spacer">微光<br><small>随时在呢</small></div>
+      <span class="chip">记忆</span>
+    </div>
+    <div class="history">
+      <div>
+        <span class="face">••</span>
+        <p>想聊点什么？</p>
+        <div>使用已保存的人格和 AI 渠道<br>确认发送后，当前人设、本次输入和近期对话将发送给渠道</div>
+      </div>
+    </div>
+    <div class="composer">
+      <div class="row"><button id="wave" aria-label="插入挥手表情">👋</button><span class="spacer"></span><small>右键消息可引用 / 撤回</small></div>
+      <div class="quote" hidden>引用：灵动岛 · 回来啦，屏幕刚醒～哈哈</div>
+      <textarea aria-label="输入消息" placeholder="发消息给 微光... Enter 发送，Shift+Enter 换行"></textarea>
+      <div class="row"><small class="spacer">1 对 1 · 本地加密保存 · 记忆预览</small><button id="send" disabled>发送</button></div>
+    </div>
+  </div>
+  <dialog>
+    <strong>模拟发送预览</strong>
+    <p></p>
+    <button id="back">返回编辑</button>
+  </dialog>
+  <script>
+    const select = document.querySelector("select");
+    const dark = document.querySelector("#dark");
+    const reply = document.querySelector("#reply");
+    const input = document.querySelector("textarea");
+    const send = document.querySelector("#send");
+    const preview = document.querySelector("dialog");
+    function material() {
+      document.body.dataset.kind = select.value;
+      document.documentElement.classList.toggle("dark", dark.checked || select.value === "obsidian");
+    }
+    select.onchange = dark.onchange = material;
+    reply.onchange = () => document.querySelector(".quote").hidden = !reply.checked;
+    input.oninput = () => send.disabled = !input.value.trim();
+    document.querySelector("#wave").onclick = () => {
+      input.setRangeText("👋", input.selectionStart, input.selectionEnd, "end");
+      input.oninput();
+      input.focus();
+    };
+    input.onkeydown = event => {
+      if (event.isComposing || event.keyCode === 229 || event.key !== "Enter" || event.shiftKey) return;
+      event.preventDefault();
+      send.click();
+    };
+    send.onclick = () => {
+      preview.querySelector("p").textContent = input.value;
+      preview.showModal();
+    };
+    document.querySelector("#back").onclick = () => preview.close();
+    material();
+  </script>
+</body>
+</html>

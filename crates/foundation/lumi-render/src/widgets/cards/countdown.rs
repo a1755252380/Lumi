@@ -13,7 +13,7 @@ use crate::widgets::{
     Data, days_until,
     icons::{VectorIcon, draw_vector_icon},
     layout::{split_horizontal, split_vertical},
-    primitives::{WidgetDrawCtx, draw_linear_meter, draw_smart_text, draw_sub_card},
+    primitives::{WidgetDrawCtx, draw_linear_meter, draw_smart_text, draw_sub_card, draw_sub_card_alpha},
 };
 
 struct CountdownSummary {
@@ -80,9 +80,11 @@ pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, _data: &Data) -> Result<(
     };
 
     match ctx.size_class {
-        WidgetSizeClass::Small => draw_small(ctx, content, title, target_date, &summary, accent_rgb),
+        WidgetSizeClass::Small => {
+            draw_small(ctx, content, cfg, title, target_date, &summary, accent_rgb)
+        }
         WidgetSizeClass::Banner => {
-            draw_banner(ctx, content, title, target_date, &summary, accent_rgb)
+            draw_banner(ctx, content, cfg, title, target_date, &summary, accent_rgb)
         }
         WidgetSizeClass::Medium | WidgetSizeClass::Wide => {
             draw_horizontal(ctx, content, cfg, title, target_date, &summary, accent_rgb)
@@ -93,9 +95,94 @@ pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, _data: &Data) -> Result<(
     }
 }
 
+/// 多条倒数日记录时绘制紧凑切换器（‹ 1/N ›），返回实际占用的右侧宽度。
+fn draw_countdown_switcher(
+    ctx: &WidgetDrawCtx,
+    cfg: &DesktopWidgets,
+    right: f32,
+    top: f32,
+    height: f32,
+) -> Result<f32> {
+    let total = cfg.countdown_items.len();
+    if total <= 1 {
+        return Ok(0.0);
+    }
+    let idx = cfg.countdown_active_index.min(total - 1) + 1;
+    let btn_w = 16.0;
+    let label_w = if total >= 10 { 32.0 } else { 24.0 };
+    let total_w = btn_w * 2.0 + label_w;
+    let left = right - total_w;
+    let cy = top + height * 0.5;
+    let bh = height.min(18.0);
+    let bt = cy - bh * 0.5;
+
+    let prev_r = D2D_RECT_F {
+        left,
+        top: bt,
+        right: left + btn_w,
+        bottom: bt + bh,
+    };
+    let label_r = D2D_RECT_F {
+        left: prev_r.right,
+        top: bt,
+        right: prev_r.right + label_w,
+        bottom: bt + bh,
+    };
+    let next_r = D2D_RECT_F {
+        left: label_r.right,
+        top: bt,
+        right,
+        bottom: bt + bh,
+    };
+
+    let prev_hover = ctx.is_hovered_rect(prev_r);
+    draw_sub_card_alpha(ctx, prev_r, 5.0, if prev_hover { 1.0 } else { 0.58 })?;
+    draw_vector_icon(
+        ctx.canvas,
+        VectorIcon::ChevronLeft,
+        D2D_RECT_F {
+            left: prev_r.left + 3.0,
+            top: prev_r.top + 3.0,
+            right: prev_r.right - 3.0,
+            bottom: prev_r.bottom - 3.0,
+        },
+        if prev_hover { ctx.ink(0.95) } else { ctx.muted() },
+        None,
+        1.5,
+    )?;
+    ctx.push_action("countdown.prev", prev_r);
+
+    ctx.canvas.label_regular(
+        &format!("{idx}/{total}"),
+        label_r,
+        10.0,
+        ctx.muted(),
+    )?;
+
+    let next_hover = ctx.is_hovered_rect(next_r);
+    draw_sub_card_alpha(ctx, next_r, 5.0, if next_hover { 1.0 } else { 0.58 })?;
+    draw_vector_icon(
+        ctx.canvas,
+        VectorIcon::ChevronRight,
+        D2D_RECT_F {
+            left: next_r.left + 3.0,
+            top: next_r.top + 3.0,
+            right: next_r.right - 3.0,
+            bottom: next_r.bottom - 3.0,
+        },
+        if next_hover { ctx.ink(0.95) } else { ctx.muted() },
+        None,
+        1.5,
+    )?;
+    ctx.push_action("countdown.next", next_r);
+
+    Ok(total_w + 6.0)
+}
+
 fn draw_small(
     ctx: &WidgetDrawCtx,
     content: D2D_RECT_F,
+    cfg: &DesktopWidgets,
     title: &str,
     target_date: &str,
     summary: &CountdownSummary,
@@ -103,13 +190,14 @@ fn draw_small(
 ) -> Result<()> {
     let h = (content.bottom - content.top).max(1.0);
     let header_h = (h * 0.22).clamp(16.0, 24.0);
+    let sw_w = draw_countdown_switcher(ctx, cfg, content.right, content.top, header_h)?;
     draw_smart_text(
         ctx,
         &format!("{} · {title}", summary.prefix),
         D2D_RECT_F {
             left: content.left,
             top: content.top,
-            right: content.right,
+            right: (content.right - sw_w).max(content.left + 40.0),
             bottom: content.top + header_h,
         },
         12.0,
@@ -161,6 +249,7 @@ fn draw_small(
 fn draw_banner(
     ctx: &WidgetDrawCtx,
     content: D2D_RECT_F,
+    cfg: &DesktopWidgets,
     title: &str,
     target_date: &str,
     summary: &CountdownSummary,
@@ -170,13 +259,14 @@ fn draw_banner(
     let (left_r, right_r) = (cols[0], cols[1]);
 
     let title_h = 20.0;
+    let sw_w = draw_countdown_switcher(ctx, cfg, left_r.right, left_r.top + 2.0, title_h)?;
     draw_smart_text(
         ctx,
         &format!("{} · {title}", summary.prefix),
         D2D_RECT_F {
             left: left_r.left,
             top: left_r.top + 2.0,
-            right: left_r.right,
+            right: (left_r.right - sw_w).max(left_r.left + 40.0),
             bottom: left_r.top + title_h + 2.0,
         },
         13.0,
@@ -234,13 +324,14 @@ fn draw_horizontal(
     let cols = split_horizontal(content, &[left_ratio, 1.0 - left_ratio], ctx.layout.gap);
     let (left_r, right_r) = (cols[0], cols[1]);
 
+    let sw_w = draw_countdown_switcher(ctx, cfg, left_r.right, left_r.top, 22.0)?;
     draw_smart_text(
         ctx,
         &format!("{} · {title}", summary.prefix),
         D2D_RECT_F {
             left: left_r.left,
             top: left_r.top,
-            right: left_r.right,
+            right: (left_r.right - sw_w).max(left_r.left + 40.0),
             bottom: left_r.top + 22.0,
         },
         12.5,
@@ -311,17 +402,15 @@ fn draw_square(
     let rows = split_vertical(content, &[0.44, 0.56], ctx.layout.gap);
     let (top_r, bottom_r) = (rows[0], rows[1]);
 
+    let sw_w = draw_countdown_switcher(ctx, cfg, top_r.right, top_r.top, 22.0)?;
+    let date_reserve = if target_date.is_empty() { 0.0 } else { 88.0 };
     draw_smart_text(
         ctx,
         &format!("{} · {title}", summary.prefix),
         D2D_RECT_F {
             left: top_r.left,
             top: top_r.top,
-            right: if target_date.is_empty() {
-                top_r.right
-            } else {
-                top_r.right - 88.0
-            },
+            right: (top_r.right - sw_w - date_reserve).max(top_r.left + 40.0),
             bottom: top_r.top + 22.0,
         },
         13.5,
@@ -331,12 +420,13 @@ fn draw_square(
     )?;
 
     if !target_date.is_empty() {
+        let date_right = (top_r.right - sw_w).max(top_r.left + 96.0);
         ctx.canvas.label_right(
             target_date,
             D2D_RECT_F {
-                left: top_r.right - 92.0,
+                left: (date_right - 92.0).max(top_r.left),
                 top: top_r.top,
-                right: top_r.right,
+                right: date_right,
                 bottom: top_r.top + 22.0,
             },
             11.0,
@@ -512,18 +602,19 @@ fn draw_memo_panel(
         return Ok(());
     }
 
-    let pending: Vec<&str> = cfg
+    let pending: Vec<(usize, &str)> = cfg
         .todos
         .iter()
-        .filter(|t| !t.done && !t.text.trim().is_empty())
-        .map(|t| t.text.trim())
+        .enumerate()
+        .filter(|(_, t)| !t.done && !t.text.trim().is_empty())
+        .map(|(idx, t)| (idx, t.text.trim()))
         .take(max_items)
         .collect();
 
     if pending.is_empty() {
         draw_smart_text(
             ctx,
-            "保持节奏，聚焦当下最重要的事",
+            "暂无待办",
             D2D_RECT_F {
                 left: rect.left + pad_x,
                 top: list_top + 2.0,
@@ -542,7 +633,7 @@ fn draw_memo_panel(
     let row_h = (list_h / count as f32).max(16.0);
     let max_lines = if row_h >= 34.0 { 2 } else { 1 };
 
-    for (idx, text) in pending.iter().enumerate() {
+    for (idx, (orig_idx, text)) in pending.iter().enumerate() {
         let row_top = list_top + idx as f32 * row_h;
         let row_bot = (row_top + row_h).min(list_bot);
         if idx > 0 {
@@ -558,6 +649,16 @@ fn draw_memo_panel(
                 0.7,
                 ctx.hairline(),
             )?;
+        }
+
+        let row_r = D2D_RECT_F {
+            left: rect.left + pad_x - 4.0,
+            top: row_top + 1.0,
+            right: rect.right - pad_x + 4.0,
+            bottom: row_bot - 1.0,
+        };
+        if ctx.is_hovered_rect(row_r) {
+            draw_sub_card_alpha(ctx, row_r, 6.0, 0.72)?;
         }
 
         let dot_cy = row_top + (row_bot - row_top) * 0.5;
@@ -588,6 +689,7 @@ fn draw_memo_panel(
             max_lines,
             ctx.ink(0.90),
         )?;
+        ctx.push_action(format!("todo.toggle:{orig_idx}"), row_r);
     }
 
     Ok(())

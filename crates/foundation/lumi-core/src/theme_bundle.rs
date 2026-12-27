@@ -1436,18 +1436,26 @@ pub fn apply_bundle(config: &mut AppConfig, bundle: &ThemeBundle) {
         config.aesthetics.active_theme_preset = bundle.id.clone();
     }
 
-    // 保留用户已填写的倒数日标题、日期与私人待办
+    // 保留用户已填写的倒数日标题、日期、记录列表与私人待办
     let prev_title = config.widgets.countdown_title.clone();
     let prev_date = config.widgets.countdown_target_date.clone();
+    let prev_countdown_items = std::mem::take(&mut config.widgets.countdown_items);
+    let prev_countdown_active = config.widgets.countdown_active_index;
     let todos = std::mem::take(&mut config.widgets.todos);
     config.widgets = bundle.widgets.clone();
     config.widgets.material = bundle.resolved_unified_material().to_owned();
     config.widgets.todos = todos;
-    if config.widgets.countdown_title.is_empty() && !prev_title.is_empty() {
-        config.widgets.countdown_title = prev_title;
-    }
-    if config.widgets.countdown_target_date.is_empty() && !prev_date.is_empty() {
-        config.widgets.countdown_target_date = prev_date;
+    config.widgets.countdown_items = prev_countdown_items;
+    config.widgets.countdown_active_index = prev_countdown_active;
+    if !config.widgets.countdown_items.is_empty() {
+        config.widgets.sync_active_countdown_fields();
+    } else {
+        if config.widgets.countdown_title.is_empty() && !prev_title.is_empty() {
+            config.widgets.countdown_title = prev_title;
+        }
+        if config.widgets.countdown_target_date.is_empty() && !prev_date.is_empty() {
+            config.widgets.countdown_target_date = prev_date;
+        }
     }
 
     for bar in &mut config.dock.bars {
@@ -1509,9 +1517,11 @@ pub fn export_bundle(config: &AppConfig, name: &str, description: &str) -> Theme
             custom_theme: None,
             ..config.aesthetics.clone()
         },
-        // 布局模板不包含用户的私人待办。
+        // 布局模板不包含用户的私人待办与倒数日记录。
         widgets: DesktopWidgets {
             todos: Vec::new(),
+            countdown_items: Vec::new(),
+            countdown_active_index: 0,
             ..config.widgets.clone()
         },
         island_material_skin: config.island.material_skin.clone(),
@@ -1730,6 +1740,27 @@ mod tests {
         );
         assert_eq!(config.widgets.todos.len(), 1);
         assert_eq!(config.widgets.todos[0].text, "机密待办");
+    }
+
+    #[test]
+    fn countdown_items_preserved_on_apply_and_stripped_on_export() {
+        let mut config = AppConfig::default();
+        config.widgets.countdown_items = vec![crate::desktop_layout::CountdownItem {
+            title: "私人纪念日".into(),
+            target_date: "2027-05-20".into(),
+        }];
+        config.widgets.countdown_active_index = 0;
+        config.widgets.sync_active_countdown_fields();
+
+        let exported = export_bundle(&config, "测试包", "");
+        assert!(exported.widgets.countdown_items.is_empty());
+        assert_eq!(exported.widgets.countdown_active_index, 0);
+
+        apply_bundle(&mut config, &exported);
+        assert_eq!(config.widgets.countdown_items.len(), 1);
+        assert_eq!(config.widgets.countdown_items[0].title, "私人纪念日");
+        assert_eq!(config.widgets.countdown_title, "私人纪念日");
+        assert_eq!(config.widgets.countdown_target_date, "2027-05-20");
     }
 
     #[test]

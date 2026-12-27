@@ -305,9 +305,9 @@ fn draw_empty_state(ctx: &WidgetDrawCtx, rect: D2D_RECT_F, no_items: bool) -> Re
         )?;
         ctx.canvas.label_regular(
             if no_items {
-                "在编辑面板添加待办"
+                "在日常工具中添加待办"
             } else {
-                "今日事项已全部完成"
+                "已全部完成"
             },
             D2D_RECT_F {
                 left: rect.left + 10.0,
@@ -335,9 +335,9 @@ fn draw_empty_state(ctx: &WidgetDrawCtx, rect: D2D_RECT_F, no_items: bool) -> Re
         draw_smart_text(
             ctx,
             if no_items {
-                "在编辑面板添加待办"
+                "在日常工具中添加待办"
             } else {
-                "今日事项已全部完成"
+                "已全部完成"
             },
             D2D_RECT_F {
                 left: rect.left + 32.0,

@@ -499,6 +499,7 @@ impl Controller {
 
         let ctl = Rc::downgrade(self);
         let weak = ui.as_weak();
+        settings.on_taskbar_status(crate::native::taskbar_status);
         settings.on_taskbar_rule(move |target, mode| {
             let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return false };
             let tab = ctl.state.borrow().page;
@@ -789,6 +790,7 @@ impl Controller {
         });
 
         self.bind_weather(ui);
+        self.bind_daily_tools(ui);
         self.bind_bubble_ai(ui);
 
         let ctl = Rc::downgrade(self);
@@ -1671,6 +1673,7 @@ impl Controller {
         self.sync_device_models(ui);
         self.sync_quota(ui, false);
         self.sync_weather(ui);
+        self.sync_daily_tools(ui);
         self.sync_bubble_ai(ui);
     }
 
@@ -1981,6 +1984,301 @@ impl Controller {
     fn sync_weather(&self, ui: &SettingsCenter) {
         let state = self.state.borrow();
         self.weather.sync(ui, &state.file.config.weather);
+    }
+
+    fn sync_daily_tools(&self, ui: &SettingsCenter) {
+        let state = self.state.borrow();
+        crate::daily_tools::sync(ui, &state.file.config);
+    }
+
+    fn bind_daily_tools(self: &Rc<Self>, ui: &SettingsCenter) {
+        let settings = ui.global::<Settings>();
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_enable_widgets(move || {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.apply(&ui, Change::DailyEnableWidgets);
+                ctl.status(&ui, "已开启桌面组件");
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_countdown_toggle(move |on| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.apply(&ui, Change::DailyWidgetToggle { kind: 3, on });
+                ctl.status(&ui, if on { "已在桌面显示倒数日" } else { "已隐藏桌面倒数日" });
+            }
+        });
+
+        settings.on_daily_countdown_quick_date(|key| {
+            crate::daily_tools::quick_date(key.as_str()).into()
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_countdown_add(move |title, target_date| {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return; };
+            let settings = ui.global::<Settings>();
+            let title = title.trim().to_string();
+            let target_date = target_date.trim().to_string();
+            if title.is_empty() || title.chars().count() > crate::daily_tools::MAX_COUNTDOWN_TITLE_CHARS {
+                settings.set_daily_countdown_error(
+                    format!("事件名称限 1–{} 字。", crate::daily_tools::MAX_COUNTDOWN_TITLE_CHARS).into(),
+                );
+                return;
+            }
+            if !crate::daily_tools::validate_date(&target_date) {
+                settings.set_daily_countdown_error("请输入有效日期（YYYY-MM-DD）。".into());
+                return;
+            }
+            let (mut items, mut active_index) = {
+                let state = ctl.state.borrow();
+                (
+                    state.file.config.widgets.normalized_countdown_items(),
+                    state.file.config.widgets.countdown_active_index,
+                )
+            };
+            let is_first = items.is_empty();
+            items.push(lumi_core::desktop_layout::CountdownItem { title, target_date });
+            if is_first {
+                active_index = 0;
+            }
+            settings.set_daily_countdown_error(Default::default());
+            ctl.apply(&ui, Change::DailyCountdown { items, active_index });
+            ctl.status(&ui, "已添加倒数日");
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_countdown_activate(move |idx| {
+            let (Some(ctl), Some(ui), Ok(idx)) = (ctl.upgrade(), weak.upgrade(), usize::try_from(idx)) else {
+                return;
+            };
+            let items = ctl.state.borrow().file.config.widgets.normalized_countdown_items();
+            if idx >= items.len() {
+                return;
+            }
+            ctl.apply(&ui, Change::DailyCountdown { items, active_index: idx });
+            ctl.status(&ui, "已同步到桌面倒数日");
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_countdown_edit(move |idx, title, target_date| {
+            let (Some(ctl), Some(ui), Ok(idx)) = (ctl.upgrade(), weak.upgrade(), usize::try_from(idx)) else {
+                return;
+            };
+            let settings = ui.global::<Settings>();
+            let title = title.trim().to_string();
+            let target_date = target_date.trim().to_string();
+            if title.is_empty() || title.chars().count() > crate::daily_tools::MAX_COUNTDOWN_TITLE_CHARS {
+                settings.set_daily_countdown_error(
+                    format!("事件名称限 1–{} 字。", crate::daily_tools::MAX_COUNTDOWN_TITLE_CHARS).into(),
+                );
+                return;
+            }
+            if !crate::daily_tools::validate_date(&target_date) {
+                settings.set_daily_countdown_error("请输入有效日期（YYYY-MM-DD）。".into());
+                return;
+            }
+            let (mut items, active_index) = {
+                let state = ctl.state.borrow();
+                (
+                    state.file.config.widgets.normalized_countdown_items(),
+                    state.file.config.widgets.countdown_active_index,
+                )
+            };
+            if idx >= items.len() {
+                return;
+            }
+            items[idx].title = title;
+            items[idx].target_date = target_date;
+            settings.set_daily_countdown_error(Default::default());
+            ctl.apply(&ui, Change::DailyCountdown { items, active_index });
+            ctl.status(&ui, "已更新倒数日");
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_countdown_delete(move |idx| {
+            let (Some(ctl), Some(ui), Ok(idx)) = (ctl.upgrade(), weak.upgrade(), usize::try_from(idx)) else {
+                return;
+            };
+            let (mut items, mut active_index) = {
+                let state = ctl.state.borrow();
+                (
+                    state.file.config.widgets.normalized_countdown_items(),
+                    state.file.config.widgets.countdown_active_index,
+                )
+            };
+            if idx >= items.len() {
+                return;
+            }
+            items.remove(idx);
+            if items.is_empty() {
+                active_index = 0;
+            } else if active_index >= items.len() {
+                active_index = items.len() - 1;
+            } else if idx < active_index {
+                active_index -= 1;
+            }
+            ui.global::<Settings>().set_daily_countdown_error(Default::default());
+            ctl.apply(&ui, Change::DailyCountdown { items, active_index });
+            ctl.status(&ui, "已删除倒数日");
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_todo_toggle_widget(move |on| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.apply(&ui, Change::DailyWidgetToggle { kind: 7, on });
+                ctl.status(&ui, if on { "已在桌面显示待办" } else { "已隐藏桌面待办" });
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_todo_hide_done_changed(move |hide_done| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                let todos = ctl.state.borrow().file.config.widgets.todos.clone();
+                ctl.apply(&ui, Change::DailyTodos { todos, hide_done });
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_todo_filter_changed(move |filter| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ui.global::<Settings>().set_daily_todo_filter(filter);
+                ctl.sync_daily_tools(&ui);
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_todo_add(move |text| {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return; };
+            let settings = ui.global::<Settings>();
+            let text = text.trim().to_string();
+            let (mut todos, hide_done) = {
+                let state = ctl.state.borrow();
+                (
+                    state.file.config.widgets.todos.clone(),
+                    state.file.config.widgets.cards[7].hide_done,
+                )
+            };
+            if text.is_empty()
+                || text.chars().count() > crate::daily_tools::MAX_TODO_CHARS
+                || todos.len() >= crate::daily_tools::MAX_TODOS
+            {
+                settings.set_daily_todo_error("待办限 1–100 字，最多 100 项。".into());
+                return;
+            }
+            todos.push(lumi_core::desktop_layout::Todo { text, done: false });
+            settings.set_daily_todo_error(Default::default());
+            ctl.apply(&ui, Change::DailyTodos { todos, hide_done });
+            ctl.status(&ui, "已添加待办");
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_todo_toggle(move |idx| {
+            let (Some(ctl), Some(ui), Ok(idx)) = (ctl.upgrade(), weak.upgrade(), usize::try_from(idx)) else {
+                return;
+            };
+            let (mut todos, hide_done) = {
+                let state = ctl.state.borrow();
+                (
+                    state.file.config.widgets.todos.clone(),
+                    state.file.config.widgets.cards[7].hide_done,
+                )
+            };
+            if idx >= todos.len() {
+                return;
+            }
+            todos[idx].done = !todos[idx].done;
+            ctl.apply(&ui, Change::DailyTodos { todos, hide_done });
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_todo_edit(move |idx, text| {
+            let (Some(ctl), Some(ui), Ok(idx)) = (ctl.upgrade(), weak.upgrade(), usize::try_from(idx)) else {
+                return;
+            };
+            let settings = ui.global::<Settings>();
+            let text = text.trim().to_string();
+            if text.is_empty() || text.chars().count() > crate::daily_tools::MAX_TODO_CHARS {
+                settings.set_daily_todo_error("待办限 1–100 字。".into());
+                return;
+            }
+            let (mut todos, hide_done) = {
+                let state = ctl.state.borrow();
+                (
+                    state.file.config.widgets.todos.clone(),
+                    state.file.config.widgets.cards[7].hide_done,
+                )
+            };
+            if idx >= todos.len() {
+                return;
+            }
+            todos[idx].text = text;
+            settings.set_daily_todo_error(Default::default());
+            ctl.apply(&ui, Change::DailyTodos { todos, hide_done });
+            ctl.status(&ui, "已更新待办");
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_todo_delete(move |idx| {
+            let (Some(ctl), Some(ui), Ok(idx)) = (ctl.upgrade(), weak.upgrade(), usize::try_from(idx)) else {
+                return;
+            };
+            let (mut todos, hide_done) = {
+                let state = ctl.state.borrow();
+                (
+                    state.file.config.widgets.todos.clone(),
+                    state.file.config.widgets.cards[7].hide_done,
+                )
+            };
+            if idx >= todos.len() {
+                return;
+            }
+            todos.remove(idx);
+            ui.global::<Settings>().set_daily_todo_error(Default::default());
+            ctl.apply(&ui, Change::DailyTodos { todos, hide_done });
+            ctl.status(&ui, "已删除待办");
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_todo_clear_done(move || {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return; };
+            let (mut todos, hide_done) = {
+                let state = ctl.state.borrow();
+                (
+                    state.file.config.widgets.todos.clone(),
+                    state.file.config.widgets.cards[7].hide_done,
+                )
+            };
+            let before = todos.len();
+            todos.retain(|t| !t.done);
+            let removed = before - todos.len();
+            if removed > 0 {
+                ctl.apply(&ui, Change::DailyTodos { todos, hide_done });
+                ctl.status(&ui, &format!("已清理 {removed} 项"));
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_daily_clipboard_toggle(move |on| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.apply(&ui, Change::DailyClipboard(on));
+            }
+        });
     }
 
     fn bind_weather(self: &Rc<Self>, ui: &SettingsCenter) {

@@ -3,7 +3,7 @@ use crate::{
     LyricLineHit, LyricsFrameInput, LyricsFrameOutput,
     styles::{
         LyricPalette, LyricStyleRenderer, draw_interlude_dots,
-        kinetic::{WordTiming, resolve_word_timings},
+        kinetic::{WordTiming, group_syllables, resolve_word_timings},
     },
     tokenize::compute_sweep_progress,
 };
@@ -22,7 +22,7 @@ use windows::{
 
 #[derive(Default)]
 pub(crate) struct CardEffects {
-    source: Option<(LyricsLine, u32)>,
+    source: Option<(LyricsLine, u32, bool)>,
     words: Vec<WordTiming>,
 }
 
@@ -184,15 +184,23 @@ impl LyricStyleRenderer for CardEffects {
             .or(input.duration_secs)
             .unwrap_or(line.t + 4.);
         let end_ms = (end.max(line.t + 0.2) * 1000.) as u32;
+        let grouped = !line.spans.is_empty() && input.style != "typewriter";
         if self
             .source
             .as_ref()
-            .is_none_or(|(src, t)| src != line || *t != end_ms)
+            .is_none_or(|(src, t, group)| src != line || *t != end_ms || *group != grouped)
         {
             self.words = resolve_word_timings(line, (line.t * 1000.) as u32, end_ms);
-            self.source = Some((line.clone(), end_ms));
+            if grouped {
+                group_syllables(&line.text, &mut self.words);
+            }
+            self.source = Some((line.clone(), end_ms, grouped));
         }
-        let now = input.pos_secs * 1000.;
+        let now = if line.spans.is_empty() {
+            line.t * 1000.0 + progress * (end_ms as f32 - line.t * 1000.0)
+        } else {
+            input.pos_secs * 1000.0
+        };
         let word = self.words.iter().rev().find(|word| {
             word.start_ms as f32 <= now
                 && line

@@ -166,6 +166,24 @@ pub fn toggle_output_mute(state: &mut IslandState) {
     }
 }
 
+pub fn toggle_music_or_output_mute(
+    state: &mut IslandState,
+    smtc: Option<&lumi_island::SmtcMonitor>,
+) {
+    if let Some(smtc) = smtc
+        && let Some(media) = state.media.as_mut()
+        && let Some((percent, muted)) = media.volume
+    {
+        let next_muted = !muted;
+        media.volume = Some((percent, next_muted));
+        if let Err(error) = smtc.set_player_mute(next_muted) {
+            eprintln!("Unable to queue player mute: {error}");
+        }
+        return;
+    }
+    toggle_output_mute(state);
+}
+
 pub fn set_output_volume(state: &mut IslandState, fraction: f32) -> bool {
     let Some(device) = state
         .devices_mut(AudioFlow::Render)
@@ -195,7 +213,62 @@ pub fn set_output_volume(state: &mut IslandState, fraction: f32) -> bool {
     true
 }
 
-pub fn wheel_volume(state: &mut IslandState, hit: Option<IslandHit>, delta: i16) -> bool {
+pub fn set_music_or_output_volume(
+    state: &mut IslandState,
+    smtc: Option<&lumi_island::SmtcMonitor>,
+    fraction: f32,
+) -> bool {
+    if let Some(smtc) = smtc
+        && let Some(media) = state.media.as_mut()
+        && let Some((current, muted)) = media.volume
+    {
+        let percent = (fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
+        let needs_unmute = percent > 0 && muted;
+        if percent == current && !needs_unmute {
+            return false;
+        }
+        let next_muted = if percent > 0 { false } else { muted };
+        media.volume = Some((percent, next_muted));
+        if let Err(error) = smtc.set_player_volume(percent) {
+            eprintln!("Unable to queue player volume: {error}");
+        }
+        return true;
+    }
+    set_output_volume(state, fraction)
+}
+
+pub fn wheel_volume(
+    state: &mut IslandState,
+    smtc: Option<&lumi_island::SmtcMonitor>,
+    hit: Option<IslandHit>,
+    delta: i16,
+) -> bool {
+    if matches!(
+        hit,
+        Some(IslandHit::ToggleOutputMute | IslandHit::SetOutputVolume { .. })
+    ) && let Some(smtc) = smtc
+        && let Some(media) = state.media.as_mut()
+        && let Some((current, muted)) = media.volume
+    {
+        let raw = (f32::from(delta) * (5.0 / 120.0)).round() as i32;
+        let step = if raw != 0 {
+            raw
+        } else if delta > 0 {
+            1
+        } else {
+            -1
+        };
+        let next = (current as i32 + step).clamp(0, 100) as u32;
+        let needs_unmute = delta > 0 && next > 0 && muted;
+        if next == current && !needs_unmute {
+            return false;
+        }
+        media.volume = Some((next, if needs_unmute { false } else { muted }));
+        if let Err(error) = smtc.set_player_volume(next) {
+            eprintln!("Unable to queue player volume: {error}");
+        }
+        return true;
+    }
     let device = match hit {
         Some(IslandHit::SelectEndpoint { flow, device_id }) => state
             .devices_mut(flow)

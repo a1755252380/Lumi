@@ -2082,6 +2082,11 @@ pub(super) const TABS: [Tab; 20] = [
             ),
             toggle!("全屏自动隐退", "", lyrics.pause_fullscreen),
             toggle!("电池省电降帧", "", lyrics.battery_saver),
+            toggle!(
+                "同步到其他屏幕",
+                "在所有屏幕显示歌词，拖动原窗口可记住所在屏幕",
+                lyrics.mirror
+            ),
         ],
     },
 ];

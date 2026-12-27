@@ -181,6 +181,18 @@ export struct DeviceAuditRow {
     started-at: string,
     duration: string,
 }
+export struct DailyCountdownRow {
+    title: string,
+    target-date: string,
+    badge: string,
+    badge-kind: int,
+    active: bool,
+}
+export struct DailyTodoRow {
+    index: int,
+    text: string,
+    done: bool,
+}
 
 export global Settings {
     in-out property <int> page;
@@ -383,6 +395,7 @@ export global Settings {
     callback move-island-slot(int, int, int);
     callback edit(int, int);
     callback record-hotkey(int, string);
+    callback taskbar-status(bool) -> string;
     callback taskbar-text(int, string);
     in-out property <[TaskbarRule]> taskbar-rules;
     in-out property <int> taskbar-tab;
@@ -656,4 +669,33 @@ export global Settings {
     callback bubble-ai-refresh-pool();
     callback bubble-ai-preview-text(string);
     callback notify-status(string);
+    // 日常工具（倒数日与待办事项）
+    in property <[DailyCountdownRow]> daily-countdowns;
+    in property <int> daily-countdown-count;
+    in property <bool> daily-countdown-enabled;
+    in-out property <string> daily-countdown-error;
+    in property <[DailyTodoRow]> daily-todos;
+    in property <string> daily-todo-count;
+    in property <int> daily-todo-done-count;
+    in property <bool> daily-todo-enabled;
+    in property <bool> daily-todo-hide-done;
+    in-out property <int> daily-todo-filter;
+    in-out property <string> daily-todo-error;
+    in property <bool> daily-clipboard-enabled;
+    callback daily-enable-widgets();
+    callback daily-countdown-toggle(bool);
+    callback daily-countdown-add(string, string);
+    callback daily-countdown-activate(int);
+    callback daily-countdown-edit(int, string, string);
+    callback daily-countdown-delete(int);
+    callback daily-countdown-quick-date(string) -> string;
+    callback daily-todo-toggle-widget(bool);
+    callback daily-todo-hide-done-changed(bool);
+    callback daily-todo-filter-changed(int);
+    callback daily-todo-add(string);
+    callback daily-todo-toggle(int);
+    callback daily-todo-edit(int, string);
+    callback daily-todo-delete(int);
+    callback daily-todo-clear-done();
+    callback daily-clipboard-toggle(bool);
 }

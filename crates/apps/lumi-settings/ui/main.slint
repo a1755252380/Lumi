@@ -1,6 +1,6 @@
 import { AiGrantDialog } from "pages/ai_permissions.slint";
 import {
-    ProgressBar, SidebarBrand, SidebarIndicator, SidebarItem, Theme,
+    ProgressBar, SidebarIndicator, SidebarItem, Theme,
     JellySegment, JellyToggle, QuietButton, TitleTabBar, VisualCard,
     OptionItem, TooltipHost, TooltipOverlay, Card as FieldCard, Drawer as SettingsDrawer
 } from "@aether-ui";
@@ -10,7 +10,7 @@ import { CompanionChatView } from "chat.slint";
 import { PersonaCard, PersonaDialog, PersonaDetailDialog } from "pages/persona.slint";
 import { SettingsFeedback } from "feedback.slint";
 import { ScrollView } from "std-widgets.slint";
-import { Settings, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow } from "settings.slint";
+import { Settings, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow, DailyCountdownRow, DailyTodoRow } from "settings.slint";
 import { IslandMotionPage, IslandSlotsSection, IslandSimulation } from "pages/island_motion.slint";
 import { IslandLookPage } from "pages/island_look.slint";
 import { BubbleLanguagePage, AiServicePage } from "pages/bubble_language.slint";
@@ -23,13 +23,14 @@ import { DevicesPage, SupportedDevicesDrawerContent } from "pages/devices.slint"
 import { ThemeCenterPage, DesktopEffectsPage } from "pages/personalization.slint";
 import { MailPage, MailConnectionForm } from "pages/mail.slint";
 import { WeatherPage, WeatherJsonDrawer } from "pages/weather.slint";
+import { DailyToolsPage } from "pages/daily_tools.slint";
 import { QuotaPage, QuotaConnectionForm } from "pages/quota.slint";
 import { FieldList, FieldRow } from "fields.slint";
 import { Extensions, SidebarPlugin, ExtensionEntry, ExtensionRow, ExtensionField, StorePluginEntry, StorePluginRow, ExtensionsPage, FeatureForm, BuiltinFeaturePage, PluginDetailModal } from "pages/extensions.slint";
 import { NativePanel, NativePanelAction, NativePanelInput, NativePanelFormRow, NativePanelBadge, NativePanelTextLine, NativePanelToggle, NativePanelTimelineBar, NativePanelListItem, NativePanelSection } from "native_panel.slint";
 export { Extensions, SidebarPlugin, ExtensionEntry, ExtensionRow, ExtensionField, StorePluginEntry, StorePluginRow, NativePanel, NativePanelAction, NativePanelInput, NativePanelFormRow, NativePanelBadge, NativePanelTextLine, NativePanelToggle, NativePanelTimelineBar, NativePanelListItem, NativePanelSection }
 import { SettingsDrawerForm, SettingsConfigModal, SettingsLogWindow, DeviceAuditWindow, AppUpdateCard, AppUpdateDialog } from "overlays.slint";
-export { Settings, Theme, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow, OptionItem }
+export { Settings, Theme, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow, DailyCountdownRow, DailyTodoRow, OptionItem }
 
 
 component WindowButton inherits Rectangle {
@@ -864,10 +865,15 @@ export component SettingsCenter inherits Window {
                         }
                         double-clicked => { Settings.action("maximize"); }
                     }
-                    SidebarBrand {
+                    // 横标自带透明上下边距，按宽度等比居中，保留原有拖动区域。
+                    Image {
                         width: parent.width;
-                        icon: @image-url("../../../../assets/Lumi_Glass_Icons/03_settings_center/lumi_settings_64x64.png");
-                        subtitle: Settings.app-version != "" ? "微光 · v" + Settings.app-version : "微光 · 设置中心";
+                        height: self.width * 280 / 960;
+                        y: (parent.height - self.height) / 2;
+                        image-fit: contain;
+                        source: Theme.dark-mode
+                            ? @image-url("../../../../assets/icons/lumi-logo-horizontal-dark.svg")
+                            : @image-url("../../../../assets/icons/lumi-logo-horizontal.svg");
                     }
                 }
 
@@ -1514,7 +1520,7 @@ export component SettingsCenter inherits Window {
                     if Settings.page == 13: AiServicePage {}
                     if Settings.page == 14: PersonaCard {}
                     if Settings.page == 15: FieldList {}
-                    if Settings.page == 8 && root.section == 1: FieldList { start: 1; end: Settings.section-offsets[1]; }
+                    if Settings.page == 8 && root.section == 1: DailyToolsPage {}
                     if Settings.page == 9: QuotaPage {}
                     if Settings.page == 10 && root.section == 0: FieldCard {
                         HorizontalLayout {

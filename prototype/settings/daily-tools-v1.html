@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"
+  />
+  <title>Lumi 设置中心 · 日常工具（倒数日与待办）原型 v1</title>
+  <link rel="stylesheet" href="daily-tools-v1.css" />
+</head>
+<body class="surface-glass">
+  <div class="harness-bar" role="region" aria-label="原型调试控制栏">
+    <div class="harness-title">
+      <strong>日常工具 v1 隔离原型</strong>
+      <span>纯内存模拟 · 双向桌面联动演示 · 未改动正式 Rust/Slint</span>
+    </div>
+    <div class="harness-controls">
+      <div class="h-group" role="group" aria-label="视口尺寸">
+        <button type="button" class="h-btn" data-viewport="1520x920">1520 × 920</button>
+        <button type="button" class="h-btn is-active" data-viewport="1260x760">1260 × 760</button>
+        <button type="button" class="h-btn" data-viewport="860x610">860 × 610</button>
+      </div>
+      <button type="button" class="h-btn" id="btn-theme-mode">浅色</button>
+      <label class="h-select-wrap">
+        <span>窗口材质</span>
+        <select id="select-surface" aria-label="窗口材质">
+          <option value="glass" selected>液态玻璃</option>
+          <option value="original">原生</option>
+          <option value="acrylic">Win11 亚克力</option>
+          <option value="obsidian">暗夜黑曜</option>
+          <option value="paper">暖纸书房</option>
+        </select>
+      </label>
+      <button type="button" class="h-btn is-active" id="btn-sim-global-widgets" aria-pressed="true">全局桌面组件：开</button>
+      <button type="button" class="h-btn" id="btn-reset-demo">重置示例状态</button>
+    </div>
+  </div>
+
+  <div class="app-frame" id="app-frame" data-vp="1260x760">
+    <aside class="sidebar" aria-label="设置中心导航">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"></div>
+        <div class="brand-copy">
+          <strong>Lumi</strong>
+          <span>微光 · 设置原型</span>
+        </div>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-label">默认</div>
+        <button type="button" class="nav-item" disabled>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="5.5" width="12" height="5" rx="2.5"/></svg>
+          <span>灵动岛</span>
+        </button>
+        <button type="button" class="nav-item" disabled>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10v6H7l-3 2v-2H3z"/></svg>
+          <span>陪伴聊天</span>
+        </button>
+        <button type="button" class="nav-item" disabled>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="M5.5 10.5l2.2-2.5 1.8 2 1.3-1.4 1.7 1.9"/></svg>
+          <span>个性化</span>
+        </button>
+        <button type="button" class="nav-item" disabled>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 9.5V8a4.5 4.5 0 0 1 9 0v1.5M3.5 9.5h2v3h-2zm7 0h2v3h-2z"/></svg>
+          <span>设备与音频</span>
+        </button>
+        <button type="button" class="nav-item is-active" aria-current="page">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="4.2" rx="4.5" ry="1.8"/><path d="M3.5 4.2v7.6c0 1 2 1.8 4.5 1.8s4.5-.8 4.5-1.8V4.2M3.5 8c0 1 2 1.8 4.5 1.8s4.5-.8 4.5-1.8"/></svg>
+          <span>日常管家</span>
+        </button>
+        <button type="button" class="nav-item" disabled>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6"/></svg>
+          <span>智脑</span>
+        </button>
+        <button type="button" class="nav-item" disabled>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h10M3 8h10M3 11h10"/><circle cx="6" cy="5" r="1.2"/><circle cx="10.5" cy="8" r="1.2"/><circle cx="7" cy="11" r="1.2"/></svg>
+          <span>通用与外观</span>
+        </button>
+      </div>
+
+      <div class="sidebar-footer">
+        <button type="button" class="sidebar-mode-btn" id="btn-sidebar-mode" aria-label="切换浅色或深色模式">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3.2"/><path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5"/></svg>
+          <span id="sidebar-mode-label">浅色</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main-pane">
+      <header class="app-header">
+        <div class="header-top">
+          <h1>日常管家</h1>
+          <div class="header-actions">
+            <button type="button" class="quiet-btn" id="btn-open-desktop-editor">打开桌面编辑器</button>
+          </div>
+        </div>
+        <nav class="header-tabs" role="tablist" aria-label="日常管家子页">
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" disabled>AI 额度</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" disabled>邮箱监控</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" disabled>天气服务</button>
+          <button type="button" class="tab-btn is-active" role="tab" aria-selected="true">日常工具</button>
+        </nav>
+      </header>
+
+      <div class="page-scroll" id="page-content">
+        <div class="content-inner">
+          <div class="global-warn-banner" id="global-widgets-banner" hidden role="alert">
+            <span>全局「桌面小组件」总开关已关闭，倒数日与待办事项暂时不会在桌面显示。</span>
+            <button type="button" class="accent-btn compact" id="btn-enable-global-widgets">一键开启桌面组件</button>
+          </div>
+
+          <!-- 卡片 1：倒数日 -->
+          <section class="card" id="card-countdown" aria-labelledby="heading-countdown">
+            <div class="card-head">
+              <div class="card-title-group">
+                <h2 id="heading-countdown">倒数日</h2>
+                <span class="badge" id="countdown-count-badge">0 条记录</span>
+                <span class="status-pill" id="countdown-desktop-pill">桌面已同步</span>
+              </div>
+              <div class="card-head-actions">
+                <label class="toggle-wrap">
+                  <span>在桌面显示</span>
+                  <button type="button" class="jelly-toggle" id="toggle-countdown-enabled" role="switch" aria-checked="true" aria-label="在桌面显示倒数日">
+                    <span class="thumb"></span>
+                  </button>
+                </label>
+                <button type="button" class="quiet-btn compact" data-action="open-style" data-kind="countdown">桌面样式</button>
+              </div>
+            </div>
+
+            <form class="add-bar" id="countdown-add-form" novalidate>
+              <input
+                type="text"
+                id="countdown-title-input"
+                class="text-input input-grow"
+                maxlength="40"
+                placeholder="事件名称，如：产品发布会"
+                aria-label="倒数日事件名称"
+              />
+              <input
+                type="text"
+                id="countdown-date-input"
+                class="text-input input-date"
+                placeholder="YYYY-MM-DD"
+                aria-label="倒数日目标日期"
+              />
+              <div class="quick-chips" role="group" aria-label="快捷日期">
+                <button type="button" class="chip-btn" data-quick-date="7">+7天</button>
+                <button type="button" class="chip-btn" data-quick-date="30">+30天</button>
+                <button type="button" class="chip-btn" data-quick-date="year-end">年底</button>
+              </div>
+              <button type="submit" class="accent-btn">添加</button>
+            </form>
+            <p class="inline-error" id="countdown-error" role="alert" hidden></p>
+
+            <div class="record-list" id="countdown-list" role="list"></div>
+          </section>
+
+          <!-- 卡片 2：待办事项 -->
+          <section class="card" id="card-todo" aria-labelledby="heading-todo">
+            <div class="card-head">
+              <div class="card-title-group">
+                <h2 id="heading-todo">待办事项</h2>
+                <span class="badge" id="todo-count-badge">0 / 0 未完成</span>
+                <span class="status-pill" id="todo-desktop-pill">桌面已同步</span>
+              </div>
+              <div class="card-head-actions">
+                <label class="toggle-wrap">
+                  <span>在桌面显示</span>
+                  <button type="button" class="jelly-toggle" id="toggle-todo-enabled" role="switch" aria-checked="true" aria-label="在桌面显示待办事项">
+                    <span class="thumb"></span>
+                  </button>
+                </label>
+                <button type="button" class="quiet-btn compact" data-action="open-style" data-kind="todo">桌面样式</button>
+              </div>
+            </div>
+
+            <form class="add-bar" id="todo-add-form" novalidate>
+              <input
+                type="text"
+                id="todo-text-input"
+                class="text-input input-grow"
+                maxlength="100"
+                placeholder="输入待办内容，回车添加"
+                aria-label="添加待办事项"
+              />
+              <button type="submit" class="accent-btn">添加</button>
+            </form>
+            <p class="inline-error" id="todo-error" role="alert" hidden></p>
+
+            <div class="todo-toolbar">
+              <div class="jelly-segment" role="group" aria-label="待办筛选">
+                <button type="button" class="seg-btn is-active" data-todo-filter="all" aria-pressed="true">全部</button>
+                <button type="button" class="seg-btn" data-todo-filter="active" aria-pressed="false">未完成</button>
+                <button type="button" class="seg-btn" data-todo-filter="done" aria-pressed="false">已完成</button>
+              </div>
+              <div class="todo-toolbar-right">
+                <label class="toggle-wrap">
+                  <span>桌面隐藏已完成</span>
+                  <button type="button" class="jelly-toggle" id="toggle-todo-hide-done" role="switch" aria-checked="false" aria-label="桌面隐藏已完成待办">
+                    <span class="thumb"></span>
+                  </button>
+                </label>
+                <button type="button" class="quiet-btn compact" id="btn-clear-done-todos">清理已完成</button>
+              </div>
+            </div>
+
+            <div class="record-list" id="todo-list" role="list"></div>
+          </section>
+
+          <!-- 卡片 3：剪贴板与工具（保留现有设置） -->
+          <section class="card" id="card-clipboard" aria-labelledby="heading-clipboard">
+            <div class="card-head compact-head">
+              <div class="card-title-group">
+                <h2 id="heading-clipboard">剪贴板与工具</h2>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-copy">
+                <strong>剪贴板历史记录</strong>
+                <span>仅本机保留最近 30 条记录</span>
+              </div>
+              <button type="button" class="jelly-toggle" id="toggle-clipboard-enabled" role="switch" aria-checked="true" aria-label="剪贴板历史记录">
+                <span class="thumb"></span>
+              </button>
+            </div>
+          </section>
+
+          <!-- 原型专用：模拟桌面层双向联动区 -->
+          <section class="desktop-sim" id="desktop-sim" aria-labelledby="heading-desktop-sim">
+            <div class="desktop-sim-head">
+              <div>
+                <h3 id="heading-desktop-sim">模拟桌面层 · 仅原型演示双向联动</h3>
+                <p>上方修改会实时同步到此桌面卡片；在桌面待办卡片上直接勾选或点击眼睛图标也会反向同步回设置页。</p>
+              </div>
+              <span class="sim-chip" id="sim-global-chip">桌面层已启用</span>
+            </div>
+
+            <div class="desktop-widgets-grid">
+              <!-- 模拟桌面倒数日组件 -->
+              <article class="widget-card" id="sim-countdown-card" aria-label="模拟桌面倒数日组件">
+                <div class="widget-overlay" id="sim-countdown-overlay" hidden>
+                  <span id="sim-countdown-overlay-text">未在桌面显示</span>
+                  <button type="button" class="accent-btn compact" id="btn-sim-enable-countdown">开启显示</button>
+                </div>
+                <div class="widget-countdown-top">
+                  <span class="widget-kicker">倒数日</span>
+                  <span class="widget-date-tag" id="sim-countdown-date">--</span>
+                </div>
+                <div class="widget-countdown-title" id="sim-countdown-title">专注当下</div>
+                <div class="widget-countdown-metric">
+                  <span class="metric-prefix" id="sim-countdown-prefix">剩余</span>
+                  <strong class="metric-number" id="sim-countdown-number">--</strong>
+                  <span class="metric-unit" id="sim-countdown-unit">天</span>
+                </div>
+                <div class="widget-meter" aria-hidden="true">
+                  <div class="widget-meter-fill" id="sim-countdown-meter"></div>
+                </div>
+              </article>
+
+              <!-- 模拟桌面待办组件 -->
+              <article class="widget-card" id="sim-todo-card" aria-label="模拟桌面待办事项组件">
+                <div class="widget-overlay" id="sim-todo-overlay" hidden>
+                  <span id="sim-todo-overlay-text">未在桌面显示</span>
+                  <button type="button" class="accent-btn compact" id="btn-sim-enable-todo">开启显示</button>
+                </div>
+                <div class="widget-todo-head">
+                  <span class="widget-kicker" id="sim-todo-count">今日待办</span>
+                  <button
+                    type="button"
+                    class="widget-eye-btn"
+                    id="sim-todo-hide-done-btn"
+                    aria-pressed="false"
+                    title="隐藏/显示已完成"
+                    aria-label="在桌面隐藏或显示已完成待办"
+                  >
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M1.5 8s2.4-4.2 6.5-4.2S14.5 8 14.5 8s-2.4 4.2-6.5 4.2S1.5 8 1.5 8z"/>
+                      <circle cx="8" cy="8" r="2"/>
+                      <path class="eye-slash" d="M2.5 13.5l11-11"/>
+                    </svg>
+                  </button>
+                </div>
+                <div class="widget-todo-list" id="sim-todo-list" role="list"></div>
+              </article>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <output id="status-toast" role="status" hidden></output>
+  <script src="daily-tools-v1.js"></script>
+</body>
+</html>

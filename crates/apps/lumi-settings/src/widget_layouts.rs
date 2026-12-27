@@ -81,7 +81,9 @@ impl Session {
                             self.draft.card_mut(i).locked = false;
                         }
                     }
-                    self.history.record(before, &self.draft, "layout", 0)
+                    let locks = self.lock_overridden.clone();
+                    self.history
+                        .record_with_locks(before, locks, &self.draft, &self.lock_overridden, "layout", 0)
                 }
                 ui.set_selected(-3);
             }

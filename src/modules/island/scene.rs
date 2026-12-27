@@ -2340,10 +2340,17 @@ impl Scene {
 
     pub(crate) fn update_media(
         &mut self,
-        media: Option<MediaSessionInfo>,
+        mut media: Option<MediaSessionInfo>,
         source_changed: bool,
         config: &Visualizer,
     ) -> bool {
+        if matches!(self.content_drag, Some(ContentDrag::Volume))
+            && let (Some(next), Some(prev)) = (media.as_mut(), self.state.media.as_ref())
+            && next.source_app == prev.source_app
+            && prev.volume.is_some()
+        {
+            next.volume = prev.volume;
+        }
         let previous_track = self.state.track_key();
         let previous_page = self.state.current_page();
         let changed = self.state.update_media(media);
@@ -2646,7 +2653,13 @@ impl Scene {
         });
     }
 
-    pub(crate) fn press(&mut self, host: HWND, config: &Island, point: POINT) -> WinResult<()> {
+    pub(crate) fn press(
+        &mut self,
+        host: HWND,
+        config: &Island,
+        point: POINT,
+        services: &Services,
+    ) -> WinResult<()> {
         self.suppress_click = false;
         let hit = self.hit(point);
         // 规范 4.4：仅在按下命中 PokeRobot 区域时启动长按抚摸计时，不与拖岛逻辑冲突。
@@ -2676,7 +2689,11 @@ impl Scene {
             }
             Some(IslandHit::SetOutputVolume { fraction }) => {
                 self.content_drag = Some(ContentDrag::Volume);
-                crate::providers::audio::set_output_volume(&mut self.state, fraction);
+                crate::providers::audio::set_music_or_output_volume(
+                    &mut self.state,
+                    services.smtc.as_ref(),
+                    fraction,
+                );
             }
             Some(IslandHit::PanelPage(_) | IslandHit::LyricOffset(_) | IslandHit::ToggleOutputMute) => {}
             _ => {
@@ -2704,7 +2721,7 @@ impl Scene {
         self.redraw(host, config)
     }
 
-    pub(crate) fn update_content_drag(&mut self, point: POINT) -> bool {
+    pub(crate) fn update_content_drag(&mut self, point: POINT, services: &Services) -> bool {
         match self.content_drag {
             Some(ContentDrag::Seek) => self.island_frame().is_some_and(|(frame, scale)| {
                 self.state
@@ -2714,7 +2731,11 @@ impl Scene {
                 .island_frame()
                 .and_then(|(frame, scale)| frame.volume_fraction(point.x as f32 * scale, &self.state))
                 .is_some_and(|fraction| {
-                    crate::providers::audio::set_output_volume(&mut self.state, fraction)
+                    crate::providers::audio::set_music_or_output_volume(
+                        &mut self.state,
+                        services.smtc.as_ref(),
+                        fraction,
+                    )
                 }),
             Some(ContentDrag::LocalPager {
                 origin,
@@ -2784,7 +2805,7 @@ impl Scene {
         point: POINT,
         services: &Services,
     ) -> WinResult<bool> {
-        self.update_content_drag(point);
+        self.update_content_drag(point, services);
         Ok(match self.content_drag.take() {
             Some(ContentDrag::Seek) => {
                 let duration = self.state.seek_duration();
@@ -2873,7 +2894,7 @@ impl Scene {
             return Ok((false, false));
         }
         if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0 {
-            return Ok((self.update_content_drag(point), false));
+            return Ok((self.update_content_drag(point, services), false));
         }
         if let Some((frame, scale)) = self.island_frame()
             && frame.contains(point.x as f32 * scale, point.y as f32 * scale)
@@ -2883,7 +2904,7 @@ impl Scene {
         }
         let hwnd = window.hwnd();
         self.finish_content_drag(host, point, services)?;
-        self.hover(Some(point));
+        self.hover(Some(point), services);
         self.suppress_click = true;
         if unsafe { GetCapture() } == hwnd {
             let _ = unsafe { ReleaseCapture() };
@@ -3166,7 +3187,7 @@ impl Scene {
             self.suppress_click = true;
         }
         if self.finish_content_drag(host, point, services)? {
-            self.hover(Some(point));
+            self.hover(Some(point), services);
             return Ok(None);
         }
         if let Some(drag) = self.drag.take() {
@@ -3284,9 +3305,9 @@ impl Scene {
         Ok(())
     }
 
-    pub(crate) fn hover(&mut self, point: Option<POINT>) -> bool {
+    pub(crate) fn hover(&mut self, point: Option<POINT>, services: &Services) -> bool {
         if self.content_drag.is_some() {
-            return point.is_some_and(|point| self.update_content_drag(point));
+            return point.is_some_and(|point| self.update_content_drag(point, services));
         }
         let hit = if self.drag.as_ref().is_some_and(|drag| drag.active) {
             None

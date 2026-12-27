@@ -174,7 +174,7 @@ pub fn compute_word_motion(word: &WordTiming, pos_ms: f32, anim_t: f32) -> WordM
             completed: false,
         };
     }
-    if pos_ms > end {
+    if pos_ms >= end {
         return WordMotion {
             scale_x: 1.0,
             scale_y: 1.0,
@@ -218,13 +218,36 @@ pub fn compute_word_motion(word: &WordTiming, pos_ms: f32, anim_t: f32) -> WordM
     }
 }
 
+/// 英文连续音节共用一个动效包围盒，原始音节仍负责扫色。
+pub(crate) fn group_syllables(text: &str, words: &mut Vec<WordTiming>) {
+    let mut count = 0;
+    for i in 0..words.len() {
+        let word = words[i];
+        if count > 0 {
+            let prev = &mut words[count - 1];
+            if prev.byte_to == word.byte_from
+                && text.as_bytes()[prev.byte_to - 1].is_ascii_alphabetic()
+                && text.as_bytes()[word.byte_from].is_ascii_alphabetic()
+            {
+                prev.byte_to = word.byte_to;
+                prev.utf16_len = word.utf16_start + word.utf16_len - prev.utf16_start;
+                prev.end_ms = word.end_ms;
+                continue;
+            }
+        }
+        words[count] = word;
+        count += 1;
+    }
+    words.truncate(count);
+}
+
 fn find_active_word(words: &[WordTiming], pos_ms: f32) -> Option<usize> {
     if words.is_empty() || !pos_ms.is_finite() {
         return None;
     }
     words
         .iter()
-        .position(|w| pos_ms >= w.start_ms as f32 && pos_ms <= w.end_ms as f32)
+        .position(|w| pos_ms >= w.start_ms as f32 && pos_ms < w.end_ms as f32)
 }
 
 /// 动能排版（Kinetic Typography）：
@@ -238,6 +261,14 @@ pub struct KineticRenderer {
     word_anim_secs: f32,
     timing_source: Option<(LyricsLine, u32, u32)>,
     timings: Vec<WordTiming>,
+    layout: Option<KineticLayout>,
+}
+
+struct KineticLayout {
+    key: (u64, f32, f32, f32, i32),
+    layout: windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
+    metrics: DWRITE_TEXT_METRICS,
+    units: usize,
 }
 
 impl KineticRenderer {
@@ -347,11 +378,6 @@ impl LyricStyleRenderer for KineticRenderer {
             return Ok(());
         }
 
-        let pos_ms = if input.pos_secs.is_finite() {
-            (input.pos_secs.max(0.0)) * 1000.0
-        } else {
-            0.0
-        };
         let line_start_ms = (cur.t.max(0.0) * 1000.0).round() as u32;
         let line_end_secs = lyrics
             .lines
@@ -361,11 +387,26 @@ impl LyricStyleRenderer for KineticRenderer {
             .unwrap_or(cur.t + 4.0);
         let line_end_ms = (line_end_secs.max(cur.t + 0.2) * 1000.0).round() as u32;
 
+        // 估算词片以整行进度为坐标，跳过句末间奏。真实词片始终使用播放器绝对时间。
+        let pos_ms = if cur.spans.is_empty() && input.pos_secs >= cur.t {
+            if line_progress >= 1.0 {
+                line_end_ms as f32 + 1.0
+            } else {
+                line_start_ms as f32 + line_progress * line_end_ms.saturating_sub(line_start_ms) as f32
+            }
+        } else {
+            input.pos_secs.max(0.0) * 1000.0
+        };
+
         // 时间片只随行内容或行结束时间变化，拖动进度不需要重新分词。
         if self.timing_source.as_ref().is_none_or(|(line, start, end)| {
             line != cur || *start != line_start_ms || *end != line_end_ms
         }) {
+            self.layout = None;
             self.timings = resolve_word_timings(cur, line_start_ms, line_end_ms);
+            if !cur.spans.is_empty() {
+                group_syllables(&cur.text, &mut self.timings);
+            }
             self.timing_source = Some((cur.clone(), line_start_ms, line_end_ms));
         }
         let active_word = find_active_word(&self.timings, pos_ms);
@@ -392,42 +433,56 @@ impl LyricStyleRenderer for KineticRenderer {
         let d2d = canvas.d2d_context();
 
         unsafe {
-            let format = dwrite.CreateTextFormat(
-                w!("Segoe UI"),
-                None,
-                DWRITE_FONT_WEIGHT_BOLD,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
+            let key = (
+                canvas.device_generation(),
                 font_size,
-                w!("zh-CN"),
-            )?;
-            format.SetTextAlignment(align)?;
-            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let utf16: Vec<u16> = cur.text.encode_utf16().collect();
-            let layout = dwrite.CreateTextLayout(&utf16, &format, inner_w, main_h)?;
+                inner_w,
+                main_h,
+                align.0,
+            );
+            if self.layout.as_ref().is_none_or(|cached| cached.key != key) {
+                let format = dwrite.CreateTextFormat(
+                    w!("Segoe UI"),
+                    None,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    font_size,
+                    w!("zh-CN"),
+                )?;
+                format.SetTextAlignment(align)?;
+                format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                let utf16: Vec<u16> = cur.text.encode_utf16().collect();
+                let layout = dwrite.CreateTextLayout(&utf16, &format, inner_w, main_h)?;
 
-            let mut metrics = DWRITE_TEXT_METRICS::default();
-            layout.GetMetrics(&mut metrics)?;
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut metrics)?;
+                if metrics.width > inner_w {
+                    layout.SetMaxWidth(metrics.widthIncludingTrailingWhitespace + 1.0)?;
+                    layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+                }
+                self.layout = Some(KineticLayout {
+                    key,
+                    layout,
+                    metrics,
+                    units: utf16.len(),
+                });
+            }
+            let Some(cached) = &self.layout else {
+                return Ok(());
+            };
+            let layout = cached.layout.clone();
+            let metrics = cached.metrics;
             let mut origin_x = main_rect.left;
+            let edge = if metrics.width > inner_w || !cur.spans.is_empty() {
+                let progress = crate::tokenize::compute_sweep_progress(cur, "yrc", input.pos_secs, line_progress)
+                    .unwrap_or(line_progress);
+                super::glyph_progress(&layout, cached.units, progress, metrics.left, metrics.width, false)
+            } else {
+                0.0
+            };
             if metrics.width > inner_w {
-                layout.SetMaxWidth(metrics.widthIncludingTrailingWhitespace + 1.0)?;
-                layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
-                let progress = crate::tokenize::compute_sweep_progress(
-                    cur,
-                    "yrc",
-                    input.pos_secs,
-                    line_progress,
-                )
-                .unwrap_or(line_progress);
-                let edge = super::glyph_progress(
-                    &layout,
-                    utf16.len(),
-                    progress,
-                    0.0,
-                    metrics.width,
-                    false,
-                );
                 origin_x -=
                     (edge * metrics.width - inner_w * 0.46).clamp(0.0, metrics.width - inner_w);
             }
@@ -569,7 +624,9 @@ impl LyricStyleRenderer for KineticRenderer {
                                     }
                                 }
 
-                                let brush = if motion.active || motion.completed {
+                                // 延音期间按真实时长裁剪亮色层，停顿时保持已完成的词。
+                                let sweep = motion.active && input.render_mode == "yrc";
+                                let brush = if motion.completed || (motion.active && !sweep) {
                                     &lit_brush
                                 } else {
                                     &dim_brush
@@ -585,6 +642,39 @@ impl LyricStyleRenderer for KineticRenderer {
                                     D2D1_DRAW_TEXT_OPTIONS_CLIP
                                         | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                                 );
+                                if sweep {
+                                    let fraction = ((pos_ms - word.start_ms as f32)
+                                        / word.duration_ms().max(1) as f32)
+                                        .clamp(0.0, 1.0);
+                                    let edge = if cur.spans.is_empty() {
+                                        word_rect.left + (word_rect.right - word_rect.left) * fraction
+                                    } else {
+                                        (origin_x + metrics.left + edge * metrics.width)
+                                            .clamp(word_rect.left, word_rect.right)
+                                    };
+                                    if edge > clip_rect.left {
+                                        canvas.with_clip(
+                                            D2D_RECT_F {
+                                                right: edge,
+                                                ..clip_rect
+                                            },
+                                            || {
+                                                ID2D1RenderTarget::DrawTextLayout(
+                                                    d2d,
+                                                    D2D_POINT_2F {
+                                                        x: origin_x,
+                                                        y: main_rect.top,
+                                                    },
+                                                    &layout,
+                                                    &lit_brush,
+                                                    D2D1_DRAW_TEXT_OPTIONS_CLIP
+                                                        | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                                                );
+                                                Ok(())
+                                            },
+                                        )?;
+                                    }
+                                }
                                 Ok(())
                             })
                         },
@@ -629,6 +719,7 @@ mod tests {
             spans,
             translation: None,
             bg_vocal: None,
+            bg_spans: Vec::new(),
             is_duet: false,
             is_interlude: false,
         }
@@ -676,6 +767,19 @@ mod tests {
         assert_eq!(fb.len(), 3);
         assert_eq!(fb.first().unwrap().start_ms, 2000);
         assert_eq!(fb.last().unwrap().end_ms, 4000);
+    }
+
+    #[test]
+    fn grouped_word_retains_internal_timing() {
+        let line = sample_line("Hello", vec![
+            TimedSpan { from: 0, to: 2, start_ms: 0, end_ms: 100 },
+            TimedSpan { from: 2, to: 5, start_ms: 300, end_ms: 1000 },
+        ]);
+        let mut timings = resolve_word_timings(&line, 0, 1000);
+        group_syllables(&line.text, &mut timings);
+        assert_eq!(timings.len(), 1);
+        assert_eq!(timings[0].utf16_len, 5);
+        assert_eq!(crate::tokenize::compute_sweep_progress(&line, "yrc", 0.2, 0.0), Some(0.4));
     }
 
     #[test]

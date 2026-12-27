@@ -1,6 +1,7 @@
 //! Per-monitor Explorer taskbar appearance on the host UI thread.
 
 mod chrome;
+mod compatibility;
 mod effects;
 mod info_widget;
 #[path = "../../../apps/lumi-taskbar-tap/src/protocol.rs"]
@@ -33,7 +34,7 @@ use windows::Win32::{
 };
 
 const WINDOW_CHANGE: u32 = WM_APP + 49;
-pub(crate) const SHELL_REFRESH: u32 = WM_APP + 51;
+pub(crate) use lumi_core::settings_ipc::TASKBAR_RECHECK as SHELL_REFRESH;
 const REFRESH_TIMER: usize = 42;
 const REFRESH_DELAY_MS: u32 = 80;
 const RECOVERY_TIMER: usize = 43;
@@ -93,6 +94,7 @@ pub(crate) trait Backend {
 
 /// Owns taskbar hooks and previously modified windows on the host's UI thread.
 pub struct TaskbarController {
+    guard: compatibility::Guard,
     login_pending: bool,
     effects: Option<effects::Effects>,
     host: HWND,
@@ -102,6 +104,7 @@ pub struct TaskbarController {
 impl TaskbarController {
     pub fn new(host: HWND) -> Self {
         Self {
+            guard: compatibility::Guard::default(),
             login_pending: std::env::args_os().any(|arg| arg == "--lumi-login"),
             effects: None,
             host,
@@ -110,6 +113,22 @@ impl TaskbarController {
     }
 
     pub fn configure(&mut self, config: &Taskbar, game_mode_suspend: bool, light: bool) {
+        if !config.enabled || (!effects::Effects::needed(config)
+            && !Policy::new_for_theme(config, game_mode_suspend, light).active())
+        {
+            self.guard.reset(self.host);
+            self.effects = None;
+            self.runtime = None;
+            return;
+        }
+        self.guard.request = Some((config.clone(), game_mode_suspend, light));
+        self.check_environment(false);
+        if self.guard.allowed() {
+            self.apply_config(config, game_mode_suspend, light);
+        }
+    }
+
+    fn apply_config(&mut self, config: &Taskbar, game_mode_suspend: bool, light: bool) {
         let login = std::mem::take(&mut self.login_pending);
         if !effects::Effects::needed(config) {
             self.effects = None;
@@ -158,6 +177,7 @@ impl TaskbarController {
 
     /// Called for a foreground or display change from the host.
     pub fn window_changed(&mut self) {
+        self.check_environment(false);
         if let Some(runtime) = &mut self.runtime {
             runtime.schedule(false);
         }
@@ -165,6 +185,7 @@ impl TaskbarController {
 
     /// Called when system composition resets.
     pub fn shell_changed(&mut self) {
+        self.check_environment(false);
         if let Some(runtime) = &mut self.runtime {
             runtime.failures = 0;
             runtime.schedule(true);
@@ -173,6 +194,7 @@ impl TaskbarController {
     }
 
     pub fn explorer_restarted(&mut self) {
+        self.check_environment(true);
         if let Some(runtime) = &mut self.runtime {
             runtime.tap.reset();
             runtime.failures = 0;
@@ -183,14 +205,22 @@ impl TaskbarController {
     }
 
     pub fn handle_message(&mut self, message: &MSG) -> bool {
+        if message.hwnd == self.host && message.message == WM_TIMER
+            && message.wParam.0 == compatibility::CHECK_TIMER
+        {
+            self.finish_check();
+            return true;
+        }
         if let Some(effects) = &mut self.effects
             && effects.handle(message)
         {
             return true;
         }
         if message.hwnd == self.host && message.message == SHELL_REFRESH {
+            // 设置页显式复查。悬停和桌面事件只在任务栏变化时重新探测。
+            if message.wParam.0 == 1 { self.check_environment(true); }
             self.shell_changed();
-            return self.runtime.is_some();
+            return self.guard.request.is_some() || self.runtime.is_some();
         }
         let Some(runtime) = &mut self.runtime else {
             return false;
@@ -238,6 +268,12 @@ impl TaskbarController {
             _ => return false,
         }
         true
+    }
+}
+
+impl Drop for TaskbarController {
+    fn drop(&mut self) {
+        self.guard.reset(self.host);
     }
 }
 
@@ -542,7 +578,7 @@ unsafe extern "system" fn window_event(
     if event == EVENT_SYSTEM_DESKTOPSWITCH
         || (matches!(
             event,
-            EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED
+            EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED
         ) && object == OBJID_WINDOW.0
             && child == 0
             && !hwnd.is_invalid()

@@ -17,6 +17,7 @@ pub mod netease_playback;
 pub mod netease_timeline;
 pub mod player_process;
 pub mod player_seek;
+pub mod qqmusic_cache;
 pub mod soda_cache;
 
 use std::{
@@ -244,11 +245,12 @@ impl NowPlaying {
     }
 
     pub fn to_progress(&self) -> Option<MediaProgress> {
+        let sampled_at = self.sampled_at?;
         if self.duration.is_finite() && self.duration > 0.0 {
             Some(MediaProgress {
                 position_seconds: self.position.clamp(0.0, self.duration),
                 duration_seconds: self.duration,
-                sampled_at: self.sampled_at.unwrap_or_else(Instant::now),
+                sampled_at,
             })
         } else {
             None
@@ -581,5 +583,39 @@ mod tests {
             assert!(is_qqmusic(source));
         }
         assert!(!is_qqmusic("cloudmusic.exe"));
+    }
+
+    #[test]
+    fn memory_restored_duration_without_sample_does_not_emit_zero_progress() {
+        let now = Instant::now();
+        let mut memory = MediaMemory::default();
+        let mut good = NowPlaying {
+            source: "QQMusic.exe".into(),
+            title: "雨天".into(),
+            artist: "孙燕姿".into(),
+            playback_type: MediaKind::Music,
+            playing: true,
+            position: 78.0,
+            duration: 245.0,
+            sampled_at: Some(now),
+            ..Default::default()
+        };
+        memory.update(&mut good, now);
+        assert_eq!(good.to_progress().unwrap().position_seconds, 78.0);
+
+        let mut blank = NowPlaying {
+            source: "QQMusic.exe".into(),
+            title: "雨天".into(),
+            artist: "孙燕姿".into(),
+            playback_type: MediaKind::Music,
+            playing: true,
+            position: 0.0,
+            duration: 0.0,
+            sampled_at: None,
+            ..Default::default()
+        };
+        memory.update(&mut blank, now + Duration::from_millis(250));
+        assert_eq!(blank.duration, 245.0);
+        assert!(blank.to_progress().is_none());
     }
 }

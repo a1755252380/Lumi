@@ -216,11 +216,19 @@ jobs:
           }
 
           $releaseId = $null
+          # 1. 创建或获取已存在的 Gitee Release
+          $releaseId = $null
           try {
             $existing = Invoke-RestMethod -Method Get -Uri "https://gitee.com/api/v5/repos/$owner/$repo/releases/tags/$tag?access_token=$($env:GITEE_TOKEN)"
-            $releaseId = $existing.id
-            Write-Host "Gitee Release for $tag already exists (ID: $releaseId)."
+            if ($existing -and $existing.id) {
+              $releaseId = $existing.id
+              Write-Host "Gitee Release for $tag already exists (ID: $releaseId)."
+            }
           } catch {
+            Write-Host "Gitee Release for $tag not found, creating a new one..."
+          }
+
+          if (-not $releaseId) {
             $payload = @{
               access_token     = $env:GITEE_TOKEN
               tag_name         = $tag
@@ -234,6 +242,9 @@ jobs:
               -ContentType "application/json; charset=utf-8" `
               -Body ([System.Text.Encoding]::UTF8.GetBytes($payload))
             $releaseId = $created.id
+            if (-not $releaseId) {
+              throw "Failed to obtain release ID after creating Gitee Release for $tag."
+            }
             Write-Host "Created Gitee Release for $tag (ID: $releaseId)."
           }
 

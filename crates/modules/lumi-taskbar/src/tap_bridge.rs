@@ -433,7 +433,7 @@ fn stage_tap_dll(source: &std::path::Path) -> Option<std::path::PathBuf> {
     Some(dest)
 }
 
-fn shell_pid() -> Option<u32> {
+pub(super) fn shell_pid() -> Option<u32> {
     let mut pid = 0;
     let window = unsafe { GetShellWindow() };
     if window.is_invalid() {

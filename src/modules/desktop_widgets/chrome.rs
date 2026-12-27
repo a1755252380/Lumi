@@ -22,7 +22,7 @@ fn rrect(rect: D2D_RECT_F, radius: f32) -> D2D1_ROUNDED_RECT {
     }
 }
 
-pub const PILL_W: f32 = 76.0;
+pub const PILL_W: f32 = 104.0;
 pub const PILL_H: f32 = 32.0;
 pub const HANDLE_SIZE: f32 = 22.0;
 
@@ -30,6 +30,7 @@ pub const HANDLE_SIZE: f32 = 22.0;
 pub enum ChromeHit {
     Settings(usize),
     Lock(usize),
+    Close(usize),
     Resize(usize),
     Card(usize),
 }
@@ -39,6 +40,7 @@ pub struct ChromeLayout {
     pub pill: Area,
     pub settings_center: [f32; 2],
     pub lock_center: [f32; 2],
+    pub close_center: [f32; 2],
     pub button_radius: f32,
     pub resize_handle: Area,
 }
@@ -67,8 +69,9 @@ impl ChromeLayout {
         };
         Self {
             pill,
-            settings_center: [pill.x + 21.0, pill.y + PILL_H * 0.5],
-            lock_center: [pill.x + PILL_W - 21.0, pill.y + PILL_H * 0.5],
+            settings_center: [pill.x + 20.0, pill.y + PILL_H * 0.5],
+            lock_center: [pill.x + 52.0, pill.y + PILL_H * 0.5],
+            close_center: [pill.x + 84.0, pill.y + PILL_H * 0.5],
             button_radius: 13.0,
             resize_handle,
         }
@@ -79,21 +82,26 @@ impl ChromeLayout {
         Area { h: card.h.min(PILL_H), ..card }
     }
 
-    pub fn hit_test(&self, index: usize, card: Area, locked: bool, x: f32, y: f32) -> Option<ChromeHit> {
-        if point_in_area(self.pill, x, y) {
+    pub fn hit_test(
+        &self,
+        index: usize,
+        card: Area,
+        locked: bool,
+        pill_visible: bool,
+        x: f32,
+        y: f32,
+    ) -> Option<ChromeHit> {
+        if pill_visible && point_in_area(self.pill, x, y) {
             let ds = dist_sq(x, y, self.settings_center[0], self.settings_center[1]);
             let dl = dist_sq(x, y, self.lock_center[0], self.lock_center[1]);
-            if ds <= dl && ds <= (self.button_radius + 4.0).powi(2) {
-                return Some(ChromeHit::Settings(index));
-            }
-            if dl <= (self.button_radius + 4.0).powi(2) {
-                return Some(ChromeHit::Lock(index));
-            }
-            // 胶囊空白处按左右半区归属，避免缝隙误点穿透
-            return Some(if x < self.pill.x + self.pill.w * 0.5 {
+            let dc = dist_sq(x, y, self.close_center[0], self.close_center[1]);
+            // 按最近按钮归属，避免胶囊内缝隙误点穿透
+            return Some(if ds <= dl && ds <= dc {
                 ChromeHit::Settings(index)
-            } else {
+            } else if dl <= dc {
                 ChromeHit::Lock(index)
+            } else {
+                ChromeHit::Close(index)
             });
         }
         if !locked && point_in_area(self.resize_handle, x, y) {
@@ -106,9 +114,17 @@ impl ChromeLayout {
     }
 
     /// 转换为屏幕物理像素命中区：
-    /// - 未锁定：顶部拖动带 + 胶囊 + 右下角缩放手柄；
-    /// - 已锁定：仅保留右上角胶囊热区，卡片本体完全穿透防误触。
-    pub fn push_hit_rects(&self, card: Area, locked: bool, work: RECT, dpi: u32, out: &mut Vec<RECT>) {
+    /// - 未锁定：顶部拖动带 + （胶囊已显示时）胶囊 + 右下角缩放手柄；
+    /// - 已锁定：仅在胶囊已显示时保留右上角胶囊热区，卡片本体完全穿透防误触。
+    pub fn push_hit_rects(
+        &self,
+        card: Area,
+        locked: bool,
+        pill_visible: bool,
+        work: RECT,
+        dpi: u32,
+        out: &mut Vec<RECT>,
+    ) {
         let scale = dpi.max(96) as f32 / 96.0;
         let to_rect = |a: Area, pad: f32| RECT {
             left: work.left + ((a.x - pad) * scale).floor() as i32,
@@ -116,7 +132,9 @@ impl ChromeLayout {
             right: work.left + ((a.x + a.w + pad) * scale).ceil() as i32,
             bottom: work.top + ((a.y + a.h + pad) * scale).ceil() as i32,
         };
-        out.push(to_rect(self.pill, 0.0));
+        if pill_visible {
+            out.push(to_rect(self.pill, 0.0));
+        }
         if !locked {
             out.push(to_rect(Self::drag_strip(card), 0.0));
             out.push(to_rect(self.resize_handle, 0.0));
@@ -246,6 +264,21 @@ pub fn draw_chrome(
                 hover_bg,
             )?;
         }
+        if hovered_hit == Some(ChromeHit::Close(index)) {
+            let close_hover_bg = if light {
+                rgba([239, 68, 68], 0.16)
+            } else {
+                rgba([239, 68, 68], 0.24)
+            };
+            canvas.fill_circle(
+                D2D_POINT_2F {
+                    x: layout.close_center[0],
+                    y: layout.close_center[1],
+                },
+                layout.button_radius,
+                close_hover_bg,
+            )?;
+        }
 
         // 左侧：设置齿轮图标（柔和薰衣草紫/灰紫，贴合图 1）
         let gear_color = if hovered_hit == Some(ChromeHit::Settings(index)) {
@@ -266,7 +299,7 @@ pub fn draw_chrome(
             gear_color,
         )?;
 
-        // 右侧：锁定 / 解锁图标（未锁为图 1 暖橙色开锁，已锁为紫蓝闭锁）
+        // 中间：锁定 / 解锁图标（未锁为图 1 暖橙色开锁，已锁为紫蓝闭锁）
         draw_lock_icon(
             canvas,
             layout.lock_center[0],
@@ -274,6 +307,25 @@ pub fn draw_chrome(
             locked,
             light,
             hovered_hit == Some(ChromeHit::Lock(index)),
+        )?;
+
+        // 右侧：快速关闭图标（悬停呈红色警示提示）
+        let close_color = if hovered_hit == Some(ChromeHit::Close(index)) {
+            if light {
+                rgba([220, 38, 38], 0.98)
+            } else {
+                rgba([248, 113, 113], 0.98)
+            }
+        } else if light {
+            rgba([139, 130, 173], 0.92)
+        } else {
+            rgba([203, 213, 225], 0.90)
+        };
+        draw_close_icon(
+            canvas,
+            layout.close_center[0],
+            layout.close_center[1],
+            close_color,
         )?;
 
         // 右下角缩放圆弧角标（仅未锁定时绘制）
@@ -399,6 +451,40 @@ fn draw_lock_icon(
         D2D_POINT_2F { x: cx, y: cy + 4.5 },
         1.2,
         hole,
+    )?;
+    Ok(())
+}
+
+fn draw_close_icon(
+    canvas: &Canvas,
+    cx: f32,
+    cy: f32,
+    color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+) -> Result<()> {
+    let r = 4.4;
+    canvas.stroke_line(
+        D2D_POINT_2F {
+            x: cx - r,
+            y: cy - r,
+        },
+        D2D_POINT_2F {
+            x: cx + r,
+            y: cy + r,
+        },
+        1.9,
+        color,
+    )?;
+    canvas.stroke_line(
+        D2D_POINT_2F {
+            x: cx + r,
+            y: cy - r,
+        },
+        D2D_POINT_2F {
+            x: cx - r,
+            y: cy + r,
+        },
+        1.9,
+        color,
     )?;
     Ok(())
 }

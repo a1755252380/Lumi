@@ -485,11 +485,8 @@ fn parse_lyrics(bytes: &[u8]) -> Option<crate::lyrics::Lyrics> {
                 .parse::<i32>()
                 .ok()
         })
-        .unwrap_or_default() as f32
-        / 1000.0;
-    for line in &mut lyrics.lines {
-        line.t = (line.t + offset).max(0.0);
-    }
+        .unwrap_or_default();
+    crate::lyrics::shift_lyrics(&mut lyrics, offset);
     lyrics.synced.then_some(lyrics)
 }
 

@@ -49,24 +49,25 @@ struct View {
     config: Visualizer,
 }
 
-// Slint 使用自己的事件循环，宿主只发送有变化的视图。隐藏时销毁组件，不轮询 UI 队列。
+// Slint 使用自己的事件循环，宿主只发送有变化的视图，闲置回收由单次定时器触发。
 type Update = (View, mpsc::Sender<Action>);
 static NEXT: Mutex<Option<Update>> = Mutex::new(None);
-thread_local! {static UI:RefCell<Option<SpectrumTools>>=const {RefCell::new(None)};}
+thread_local! {
+    static UI: RefCell<Option<SpectrumTools>> = const { RefCell::new(None) };
+    static IDLE_RELEASE: slint::Timer = slint::Timer::default();
+}
 
 fn publish(update: Option<Update>) {
     *NEXT.lock().unwrap() = update;
     crate::host::slint_loop::invoke(refresh);
 }
 fn refresh() {
+    let Some((view, tx)) = NEXT.lock().unwrap().clone() else {
+        IDLE_RELEASE.with(|timer| crate::host::slint_loop::hide_tools(&UI, timer));
+        return;
+    };
+    IDLE_RELEASE.with(slint::Timer::stop);
     UI.with_borrow_mut(|slot| {
-        let Some((view, tx)) = NEXT.lock().unwrap().clone() else {
-            // 保留已设置好 WS_EX_TOOLWINDOW 的窗口实例，仅隐藏，避免反复重建导致任务栏闪现。
-            if let Some(ui) = slot.as_ref() {
-                let _ = ui.hide();
-            }
-            return;
-        };
         if slot.is_none() {
             match SpectrumTools::new() {
                 Ok(ui) => *slot = Some(ui),
@@ -157,6 +158,7 @@ fn refresh() {
         ui.window().set_size(target_size);
         let was_hidden = !ui.window().is_visible();
         if was_hidden {
+            apply_window_style(ui);
             if let Err(e) = ui.show() {
                 eprintln!("无法显示频谱工具栏: {e}");
                 return;
@@ -177,11 +179,14 @@ unsafe fn remove_taskbar_tab(hwnd: HWND) {
     };
     use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         if let Ok(list) = CoCreateInstance::<_, ITaskbarList>(&TaskbarList, None, CLSCTX_INPROC_SERVER)
             && list.HrInit().is_ok()
         {
             let _ = list.DeleteTab(hwnd);
+        }
+        if initialized {
+            windows::Win32::System::Com::CoUninitialize();
         }
     }
 }
@@ -801,10 +806,7 @@ fn native_spectrum_toolbar_snapshot() {
     compact.bounds.right = compact.bounds.left + 70;
     compact.bounds.bottom = compact.bounds.top + 34;
     *NEXT.lock().unwrap() = Some((compact, tx.clone()));
-    slint::BackendSelector::new()
-        .backend_name("winit".into())
-        .select()
-        .unwrap();
+    crate::host::slint_loop::tools_backend().select().unwrap();
     refresh();
     slint::Timer::single_shot(std::time::Duration::from_millis(200), move || {
         UI.with_borrow(|slot| {
@@ -854,6 +856,17 @@ fn native_spectrum_toolbar_snapshot() {
 #[test]
 #[ignore = "需要 Windows 桌面，单独运行"]
 fn native_spectrum_toolbar_reopens_after_close() {
+    verify_toolbar_reopen(false);
+}
+
+#[test]
+#[ignore = "需要 Windows 桌面，等待真实闲置回收周期，单独运行"]
+fn native_tools_release_and_recreate_after_idle() {
+    verify_toolbar_reopen(true);
+}
+
+#[cfg(test)]
+fn verify_toolbar_reopen(wait_for_release: bool) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use slint::platform::{PointerEventButton, WindowEvent};
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
@@ -882,10 +895,7 @@ fn native_spectrum_toolbar_reopens_after_close() {
     compact.bounds.bottom = compact.bounds.top + 34;
 
     *NEXT.lock().unwrap() = Some((compact.clone(), tx1.clone()));
-    slint::BackendSelector::new()
-        .backend_name("winit".into())
-        .select()
-        .unwrap();
+    crate::host::slint_loop::tools_backend().select().unwrap();
     refresh();
 
     let expanded_1 = expanded.clone();
@@ -921,8 +931,10 @@ fn native_spectrum_toolbar_reopens_after_close() {
         });
         // 4. Re-show compact with a new channel (same as Editor::poll after re-hover)
         let (tx2, rx2) = mpsc::channel();
+        assert!(IDLE_RELEASE.with(slint::Timer::running));
         *NEXT.lock().unwrap() = Some((compact_2, tx2.clone()));
         refresh();
+        assert!(!IDLE_RELEASE.with(slint::Timer::running));
         let expanded_2 = expanded.clone();
         slint::Timer::single_shot(std::time::Duration::from_millis(200), move || {
             UI.with_borrow(|slot| {
@@ -959,11 +971,48 @@ fn native_spectrum_toolbar_reopens_after_close() {
             assert_eq!(rx2.try_recv().unwrap(), ("open".into(), 0));
             *NEXT.lock().unwrap() = Some((expanded_2, tx2));
             refresh();
-            UI.with_borrow(|slot| {
-                let ui = slot.as_ref().unwrap();
-                let _ = ui.hide();
+            if !wait_for_release {
+                UI.with_borrow(|slot| slot.as_ref().unwrap().hide().unwrap());
+                slint::quit_event_loop().unwrap();
+                return;
+            }
+            let previous = UI.with_borrow(|slot| {
+                let provider = slot.as_ref().unwrap().window().window_handle();
+                let RawWindowHandle::Win32(raw) = provider.window_handle().unwrap().as_raw() else {
+                    unreachable!()
+                };
+                HWND(raw.hwnd.get() as _)
             });
-            slint::quit_event_loop().unwrap();
+            let pending = NEXT.lock().unwrap().take();
+            refresh();
+            let wait = crate::host::slint_loop::TOOL_IDLE_TIMEOUT + std::time::Duration::from_secs(2);
+            slint::Timer::single_shot(wait, move || {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    GWL_EXSTYLE, GetWindowLongPtrW, IsWindow, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+                };
+                UI.with_borrow(|slot| assert!(slot.is_none()));
+                assert!(!unsafe { IsWindow(previous) }.as_bool());
+                *NEXT.lock().unwrap() = pending;
+                refresh();
+                slint::Timer::single_shot(std::time::Duration::from_millis(500), || {
+                    UI.with_borrow(|slot| {
+                        let ui = slot.as_ref().unwrap();
+                        let provider = ui.window().window_handle();
+                        let RawWindowHandle::Win32(raw) = provider.window_handle().unwrap().as_raw() else {
+                            unreachable!()
+                        };
+                        let hwnd = HWND(raw.hwnd.get() as _);
+                        unsafe {
+                            assert!(IsWindowVisible(hwnd).as_bool());
+                            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                            assert_ne!(style & WS_EX_TOOLWINDOW.0, 0);
+                            assert_eq!(style & WS_EX_APPWINDOW.0, 0);
+                        }
+                        ui.hide().unwrap();
+                    });
+                    slint::quit_event_loop().unwrap();
+                });
+            });
         });
     });
 

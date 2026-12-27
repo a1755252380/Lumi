@@ -58,6 +58,17 @@ pub enum Change {
         extras: Option<Box<(crate::widget_edit::WidgetExtras, crate::widget_edit::WidgetExtras)>>,
     },
     ToggleQuickWidget { kind: usize, on: bool },
+    DailyCountdown {
+        items: Vec<lumi_core::desktop_layout::CountdownItem>,
+        active_index: usize,
+    },
+    DailyTodos {
+        todos: Vec<lumi_core::desktop_layout::Todo>,
+        hide_done: bool,
+    },
+    DailyWidgetToggle { kind: usize, on: bool },
+    DailyEnableWidgets,
+    DailyClipboard(bool),
     ToggleOsdTakeover(bool),
     SpectrumColor([u8; 3]),
     LyricsOffset(i32),
@@ -211,6 +222,27 @@ impl Edit {
                 } else {
                     config.widgets.toggle(kind, on);
                 }
+            }
+            Change::DailyCountdown { ref items, active_index } => {
+                config.widgets.countdown_items = items.clone();
+                config.widgets.countdown_active_index = active_index;
+                config.widgets.sync_active_countdown_fields();
+            }
+            Change::DailyTodos { ref todos, hide_done } => {
+                config.widgets.todos = todos.clone();
+                config.widgets.cards[7].hide_done = hide_done;
+            }
+            Change::DailyWidgetToggle { kind, on } => {
+                config.widgets.toggle(kind, on);
+                if on && !config.widgets.enabled {
+                    config.widgets.enabled = true;
+                }
+            }
+            Change::DailyEnableWidgets => {
+                config.widgets.enabled = true;
+            }
+            Change::DailyClipboard(on) => {
+                config.clipboard.enabled = on;
             }
             Change::ToggleOsdTakeover(on) => {
                 config.aesthetics.osd_takeover_volume_brightness = on;
@@ -519,6 +551,39 @@ mod tests {
         assert!(config.widgets.ambient);
         Edit::new(&config, 0, Change::ToggleQuickWidget { kind: 0, on: false }).apply(&mut config);
         assert!(config.widgets.enabled && !config.widgets.clock_enabled);
+    }
+
+    #[test]
+    fn daily_tools_changes_update_widgets_and_clipboard() {
+        let mut config = AppConfig::default();
+        assert!(!config.widgets.enabled);
+        Edit::new(&config, 0, Change::DailyWidgetToggle { kind: 3, on: true }).apply(&mut config);
+        assert!(config.widgets.enabled && config.widgets.countdown_enabled);
+
+        let items = vec![
+            lumi_core::desktop_layout::CountdownItem {
+                title: "发布日".into(),
+                target_date: "2027-06-01".into(),
+            },
+            lumi_core::desktop_layout::CountdownItem {
+                title: "周年".into(),
+                target_date: "2027-10-01".into(),
+            },
+        ];
+        Edit::new(&config, 0, Change::DailyCountdown { items, active_index: 1 }).apply(&mut config);
+        assert_eq!(config.widgets.countdown_title, "周年");
+        assert_eq!(config.widgets.countdown_target_date, "2027-10-01");
+
+        let todos = vec![lumi_core::desktop_layout::Todo {
+            text: "测试待办".into(),
+            done: true,
+        }];
+        Edit::new(&config, 0, Change::DailyTodos { todos, hide_done: true }).apply(&mut config);
+        assert_eq!(config.widgets.todos.len(), 1);
+        assert!(config.widgets.cards[7].hide_done);
+
+        Edit::new(&config, 0, Change::DailyClipboard(false)).apply(&mut config);
+        assert!(!config.clipboard.enabled);
     }
 
     #[test]

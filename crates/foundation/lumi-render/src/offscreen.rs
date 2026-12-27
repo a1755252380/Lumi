@@ -84,3 +84,41 @@ impl OffscreenSurface {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+
+    #[test]
+    fn shared_device_preserves_pixels_across_dpi_and_surface_changes() -> Result<()> {
+        fn frame(surface: &OffscreenSurface, dpi: u32) -> Result<Vec<u8>> {
+            let mut pixels = vec![0; 64 * 64 * 4];
+            surface.draw_rgba(dpi, &mut pixels, |canvas| {
+                canvas.fill_circle(
+                    D2D_POINT_2F { x: 16.5, y: 16.5 },
+                    12.25,
+                    D2D1_COLOR_F {
+                        r: 0.8,
+                        g: 0.3,
+                        b: 0.1,
+                        a: 0.75,
+                    },
+                )
+            })?;
+            Ok(pixels)
+        }
+
+        let reference = frame(&OffscreenSurface::new(64, 64)?, 96)?;
+        assert!(reference.iter().any(|&byte| byte != 0));
+        let first = OffscreenSurface::new(64, 64)?;
+        let second = OffscreenSurface::new(64, 64)?;
+        assert!(Rc::ptr_eq(&first.device.d3d, &second.device.d3d));
+        assert_eq!(frame(&second, 96)?, reference);
+        assert_ne!(frame(&first, 144)?, reference);
+        assert_eq!(frame(&second, 96)?, reference);
+        drop(first);
+        assert_eq!(frame(&second, 96)?, reference);
+        Ok(())
+    }
+}

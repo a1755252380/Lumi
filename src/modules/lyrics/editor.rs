@@ -47,6 +47,7 @@ type Update = (View, mpsc::Sender<Action>);
 static NEXT: Mutex<Option<Update>> = Mutex::new(None);
 thread_local! {
     static UI: RefCell<Option<LyricsTools>> = const { RefCell::new(None) };
+    static IDLE_RELEASE: slint::Timer = slint::Timer::default();
 }
 
 fn publish(update: Option<Update>) {
@@ -55,14 +56,12 @@ fn publish(update: Option<Update>) {
 }
 
 fn refresh() {
+    let Some((view, tx)) = NEXT.lock().unwrap().clone() else {
+        IDLE_RELEASE.with(|timer| crate::host::slint_loop::hide_tools(&UI, timer));
+        return;
+    };
+    IDLE_RELEASE.with(slint::Timer::stop);
     UI.with_borrow_mut(|slot| {
-        let Some((view, tx)) = NEXT.lock().unwrap().clone() else {
-            // 保留已设置好 WS_EX_TOOLWINDOW 的窗口实例，仅隐藏，避免反复重建导致任务栏闪现。
-            if let Some(ui) = slot.as_ref() {
-                let _ = ui.hide();
-            }
-            return;
-        };
         if slot.is_none() {
             match LyricsTools::new() {
                 Ok(ui) => *slot = Some(ui),
@@ -164,6 +163,7 @@ fn refresh() {
         ui.window().set_size(target_size);
         let was_hidden = !ui.window().is_visible();
         if was_hidden {
+            apply_window_style(ui);
             if let Err(e) = ui.show() {
                 eprintln!("无法显示桌面歌词工具栏: {e}");
                 return;
@@ -184,11 +184,14 @@ unsafe fn remove_taskbar_tab(hwnd: HWND) {
     };
     use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         if let Ok(list) = CoCreateInstance::<_, ITaskbarList>(&TaskbarList, None, CLSCTX_INPROC_SERVER)
             && list.HrInit().is_ok()
         {
             let _ = list.DeleteTab(hwnd);
+        }
+        if initialized {
+            windows::Win32::System::Com::CoUninitialize();
         }
     }
 }

@@ -694,6 +694,7 @@ impl Session {
             return;
         }
         let old = self.draft.clone();
+        let old_locks = self.lock_overridden.clone();
         let mut content = (i >= layout::COUNT
             && i < self.draft.slot_count()
             && matches!(
@@ -705,7 +706,8 @@ impl Session {
         let mut redraw = Some(i);
         match action {
             "undo" | "redo" => {
-                self.history.step(cfg, action == "redo");
+                self.history
+                    .step_with_locks(cfg, &mut self.lock_overridden, action == "redo");
                 self.editor
                     .set_event_name(cfg.countdown_title.as_str().into());
                 self.editor
@@ -924,6 +926,13 @@ impl Session {
             "event" => {
                 cfg.countdown_title = self.editor.get_event_name().to_string();
                 cfg.countdown_target_date = self.editor.get_event_date().trim().to_string();
+                if i < layout::COUNT && !cfg.countdown_items.is_empty() {
+                    let active = cfg
+                        .countdown_active_index
+                        .min(cfg.countdown_items.len() - 1);
+                    cfg.countdown_items[active].title = cfg.countdown_title.clone();
+                    cfg.countdown_items[active].target_date = cfg.countdown_target_date.clone();
+                }
                 if n == 1
                     && !cfg.countdown_target_date.is_empty()
                     && widgets::days_until(&cfg.countdown_target_date).is_none()
@@ -962,7 +971,8 @@ impl Session {
         if let Some(src) = content {
             self.draft.set_content(i, &src);
         }
-        self.history.record(old, &self.draft, action, i);
+        self.history
+            .record_with_locks(old, old_locks, &self.draft, &self.lock_overridden, action, i);
         self.refresh(redraw);
     }
 }
@@ -1060,6 +1070,12 @@ impl Controller {
         ui: &SettingsCenter,
         shell: Option<std::sync::mpsc::Sender<()>>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // 进入编辑前先同步磁盘最新状态（如刚在日常桌面锁定/解锁组件但热重载尚未防抖触发）
+        if self.state.borrow().file.pending_count() == 0
+            && let Ok(disk) = AppConfig::load(&self.path)
+        {
+            self.state.borrow_mut().file.accept_external(disk);
+        }
         let (mut draft, persona_name, extras, devices) = {
             let state = self.state.borrow();
             let cfg = &state.file.config;
@@ -1095,7 +1111,14 @@ impl Controller {
             for i in 0..prior.slot_count() {
                 prior.card_mut(i).locked = false;
             }
-            history.record(prior, &draft, "restore", 0);
+            history.record_with_locks(
+                prior,
+                lock_overridden.clone(),
+                &draft,
+                &lock_overridden,
+                "restore",
+                0,
+            );
         }
         ed.set_dark(ui.global::<Theme>().get_dark_mode());
         // 默认采用图 1 深色半透明 HUD 风格（支持面板内独立切换深浅，不影响真实桌面组件）
@@ -1195,6 +1218,7 @@ impl Controller {
                     return;
                 }
                 let old = s.draft.clone();
+                let old_locks = s.lock_overridden.clone();
                 // 指针捕获允许拖出编辑窗口。用源屏 DPI 换算物理坐标，再映射到目标工作区。
                 let px = s.work.left as f32 + (x + a.w / 2.) * s.dpi as f32 / 96.;
                 let py = s.work.top as f32 + (y + a.h / 2.) * s.dpi as f32 / 96.;
@@ -1214,7 +1238,8 @@ impl Controller {
                             .round()
                             .clamp(0., 10000.) as i32,
                     ]);
-                    s.history.record(old, &s.draft, "place", i);
+                    s.history
+                        .record_with_locks(old, old_locks, &s.draft, &s.lock_overridden, "place", i);
                     s.sync_bounds();
                     s.refresh(None);
                     return;
@@ -1240,7 +1265,8 @@ impl Controller {
                     },
                 );
                 s.draft.card_mut(i).center = Some(snapped.center(s.screen));
-                s.history.record(old, &s.draft, "place", i);
+                s.history
+                    .record_with_locks(old, old_locks, &s.draft, &s.lock_overridden, "place", i);
                 s.refresh(Some(i));
             }
         });
@@ -1254,6 +1280,7 @@ impl Controller {
                     return;
                 }
                 let old = s.draft.clone();
+                let old_locks = s.lock_overridden.clone();
                 let value = if (97..=103).contains(&size) {
                     100
                 } else {
@@ -1264,7 +1291,14 @@ impl Controller {
                 } else {
                     s.draft.card_mut(n as usize).scale = value
                 }
-                s.history.record(old, &s.draft, "resize", n as usize);
+                s.history.record_with_locks(
+                    old,
+                    old_locks,
+                    &s.draft,
+                    &s.lock_overridden,
+                    "resize",
+                    n as usize,
+                );
                 s.refresh(Some(n as usize));
             }
         });
@@ -1842,6 +1876,22 @@ mod tests {
         assert!(saved.widgets.card(0).center.is_some());
         assert_eq!(saved.widgets.clock_scale, 120);
         assert_eq!(saved.widgets.card(0).ambient, Some(true));
+
+        // 3) 磁盘锁态在热重载前刚变化时，进入编辑应读取最新磁盘锁态；锁定后撤销应恢复原锁态
+        let mut disk_latest = saved.clone();
+        disk_latest.widgets.card_mut(0).locked = false;
+        disk_latest.widgets.card_mut(1).locked = true;
+        disk_latest.save(&path).unwrap();
+        ctl.open_desktop(&ui, None).unwrap();
+        let ed = ctl.desktop.borrow().as_ref().unwrap().editor.clone_strong();
+        ed.invoke_action("lock".into(), 0);
+        ed.invoke_action("lock".into(), 1);
+        ed.invoke_action("undo".into(), 0);
+        ed.invoke_finish(true);
+        wait();
+        let after_undo = AppConfig::load(&path).unwrap();
+        assert!(after_undo.widgets.card(0).locked);
+        assert!(after_undo.widgets.card(1).locked);
 
         ui.hide().unwrap();
         let _ = std::fs::remove_file(path.with_extension("widgets.lock"));

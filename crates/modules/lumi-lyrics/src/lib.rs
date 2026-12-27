@@ -341,6 +341,7 @@ mod tests {
             ],
             translation: None,
             bg_vocal: None,
+            bg_spans: Vec::new(),
             is_duet: false,
             is_interlude: false,
         };
@@ -453,15 +454,24 @@ mod tests {
                     translation: Some(format!("Line {i} · translation")),
                     spans: vec![],
                     bg_vocal: None,
+                    bg_spans: Vec::new(),
                     is_duet: false,
                     is_interlude: false,
                 })
                 .collect(),
             ..Default::default()
         };
+        // 可选压力模式复用同一离屏设备，固定输入方便对比排版缓存前后的开销。
+        let stress = std::env::var_os("LUMI_LYRICS_STRESS").is_some();
+        let started = std::time::Instant::now();
         for style in lumi_core::config::DesktopLyrics::STYLES {
             let mut engine = LyricsEngine::new();
-            for position in [0.0, 301.0, 303.95] {
+            for position in
+                [0.0, 301.0, 303.95]
+                    .into_iter()
+                    .cycle()
+                    .take(if stress { 150 } else { 3 })
+            {
                 let input = LyricsFrameInput {
                     width: 324.0,
                     height: 210.0,
@@ -504,6 +514,9 @@ mod tests {
                 }
             }
         }
+        if stress {
+            eprintln!("lyrics 1050 frames: {:?}", started.elapsed());
+        }
         Ok(())
     }
 
@@ -518,6 +531,7 @@ mod tests {
             translation: Some("Starlight in my pocket".into()),
             spans: vec![],
             bg_vocal: None,
+            bg_spans: Vec::new(),
             is_duet: false,
             is_interlude: interlude,
         };

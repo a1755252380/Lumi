@@ -9,7 +9,7 @@ pub mod weather;
 #[allow(unused_imports)]
 pub use audio::{
     SpectrumCapture, audio_title, cycle_audio, refresh_endpoints, select_endpoint,
-    toggle_output_mute, wheel_volume,
+    set_music_or_output_volume, toggle_music_or_output_mute, toggle_output_mute, wheel_volume,
 };
 #[allow(unused_imports)]
 pub use media::{BridgeConnection, ExternalMedia, Lyrics, MediaSource};

@@ -235,7 +235,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git push --force $authUrl --tags
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        #新增
+
+      
+      - name: 🌐 Sync Lumi-plugins repository and tags to Gitee
+        shell: pwsh
+        env:
+          GITEE_PLUGINS_REPO: ${{ vars.GITEE_PLUGINS_REPO || secrets.GITEE_PLUGINS_REPO }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          if (-not $env:GITEE_PLUGINS_REPO -or -not $env:GITEE_TOKEN) {
+            Write-Host "GITEE_PLUGINS_REPO or GITEE_TOKEN not configured, skipping Gitee plugins mirror push."
+            exit 0
+          }
+          Write-Host "::add-mask::$($env:GITEE_TOKEN)"
+          $authUrl = $env:GITEE_PLUGINS_REPO.Trim() -replace "^https://", "https://oauth2:$($env:GITEE_TOKEN)@"
+          Push-Location ".\lumi-plugins-repo"
+          git push --force $authUrl HEAD:main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git tag -f $env:TAG_NAME
+          git push --force $authUrl "refs/tags/$($env:TAG_NAME)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+      
       - name: 🚀 Create Gitee Plugin Release and upload assets
         shell: pwsh
         env:
@@ -266,9 +287,15 @@ jobs:
           $releaseId = $null
           try {
             $existing = Invoke-RestMethod -Method Get -Uri "https://gitee.com/api/v5/repos/$owner/$repo/releases/tags/$tag?access_token=$($env:GITEE_TOKEN)"
-            $releaseId = $existing.id
-            Write-Host "Gitee Plugin Release for $tag already exists (ID: $releaseId)."
+            if ($existing -and $existing.id) {
+              $releaseId = $existing.id
+              Write-Host "Gitee Plugin Release for $tag already exists (ID: $releaseId)."
+            }
           } catch {
+            Write-Host "Gitee Plugin Release for $tag not found, creating a new one..."
+          }
+
+          if (-not $releaseId) {
             $payload = @{
               access_token     = $env:GITEE_TOKEN
               tag_name         = $tag
@@ -282,6 +309,9 @@ jobs:
               -ContentType "application/json; charset=utf-8" `
               -Body ([System.Text.Encoding]::UTF8.GetBytes($payload))
             $releaseId = $created.id
+            if (-not $releaseId) {
+              throw "Failed to obtain release ID after creating Gitee Plugin Release for $tag."
+            }
             Write-Host "Created Gitee Plugin Release for $tag (ID: $releaseId)."
           }
 

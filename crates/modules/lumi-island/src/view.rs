@@ -677,7 +677,7 @@ pub fn hit_test(width: f32, height: f32, x: f32, y: f32, state: &IslandState) ->
                 return Some(IslandHit::TogglePanelLyrics);
             }
             if let Some(bar) = layout.volume_bar
-                && output_device(state).is_some()
+                && music_volume_state(state).is_some()
             {
                 let strip = rect(bar.left - 5.0, bar.top - 10.0, bar.right + 5.0, bar.bottom + 10.0);
                 if contains(strip, x, y) {
@@ -685,7 +685,7 @@ pub fn hit_test(width: f32, height: f32, x: f32, y: f32, state: &IslandState) ->
                     return Some(IslandHit::SetOutputVolume { fraction });
                 }
             }
-            if contains(layout.volume, x, y) && output_device(state).is_some() {
+            if contains(layout.volume, x, y) && music_volume_state(state).is_some() {
                 return Some(IslandHit::ToggleOutputMute);
             }
             if state.media.as_ref().is_some_and(|media| !media.source_app.is_empty())
@@ -3754,15 +3754,23 @@ fn output_device(state: &IslandState) -> Option<&AudioEndpoint> {
         .find(|device| device.is_default)
 }
 
+fn music_volume_state(state: &IslandState) -> Option<(f32, bool)> {
+    if let Some((percent, muted)) = state.media.as_ref().and_then(|media| media.volume) {
+        return Some(((percent.min(100) as f32) / 100.0, muted));
+    }
+    output_device(state).map(|device| (device.volume.clamp(0.0, 1.0), device.muted))
+}
+
 fn speaker_chip(
     canvas: &Canvas,
     bounds: D2D_RECT_F,
     state: &IslandState,
     palette: &Palette,
 ) -> Result<()> {
-    let device = output_device(state);
+    let volume = music_volume_state(state);
+    let muted = volume.is_some_and(|(_, muted)| muted);
     let hovered = state.hovered_hit == Some(IslandHit::ToggleOutputMute);
-    let ink = if device.is_some_and(|device| !device.muted) {
+    let ink = if volume.is_some_and(|(_, muted)| !muted) {
         palette.ink
     } else {
         palette.muted
@@ -3783,7 +3791,7 @@ fn speaker_chip(
         y: y + dy,
     });
     canvas.fill_polygon(&points, ink)?;
-    if device.is_some_and(|device| device.muted) {
+    if muted {
         canvas.label("×", rect(x + 0.5, y - 7.0, x + 8.5, y + 7.0), 11.0, ink)
     } else {
         canvas.solid_round_rects(
@@ -4030,11 +4038,11 @@ fn draw_media(
     }
     speaker_chip(canvas, layout.volume, state, palette)?;
     if let Some(bar) = layout.volume_bar {
-        let device = output_device(state);
-        let vol = device.map_or(0.0, |d| if d.muted { 0.0 } else { d.volume.clamp(0.0, 1.0) });
-        let fill_ink = if device.is_some() { palette.ink } else { palette.muted };
+        let volume = music_volume_state(state);
+        let vol = volume.map_or(0.0, |(level, muted)| if muted { 0.0 } else { level });
+        let fill_ink = if volume.is_some() { palette.ink } else { palette.muted };
         draw_level(canvas, bar, vol, palette.track, fill_ink)?;
-        if let Some(device) = device {
+        if let Some((_, muted)) = volume {
             let hovered = matches!(state.hovered_hit, Some(IslandHit::SetOutputVolume { .. }));
             let tx = bar.left + (bar.right - bar.left) * vol;
             let ty = (bar.top + bar.bottom) * 0.5;
@@ -4043,7 +4051,7 @@ fn draw_media(
                 state.hovered_hit,
                 Some(IslandHit::SetOutputVolume { .. } | IslandHit::ToggleOutputMute)
             ) {
-                let text = if device.muted {
+                let text = if muted {
                     "静音".to_string()
                 } else {
                     format!("{}%", (vol * 100.0).round() as u32)
@@ -4603,6 +4611,45 @@ mod tests {
             Some(IslandHit::SetOutputVolume { fraction }) => assert!((fraction - 0.5).abs() < 0.01),
             other => panic!("expected SetOutputVolume, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn music_volume_state_prefers_player_volume_and_hits_without_default_output() {
+        let config = Island { island_icon_nav: true, ..Island::default() };
+        let mut state = IslandState::new(&config);
+        state.set_mode(IslandMode::Expanded);
+        state.update_media(Some(MediaSessionInfo {
+            title: "Track".into(),
+            source_app: "Chrome".into(),
+            volume: Some((65, false)),
+            ..Default::default()
+        }));
+        state.select_page(IslandPage::Media);
+        state.advance(std::time::Duration::from_secs(1));
+        assert_eq!(music_volume_state(&state), Some((0.65, false)));
+        let (width, height) = state.expanded_size_dips();
+        let layout = Layout::new(width, height, &state);
+        let bar = layout.volume_bar.expect("volume bar");
+        let btn_y = (layout.volume.top + layout.volume.bottom) * 0.5;
+        let bar_y = (bar.top + bar.bottom) * 0.5;
+        assert_eq!(
+            hit_test(width, height, layout.volume.left + 12.0, btn_y, &state),
+            Some(IslandHit::ToggleOutputMute)
+        );
+        assert_eq!(
+            hit_test(width, height, bar.left, bar_y, &state),
+            Some(IslandHit::SetOutputVolume { fraction: 0.0 })
+        );
+        state.update_endpoints(
+            AudioFlow::Render,
+            vec![AudioEndpoint {
+                is_default: true,
+                volume: 0.2,
+                muted: true,
+                ..device(AudioFlow::Render, "speakers")
+            }],
+        );
+        assert_eq!(music_volume_state(&state), Some((0.65, false)));
     }
 
     #[test]

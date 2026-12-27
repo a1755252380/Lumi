@@ -161,6 +161,25 @@ fn post_to_resident(message: u32, value: usize, lp: LPARAM) -> bool {
     }
 }
 
+pub fn taskbar_status(recheck: bool) -> slint::SharedString {
+    use lumi_core::settings_ipc::*;
+    // SAFETY: 只读宿主发布的状态值。复查请求不包含指针，也不等待宿主响应。
+    unsafe {
+        let Ok(host) = FindWindowW(HOST_CLASS, None) else { return "".into() };
+        if recheck && PostMessageW(host, TASKBAR_RECHECK, WPARAM(1), LPARAM(0)).is_err() {
+            return "无法请求宿主重新检测，请稍后重试。".into();
+        }
+        if recheck { return "正在重新检测任务栏…".into(); }
+        match GetPropW(host, TASKBAR_STATUS).0 as usize {
+            TASKBAR_CHECKING => "正在检查 Windows 原生任务栏，暂未应用美化。",
+            TASKBAR_REPLACED => "当前使用非 Windows 原生任务栏，已暂停美化。恢复原生任务栏后将自动重试。",
+            TASKBAR_UNKNOWN => "无法确认 Windows 原生任务栏，已暂停美化并保留设置。请在资源管理器就绪后重新检测。",
+            TASKBAR_ENHANCED => "检测到任务栏增强工具。若出现样式冲突，可关闭微光的任务栏美化。",
+            _ => "",
+        }.into()
+    }
+}
+
 pub fn animations_enabled() -> bool {
     let mut enabled = BOOL(1);
     let result = unsafe {

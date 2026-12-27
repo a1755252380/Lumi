@@ -568,7 +568,7 @@ impl Surface {
     fn create_swap_chain(device: &Device, size: (u32, u32)) -> Result<IDXGISwapChain1> {
         unsafe {
             device.factory.CreateSwapChainForComposition(
-                &device.d3d,
+                device.d3d.as_ref(),
                 &DXGI_SWAP_CHAIN_DESC1 {
                     Width: size.0,
                     Height: size.1,

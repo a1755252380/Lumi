@@ -255,36 +255,38 @@ export component CompanionChatView inherits Rectangle {
     callback dock-chat(bool);
     callback fold-chat;
 
-    // =========================================================================
-    // Pure Black & Pure White Borderless Shadow Palette (Matches lumi_1_1.html)
-    // =========================================================================
+    // 嵌入页由设置中心绘制底材，消息区透出同一层背景，避免重复叠加不透明底色。
+    private property <bool> floating: root.embedded && Theme.seamless;
+    private property <bool> glass: root.embedded && Theme.glass;
     private property <bool> dk: Theme.dark-mode;
-    private property <color> win-bg: dk ? (root.docked ? #000000 : #0D0D0F) : #FFFFFF;
-    private property <color> canvas-bg: dk ? (root.docked ? #000000 : #09090B) : #F6F7F9;
-    private property <color> composer-bg: dk ? (root.docked ? #000000 : #0D0D0F) : #FFFFFF;
-    private property <color> surface-bg: dk ? #17171B : #EFEFF3;
-    private property <color> hover-bg: dk ? #FFFFFF12 : #0F172A0E;
-    private property <color> divider-bg: dk ? #FFFFFF0D : #0F172A0D;
-    private property <color> bubble-ai-bg: dk ? #1A1A1E : #FFFFFF;
-    private property <color> bubble-ai-fg: dk ? #F3F4F6 : #141417;
+    private property <color> win-bg: root.embedded ? Theme.bg-card : dk ? (root.docked ? #000000 : #0D0D0F) : #FFFFFF;
+    private property <color> canvas-bg: root.embedded ? transparent : dk ? (root.docked ? #000000 : #09090B) : #F6F7F9;
+    private property <brush> composer-bg: !root.embedded ? root.win-bg : root.floating ? Theme.float-face : Theme.card-brush;
+    private property <color> surface-bg: root.embedded ? Theme.bg-control : dk ? #17171B : #EFEFF3;
+    private property <color> hover-bg: root.embedded ? Theme.bg-card-hover : dk ? #FFFFFF12 : #0F172A0E;
+    private property <color> divider-bg: root.embedded ? Theme.border-subtle : dk ? #FFFFFF0D : #0F172A0D;
+    private property <color> bubble-ai-bg: root.embedded ? Theme.seamless ? Theme.float-face : Theme.glass ? Theme.input-bg : Theme.bg-card : dk ? #1A1A1E : #FFFFFF;
+    private property <color> bubble-ai-fg: root.embedded ? Theme.text-primary : dk ? #F3F4F6 : #141417;
     private property <color> bubble-user-bg: dk ? #26262B : #141417;
     private property <color> bubble-user-fg: #FFFFFF;
     private property <color> quote-ai-bg: dk ? #FFFFFF0F : #0F172A0E;
     private property <color> quote-user-bg: dk ? #FFFFFF17 : #FFFFFF1F;
-    private property <color> fg-primary: dk ? #F3F4F6 : #141417;
-    private property <color> fg-secondary: dk ? #9CA0AA : #5E626E;
-    private property <color> fg-muted: dk ? #606470 : #8E93A0;
-    private property <color> accent-c: dk ? #60A5FA : #3B82F6;
-    private property <color> accent-soft-c: dk ? #60A5FA29 : #3B82F61F;
-    private property <color> bubble-shadow: dk ? #00000052 : #0F172A12;
+    private property <color> fg-primary: root.embedded ? Theme.text-primary : dk ? #F3F4F6 : #141417;
+    private property <color> fg-secondary: root.embedded ? Theme.text-secondary : dk ? #9CA0AA : #5E626E;
+    private property <color> fg-muted: root.embedded ? Theme.text-muted : dk ? #606470 : #8E93A0;
+    private property <color> accent-c: root.embedded ? Theme.accent-text : dk ? #60A5FA : #3B82F6;
+    private property <color> accent-soft-c: root.embedded ? Theme.accent-soft : dk ? #60A5FA29 : #3B82F61F;
+    private property <color> bubble-shadow: root.embedded ? Theme.float-shadow : dk ? #00000052 : #0F172A12;
     private property <color> popover-shadow: dk ? #0000009E : #0F172A29;
-    private property <color> send-bg: dk ? #F3F4F6 : #141417;
-    private property <color> send-fg: dk ? #0D0D0F : #FFFFFF;
+    private property <color> send-bg: root.embedded ? Theme.text-primary : dk ? #F3F4F6 : #141417;
+    private property <color> send-fg: root.embedded ? Theme.bg-card : dk ? #0D0D0F : #FFFFFF;
 
-    background: root.win-bg;
-    border-radius: root.embedded ? 14px : 0px;
-    border-width: root.embedded ? 1px : 0px;
-    border-color: Theme.border-subtle;
+    background: root.embedded ? Theme.card-brush : root.win-bg;
+    border-radius: root.embedded ? Theme.card-radius : 0px;
+    border-width: root.embedded ? Theme.card-border-width : 0px;
+    border-color: Theme.card-border-color;
+    drop-shadow-color: root.glass ? Theme.card-shadow : transparent;
+    drop-shadow-blur: root.glass ? Theme.panel-radius : 0px;
     clip: root.embedded;
 
     private property <bool> plan-dirty: ChatState.plan-topic != "" || ChatState.plan-event != "" || ChatState.plan-follow != "" || ChatState.plan-cheer != "" || ChatState.plan-index >= 0;
@@ -403,7 +405,9 @@ export component CompanionChatView inherits Rectangle {
     VerticalLayout {
         // 保留原生缩略内容所在的区域，不在过渡层重复绘制表情。
         padding-top: root.docked && root.strip-edge == 0 ? 40px : 0px;
-        padding-bottom: root.docked && root.strip-edge == 1 ? 40px : 0px;
+        padding-bottom: root.floating ? Theme.item-gap : root.docked && root.strip-edge == 1 ? 40px : 0px;
+        padding-left: root.floating ? Theme.item-gap : 0px;
+        padding-right: root.floating ? Theme.item-gap : 0px;
         opacity: root.chat-reveal;
         spacing: 0px;
 
@@ -412,14 +416,21 @@ export component CompanionChatView inherits Rectangle {
         // =====================================================================
         header := Rectangle {
             height: 54px;
-            background: root.win-bg;
+            background: root.floating ? transparent : root.composer-bg;
+
+            if root.glass: Rectangle {
+                x: Theme.card-radius;
+                width: parent.width - 2 * self.x;
+                height: Theme.card-border-width;
+                background: @linear-gradient(90deg, transparent, Theme.card-top-highlight, transparent);
+            }
 
             // Subtle bottom hairline
             Rectangle {
                 y: parent.height - 1px;
                 width: parent.width;
                 height: 1px;
-                background: root.divider-bg;
+                background: root.floating ? transparent : root.glass ? Theme.surface-edge : root.divider-bg;
             }
 
             // Drag handle area behind buttons & mascot
@@ -622,7 +633,7 @@ export component CompanionChatView inherits Rectangle {
                     text <=> ChatState.search-query;
                     edited => { ChatState.search-changed(self.text); }
                     accepted => { ChatState.search-step(1); }
-                    if self.text == "": Text {
+                    if self.text == "" && !self.has-focus: Text {
                         text: "搜索与 " + ChatState.persona + " 的聊天记录...";
                         font-size: 12.5px;
                         color: root.fg-muted;
@@ -1694,13 +1705,19 @@ export component CompanionChatView inherits Rectangle {
             visible: !ChatState.managing;
             height: ChatState.managing ? 0px : root.docked ? 112px : root.composer-height;
             background: root.composer-bg;
+            border-radius: root.floating ? Theme.panel-radius : 0px;
+            border-width: root.floating ? 1px : 0px;
+            border-color: Theme.nav-active-border;
+            drop-shadow-color: root.floating ? Theme.float-shadow : transparent;
+            drop-shadow-blur: root.floating ? Theme.item-gap : 0px;
+            drop-shadow-offset-y: root.floating ? Theme.item-gap / 4 : 0px;
 
             // Subtle top divider
-            Rectangle {
+            if !root.floating: Rectangle {
                 y: 0px;
                 width: parent.width;
                 height: 1px;
-                background: root.divider-bg;
+                background: root.glass ? Theme.card-top-highlight : root.divider-bg;
             }
 
             // Draggable top resize handle (112px .. 270px)
@@ -1850,7 +1867,8 @@ export component CompanionChatView inherits Rectangle {
                             }
                             return reject;
                         }
-                        if self.text == "": Text {
+                        // 中文组词期间预编辑文本尚未写入 draft，聚焦时让出绘制区域。
+                        if self.text == "" && !self.has-focus: Text {
                             x: 0px; y: 0px;
                             text: !ChatState.ready ? "请先在「AI 调度」配置模型后再使用陪伴聊天" : "发消息给 " + ChatState.persona + "... Enter 发送，Shift+Enter 换行";
                             font-size: 13px;
@@ -1876,13 +1894,13 @@ export component CompanionChatView inherits Rectangle {
                     }
 
                     Rectangle {
-                        width: send-lbl.preferred-width + 26px;
+                        width: max(Theme.row-height * 1.5, send-lbl.preferred-width + 26px);
                         height: 30px;
                         border-radius: 10px;
                         background: ChatState.pending ? root.surface-bg : root.send-bg;
                         opacity: !ChatState.saving && !root.confirming && ChatState.ready && (ChatState.pending || ChatState.draft != "") ? (send-touch.has-hover ? 0.88 : 1.0) : 0.38;
                         send-lbl := Text {
-                            text: ChatState.pending && ChatState.ready ? "停止等待" : ChatState.preview != "" ? "确认发送" : ChatState.restored || (ChatState.share-on && !ChatState.temporary) ? "核对并发送" : ChatState.lines.length == 0 ? "确认并发送" : "发送";
+                            text: ChatState.pending && ChatState.ready ? "停止等待" : ChatState.preview != "" ? "确认发送" : "发送";
                             font-size: 12.5px;
                             font-weight: 500;
                             color: ChatState.pending ? root.fg-primary : root.send-fg;

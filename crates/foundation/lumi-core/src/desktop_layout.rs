@@ -181,6 +181,12 @@ pub struct Todo {
     pub text: String,
     pub done: bool,
 }
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CountdownItem {
+    pub title: String,
+    pub target_date: String,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Card {
@@ -527,9 +533,17 @@ fn place_cards<const N: usize>(
     let mut ids: [usize; N] = std::array::from_fn(|i| i);
     ids.sort_by_key(|&i| {
         if !mask[i] {
-            (true, true)
+            (true, true, 0)
         } else {
-            (!cfg.card(i).locked, cfg.card(i).center.is_none())
+            let card = cfg.card(i);
+            // 同优先级的手动卡片先放小卡，让展开后的大卡就近寻找空位。
+            let area = if card.center.is_some() {
+                let [w, h] = cfg.base_size(i);
+                (w * h * cfg.scale(i).powi(2)) as u32
+            } else {
+                0
+            };
+            (!card.locked, card.center.is_none(), area)
         }
     });
     for i in ids {
@@ -547,12 +561,8 @@ fn place_cards<const N: usize>(
         let x = limit(px * screen[0] - w / 2., screen[0], w);
         let y = limit(py * screen[1] - h / 2., screen[1], h);
         let mut best = Area { x, y, w, h };
-        // 手动布局允许卡片重叠，仍要避开系统区域。仅调整绘制位置，不回写中心点。
-        let obstacles = if cfg.card(i).center.is_some() {
-            blocks
-        } else {
-            &used
-        };
+        // 手动中心点也是期望位置，切换尺寸后按实际占用避让，缩回时可复位。
+        let obstacles = &used;
         if cfg.avoid && obstacles.iter().any(|&r| best.overlap(r) > 0.) {
             let mut xs = vec![x];
             let mut ys = vec![y];
@@ -560,7 +570,7 @@ fn place_cards<const N: usize>(
                 xs.extend([r.x - w - 12., r.x + r.w + 12.]);
                 ys.extend([r.y - h - 12., r.y + r.h + 12.]);
             }
-            let mut score = (f32::INFINITY, f32::INFINITY);
+            let mut score = (f32::INFINITY, f32::INFINITY, f32::INFINITY);
             for a in xs {
                 for &b in &ys {
                     let r = Area {
@@ -570,7 +580,12 @@ fn place_cards<const N: usize>(
                         h,
                     };
                     let cost = (
-                        obstacles.iter().map(|&q| r.overlap(q)).sum::<f32>(),
+                        // 空间不足时优先避开系统区域，再尽量减少组件间遮挡。
+                        blocks.iter().map(|&q| r.overlap(q)).sum::<f32>(),
+                        used[blocks.len()..]
+                            .iter()
+                            .map(|&q| r.overlap(q))
+                            .sum::<f32>(),
                         (r.x - x).powi(2) + (r.y - y).powi(2),
                     );
                     if cost < score {
@@ -749,7 +764,39 @@ mod tests {
         assert_eq!(initial, layout(&c, screen, &[]));
     }
     #[test]
-    fn manual_cards_avoid_only_system_surfaces_and_restore() {
+    fn manual_calendar_expands_below_devices_and_restores() {
+        let mut cfg = DesktopWidgets {
+            avoid: true,
+            ..Default::default()
+        };
+        let screen = [1000., 1000.];
+        let mut mask = [false; COUNT];
+        mask[4] = true;
+        mask[6] = true;
+        cfg.cards[6].center = Some([2000, 900]);
+        cfg.cards[6].size_class = Some(WidgetSizeClass::Medium);
+        cfg.cards[4].center = Some([2000, 2700]);
+        cfg.cards[4].size_class = Some(WidgetSizeClass::Small);
+        let initial = layout_subset(&cfg, screen, &[], mask);
+        cfg.cards[4].size_class = Some(WidgetSizeClass::Square);
+        let expanded = layout_subset(&cfg, screen, &[], mask);
+        assert_eq!(expanded[6], initial[6]);
+        assert_eq!(expanded[4].y, expanded[6].y + expanded[6].h + 12.);
+        assert_eq!(expanded[4].overlap(expanded[6]), 0.);
+        cfg.cards[4].locked = true;
+        let locked = layout_subset(&cfg, screen, &[], mask);
+        assert_eq!(locked[4].overlap(locked[6]), 0.);
+        cfg.avoid = false;
+        let free = layout_subset(&cfg, screen, &[], mask);
+        assert_eq!(locked[4], free[4]);
+        assert!(free[4].overlap(free[6]) > 0.);
+        cfg.avoid = true;
+        cfg.cards[4].size_class = Some(WidgetSizeClass::Small);
+        assert_eq!(initial, layout_subset(&cfg, screen, &[], mask));
+    }
+
+    #[test]
+    fn manual_cards_avoid_system_surfaces_and_restore() {
         let mut cfg = DesktopWidgets {
             avoid: true,
             ..Default::default()
@@ -766,15 +813,17 @@ mod tests {
             w: 320.,
             h: 80.,
         };
-        for a in initial {
-            assert!(a.overlap(dock) > 0.);
-        }
+        assert!(initial.iter().any(|a| a.overlap(dock) > 0.));
         for a in layout(&cfg, screen, &[dock]) {
             assert_eq!(a.overlap(dock), 0.);
         }
         assert_eq!(initial, layout(&cfg, screen, &[]));
         cfg.avoid = false;
-        assert_eq!(initial, layout(&cfg, screen, &[dock]));
+        assert!(
+            layout(&cfg, screen, &[dock])
+                .iter()
+                .all(|a| a.overlap(dock) > 0.)
+        );
     }
 
     #[test]

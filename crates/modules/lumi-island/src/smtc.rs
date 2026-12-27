@@ -43,6 +43,9 @@ use crate::{
     },
 };
 
+mod qq;
+pub use qq::{native_highlight, qq_highlight};
+
 const CURRENT: u8 = 1;
 const METADATA: u8 = 2;
 const PLAYBACK: u8 = 4;
@@ -803,6 +806,7 @@ struct Watcher {
     cover_search: cover_search::CoverSearch,
     volume: music_volume::Reader,
     playback_clock: PlaybackClock,
+    qq: qq::Reader,
     memory: MediaMemory,
     gaps: music_gaps::Tracker,
     source_filter: String,
@@ -854,6 +858,7 @@ impl Watcher {
             cover_search: cover_search::CoverSearch::default(),
             volume: music_volume::Reader::default(),
             playback_clock: PlaybackClock::default(),
+            qq: qq::Reader::default(),
             memory: MediaMemory::default(),
             gaps: music_gaps::Tracker::default(),
             source_filter: "system".into(),
@@ -1064,6 +1069,14 @@ impl Watcher {
         let mut np = choose_media_for_source(system, native, &self.selected_source, native_pending)
             .unwrap_or_default();
         let now = Instant::now();
+        if self.watch_timeline
+            && np.is_music()
+            && (is_qqmusic(&np.source) || np.source.eq_ignore_ascii_case("cloudmusic.exe"))
+        {
+            self.qq.update(&mut np);
+        } else {
+            self.qq = qq::Reader::default();
+        }
         self.memory.update(&mut np, now);
         if !np.source.is_empty() {
             music_log::player(&np.source);
@@ -1109,7 +1122,7 @@ impl Watcher {
             media.source_app.to_ascii_lowercase().as_str(),
             "kugou" | "kugou.exe" | "cloudmusic.exe" | "bodian_pc.exe" | "kwmusic.exe"
         );
-        if media.is_playing && (memory_player || media.artwork.is_none()) {
+        if media.is_playing && (memory_player || media.artwork.is_none() || is_qqmusic(&media.source_app)) {
             Duration::from_millis(250)
         } else if media.is_playing {
             Duration::from_millis(500)
@@ -1192,6 +1205,9 @@ impl Watcher {
                             .map(|m| m.source_app.clone())
                             .unwrap_or_else(|| self.selected_source.clone())
                     });
+                    if matches!(transport, Transport::SetVolume(_) | Transport::SetMute(_)) {
+                        self.volume.invalidate();
+                    }
                     if let Some(controls) = &self.controls {
                         controls.submit(transport, source, reply);
                     } else {

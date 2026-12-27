@@ -205,6 +205,12 @@ pub struct DesktopWidgets {
     pub countdown_enabled: bool,
     pub countdown_title: String,
     pub countdown_target_date: String,
+    /// 多条倒数日记录；当前选中项同步至 `countdown_title` 与 `countdown_target_date`。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub countdown_items: Vec<crate::desktop_layout::CountdownItem>,
+    /// 当前桌面倒数日展示的记录索引。
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub countdown_active_index: usize,
     pub countdown_x_pct: u32,
     pub countdown_y_pct: u32,
     /// 旧版的四个开关及坐标仍按原键读取，新字段由 serde 默认值补齐。
@@ -260,6 +266,8 @@ impl Default for DesktopWidgets {
             countdown_enabled: false,
             countdown_title: "专注当下".into(),
             countdown_target_date: String::new(),
+            countdown_items: Vec::new(),
+            countdown_active_index: 0,
             countdown_x_pct: 82,
             countdown_y_pct: 24,
             calendar_enabled: false,
@@ -278,6 +286,115 @@ impl Default for DesktopWidgets {
             avoid: true,
             todos: Vec::new(),
         }
+    }
+}
+
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
+impl DesktopWidgets {
+    /// 读取规范化的倒数日列表；旧配置仅有单条标题/日期时自动迁移为单元素列表。
+    pub fn normalized_countdown_items(&self) -> Vec<crate::desktop_layout::CountdownItem> {
+        if !self.countdown_items.is_empty() {
+            return self.countdown_items.clone();
+        }
+        let title = self.countdown_title.trim();
+        let target_date = self.countdown_target_date.trim();
+        if !target_date.is_empty() || (!title.is_empty() && title != "专注当下") {
+            vec![crate::desktop_layout::CountdownItem {
+                title: if title.is_empty() {
+                    "专注当下".into()
+                } else {
+                    title.to_string()
+                },
+                target_date: target_date.to_string(),
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// 将当前选中的倒数日记录镜像至 `countdown_title` 与 `countdown_target_date`。
+    pub fn sync_active_countdown_fields(&mut self) {
+        if self.countdown_items.is_empty() {
+            self.countdown_active_index = 0;
+            self.countdown_title = "专注当下".into();
+            self.countdown_target_date.clear();
+            return;
+        }
+        let idx = self.countdown_active_index.min(self.countdown_items.len() - 1);
+        self.countdown_active_index = idx;
+        self.countdown_title = self.countdown_items[idx].title.clone();
+        self.countdown_target_date = self.countdown_items[idx].target_date.clone();
+    }
+
+    /// 在多条倒数日记录间循环切换桌面显示项。
+    pub fn step_active_countdown(&mut self, delta: isize) -> bool {
+        let len = self.countdown_items.len();
+        if len <= 1 {
+            return false;
+        }
+        let cur = self.countdown_active_index.min(len - 1) as isize;
+        let next = (cur + delta).rem_euclid(len as isize) as usize;
+        self.countdown_active_index = next;
+        self.sync_active_countdown_fields();
+        true
+    }
+}
+
+#[cfg(test)]
+mod countdown_tests {
+    use super::DesktopWidgets;
+    use crate::desktop_layout::CountdownItem;
+
+    #[test]
+    fn countdown_items_migrate_roundtrip_and_step() {
+        // 空列表序列化不输出新增字段，保持旧 TOML 整洁。
+        let empty = DesktopWidgets::default();
+        let encoded = toml::to_string(&empty).unwrap();
+        assert!(!encoded.contains("countdown_items"));
+        assert!(!encoded.contains("countdown_active_index"));
+
+        // 旧配置单条倒数日自动迁移。
+        let legacy = DesktopWidgets {
+            countdown_title: "新年".into(),
+            countdown_target_date: "2027-01-01".into(),
+            ..Default::default()
+        };
+        let migrated = legacy.normalized_countdown_items();
+        assert_eq!(migrated.len(), 1);
+        assert_eq!(migrated[0].title, "新年");
+        assert_eq!(migrated[0].target_date, "2027-01-01");
+
+        // 多条记录往返序列化与循环切换。
+        let mut multi = DesktopWidgets {
+            countdown_items: vec![
+                CountdownItem {
+                    title: "A".into(),
+                    target_date: "2027-02-01".into(),
+                },
+                CountdownItem {
+                    title: "B".into(),
+                    target_date: "2027-03-01".into(),
+                },
+            ],
+            countdown_active_index: 0,
+            ..Default::default()
+        };
+        multi.sync_active_countdown_fields();
+        assert_eq!(multi.countdown_title, "A");
+        assert!(multi.step_active_countdown(1));
+        assert_eq!(multi.countdown_active_index, 1);
+        assert_eq!(multi.countdown_title, "B");
+        assert!(multi.step_active_countdown(1));
+        assert_eq!(multi.countdown_active_index, 0);
+        assert!(multi.step_active_countdown(-1));
+        assert_eq!(multi.countdown_active_index, 1);
+
+        let decoded: DesktopWidgets = toml::from_str(&toml::to_string(&multi).unwrap()).unwrap();
+        assert_eq!(decoded.countdown_items.len(), 2);
+        assert_eq!(decoded.countdown_active_index, 1);
     }
 }
 
@@ -1758,6 +1875,11 @@ impl Visualizer {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DesktopLyrics {
+    /// 优先保存物理显示器路径，旧配置或空值使用主屏。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub display: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mirror: bool,
     pub enabled: bool,
     pub layer: String,
     pub style: String,
@@ -1784,6 +1906,8 @@ pub struct DesktopLyrics {
 impl Default for DesktopLyrics {
     fn default() -> Self {
         Self {
+            display: String::new(),
+            mirror: false,
             enabled: false,
             layer: "floating".into(),
             style: "fluid".into(),
@@ -1844,6 +1968,7 @@ impl DesktopLyrics {
         let defaults = Self::default();
         self.position = defaults.position;
         self.size = defaults.size;
+        self.display.clear();
         self.anchor = defaults.anchor;
         self.width_mode = defaults.width_mode;
     }
@@ -4312,6 +4437,14 @@ glass_refraction = true
         assert_eq!(parsed.lyrics.anchor, "center");
         assert_eq!(parsed.lyrics.width_mode, "standard");
         assert!(!parsed.lyrics.can_edit_layout());
+        assert!(!parsed.lyrics.mirror && parsed.lyrics.display.is_empty());
+        let mut saved = AppConfig::parse("[lyrics]\ndisplay = 'panel-2'\nmirror = true")
+            .unwrap()
+            .lyrics;
+        let roundtrip: DesktopLyrics = toml::from_str(&toml::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(saved, roundtrip);
+        saved.reset_default_layout();
+        assert!(saved.display.is_empty() && saved.mirror);
 
         let mut custom = parsed.lyrics.clone();
         custom.style = "dual".into();

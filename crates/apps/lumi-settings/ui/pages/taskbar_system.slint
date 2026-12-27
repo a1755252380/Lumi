@@ -404,6 +404,31 @@ export component TaskbarSystemPage inherits VerticalLayout {
         || Settings.fields[7].value == 7
         || (Settings.fields[30].on && (Settings.fields[31].value == 7 || Settings.fields[32].value == 7))
         || Settings.fields[33].value == 7;
+    private property <string> compatibility;
+    init => { root.compatibility = Settings.taskbar-status(false); }
+    Timer {
+        interval: 1s;
+        running: Settings.page == 3;
+        triggered => { root.compatibility = Settings.taskbar-status(false); }
+    }
+    if root.compatibility != "": FieldCard {
+        HorizontalLayout {
+            padding: Theme.row-inset;
+            spacing: Theme.item-gap;
+            Text {
+                text: root.compatibility;
+                color: Theme.text-secondary;
+                font-size: Theme.body-size;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            QuietButton {
+                label: "重新检测";
+                activated => { root.compatibility = Settings.taskbar-status(true); }
+            }
+        }
+    }
     TaskbarLivePreview {}
     HorizontalLayout {
         spacing: Theme.item-gap;

@@ -39,6 +39,7 @@ pub struct Services {
     pub(crate) mail: Option<(MailMonitor, mpsc::Receiver<LumiEvent>)>,
     pub(crate) quota: Option<(QuotaMonitor, mpsc::Receiver<LumiEvent>)>,
     pub(crate) audio: Option<AudioNotifier>,
+    pub(crate) audio_registration_failed: bool,
     pub(crate) smtc: Option<SmtcMonitor>,
     pub(crate) smtc_snapshot: (Option<MediaSessionInfo>, Option<MediaProgress>),
     pub(crate) bridge: Option<PipeHost>,
@@ -192,6 +193,20 @@ impl Services {
                     && config.widgets.fullscreen_pause),
         };
         let v = &config.visualizer;
+        // 热键按操作枚举设备。只有灵动岛、Dock 音频卡片和回环采集需要常驻端点通知。
+        if !demand.needs_notifications(config.island.enabled, scene.dock.uses_audio()) {
+            self.audio = None;
+            self.audio_registration_failed = false;
+        } else if self.audio.is_none() && !self.audio_registration_failed {
+            let events = events.clone();
+            match AudioNotifier::new(&Default::default(), Box::new(move |event| events.send(event))) {
+                Ok(audio) => self.audio = Some(audio),
+                Err(error) => {
+                    self.audio_registration_failed = true;
+                    eprintln!("Unable to watch audio endpoints: {error}");
+                }
+            }
+        }
         if !demand.needs_capture() {
             let stopped = self.loopback.take().is_some();
             self.loopback_requested = None;
@@ -261,15 +276,8 @@ impl Services {
             }
         }
 
-        // 宿主只消费通知的设备方向，显示名称由 refresh_endpoints 按最新配置解析。
-        // 别名变化不需要销毁 COM 公寓或重新注册设备回调。
-        if self.audio.is_none() {
-            let events = events.clone();
-            match AudioNotifier::new(&Default::default(), Box::new(move |event| events.send(event))) {
-                Ok(audio) => self.audio = Some(audio),
-                Err(error) => eprintln!("Unable to watch audio endpoints: {error}"),
-            }
-        }
+        // 配置重载时允许重试此前失败的音频通知注册。
+        self.audio_registration_failed = false;
 
         self.configure_dev_plugins(config, events.thread);
         if let Some(host) = &self.dev_plugins {
@@ -583,6 +591,10 @@ pub(crate) struct LoopbackDemand {
 }
 
 impl LoopbackDemand {
+    fn needs_notifications(self, island: bool, dock_audio: bool) -> bool {
+        island || dock_audio || self.needs_capture()
+    }
+
     pub(crate) fn needs_capture(self) -> bool {
         self.desktop_spectrum || self.island_media || self.dock_spectrum || self.widget_music
     }
@@ -609,5 +621,10 @@ mod tests {
         assert!(demand.needs_capture());
         demand.widget_music = false;
         assert!(!demand.needs_capture());
+        assert!(!demand.needs_notifications(false, false));
+        assert!(demand.needs_notifications(true, false));
+        assert!(demand.needs_notifications(false, true));
+        demand.widget_music = true;
+        assert!(demand.needs_notifications(false, false));
     }
 }

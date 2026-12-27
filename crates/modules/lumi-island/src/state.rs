@@ -196,6 +196,7 @@ pub struct IslandState {
     switch_to_music_when_expanded: bool,
     lyrics_enabled: bool,
     lyric_offset_ms: i32,
+    lyric_sample: Option<lumi_core::lyrics::LyricSample>,
     pub progress: Option<MediaProgress>,
     seek_preview: Option<f32>,
     pending_seek: Option<MediaProgress>,
@@ -361,6 +362,7 @@ impl IslandState {
             switch_to_music_when_expanded: config.switch_to_music_when_expanded,
             lyrics_enabled: config.show_lyrics,
             lyric_offset_ms: 0,
+            lyric_sample: None,
             progress: None,
             seek_preview: None,
             pending_seek: None,
@@ -2031,6 +2033,7 @@ impl IslandState {
             });
             self.pending_seek.get_or_insert(previous);
         }
+        self.lyric_sample = self.progress.map(lumi_core::lyrics::LyricSample::new);
         self.local_elapsed = Duration::from_secs_f64(position_seconds);
         self.local_started_at = self.playing().then_some(now);
         Some(position_seconds)
@@ -2040,6 +2043,7 @@ impl IslandState {
         self.use_local_seek_position = !accepted;
         if !accepted && let Some(previous) = self.pending_seek.take() {
             self.progress = Some(previous);
+            self.lyric_sample = Some(lumi_core::lyrics::LyricSample::new(previous));
         }
     }
 
@@ -2050,6 +2054,7 @@ impl IslandState {
 
     fn clear_media_progress(&mut self) {
         self.progress = None;
+        self.lyric_sample = None;
         self.pending_seek = None;
         self.use_local_seek_position = false;
         self.cancel_seek();
@@ -2083,6 +2088,22 @@ impl IslandState {
         if self.progress == progress {
             return false;
         }
+        if let (Some(old), Some(new)) = (self.progress, progress)
+            && new.sampled_at < old.sampled_at
+        {
+            return false;
+        }
+        if progress.is_none() && let Some(sample) = self.lyric_sample {
+            let now = Instant::now();
+            if let Ok(elapsed) = Duration::try_from_secs_f64(sample.position(now, self.playing())) {
+                self.local_elapsed = elapsed;
+                self.local_started_at = self.playing().then_some(now);
+            }
+        }
+        self.lyric_sample = progress.map(|sample| match self.lyric_sample {
+            Some(old) => old.updated(sample, self.playing()),
+            None => lumi_core::lyrics::LyricSample::new(sample),
+        });
         self.progress = progress;
         if progress.is_none() {
             self.cancel_seek();
@@ -2128,7 +2149,11 @@ impl IslandState {
 
     fn lyric_position(&self, now: Instant, playing: bool) -> Option<f32> {
         self.media.as_ref()?;
-        let position = if self.progress.is_some() || self.seek_preview.is_some() {
+        let position = if let Some(sample) = self.lyric_sample
+            && self.seek_preview.is_none() && !self.use_local_seek_position
+        {
+            sample.position(now, playing)
+        } else if self.progress.is_some() || self.seek_preview.is_some() {
             self.progress_position(now, playing)
                 .map_or_else(|| self.local_elapsed_secs(now), |(position, _)| position)
         } else {
@@ -2296,6 +2321,13 @@ impl IslandState {
             _ => self.previous_lyric = None,
         }
         self.media = media;
+        if !track_changed && was_playing != self.playing()
+            && let (Some(sample), Some(mut anchor)) = (self.lyric_sample, self.progress)
+        {
+            anchor.position_seconds = sample.position(now, was_playing);
+            anchor.sampled_at = now;
+            self.lyric_sample = Some(lumi_core::lyrics::LyricSample::new(anchor));
+        }
         let next_accent = self.media.as_ref().and_then(|m| m.accent_rgb);
         if track_changed && prev_accent != next_accent && prev_accent.is_some() && next_accent.is_some() {
             self.prev_media_accent = prev_accent;

@@ -91,6 +91,18 @@ pub(crate) struct PathResources {
     stroke: Option<ID2D1PathGeometry>,
 }
 
+/// 按设备限制排版缓存，颜色、位置和进度不参与缓存。
+pub(crate) struct SweptLayout {
+    text: String,
+    family: Option<Vec<u16>>,
+    dimensions: [f32; 3],
+    weight: DWRITE_FONT_WEIGHT,
+    alignment: DWRITE_TEXT_ALIGNMENT,
+    scrolling: bool,
+    units: usize,
+    layout: IDWriteTextLayout,
+}
+
 pub struct Canvas<'a> {
     pub(crate) device: &'a Device,
     pub(crate) context: &'a ID2D1DeviceContext,
@@ -380,26 +392,69 @@ impl<'a> Canvas<'a> {
     ) -> Result<()> {
         let lit = self.filter_color(lit);
         let dim = self.filter_color(dim);
-        let format = self.text_format(font_size, weight)?;
+        let dimensions = [font_size, rect.right - rect.left, rect.bottom - rect.top];
+        let scrolling = sweep_progress.is_some();
+        let family = self.font_family.borrow();
+        let mut cache = self.device.swept_layouts.borrow_mut();
+        let cached = cache.iter().rev().find(|entry| {
+            entry.dimensions == dimensions
+                && entry.weight == weight
+                && entry.alignment == alignment
+                && entry.scrolling == scrolling
+                && entry.family == *family
+                && entry.text == text
+        });
+        // SAFETY: 布局仅在当前设备的绘制线程使用，输入缓冲在创建期间有效。
         unsafe {
-            format.SetTextAlignment(alignment)?;
-            if sweep_progress.is_none() {
-                let ellipsis = self.write.CreateEllipsisTrimmingSign(&format)?;
-                format.SetTrimming(
-                    &DWRITE_TRIMMING {
-                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                        ..Default::default()
-                    },
-                    &ellipsis,
+            let (layout, units) = if let Some(entry) = cached {
+                (entry.layout.clone(), entry.units)
+            } else {
+                let format = self.text_format(font_size, weight)?;
+                format.SetTextAlignment(alignment)?;
+                if sweep_progress.is_none() {
+                    let ellipsis = self.write.CreateEllipsisTrimmingSign(&format)?;
+                    format.SetTrimming(
+                        &DWRITE_TRIMMING {
+                            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                            ..Default::default()
+                        },
+                        &ellipsis,
+                    )?;
+                }
+                let utf16: Vec<u16> = text.encode_utf16().collect();
+                let layout = self.write.CreateTextLayout(
+                    &utf16,
+                    &format,
+                    (rect.right - rect.left).max(0.0),
+                    (rect.bottom - rect.top).max(0.0),
                 )?;
-            }
-            let utf16: Vec<u16> = text.encode_utf16().collect();
-            let layout = self.write.CreateTextLayout(
-                &utf16,
-                &format,
-                (rect.right - rect.left).max(0.0),
-                (rect.bottom - rect.top).max(0.0),
-            )?;
+                if scrolling {
+                    let mut metrics = DWRITE_TEXT_METRICS::default();
+                    layout.GetMetrics(&mut metrics)?;
+                    if metrics.widthIncludingTrailingWhitespace > dimensions[1] {
+                        layout.SetMaxWidth(metrics.widthIncludingTrailingWhitespace + 1.0)?;
+                        layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+                    }
+                }
+                if text.len() <= 2048 {
+                    if cache.len() >= 64 {
+                        cache.pop_front();
+                    }
+                    cache.push_back(SweptLayout {
+                        text: text.to_owned(),
+                        family: family.clone(),
+                        dimensions,
+                        weight,
+                        alignment,
+                        scrolling,
+                        units: utf16.len(),
+                        layout: layout.clone(),
+                    });
+                }
+                (layout, utf16.len())
+            };
+            drop(cache);
+            drop(family);
             let mut origin = rect.left;
             let mut sweep = None;
             if let Some(progress) = sweep_progress {
@@ -407,18 +462,13 @@ impl<'a> Canvas<'a> {
                 layout.GetMetrics(&mut metrics)?;
                 let width = metrics.widthIncludingTrailingWhitespace.max(1.0);
                 let available = (rect.right - rect.left).max(1.0);
-                if width > available {
-                    layout.SetMaxWidth(width + 1.0)?;
-                    layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
-                    layout.GetMetrics(&mut metrics)?;
-                }
                 // HitTest 给出整个字形簇，代理对和组合字符只沿同一个边界推进。
                 let p = if progress.is_finite() {
                     progress.clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
-                let index = p * utf16.len() as f32;
+                let index = p * units as f32;
                 let mut hit = DWRITE_HIT_TEST_METRICS::default();
                 let (mut x, mut y) = (0.0, 0.0);
                 let edge = if p > 0.0
@@ -662,33 +712,28 @@ impl<'a> Canvas<'a> {
                 feed(&mut h, &bytes[bytes.len() - sample..]);
             }
         }
-        if let Some((cached_hash, ref arc)) = *self.device.decoded_artwork.borrow()
+        if let Some((cached_hash, ref bitmap)) = *self.device.decoded_artwork.borrow()
             && cached_hash == h
         {
-            return self.artwork_bitmap(arc);
+            return Ok(bitmap.clone());
         }
         let img = image::load_from_memory(bytes).map_err(|_| invalid_argument())?;
-        let rgba = img.to_rgba8();
-        let (w, h_px) = rgba.dimensions();
-        if w == 0 || h_px == 0 {
+        let mut pixels = img.into_rgba8();
+        let (width, height) = pixels.dimensions();
+        if width == 0 || height == 0 {
             return Err(invalid_argument());
         }
-        let mut bgra = Vec::with_capacity((w * h_px * 4) as usize);
-        for px in rgba.pixels() {
+        // 原位预乘并交换红蓝通道。只缓存最后一张上传后的位图，释放 CPU 解码副本。
+        for px in pixels.pixels_mut() {
             let [r, g, b, a] = px.0;
             let af = f32::from(a) / 255.0;
-            bgra.push((f32::from(b) * af).round() as u8);
-            bgra.push((f32::from(g) * af).round() as u8);
-            bgra.push((f32::from(r) * af).round() as u8);
-            bgra.push(a);
+            px.0 = [b, g, r, a];
+            for channel in &mut px.0[..3] {
+                *channel = (f32::from(*channel) * af).round() as u8;
+            }
         }
-        let arc = Arc::new(ArtworkBitmap {
-            width: w,
-            height: h_px,
-            pixels: bgra,
-        });
-        let bitmap = self.artwork_bitmap(&arc)?;
-        *self.device.decoded_artwork.borrow_mut() = Some((h, arc));
+        let bitmap = self.bitmap(D2D_SIZE_U { width, height }, pixels.as_raw())?;
+        *self.device.decoded_artwork.borrow_mut() = Some((h, bitmap.clone()));
         Ok(bitmap)
     }
 
@@ -2485,6 +2530,27 @@ fn invalid_argument() -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoded_cover_keeps_premultiplied_pixels_and_reuses_bitmap() -> Result<()> {
+        use image::ImageEncoder;
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&[200, 80, 40, 128], 1, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let surface = crate::offscreen::OffscreenSurface::new(1, 1)?;
+        let mut pixels = [0; 4];
+        surface.draw_rgba(96, &mut pixels, |canvas| {
+            let bitmap = canvas.decoded_artwork_bitmap(Some("cover"), &png)?;
+            assert_eq!(bitmap, canvas.decoded_artwork_bitmap(Some("cover"), &png)?);
+            canvas.draw_bitmap(&bitmap, D2D_RECT_F {
+                left: 0., top: 0., right: 1., bottom: 1.,
+            });
+            Ok(())
+        })?;
+        assert_eq!(pixels, [100, 40, 20, 128]);
+        Ok(())
+    }
 
     #[test]
     fn spectrum_resources_follow_theme_and_device() -> Result<()> {

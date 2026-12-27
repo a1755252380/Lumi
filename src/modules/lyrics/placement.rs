@@ -1,11 +1,10 @@
 use lumi_core::{
     config::{DesktopLyrics, Visualizer},
-    display::{Monitor, monitors, to_pixels},
+    display::{Monitor, to_pixels},
 };
 use windows::Win32::{
     Foundation::{POINT, RECT},
     Graphics::Gdi::HMONITOR,
-    UI::WindowsAndMessaging::GetCursorPos,
 };
 
 const MIN_WIDTH_DIP: f32 = 400.0;
@@ -51,8 +50,14 @@ impl ResizeEdge {
         min_size: i32,
     ) -> (i32, i32) {
         match self {
-            Self::Start => ((start + delta).clamp(min_edge, end - min_size), end),
-            Self::End => (start, (end + delta).clamp(start + min_size, max_edge)),
+            Self::Start => (
+                (start + delta).clamp(min_edge, (end - min_size).max(min_edge)),
+                end,
+            ),
+            Self::End => (
+                start,
+                (end + delta).clamp((start + min_size).min(max_edge), max_edge),
+            ),
             Self::None => (start, end),
         }
     }
@@ -135,15 +140,11 @@ pub fn default_size_dip(style: &str, layer: &str) -> [f32; 2] {
 
 impl LyricsPlacement {
     pub fn for_monitor(
-        monitor: Option<HMONITOR>,
+        all: &[Monitor],
         config: &DesktopLyrics,
         visualizer: &Visualizer,
     ) -> Option<Self> {
-        let all = monitors();
-        let target = monitor
-            .and_then(|h| all.iter().find(|m| m.handle == h))
-            .or_else(|| all.iter().find(|m| m.primary))
-            .or_else(|| all.first())?;
+        let target = super::screens::select(all, &config.display)?;
         let mut p = Self::for_config(target.work, target.area, target.dpi, config, visualizer);
         p.monitor = target.handle;
         p.monitor_name = target.name.clone();
@@ -291,15 +292,6 @@ impl LyricsDrag {
 
     pub fn is_moving(&self) -> bool {
         self.horizontal == ResizeEdge::None && self.vertical == ResizeEdge::None
-    }
-
-    pub fn update_from_cursor(&mut self) -> Option<(LyricsPlacement, RECT)> {
-        let mut cursor = POINT::default();
-        if unsafe { GetCursorPos(&mut cursor) }.is_err() {
-            return None;
-        }
-        let all = monitors();
-        self.compute_at_cursor(&all, cursor)
     }
 
     pub fn compute_at_cursor(
@@ -542,7 +534,7 @@ mod tests {
             physical_displays: Vec::new(),
             shared_seams: Vec::new(),
         };
-        let m2 = Monitor {
+        let mut m2 = Monitor {
             handle: HMONITOR(2 as _),
             area: RECT {
                 left: 1920,
@@ -567,6 +559,20 @@ mod tests {
             anchor: "floating".into(),
             ..Default::default()
         };
+        m2.physical_displays
+            .push(lumi_core::display::PhysicalDisplay {
+                id: "panel-2".into(),
+                name: "secondary".into(),
+            });
+        let saved = DesktopLyrics {
+            display: "panel-2".into(),
+            ..cfg.clone()
+        };
+        let restored = |all: &[Monitor]| {
+            LyricsPlacement::for_monitor(all, &saved, &Visualizer::default()).unwrap()
+        };
+        assert_eq!(restored(std::slice::from_ref(&m1)).monitor, m1.handle);
+        assert_eq!(restored(&[m1.clone(), m2.clone()]).monitor, m2.handle);
         let mut p = LyricsPlacement::for_config(m1.work, m1.area, m1.dpi, &cfg, &Visualizer::default());
         p.monitor = m1.handle;
         p.monitor_name = m1.name.clone();
