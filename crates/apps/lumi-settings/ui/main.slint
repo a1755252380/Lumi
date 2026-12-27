@@ -10,7 +10,7 @@ import { CompanionChatView } from "chat.slint";
 import { PersonaCard, PersonaDialog, PersonaDetailDialog } from "pages/persona.slint";
 import { SettingsFeedback } from "feedback.slint";
 import { ScrollView } from "std-widgets.slint";
-import { Settings, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow, DailyCountdownRow, DailyTodoRow } from "settings.slint";
+import { Settings, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow, DailyDate, DailyCountdownRow, DailyTodoRow } from "settings.slint";
 import { IslandMotionPage, IslandSlotsSection, IslandSimulation } from "pages/island_motion.slint";
 import { IslandLookPage } from "pages/island_look.slint";
 import { BubbleLanguagePage, AiServicePage } from "pages/bubble_language.slint";
@@ -30,7 +30,7 @@ import { Extensions, SidebarPlugin, ExtensionEntry, ExtensionRow, ExtensionField
 import { NativePanel, NativePanelAction, NativePanelInput, NativePanelFormRow, NativePanelBadge, NativePanelTextLine, NativePanelToggle, NativePanelTimelineBar, NativePanelListItem, NativePanelSection } from "native_panel.slint";
 export { Extensions, SidebarPlugin, ExtensionEntry, ExtensionRow, ExtensionField, StorePluginEntry, StorePluginRow, NativePanel, NativePanelAction, NativePanelInput, NativePanelFormRow, NativePanelBadge, NativePanelTextLine, NativePanelToggle, NativePanelTimelineBar, NativePanelListItem, NativePanelSection }
 import { SettingsDrawerForm, SettingsConfigModal, SettingsLogWindow, DeviceAuditWindow, AppUpdateCard, AppUpdateDialog } from "overlays.slint";
-export { Settings, Theme, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow, DailyCountdownRow, DailyTodoRow, OptionItem }
+export { Settings, Theme, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow, DailyDate, DailyCountdownRow, DailyTodoRow, OptionItem }
 
 
 component WindowButton inherits Rectangle {
@@ -865,15 +865,44 @@ export component SettingsCenter inherits Window {
                         }
                         double-clicked => { Settings.action("maximize"); }
                     }
-                    // 横标自带透明上下边距，按宽度等比居中，保留原有拖动区域。
-                    Image {
+                    // 纯矢量吉祥物图标 + 原生文本，避免 resvg 渲染 SVG <text> 时中文缺字显示为方块。
+                    HorizontalLayout {
                         width: parent.width;
-                        height: self.width * 280 / 960;
-                        y: (parent.height - self.height) / 2;
-                        image-fit: contain;
-                        source: Theme.dark-mode
-                            ? @image-url("../../../../assets/icons/lumi-logo-horizontal-dark.svg")
-                            : @image-url("../../../../assets/icons/lumi-logo-horizontal.svg");
+                        height: parent.height;
+                        padding-left: 4px;
+                        spacing: 4px;
+                        alignment: start;
+
+                        Rectangle {
+                            width: 48px;
+                            height: parent.height;
+                            Image {
+                                width: 48px;
+                                height: 48px;
+                                y: (parent.height - self.height) / 2;
+                                image-fit: contain;
+                                source: @image-url("../../../../assets/icons/lumi-mascot-color.svg");
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 1px;
+                            Text {
+                                text: "Lumi 微光";
+                                font-size: 18px;
+                                font-weight: 700;
+                                letter-spacing: 0.4px;
+                                color: Theme.text-primary;
+                            }
+                            Text {
+                                text: "Desktop Companion";
+                                font-size: 9px;
+                                font-weight: 500;
+                                letter-spacing: 0.2px;
+                                color: Theme.text-muted;
+                            }
+                        }
                     }
                 }
 

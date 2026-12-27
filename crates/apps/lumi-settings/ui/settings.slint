@@ -181,9 +181,18 @@ export struct DeviceAuditRow {
     started-at: string,
     duration: string,
 }
+export struct DailyDate {
+    year: int,
+    month: int,
+    day: int,
+    text: string,
+}
 export struct DailyCountdownRow {
     title: string,
     target-date: string,
+    target-year: int,
+    target-month: int,
+    target-day: int,
     badge: string,
     badge-kind: int,
     active: bool,
@@ -674,6 +683,9 @@ export global Settings {
     in property <int> daily-countdown-count;
     in property <bool> daily-countdown-enabled;
     in-out property <string> daily-countdown-error;
+    in property <int> daily-today-year: 2026;
+    in property <int> daily-today-month: 1;
+    in property <int> daily-today-day: 1;
     in property <[DailyTodoRow]> daily-todos;
     in property <string> daily-todo-count;
     in property <int> daily-todo-done-count;
@@ -688,7 +700,7 @@ export global Settings {
     callback daily-countdown-activate(int);
     callback daily-countdown-edit(int, string, string);
     callback daily-countdown-delete(int);
-    callback daily-countdown-quick-date(string) -> string;
+    callback daily-countdown-quick-date(string) -> DailyDate;
     callback daily-todo-toggle-widget(bool);
     callback daily-todo-hide-done-changed(bool);
     callback daily-todo-filter-changed(int);

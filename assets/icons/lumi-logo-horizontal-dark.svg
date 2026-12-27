@@ -11,6 +11,6 @@
   <circle cx="304" cy="276" r="15" fill="#0F172A"/>
   <path d="M 238 290 Q 256 308 274 290" fill="none" stroke="#0F172A" stroke-width="13" stroke-linecap="round"/>
   </g>
-  <text x="292" y="156" font-family="'MaokenAssortedSans', '猫啃什锦黑', 'Nunito', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="96" font-weight="700" fill="#F8FAFC" letter-spacing="2">Lumi 微光</text>
-  <text x="296" y="206" font-family="'MaokenAssortedSans', '猫啃什锦黑', 'Nunito', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="32" font-weight="500" fill="#CBD5E1" letter-spacing="1">Desktop Companion</text>
+  <text x="292" y="156" font-family="'MaokenAssortedSans', '猫啃什锦黑', 'MiSans', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'Nunito', sans-serif" font-size="96" font-weight="700" fill="#F8FAFC" letter-spacing="2">Lumi 微光</text>
+  <text x="296" y="206" font-family="'MaokenAssortedSans', '猫啃什锦黑', 'MiSans', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'Nunito', sans-serif" font-size="32" font-weight="500" fill="#CBD5E1" letter-spacing="1">Desktop Companion</text>
 </svg>

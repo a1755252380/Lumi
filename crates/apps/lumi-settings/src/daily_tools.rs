@@ -16,8 +16,16 @@ pub(crate) fn validate_date(raw: &str) -> bool {
     days_until(raw.trim()).is_some()
 }
 
-/// 生成快捷目标日期：`+7天`、`+30天`、`年底`。
-pub(crate) fn quick_date(key: &str) -> String {
+/// 解析 `YYYY-MM-DD` 为 `(year, month, day)`；无效时返回 `(0, 0, 0)`。
+pub(crate) fn parse_ymd(raw: &str) -> (i32, i32, i32) {
+    match NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d") {
+        Ok(d) => (d.year(), d.month() as i32, d.day() as i32),
+        Err(_) => (0, 0, 0),
+    }
+}
+
+/// 生成快捷目标日期：`+7天`、`+30天`、`年底`，返回 `(year, month, day, text)`。
+pub(crate) fn quick_date_parts(key: &str) -> (i32, i32, i32, String) {
     let today = Local::now().date_naive();
     let target = match key {
         "7" => today + Duration::days(7),
@@ -25,7 +33,18 @@ pub(crate) fn quick_date(key: &str) -> String {
         "year-end" => NaiveDate::from_ymd_opt(today.year(), 12, 31).unwrap_or(today),
         _ => today,
     };
-    target.format("%Y-%m-%d").to_string()
+    (
+        target.year(),
+        target.month() as i32,
+        target.day() as i32,
+        target.format("%Y-%m-%d").to_string(),
+    )
+}
+
+/// 生成快捷目标日期：`+7天`、`+30天`、`年底`。
+#[allow(dead_code)]
+pub(crate) fn quick_date(key: &str) -> String {
+    quick_date_parts(key).3
 }
 
 /// 返回倒数日徽章文案与语义样式：0=默认(剩余)、1=今天(成功色)、2=已过或未设日期(弱化色)。
@@ -43,6 +62,11 @@ pub(crate) fn sync(ui: &SettingsCenter, config: &AppConfig) {
     let settings = ui.global::<Settings>();
     let widgets = &config.widgets;
 
+    let today = Local::now().date_naive();
+    settings.set_daily_today_year(today.year());
+    settings.set_daily_today_month(today.month() as i32);
+    settings.set_daily_today_day(today.day() as i32);
+
     let items = widgets.normalized_countdown_items();
     let active_idx = if items.is_empty() {
         0
@@ -54,9 +78,13 @@ pub(crate) fn sync(ui: &SettingsCenter, config: &AppConfig) {
         .enumerate()
         .map(|(i, item)| {
             let (badge, badge_kind) = format_countdown_badge(&item.target_date);
+            let (target_year, target_month, target_day) = parse_ymd(&item.target_date);
             DailyCountdownRow {
                 title: item.title.as_str().into(),
                 target_date: item.target_date.as_str().into(),
+                target_year,
+                target_month,
+                target_day,
                 badge: badge.into(),
                 badge_kind,
                 active: i == active_idx,
@@ -104,6 +132,10 @@ mod tests {
         assert!(validate_date(&quick_date("7")));
         assert!(validate_date(&quick_date("30")));
         assert!(validate_date(&quick_date("year-end")));
+        let (y, m, d, text) = quick_date_parts("7");
+        assert_eq!(parse_ymd(&text), (y, m, d));
+        assert_eq!(parse_ymd("2026-02-30"), (0, 0, 0));
+        assert_eq!(parse_ymd("not-a-date"), (0, 0, 0));
         assert!(!validate_date("2026-02-30"));
         assert!(!validate_date("not-a-date"));
         let (_, kind) = format_countdown_badge("bad");

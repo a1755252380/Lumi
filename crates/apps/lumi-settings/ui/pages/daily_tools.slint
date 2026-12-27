@@ -1,5 +1,5 @@
-import { JellySegment, JellyToggle, QuietButton, SettingInput, Card as FieldCard, Theme } from "@aether-ui";
-import { Settings, DailyCountdownRow, DailyTodoRow } from "../settings.slint";
+import { DatePicker, JellySegment, JellyToggle, QuietButton, SettingInput, Card as FieldCard, Theme } from "@aether-ui";
+import { Settings, DailyDate, DailyCountdownRow, DailyTodoRow } from "../settings.slint";
 
 component DividerLine inherits Rectangle {
     height: 1px;
@@ -10,6 +10,8 @@ component TagPill inherits Rectangle {
     in property <string> label;
     in property <int> kind: 0; // 0=accent, 1=ok, 2=muted
     height: 20px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
     border-radius: 10px;
     background: kind == 1 ? rgba(16, 185, 129, 0.16)
         : kind == 2 ? Theme.bg-control
@@ -24,6 +26,7 @@ component TagPill inherits Rectangle {
             color: kind == 1 ? (Theme.dark-mode ? #6ee7b7 : #047857)
                 : kind == 2 ? Theme.text-muted
                 : Theme.accent-text;
+            horizontal-alignment: center;
             vertical-alignment: center;
         }
     }
@@ -34,9 +37,15 @@ export component DailyToolsPage inherits VerticalLayout {
 
     property <string> new-countdown-title: "";
     property <string> new-countdown-date: "";
+    property <int> new-countdown-year: 0;
+    property <int> new-countdown-month: 0;
+    property <int> new-countdown-day: 0;
     property <int> editing-countdown: -1;
     property <string> edit-countdown-title: "";
     property <string> edit-countdown-date: "";
+    property <int> edit-countdown-year: 0;
+    property <int> edit-countdown-month: 0;
+    property <int> edit-countdown-day: 0;
 
     property <string> new-todo-text: "";
     property <int> editing-todo: -1;
@@ -78,6 +87,7 @@ export component DailyToolsPage inherits VerticalLayout {
             spacing: 10px;
             HorizontalLayout {
                 horizontal-stretch: 1;
+                alignment: start;
                 spacing: 8px;
                 Text {
                     text: "倒数日";
@@ -88,6 +98,7 @@ export component DailyToolsPage inherits VerticalLayout {
                 }
                 VerticalLayout {
                     alignment: center;
+                    horizontal-stretch: 0;
                     TagPill {
                         label: Settings.daily-countdown-count;
                         kind: 2;
@@ -134,56 +145,97 @@ export component DailyToolsPage inherits VerticalLayout {
                 input-label: "事件名称";
                 placeholder-text: "事件名称";
                 text <=> root.new-countdown-title;
-            }
-            SettingInput {
-                width: 124px;
-                input-label: "目标日期";
-                placeholder-text: "YYYY-MM-DD";
-                text <=> root.new-countdown-date;
                 accepted => {
                     Settings.daily-countdown-add(root.new-countdown-title, root.new-countdown-date);
                     if Settings.daily-countdown-error == "" {
                         root.new-countdown-title = "";
                         root.new-countdown-date = "";
+                        root.new-countdown-year = 0;
+                        root.new-countdown-month = 0;
+                        root.new-countdown-day = 0;
                     }
                 }
             }
-            QuietButton {
-                label: "+7天";
-                height: 30px;
-                width: self.min-width;
-                ghost: true;
-                activated => {
-                    root.new-countdown-date = Settings.daily-countdown-quick-date("7");
+            VerticalLayout {
+                alignment: center;
+                DatePicker {
+                    width: 136px;
+                    label: "目标日期";
+                    placeholder: "选择日期";
+                    today-year: Settings.daily-today-year;
+                    today-month: Settings.daily-today-month;
+                    today-day: Settings.daily-today-day;
+                    year <=> root.new-countdown-year;
+                    month <=> root.new-countdown-month;
+                    day <=> root.new-countdown-day;
+                    selected(y, m, d, text) => {
+                        root.new-countdown-date = text;
+                    }
                 }
             }
-            QuietButton {
-                label: "+30天";
-                height: 30px;
-                width: self.min-width;
-                ghost: true;
-                activated => {
-                    root.new-countdown-date = Settings.daily-countdown-quick-date("30");
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "+7天";
+                    height: 30px;
+                    width: self.min-width;
+                    ghost: true;
+                    activated => {
+                        let d = Settings.daily-countdown-quick-date("7");
+                        root.new-countdown-year = d.year;
+                        root.new-countdown-month = d.month;
+                        root.new-countdown-day = d.day;
+                        root.new-countdown-date = d.text;
+                    }
                 }
             }
-            QuietButton {
-                label: "年底";
-                height: 30px;
-                width: self.min-width;
-                ghost: true;
-                activated => {
-                    root.new-countdown-date = Settings.daily-countdown-quick-date("year-end");
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "+30天";
+                    height: 30px;
+                    width: self.min-width;
+                    ghost: true;
+                    activated => {
+                        let d = Settings.daily-countdown-quick-date("30");
+                        root.new-countdown-year = d.year;
+                        root.new-countdown-month = d.month;
+                        root.new-countdown-day = d.day;
+                        root.new-countdown-date = d.text;
+                    }
                 }
             }
-            QuietButton {
-                label: "添加";
-                height: 30px;
-                width: self.min-width;
-                activated => {
-                    Settings.daily-countdown-add(root.new-countdown-title, root.new-countdown-date);
-                    if Settings.daily-countdown-error == "" {
-                        root.new-countdown-title = "";
-                        root.new-countdown-date = "";
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "年底";
+                    height: 30px;
+                    width: self.min-width;
+                    ghost: true;
+                    activated => {
+                        let d = Settings.daily-countdown-quick-date("year-end");
+                        root.new-countdown-year = d.year;
+                        root.new-countdown-month = d.month;
+                        root.new-countdown-day = d.day;
+                        root.new-countdown-date = d.text;
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "添加";
+                    height: 30px;
+                    width: self.min-width;
+                    activated => {
+                        Settings.daily-countdown-add(root.new-countdown-title, root.new-countdown-date);
+                        if Settings.daily-countdown-error == "" {
+                            root.new-countdown-title = "";
+                            root.new-countdown-date = "";
+                            root.new-countdown-year = 0;
+                            root.new-countdown-month = 0;
+                            root.new-countdown-day = 0;
+                        }
                     }
                 }
             }
@@ -220,129 +272,160 @@ export component DailyToolsPage inherits VerticalLayout {
         for item[i] in Settings.daily-countdowns: VerticalLayout {
             Rectangle {
                 background: item.active ? Theme.accent-soft : transparent;
-                if root.editing-countdown == i: HorizontalLayout {
-                    padding-left: Theme.row-inset;
-                    padding-right: Theme.row-inset;
-                    padding-top: 8px;
-                    padding-bottom: 8px;
-                    spacing: 8px;
-                    SettingInput {
-                        horizontal-stretch: 1;
-                        input-label: "编辑事件名称";
-                        text <=> root.edit-countdown-title;
-                    }
-                    SettingInput {
-                        width: 124px;
-                        input-label: "编辑目标日期";
-                        placeholder-text: "YYYY-MM-DD";
-                        text <=> root.edit-countdown-date;
-                        accepted => {
-                            Settings.daily-countdown-edit(i, root.edit-countdown-title, root.edit-countdown-date);
-                            if Settings.daily-countdown-error == "" {
-                                root.editing-countdown = -1;
-                            }
-                        }
-                    }
-                    QuietButton {
-                        label: "保存";
-                        height: 28px;
-                        width: self.min-width;
-                        activated => {
-                            Settings.daily-countdown-edit(i, root.edit-countdown-title, root.edit-countdown-date);
-                            if Settings.daily-countdown-error == "" {
-                                root.editing-countdown = -1;
-                            }
-                        }
-                    }
-                    QuietButton {
-                        label: "取消";
-                        height: 28px;
-                        width: self.min-width;
-                        ghost: true;
-                        activated => {
-                            root.editing-countdown = -1;
-                        }
-                    }
-                }
-                if root.editing-countdown != i: HorizontalLayout {
-                    min-height: 46px;
-                    padding-left: Theme.row-inset;
-                    padding-right: Theme.row-inset;
-                    padding-top: 6px;
-                    padding-bottom: 6px;
-                    spacing: 10px;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        spacing: 2px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text {
-                                text: item.title;
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                font-weight: item.active ? 600 : 500;
-                                overflow: elide;
-                                vertical-alignment: center;
-                            }
-                            if item.active: VerticalLayout {
-                                alignment: center;
-                                TagPill {
-                                    label: "桌面";
-                                    kind: 0;
+                VerticalLayout {
+                    if root.editing-countdown == i: HorizontalLayout {
+                        padding-left: Theme.row-inset;
+                        padding-right: Theme.row-inset;
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        spacing: 8px;
+                        SettingInput {
+                            horizontal-stretch: 1;
+                            input-label: "编辑事件名称";
+                            text <=> root.edit-countdown-title;
+                            accepted => {
+                                Settings.daily-countdown-edit(i, root.edit-countdown-title, root.edit-countdown-date);
+                                if Settings.daily-countdown-error == "" {
+                                    root.editing-countdown = -1;
                                 }
                             }
                         }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text {
-                                text: item.target-date;
-                                color: Theme.text-muted;
-                                font-size: 11.5px;
-                                font-family: "Cascadia Mono";
-                                vertical-alignment: center;
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                TagPill {
-                                    label: item.badge;
-                                    kind: item.badge-kind;
+                        VerticalLayout {
+                            alignment: center;
+                            DatePicker {
+                                width: 136px;
+                                align-right: true;
+                                label: "编辑目标日期";
+                                placeholder: "选择日期";
+                                today-year: Settings.daily-today-year;
+                                today-month: Settings.daily-today-month;
+                                today-day: Settings.daily-today-day;
+                                year <=> root.edit-countdown-year;
+                                month <=> root.edit-countdown-month;
+                                day <=> root.edit-countdown-day;
+                                selected(y, m, d, text) => {
+                                    root.edit-countdown-date = text;
                                 }
                             }
                         }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        HorizontalLayout {
-                            spacing: 4px;
-                            if !item.active: QuietButton {
-                                label: "设为桌面";
-                                height: 26px;
-                                width: self.min-width;
-                                ghost: true;
-                                activated => { Settings.daily-countdown-activate(i); }
-                            }
+                        VerticalLayout {
+                            alignment: center;
                             QuietButton {
-                                label: "编辑";
-                                height: 26px;
+                                label: "保存";
+                                height: 28px;
                                 width: self.min-width;
-                                ghost: true;
                                 activated => {
-                                    root.editing-countdown = i;
-                                    root.edit-countdown-title = item.title;
-                                    root.edit-countdown-date = item.target-date;
-                                }
-                            }
-                            QuietButton {
-                                label: "删除";
-                                height: 26px;
-                                width: self.min-width;
-                                ghost: true;
-                                activated => {
-                                    if root.editing-countdown == i {
+                                    Settings.daily-countdown-edit(i, root.edit-countdown-title, root.edit-countdown-date);
+                                    if Settings.daily-countdown-error == "" {
                                         root.editing-countdown = -1;
                                     }
-                                    Settings.daily-countdown-delete(i);
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            QuietButton {
+                                label: "取消";
+                                height: 28px;
+                                width: self.min-width;
+                                ghost: true;
+                                activated => {
+                                    root.editing-countdown = -1;
+                                }
+                            }
+                        }
+                    }
+                    if root.editing-countdown != i: HorizontalLayout {
+                        min-height: 46px;
+                        padding-left: Theme.row-inset;
+                        padding-right: Theme.row-inset;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: item.title;
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: item.active ? 600 : 500;
+                                    horizontal-stretch: 0;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                                if item.active: VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 0;
+                                    TagPill {
+                                        label: "桌面";
+                                        kind: 0;
+                                    }
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 8px;
+                                Text {
+                                    text: item.target-date;
+                                    color: Theme.text-muted;
+                                    font-size: 11.5px;
+                                    font-family: "Cascadia Mono";
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 0;
+                                    TagPill {
+                                        label: item.badge;
+                                        kind: item.badge-kind;
+                                    }
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            HorizontalLayout {
+                                spacing: 4px;
+                                if !item.active: QuietButton {
+                                    label: "设为桌面";
+                                    height: 26px;
+                                    width: self.min-width;
+                                    ghost: true;
+                                    activated => { Settings.daily-countdown-activate(i); }
+                                }
+                                QuietButton {
+                                    label: "编辑";
+                                    height: 26px;
+                                    width: self.min-width;
+                                    ghost: true;
+                                    activated => {
+                                        root.editing-countdown = i;
+                                        root.edit-countdown-title = item.title;
+                                        root.edit-countdown-date = item.target-date;
+                                        root.edit-countdown-year = item.target-year;
+                                        root.edit-countdown-month = item.target-month;
+                                        root.edit-countdown-day = item.target-day;
+                                    }
+                                }
+                                QuietButton {
+                                    label: "删除";
+                                    height: 26px;
+                                    width: self.min-width;
+                                    ghost: true;
+                                    activated => {
+                                        if root.editing-countdown == i {
+                                            root.editing-countdown = -1;
+                                        }
+                                        Settings.daily-countdown-delete(i);
+                                    }
                                 }
                             }
                         }
@@ -362,6 +445,7 @@ export component DailyToolsPage inherits VerticalLayout {
             spacing: 10px;
             HorizontalLayout {
                 horizontal-stretch: 1;
+                alignment: start;
                 spacing: 8px;
                 Text {
                     text: "待办事项";
@@ -372,6 +456,7 @@ export component DailyToolsPage inherits VerticalLayout {
                 }
                 VerticalLayout {
                     alignment: center;
+                    horizontal-stretch: 0;
                     TagPill {
                         label: Settings.daily-todo-count;
                         kind: 2;

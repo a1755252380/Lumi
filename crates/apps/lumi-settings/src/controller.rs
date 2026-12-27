@@ -2013,7 +2013,13 @@ impl Controller {
         });
 
         settings.on_daily_countdown_quick_date(|key| {
-            crate::daily_tools::quick_date(key.as_str()).into()
+            let (year, month, day, text) = crate::daily_tools::quick_date_parts(key.as_str());
+            crate::DailyDate {
+                year,
+                month,
+                day,
+                text: text.into(),
+            }
         });
 
         let ctl = Rc::downgrade(self);
