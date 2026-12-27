@@ -1,6 +1,6 @@
 import { ProgressBar, QuietButton, Theme } from "@aether-ui";
 import { ScrollView } from "std-widgets.slint";
-import { DeviceAuditRow } from "settings.slint";
+import { DeviceAuditRow, ReleaseNoteBlock } from "settings.slint";
 
 export { Drawer as SettingsDrawer } from "@aether-ui";
 
@@ -508,10 +508,146 @@ export component DeviceAuditWindow inherits FocusScope {
     }
 }
 
+export component ReleaseNotesView inherits VerticalLayout {
+    in property <[ReleaseNoteBlock]> blocks;
+    in property <string> empty-text: "";
+    spacing: 6px;
+
+    if root.blocks.length == 0 && root.empty-text != "": Text {
+        text: root.empty-text;
+        color: Theme.text-secondary;
+        font-size: Theme.field-size;
+        wrap: word-wrap;
+    }
+
+    for block in root.blocks: VerticalLayout {
+        spacing: 0px;
+        if block.kind == "h1": Text {
+            text: block.text;
+            color: Theme.text-primary;
+            font-size: Theme.section-title-size;
+            font-weight: 700;
+            wrap: word-wrap;
+        }
+        if block.kind == "h2": VerticalLayout {
+            padding-top: 6px;
+            Text {
+                text: block.text;
+                color: Theme.text-primary;
+                font-size: Theme.heading-size;
+                font-weight: 650;
+                wrap: word-wrap;
+            }
+        }
+        if block.kind == "h3": VerticalLayout {
+            padding-top: 8px;
+            Text {
+                text: block.text;
+                color: Theme.accent-text;
+                font-size: Theme.subtitle-size;
+                font-weight: 650;
+                wrap: word-wrap;
+            }
+        }
+        if block.kind == "h4": VerticalLayout {
+            padding-top: 6px;
+            Text {
+                text: block.text;
+                color: Theme.text-primary;
+                font-size: Theme.body-size;
+                font-weight: 650;
+                wrap: word-wrap;
+            }
+        }
+        if block.kind == "divider": VerticalLayout {
+            padding-top: 4px;
+            padding-bottom: 4px;
+            Rectangle {
+                height: 1px;
+                background: Theme.border-subtle;
+            }
+        }
+        if block.kind == "quote": Rectangle {
+            border-radius: Theme.chip-radius;
+            background: Theme.accent-soft;
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 10px;
+                Rectangle {
+                    width: 3px;
+                    border-radius: Theme.dot-radius;
+                    background: Theme.accent-primary;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: block.text;
+                    color: Theme.text-primary;
+                    font-size: Theme.field-size;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if block.kind == "code": Rectangle {
+            border-radius: Theme.chip-radius;
+            background: Theme.bg-control;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            VerticalLayout {
+                padding: 10px;
+                Text {
+                    text: block.text;
+                    color: Theme.text-primary;
+                    font-family: "Cascadia Mono";
+                    font-size: Theme.detail-size;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if block.kind == "bullet": HorizontalLayout {
+            padding-left: block.indent * 16px;
+            spacing: 8px;
+            Text {
+                width: 16px;
+                text: block.marker;
+                color: Theme.accent-text;
+                font-size: Theme.field-size;
+                font-weight: 600;
+                horizontal-alignment: right;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+                if block.lead != "": Text {
+                    text: block.lead;
+                    color: Theme.text-primary;
+                    font-size: Theme.field-size;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                if block.text != "": Text {
+                    text: block.text;
+                    color: Theme.text-secondary;
+                    font-size: Theme.field-size;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if block.kind != "h1" && block.kind != "h2" && block.kind != "h3" && block.kind != "h4"
+            && block.kind != "divider" && block.kind != "quote" && block.kind != "code"
+            && block.kind != "bullet": Text {
+            text: block.text;
+            color: Theme.text-secondary;
+            font-size: Theme.field-size;
+            wrap: word-wrap;
+        }
+    }
+}
+
 export component AppUpdateCard inherits VerticalLayout {
     in property <string> current-version;
     in property <string> latest-version;
     in property <string> release-notes;
+    in property <[ReleaseNoteBlock]> release-note-blocks;
     in property <bool> downloading;
     in property <float> progress;
     in property <string> status-text;
@@ -595,26 +731,26 @@ export component AppUpdateCard inherits VerticalLayout {
         spacing: 12px;
         Rectangle {
             vertical-stretch: 1;
-            min-height: 150px;
+            min-height: 220px;
             border-radius: 10px;
             background: Theme.bg-canvas;
             border-width: 1px;
             border-color: Theme.border-subtle;
+            clip: true;
             notes-scroll := ScrollView {
                 width: parent.width;
                 height: parent.height;
                 content-width: self.visible-width;
-                content-height: notes-box.preferred-height;
+                content-height: max(self.visible-height, notes-box.preferred-height);
                 notes-box := VerticalLayout {
                     width: notes-scroll.visible-width;
-                    height: self.preferred-height;
-                    padding: 12px;
-                    spacing: 6px;
-                    Text {
-                        text: root.release-notes != "" ? root.release-notes : "点击「立即更新」自动下载并重启";
-                        color: Theme.text-secondary;
-                        font-size: 12.5px;
-                        wrap: word-wrap;
+                    padding-left: 16px;
+                    padding-right: 18px;
+                    padding-top: 14px;
+                    padding-bottom: 16px;
+                    ReleaseNotesView {
+                        blocks: root.release-note-blocks;
+                        empty-text: root.release-notes != "" ? root.release-notes : "点击「立即更新」自动下载并重启";
                     }
                 }
             }
@@ -672,6 +808,7 @@ export component AppUpdateDialog inherits FocusScope {
     in property <string> current-version;
     in property <string> latest-version;
     in property <string> release-notes;
+    in property <[ReleaseNoteBlock]> release-note-blocks;
     in property <bool> downloading;
     in property <float> progress;
     in property <string> status-text;
@@ -693,8 +830,8 @@ export component AppUpdateDialog inherits FocusScope {
         TouchArea { enabled: root.opened; clicked => { root.dismissed(); } }
     }
     Rectangle {
-        width: min(490px, min(parent.width * 0.9, parent.width - 2 * Theme.body-inset));
-        height: min(430px, min(parent.height * 0.9, parent.height - 2 * Theme.body-inset));
+        width: min(700px, min(parent.width * 0.9, parent.width - 2 * Theme.body-inset));
+        height: min(640px, min(parent.height * 0.88, parent.height - 2 * Theme.body-inset));
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2 + Theme.motion-offset * (1 - root.fade);
         opacity: root.fade;
@@ -713,6 +850,7 @@ export component AppUpdateDialog inherits FocusScope {
             current-version: root.current-version;
             latest-version: root.latest-version;
             release-notes: root.release-notes;
+            release-note-blocks: root.release-note-blocks;
             downloading: root.downloading;
             progress: root.progress;
             status-text: root.status-text;

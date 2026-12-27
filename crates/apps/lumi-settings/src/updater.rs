@@ -5,7 +5,7 @@ use std::{
 
 use lumi_core::{config::AppConfig, theme};
 use lumi_plugin_host::app_update::{
-    self, APP_RELEASES_PAGE, AppReleaseInfo, UpdateCheckResult, UpdateTransferGuard,
+    self, AppReleaseInfo, UpdateCheckResult, UpdateTransferGuard,
 };
 use slint::ComponentHandle;
 
@@ -105,10 +105,14 @@ fn trigger_check(ui: &SettingsCenter, latest: Arc<Mutex<Option<AppReleaseInfo>>>
                     settings.set_app_update_available(true);
                     settings.set_app_update_version(info.version.clone().into());
                     settings.set_app_update_notes(info.notes.clone().into());
+                    settings.set_app_update_note_blocks(crate::markdown::parse_release_notes(
+                        &info.notes,
+                    ));
                     settings.set_app_update_status(
                         format!(
-                            "发现新版本 v{}，可点击「立即更新」自动升级并重启。",
-                            info.version
+                            "发现新版本 v{}（{}），可点击「立即更新」自动升级并重启。",
+                            info.version,
+                            info.source.display_name()
                         )
                         .into(),
                     );
@@ -127,6 +131,7 @@ fn trigger_check(ui: &SettingsCenter, latest: Arc<Mutex<Option<AppReleaseInfo>>>
                     settings.set_app_update_available(false);
                     settings.set_app_update_version("".into());
                     settings.set_app_update_notes("".into());
+                    settings.set_app_update_note_blocks(slint::ModelRc::default());
                     if !silent {
                         let msg = format!("当前已是最新版本（v{current}）");
                         settings.set_app_update_status(msg.clone().into());
@@ -227,7 +232,7 @@ pub(super) fn bind(
                 .lock()
                 .ok()
                 .and_then(|g| g.as_ref().map(|info| info.html_url.clone()))
-                .unwrap_or_else(|| APP_RELEASES_PAGE.to_owned());
+                .unwrap_or_else(|| app_update::default_releases_page().to_owned());
             open_url(&url);
         });
     }
@@ -284,6 +289,7 @@ pub(super) fn run_standalone_dialog() -> Result<(), Box<dyn std::error::Error>> 
     ui.set_current_version(APP_VERSION.into());
     ui.set_latest_version(info.version.clone().into());
     ui.set_release_notes(info.notes.clone().into());
+    ui.set_release_note_blocks(crate::markdown::parse_release_notes(&info.notes));
     ui.set_status_text("".into());
 
     {

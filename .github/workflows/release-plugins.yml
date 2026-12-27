@@ -194,6 +194,7 @@ jobs:
           repository: ${{ env.PLUGINS_REPO }}
           token: ${{ secrets.PLUGINS_REPO_TOKEN }}
           path: lumi-plugins-repo
+          fetch-depth: 0
 
       - name: 📤 Push updated registry.json and icons to Lumi-plugins main
         shell: pwsh

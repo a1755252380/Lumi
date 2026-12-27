@@ -10,7 +10,7 @@ import { CompanionChatView } from "chat.slint";
 import { PersonaCard, PersonaDialog, PersonaDetailDialog } from "pages/persona.slint";
 import { SettingsFeedback } from "feedback.slint";
 import { ScrollView } from "std-widgets.slint";
-import { Settings, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow, DailyDate, DailyCountdownRow, DailyTodoRow } from "settings.slint";
+import { Settings, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow, ReleaseNoteBlock, DailyDate, DailyCountdownRow, DailyTodoRow } from "settings.slint";
 import { IslandMotionPage, IslandSlotsSection, IslandSimulation } from "pages/island_motion.slint";
 import { IslandLookPage } from "pages/island_look.slint";
 import { BubbleLanguagePage, AiServicePage } from "pages/bubble_language.slint";
@@ -29,8 +29,8 @@ import { FieldList, FieldRow } from "fields.slint";
 import { Extensions, SidebarPlugin, ExtensionEntry, ExtensionRow, ExtensionField, StorePluginEntry, StorePluginRow, ExtensionsPage, FeatureForm, BuiltinFeaturePage, PluginDetailModal } from "pages/extensions.slint";
 import { NativePanel, NativePanelAction, NativePanelInput, NativePanelFormRow, NativePanelBadge, NativePanelTextLine, NativePanelToggle, NativePanelTimelineBar, NativePanelListItem, NativePanelSection } from "native_panel.slint";
 export { Extensions, SidebarPlugin, ExtensionEntry, ExtensionRow, ExtensionField, StorePluginEntry, StorePluginRow, NativePanel, NativePanelAction, NativePanelInput, NativePanelFormRow, NativePanelBadge, NativePanelTextLine, NativePanelToggle, NativePanelTimelineBar, NativePanelListItem, NativePanelSection }
-import { SettingsDrawerForm, SettingsConfigModal, SettingsLogWindow, DeviceAuditWindow, AppUpdateCard, AppUpdateDialog } from "overlays.slint";
-export { Settings, Theme, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow, DailyDate, DailyCountdownRow, DailyTodoRow, OptionItem }
+import { SettingsDrawerForm, SettingsConfigModal, SettingsLogWindow, DeviceAuditWindow, ReleaseNotesView, AppUpdateCard, AppUpdateDialog } from "overlays.slint";
+export { Settings, Theme, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow, ReleaseNoteBlock, DailyDate, DailyCountdownRow, DailyTodoRow, OptionItem }
 
 
 component WindowButton inherits Rectangle {
@@ -1721,11 +1721,9 @@ export component SettingsCenter inherits Window {
                                         font-weight: 600;
                                         color: Theme.text-secondary;
                                     }
-                                    Text {
-                                        text: Settings.app-update-notes;
-                                        font-size: 11.5px;
-                                        color: Theme.text-secondary;
-                                        wrap: word-wrap;
+                                    ReleaseNotesView {
+                                        blocks: Settings.app-update-note-blocks;
+                                        empty-text: Settings.app-update-notes;
                                     }
                                 }
                             }
@@ -1936,6 +1934,7 @@ export component SettingsCenter inherits Window {
         current-version: Settings.app-version;
         latest-version: Settings.app-update-version;
         release-notes: Settings.app-update-notes;
+        release-note-blocks: Settings.app-update-note-blocks;
         downloading: Settings.app-update-downloading;
         progress: Settings.app-update-progress;
         status-text: Settings.app-update-status;
@@ -1995,14 +1994,18 @@ export component AppUpdatePromptWindow inherits Window {
     title: "Lumi 发现新版本";
     icon: @image-url("../../../../assets/Lumi_Glass_Icons/03_settings_center/lumi_settings_64x64.png");
     no-frame: true;
-    width: 480px;
-    height: 420px;
+    resize-border-width: 5px;
+    min-width: 520px;
+    min-height: 440px;
+    preferred-width: 700px;
+    preferred-height: 640px;
     default-font-family: "MiSans";
     background: Theme.bg-card;
 
     in property <string> current-version;
     in property <string> latest-version;
     in property <string> release-notes;
+    in property <[ReleaseNoteBlock]> release-note-blocks;
     in property <bool> downloading;
     in property <float> progress;
     in property <string> status-text;
@@ -2026,6 +2029,7 @@ export component AppUpdatePromptWindow inherits Window {
             current-version: root.current-version;
             latest-version: root.latest-version;
             release-notes: root.release-notes;
+            release-note-blocks: root.release-note-blocks;
             downloading: root.downloading;
             progress: root.progress;
             status-text: root.status-text;

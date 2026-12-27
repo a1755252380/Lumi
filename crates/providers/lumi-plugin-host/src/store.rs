@@ -19,6 +19,10 @@ pub const DEFAULT_PRIMARY_REGISTRY: &str =
     "https://raw.githubusercontent.com/a1755252380/Lumi-plugins/main/registry.json";
 pub const DEFAULT_FALLBACK_REGISTRY: &str =
     "https://github.com/a1755252380/Lumi-plugins/releases/latest/download/registry.json";
+pub const DEFAULT_GITEE_PRIMARY_REGISTRY: &str =
+    "https://gitee.com/zhang-xiaonan/Lumi-plugins/raw/main/registry.json";
+pub const DEFAULT_GITEE_MASTER_REGISTRY: &str =
+    "https://gitee.com/zhang-xiaonan/Lumi-plugins/raw/master/registry.json";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const REGISTRY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -76,6 +80,24 @@ struct RegistrySourcesConfig {
     urls: Vec<String>,
 }
 
+fn default_remote_registry_sources(prefer_gitee: bool) -> [&'static str; 4] {
+    if prefer_gitee {
+        [
+            DEFAULT_GITEE_PRIMARY_REGISTRY,
+            DEFAULT_GITEE_MASTER_REGISTRY,
+            DEFAULT_PRIMARY_REGISTRY,
+            DEFAULT_FALLBACK_REGISTRY,
+        ]
+    } else {
+        [
+            DEFAULT_PRIMARY_REGISTRY,
+            DEFAULT_FALLBACK_REGISTRY,
+            DEFAULT_GITEE_PRIMARY_REGISTRY,
+            DEFAULT_GITEE_MASTER_REGISTRY,
+        ]
+    }
+}
+
 pub fn registry_sources(root: &Path, override_source: Option<&str>) -> Vec<String> {
     let mut sources = Vec::new();
     if let Some(url) = override_source.map(str::trim).filter(|s| !s.is_empty()) {
@@ -101,8 +123,11 @@ pub fn registry_sources(root: &Path, override_source: Option<&str>) -> Vec<Strin
         if let Some(local) = discover_local_registry() {
             sources.push(local.to_string_lossy().into_owned());
         }
-        sources.push(DEFAULT_PRIMARY_REGISTRY.to_owned());
-        sources.push(DEFAULT_FALLBACK_REGISTRY.to_owned());
+        let prefer_gitee =
+            crate::app_update::preferred_mirrors()[0] == crate::app_update::UpdateMirror::Gitee;
+        for url in default_remote_registry_sources(prefer_gitee) {
+            sources.push(url.to_owned());
+        }
     }
     sources
 }
@@ -572,6 +597,14 @@ fn fetch_bytes_with_progress(
         .map_err(|e| io::Error::other(format_reqwest_error(&e)))?
         .error_for_status()
         .map_err(|e| io::Error::other(format_reqwest_error(&e)))?;
+    if response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(crate::app_update::is_html_content_type)
+    {
+        return Err(invalid(format!("{source}: unexpected text/html response")));
+    }
     let total = response.content_length().unwrap_or(0);
     on_progress(0, total);
     let mut bytes = Vec::with_capacity((total as usize).min(max_bytes));
@@ -600,6 +633,26 @@ pub fn download_and_verify(root: &Path, plugin: &RegistryPlugin) -> io::Result<P
     download_and_verify_with_progress(root, plugin, |_, _| {})
 }
 
+fn order_package_urls<'a>(primary: &'a str, fallback: &'a str, prefer_gitee: bool) -> Vec<&'a str> {
+    let mut urls = vec![primary];
+    if !fallback.trim().is_empty() && fallback != primary {
+        let p_lower = primary.to_ascii_lowercase();
+        let f_lower = fallback.to_ascii_lowercase();
+        let p_is_gitee = p_lower.contains("gitee.com");
+        let f_is_gitee = f_lower.contains("gitee.com");
+        let p_is_github = p_lower.contains("github.com") || p_lower.contains("githubusercontent.com");
+        let f_is_github = f_lower.contains("github.com") || f_lower.contains("githubusercontent.com");
+        let swap = (prefer_gitee && p_is_github && f_is_gitee)
+            || (!prefer_gitee && p_is_gitee && f_is_github);
+        if swap {
+            urls = vec![fallback, primary];
+        } else {
+            urls.push(fallback);
+        }
+    }
+    urls
+}
+
 /// Downloads the plugin package with byte-level progress callback and verifies SHA-256.
 pub fn download_and_verify_with_progress(
     root: &Path,
@@ -618,10 +671,9 @@ pub fn download_and_verify_with_progress(
     fs::create_dir_all(&temp_dir)?;
     let zip_path = temp_dir.join(format!("{}-{}.zip", plugin.id, random_suffix()?));
 
-    let mut urls = vec![plugin.download_url.as_str()];
-    if !plugin.fallback_url.trim().is_empty() && plugin.fallback_url != plugin.download_url {
-        urls.push(plugin.fallback_url.as_str());
-    }
+    let prefer_gitee =
+        crate::app_update::preferred_mirrors()[0] == crate::app_update::UpdateMirror::Gitee;
+    let urls = order_package_urls(&plugin.download_url, &plugin.fallback_url, prefer_gitee);
 
     let mut last_err = None;
     let mut downloaded = None;
@@ -1280,5 +1332,27 @@ mod tests {
         let notify = index.plugins.iter().find(|p| p.id == "notify").unwrap();
         assert_eq!(notify.version, "0.3.0");
         assert!(notify.download_url.is_empty());
+    }
+
+    #[test]
+    fn orders_registry_and_package_urls_by_region() {
+        let cn_sources = default_remote_registry_sources(true);
+        assert_eq!(cn_sources[0], DEFAULT_GITEE_PRIMARY_REGISTRY);
+        assert_eq!(cn_sources[1], DEFAULT_GITEE_MASTER_REGISTRY);
+        assert_eq!(cn_sources[2], DEFAULT_PRIMARY_REGISTRY);
+        assert_eq!(cn_sources[3], DEFAULT_FALLBACK_REGISTRY);
+
+        let global_sources = default_remote_registry_sources(false);
+        assert_eq!(global_sources[0], DEFAULT_PRIMARY_REGISTRY);
+        assert_eq!(global_sources[1], DEFAULT_FALLBACK_REGISTRY);
+        assert_eq!(global_sources[2], DEFAULT_GITEE_PRIMARY_REGISTRY);
+        assert_eq!(global_sources[3], DEFAULT_GITEE_MASTER_REGISTRY);
+
+        let gh = "https://github.com/a1755252380/Lumi-plugins/releases/latest/download/p.zip";
+        let gt = "https://gitee.com/zhang-xiaonan/Lumi-plugins/releases/latest/download/p.zip";
+        assert_eq!(order_package_urls(gh, gt, true), vec![gt, gh]);
+        assert_eq!(order_package_urls(gh, gt, false), vec![gh, gt]);
+        assert_eq!(order_package_urls(gt, gh, false), vec![gh, gt]);
+        assert_eq!(order_package_urls(gh, "", true), vec![gh]);
     }
 }

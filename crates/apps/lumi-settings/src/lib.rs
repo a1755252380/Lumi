@@ -15,6 +15,7 @@ mod extensions;
 mod island_preview;
 mod lyrics_canvas;
 mod mail;
+mod markdown;
 mod model;
 mod native;
 mod native_panel;

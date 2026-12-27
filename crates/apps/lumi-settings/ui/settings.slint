@@ -2,6 +2,13 @@ import { SettingSelectOption, OptionItem } from "@aether-ui";
 export { SettingSelectOption }
 
 export struct ReviewEntry { title: string, body: string }
+export struct ReleaseNoteBlock {
+    kind: string,
+    indent: int,
+    marker: string,
+    lead: string,
+    text: string,
+}
 export struct FacePreview { name: string, artwork: image }
 export struct TaskbarRule { target: string, mode: int }
 export struct Field {
@@ -264,6 +271,7 @@ export global Settings {
     in property <bool> app-update-available;
     in property <string> app-update-version;
     in property <string> app-update-notes;
+    in property <[ReleaseNoteBlock]> app-update-note-blocks;
     in property <bool> app-update-checking;
     in property <bool> app-update-downloading;
     in property <float> app-update-progress;
