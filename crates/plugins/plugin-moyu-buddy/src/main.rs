@@ -435,6 +435,8 @@ fn run_plugin(
                 ui.set_accent_index(req.accent_index.clamp(0, 3));
                 if req.visible && req.parent_hwnd != 0 {
                     preview_visible.store(true, Ordering::Release);
+                    ui.set_panel_x(req.x);
+                    ui.set_panel_y(req.y);
                     ui.set_embedded(true);
                     lumi_sdk::apply_panel_surface!(ui, true);
                     let vis = Arc::clone(&preview_visible);
@@ -620,6 +622,8 @@ fn run_rpc_loop(
                                     win.set_dark_mode(req.dark_mode);
                                     win.set_accent_index(req.accent_index.clamp(0, 3));
                                     vis.store(true, Ordering::Release);
+                                    win.set_panel_x(req.x);
+                                    win.set_panel_y(req.y);
                                     win.set_embedded(true);
                                     lumi_sdk::apply_panel_surface!(win, true);
                                     EMBED_CTRL.with(|c| {

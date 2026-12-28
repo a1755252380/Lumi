@@ -85,7 +85,7 @@ fn run_panel(parent_hwnd: u64) {
                 .embedded
         );
     };
-    publish(1, "paper");
+    publish(1, "liquid_glass");
     lumi_sdk::apply_panel_surface!(independent, false);
     independent
         .window()
@@ -107,6 +107,8 @@ fn run_panel(parent_hwnd: u64) {
         let host = HWND(parent_hwnd as *mut _);
         match step {
             0 => {
+                win.set_panel_x(req.x);
+                win.set_panel_y(req.y);
                 win.set_embedded(true);
                 lumi_sdk::apply_panel_surface!(win, true);
                 panel.attach(&win, req, |_| panic!("挂载失败"));
@@ -115,7 +117,13 @@ fn run_panel(parent_hwnd: u64) {
                 assert!(independent.window().is_visible());
                 assert_eq!(independent.get_surface_index(), 3);
                 assert!(independent.get_dark_mode());
-                assert_eq!(win.get_surface_index(), if step == 2 { 3 } else { 4 });
+                assert_eq!(win.get_surface_index(), [0, 0, 3, 4][step as usize]);
+                if step == 1 {
+                    // 顶部留白应呈现整窗玻璃渐变，纯色底会使两端像素完全相同。
+                    let frame = win.window().take_snapshot().unwrap();
+                    let row = &frame.as_slice()[..frame.width() as usize];
+                    assert_ne!(row[row.len() / 8], row[row.len() * 7 / 8]);
+                }
                 assert!(!win.get_dark_mode());
                 let child = hwnd(win.window()).unwrap();
                 // SAFETY: 仅读写自己的测试面板，模拟后端覆盖挂载状态。
@@ -154,6 +162,7 @@ fn run_panel(parent_hwnd: u64) {
                         lumi_sdk::apply_panel_surface!(win, true);
                         req.width -= 100;
                         req.x += 10;
+                        win.set_panel_x(req.x);
                         panel.attach(&win, req, |_| panic!("调整尺寸失败"));
                     } else {
                         panel.detach(&win);

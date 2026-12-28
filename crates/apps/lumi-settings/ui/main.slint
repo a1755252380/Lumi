@@ -1,3 +1,4 @@
+import { MaterialCanvas, PanelGeometry } from "../../../foundation/aether-ui/ui/material-canvas.slint";
 import { AiGrantDialog } from "pages/ai_permissions.slint";
 import { Icon, IconDisplay, IconSet } from "@lucide";
 import {
@@ -335,160 +336,9 @@ component WindowMaterialBackdrop inherits Rectangle {
         }
     }
 
-    // 分支 B：各材质默认整窗底图
-    // 0: 液态玻璃（含默认 / 赛博霓虹 tone=8 / macOS Studio tone=9 三档色温）
-    if !Settings.custom-bg-has && Theme.glass: Rectangle {
+    if !Settings.custom-bg-has: MaterialCanvas {
         width: parent.width;
         height: parent.height;
-        background: Theme.dark-mode
-            ? (Theme.tone == 8 ? @linear-gradient(132deg, #061b2b 0%, #0d1a36 52%, #241442 100%)
-                : Theme.tone == 9 ? @linear-gradient(132deg, #0a162b 0%, #17203d 52%, #291d3d 100%)
-                : @linear-gradient(135deg, #060d1c 0%, #0e1e3d 50%, #171538 100%))
-            : (Theme.tone == 8 ? @linear-gradient(132deg, #a8dff5 0%, #cfe4fc 52%, #d2c2f7 100%)
-                : Theme.tone == 9 ? @linear-gradient(132deg, #adc4eb 0%, #d8d8f5 52%, #e0cad9 100%)
-                : @linear-gradient(132deg, #9ec5fa 0%, #dcebff 50%, #c8c4f8 100%));
-
-        // 右上主光斑
-        Rectangle {
-            width: parent.width * 1.05; height: parent.height * 1.05;
-            x: parent.width * 0.36; y: -parent.height * 0.46;
-            border-radius: self.width / 2;
-            background: Theme.dark-mode
-                ? (Theme.tone == 8 ? @radial-gradient(circle, #108aa8c4 0%, transparent 68%)
-                    : Theme.tone == 9 ? @radial-gradient(circle, #4d3982bd 0%, transparent 70%)
-                    : @radial-gradient(circle, #2563c2c4 0%, #1a3e7a66 46%, transparent 74%))
-                : (Theme.tone == 8 ? @radial-gradient(circle, #5ee0f5b8 0%, transparent 68%)
-                    : Theme.tone == 9 ? @radial-gradient(circle, #c8b6f2bf 0%, transparent 70%)
-                    : @radial-gradient(circle, #7cb6ff 0%, #b5d7ff99 44%, transparent 74%));
-        }
-        // 左下漫射光斑
-        Rectangle {
-            width: parent.width * 1.0; height: parent.height * 1.1;
-            x: -parent.width * 0.42; y: parent.height * 0.38;
-            border-radius: self.width / 2;
-            background: Theme.dark-mode
-                ? (Theme.tone == 8 ? @radial-gradient(circle, #642ea3b8 0%, transparent 70%)
-                    : Theme.tone == 9 ? @radial-gradient(circle, #1c4c8ab8 0%, transparent 70%)
-                    : @radial-gradient(circle, #127d9eb8 0%, #10456159 48%, transparent 76%))
-                : (Theme.tone == 8 ? @radial-gradient(circle, #b394fab3 0%, transparent 70%)
-                    : Theme.tone == 9 ? @radial-gradient(circle, #98c4f7b8 0%, transparent 70%)
-                    : @radial-gradient(circle, #7ce0f5 0%, #b6ebfa8c 46%, transparent 76%));
-        }
-        // 中部柔和折射紫光
-        Rectangle {
-            width: parent.width * 0.85; height: parent.height * 0.85;
-            x: parent.width * 0.1; y: parent.height * 0.04;
-            border-radius: self.width / 2;
-            background: Theme.dark-mode
-                ? @radial-gradient(circle, #5934a880 0%, transparent 72%)
-                : @radial-gradient(circle, #cbb8fa88 0%, transparent 72%);
-        }
-        // 玻璃透色雾面层（浅 26% / 深 24%）
-        Rectangle {
-            width: parent.width; height: parent.height;
-            background: Theme.bg-canvas.with-alpha(Theme.dark-mode ? 0.24 : 0.26);
-        }
-    }
-
-    // 1: Win11 亚克力（原生 Bloom 光晕 + 厚实磨砂雾化层）
-    if !Settings.custom-bg-has && Theme.acrylic: Rectangle {
-        width: parent.width;
-        height: parent.height;
-        background: Theme.dark-mode
-            ? @linear-gradient(135deg, #0b0e14 0%, #121722 52%, #131926 100%)
-            : @linear-gradient(135deg, #d7e4f5 0%, #ebf1f8 52%, #cfdcf0 100%);
-        Rectangle {
-            width: parent.width * 0.92; height: parent.height * 0.96;
-            x: parent.width * 0.28; y: -parent.height * 0.1;
-            border-radius: self.width / 2;
-            background: Theme.dark-mode
-                ? @radial-gradient(circle, #1d55a6d1 0%, #16376b7a 46%, transparent 72%)
-                : @radial-gradient(circle, #5997f7d9 0%, #8fc0ff8c 44%, transparent 72%);
-        }
-        Rectangle {
-            width: parent.width * 0.86; height: parent.height * 0.92;
-            x: -parent.width * 0.18; y: parent.height * 0.30;
-            border-radius: self.width / 2;
-            background: Theme.dark-mode
-                ? @radial-gradient(circle, #184a7cc4 0%, #142e4d66 48%, transparent 74%)
-                : @radial-gradient(circle, #8ac4f7c9 0%, #c1defa73 48%, transparent 74%);
-        }
-        Rectangle {
-            width: parent.width; height: parent.height;
-            background: Theme.bg-canvas.with-alpha(Theme.dark-mode ? 0.54 : 0.50);
-        }
-    }
-
-    // 2: 哑光云母
-    if !Settings.custom-bg-has && Theme.mica: Rectangle {
-        width: parent.width;
-        height: parent.height;
-        background: @linear-gradient(135deg, #76a693 0%, #c9dac2 34%, #ede6c5 56%, #a2c5b4 80%, #5c9985 100%);
-        Rectangle {
-            width: parent.width * 0.9; height: parent.height * 0.9;
-            x: parent.width * 0.42; y: -parent.height * 0.42;
-            border-radius: self.width / 2;
-            background: @radial-gradient(circle, #f9d994 0%, transparent 56%);
-        }
-        Rectangle {
-            width: parent.width; height: parent.height;
-            background: Theme.bg-canvas.with-alpha(Theme.dark-mode ? 0.82 : 0.54);
-        }
-    }
-
-    // 3: 阳极金属
-    if !Settings.custom-bg-has && Theme.metal: Rectangle {
-        width: parent.width;
-        height: parent.height;
-        background: Theme.dark-mode
-            ? @linear-gradient(122deg, #1d232c 0%, #313946 46%, #202731 80%, #2b3340 100%)
-            : @linear-gradient(122deg, #98a6b9 0%, #eff3fa 46%, #a5b2c4 80%, #cfd8e4 100%);
-        Rectangle {
-            width: parent.width; height: parent.height;
-            background: Theme.bg-canvas.with-alpha(Theme.dark-mode ? 0.62 : 0.36);
-        }
-    }
-
-    // 5: 暗夜黑曜
-    if !Settings.custom-bg-has && Theme.obsidian: Rectangle {
-        width: parent.width;
-        height: parent.height;
-        background: @linear-gradient(135deg, #111321 0%, #080910 100%);
-        Rectangle {
-            width: parent.width * 0.9; height: parent.height * 0.9;
-            x: parent.width * 0.36; y: -parent.height * 0.44;
-            border-radius: self.width / 2;
-            background: @radial-gradient(circle, #303550cc 0%, transparent 62%);
-        }
-    }
-
-    // 6: 无界悬浮（画廊级纯净连续空间画布）
-    if !Settings.custom-bg-has && Theme.seamless: Rectangle {
-        width: parent.width;
-        height: parent.height;
-        background: Theme.dark-mode
-            ? @linear-gradient(145deg, #0b0f18 0%, #101623 54%, #131826 100%)
-            : @linear-gradient(145deg, #f6f8fc 0%, #fbfcfe 54%, #eff3fb 100%);
-        Rectangle {
-            width: parent.width * 1.05; height: parent.height * 0.95;
-            x: parent.width * 0.36; y: -parent.height * 0.42;
-            border-radius: self.width / 2;
-            background: Theme.dark-mode
-                ? @radial-gradient(circle, #1b2944b8 0%, #131d3359 50%, transparent 76%)
-                : @radial-gradient(circle, #ffffff 0%, #f5f8ff99 50%, transparent 78%);
-        }
-        Rectangle {
-            width: parent.width * 1.0; height: parent.height * 0.96;
-            x: -parent.width * 0.36; y: parent.height * 0.44;
-            border-radius: self.width / 2;
-            background: Theme.dark-mode
-                ? @radial-gradient(circle, #1a223db3 0%, #12182b4d 52%, transparent 78%)
-                : @radial-gradient(circle, #e1ecfc 0%, #eef4fd80 52%, transparent 78%);
-        }
-        Rectangle {
-            width: parent.width; height: parent.height;
-            background: Theme.bg-canvas.with-alpha(Theme.dark-mode ? 0.64 : 0.68);
-        }
     }
 }
 
@@ -510,8 +360,8 @@ export component SettingsCenter inherits Window {
     private property <length> plugin-panel-left-inset: 18px;
     out property <length> plugin-panel-x: content.x + root.plugin-panel-left-inset;
     out property <length> plugin-panel-y: header.height;
-    out property <length> plugin-panel-width: max(0px, content.width - root.plugin-panel-left-inset - 6px);
-    out property <length> plugin-panel-height: max(0px, content.height - header.height - 6px);
+    out property <length> plugin-panel-width: max(0px, content.width - root.plugin-panel-left-inset - PanelGeometry.end-inset);
+    out property <length> plugin-panel-height: max(0px, content.height - header.height - PanelGeometry.end-inset);
     out property <bool> panel-covered: root.covered;
     private property <[NavigationGroup]> nav: [
         {

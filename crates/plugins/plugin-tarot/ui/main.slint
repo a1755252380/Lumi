@@ -1,3 +1,4 @@
+import { EmbeddedCanvas } from "../../../foundation/aether-ui/ui/material-canvas.slint";
 import { Theme } from "@aether-ui";
 import { TarotTheme } from "theme.slint";
 import {
@@ -165,11 +166,20 @@ export component MainWindow inherits Window {
     callback cancel-ai-deduction();
     callback pointer-parallax(float, float);
 
+    in property <int> panel-x;
+    in property <int> panel-y;
+    if root.embedded && Theme.surface != 7: EmbeddedCanvas {
+        width: parent.width;
+        height: parent.height;
+        origin-x: root.panel-x;
+        origin-y: root.panel-y;
+    }
+
     // Full background canvas
     Rectangle {
         width: 100%;
         height: 100%;
-        background: TarotTheme.bg-page;
+        background: root.embedded && Theme.surface != 7 ? transparent : TarotTheme.bg-page;
         clip: true;
 
         // Global pointer tracker for Stage 1 mini altar parallax

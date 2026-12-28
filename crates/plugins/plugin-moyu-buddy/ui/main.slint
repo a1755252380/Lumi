@@ -1,3 +1,4 @@
+import { EmbeddedCanvas } from "../../../foundation/aether-ui/ui/material-canvas.slint";
 import { Theme, PanelButton } from "@aether-ui";
 
 export struct ArchivePersonItem {
@@ -92,6 +93,15 @@ export component MoyuPreviewWindow inherits Window {
     callback test-boss();
     callback restore-scene();
     callback hide-preview();
+
+    in property <int> panel-x;
+    in property <int> panel-y;
+    if root.embedded: EmbeddedCanvas {
+        width: parent.width;
+        height: parent.height;
+        origin-x: root.panel-x;
+        origin-y: root.panel-y;
+    }
 
     VerticalLayout {
         padding-left: root.embedded ? 6px : 16px;

@@ -517,6 +517,8 @@ fn main() -> io::Result<()> {
                         if !panel.is_embedded() {
                             refresh_manager_model();
                         }
+                        win.set_panel_x(embed.x);
+                        win.set_panel_y(embed.y);
                         win.set_embedded(true);
                         lumi_sdk::apply_panel_surface!(win, true);
                         panel.attach(&*win, embed, |win| win.set_embedded(false));

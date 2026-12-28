@@ -852,6 +852,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             HostToUi::PanelEmbed(embed)
                 if embed.visible && embed.parent_hwnd != 0 => {
                     win.set_dark_mode(embed.dark_mode);
+                    win.set_panel_x(embed.x);
+                    win.set_panel_y(embed.y);
                     win.set_embedded(true);
                     lumi_sdk::apply_panel_surface!(win, true);
                     embed_ctrl
@@ -1207,6 +1209,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     HostToUi::PanelEmbed(embed) => {
                         let ec = embed_c.borrow();
                         if embed.visible && embed.parent_hwnd != 0 {
+                            w.set_panel_x(embed.x);
+                            w.set_panel_y(embed.y);
                             w.set_embedded(true);
                             lumi_sdk::apply_panel_surface!(w, true);
                             ec.attach(&w, embed, |win_ref| win_ref.set_embedded(false));

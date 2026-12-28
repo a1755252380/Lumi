@@ -1,3 +1,4 @@
+import { EmbeddedCanvas } from "../../../foundation/aether-ui/ui/material-canvas.slint";
 import { Modal, Theme, CompactButton, CompactToggle, CompactSegment, OutlinedCard, WindowCloseButton, DotGrip, IntervalBar, PanelToast } from "@aether-ui";
 import { ScrollView, TextEdit } from "std-widgets.slint";
 
@@ -115,10 +116,19 @@ export component ManagerWindow inherits Window {
     private property <int> drag-from: -1;
     private property <int> drag-to: -1;
 
+    in property <int> panel-x;
+    in property <int> panel-y;
+    if root.embedded: EmbeddedCanvas {
+        width: parent.width;
+        height: parent.height;
+        origin-x: root.panel-x;
+        origin-y: root.panel-y;
+    }
+
     Rectangle {
         width: parent.width;
         height: parent.height;
-        background: Theme.bg-canvas;
+        background: root.embedded ? transparent : Theme.bg-canvas;
         border-radius: root.embedded || Theme.seamless ? 0px : Theme.dialog-radius;
         border-width: root.embedded || Theme.seamless ? 0px : 1px;
         border-color: Theme.glass ? Theme.card-border-color : Theme.border-subtle;
