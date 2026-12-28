@@ -166,7 +166,7 @@ function island() {
           ),
         ) +
         card(
-          row("当前人格　" + esc(v.people[v.person || 0]), button("人格管理", "nav:4:1")),
+          row("当前人格　" + esc(v.people[v.person || 0]), button("人格管理", currentSettings ? "nav:5:1" : "nav:4:1")),
           title("本地互动记忆与情绪"),
           sw("lively", "人格行为"),
           sw("encounter", "桌面奇遇"),
@@ -191,9 +191,10 @@ function island() {
           sw("adaptive", "自适应频率"),
           row("", button("清除全部陪伴偏好并关闭", "clearPref", "danger")),
         ) +
+        (currentSettings ? bubblePolicy() : "") +
         list(39, 40, 41, 42, 43, val(42) && 44, val(42) && 45) +
         card(
-          row("管理模型和各功能使用的渠道", button("AI 调度", "nav:4:0")),
+          row("管理模型和各功能使用的渠道", button("AI 调度", currentSettings ? "nav:5:0" : "nav:4:0")),
           row("后台文案池", bar(button("查看补货文案", "pool"), button("立即补货", "refill"))),
         )
       );
@@ -408,7 +409,7 @@ function desktopPage() {
         ) + list(...range(2, 6))
       );
     case 15:
-      return list(0, 1, 2);
+      return currentSettings ? hotkeysPage() : list(0, 1, 2);
     case 16:
       return widgetSwitches();
     case 17:

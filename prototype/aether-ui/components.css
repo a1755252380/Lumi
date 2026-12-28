@@ -25,6 +25,53 @@ body {
    工作台外壳（复用 Aether UI 侧栏 + 主区结构）
    ========================================================================== */
 
+.ae-collapse {
+  background: var(--bg-card);
+  border-radius: var(--card-radius);
+}
+.ae-collapse-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  min-height: 54px;
+  border-radius: inherit;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.ae-collapse-header::-webkit-details-marker { display: none; }
+.ae-collapse-header:hover { background: var(--border-subtle); }
+.ae-collapse-header:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+.ae-collapse-title { font-weight: 500; margin-right: auto; overflow-wrap: anywhere; }
+.ae-collapse-summary {
+  max-width: 60%;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.ae-collapse-arrow {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+  transition: transform var(--anim-duration);
+}
+.ae-collapse[open] > summary .ae-collapse-arrow { transform: rotate(90deg); }
+.ae-collapse-body {
+  margin: 0 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ae-collapse-arrow { transition: none; }
+}
+
 .workbench {
   position: relative;
   display: flex;

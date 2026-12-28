@@ -29,7 +29,7 @@ const { chromium } = require("playwright-core"),
       const result = await pg.evaluate(() => {
         let count = 0,
           issues = [];
-        for (let x = 0; x < 8; x++)
+        for (let x = 0; x < groups.length + 2; x++)
           for (let y = 0; y < (groups[x]?.[2].length || 2); y++) {
             nav(x, y);
             count++;
@@ -45,10 +45,37 @@ const { chromium } = require("playwright-core"),
           }
         return { count, issues };
       });
-      assert.equal(result.count, 28);
+      assert.equal(result.count, 30);
       assert.deepEqual(result.issues, []);
       console.log(width, height, result);
     }
+    await click("nav:1:0");
+    await fill("message", "页内消息");
+    await pg.keyboard.press("Enter");
+    assert.equal(await pg.locator("article .chat p.me").textContent(), "页内消息");
+    await click("memory");
+    await click("chat");
+    assert.equal(await pg.locator("dialog").isVisible(), false);
+    await click("nav:2:0");
+    await click("set:tabs:5");
+    await pg.locator('[data-lyr-toggle="mirror"]').click();
+    await click("lyrDetails");
+    await pg.locator('[data-lyr-offset="500"]').click();
+    await click("nav:5:0");
+    await click("set:tabs:2");
+    for (const id of ["boss", "restore", "pause", "snap", "quick_translate"]) {
+      assert.equal(await pg.locator('[data-action="record:' + id + '"]').count(), 1);
+    }
+    await click("record:snap");
+    await pg.keyboard.press("Alt+K");
+    assert.equal(await pg.evaluate(() => v.snap), "Alt+K");
+    await click("record:boss");
+    await pg.keyboard.press("Alt+K");
+    assert.equal(await pg.evaluate(() => v.boss), undefined);
+    await click("clearPluginHotkey:snap");
+    assert.equal(await pg.evaluate(() => v.snap), "");
+    await click("resetPluginHotkey:snap");
+    assert.equal(await pg.evaluate(() => v.snap), undefined);
     await click("nav:0:0");
     await click("toggle:1.0");
     await click("set:1.5:3");
@@ -58,7 +85,7 @@ const { chromium } = require("playwright-core"),
     await click("set:tabs:1");
     await click("addSlot:slots");
     await click("up:5:slots");
-    await click("nav:1:0");
+    await click("nav:2:0");
     await click("set:tabs:1");
     for (const tab of [1, 2, 0]) {
       await click("set:dockTab:" + tab);
@@ -92,23 +119,20 @@ const { chromium } = require("playwright-core"),
     assert.equal(await pg.evaluate(() => v.dockLook), 1);
     await click("editDesktop");
     const editor = pg.frameLocator("#desktopEditor");
-    await editor.locator("#widget-clock").dblclick();
-    await editor.locator('[data-set-style="capsule"]').click();
-    await editor.locator("#btn-close-drawer").click();
-    await editor.locator('[data-toggle-widget="music"]').click();
-    await editor.locator("#done").click();
+    await editor.locator("#card-music").click({button:"right"});
+    await editor.locator('[data-do="remove"]').click();
+    await editor.locator('[data-do="save"]').click();
     await pg.waitForSelector("#desktopEditor", { state: "detached" });
     assert.equal(await pg.evaluate(() => v["16.13"]), 0);
     await click("editDesktop");
-    await editor.locator("#widget-clock").dblclick();
-    await editor.locator("#btn-close-drawer").click();
-    await editor.locator('[data-toggle-widget="music"]').click();
-    await editor.locator("#cancel").click();
+    await editor.locator("#card-clock").click({button:"right"});
+    await editor.locator('[data-do="remove"]').click();
+    await editor.locator('[data-do="cancel"]').click();
     await pg.waitForSelector("#desktopEditor", { state: "detached" });
-    assert.deepEqual(await pg.evaluate(() => [v["16.13"], v.editorState.widgets.clock.style]), [
-      0,
-      "capsule",
-    ]);
+    assert.deepEqual(await pg.evaluate(() => [v["16.13"], v.editorState[0].cards.clock.on]), [0, true]);
+    await click("restoreDesktop");
+    await click("confirm");
+    assert.equal(await pg.evaluate(() => v["16.13"]), 1);
     await click("set:tabs:1");
     await click("addDock");
     await click("deleteDock");
@@ -120,7 +144,7 @@ const { chromium } = require("playwright-core"),
     await fill("target", "example.exe");
     await click("addRule");
     for (let i = 1; i <= 2; i++) await click("set:task:" + i);
-    await click("nav:3:0");
+    await click("nav:4:0");
     await click("drawer:quota");
     await fill("secret", "mock");
     await click("connect:quota");
@@ -139,7 +163,7 @@ const { chromium } = require("playwright-core"),
     await click("city:1");
     await click("weatherJson");
     await click("dismiss");
-    await click("nav:4:0");
+    await click("nav:5:0");
     await fill("apiKey", "test");
     await click("set:tabs:1");
     await click("discardLeave");
@@ -147,24 +171,26 @@ const { chromium } = require("playwright-core"),
     await click("newPerson");
     await fill("nickname", "Lumi");
     await click("set:editorTab:4");
-    await fill("message", "hello");
+    await fill("trialMessage", "hello");
     await click("send:trial");
     await click("savePerson");
     assert.equal(await pg.evaluate(() => v.people[v.person]), "Lumi");
-    await click("nav:5:0");
+    await click("nav:6:0");
     await click("appearance");
     await click("applyTheme");
-    await click("nav:6:0");
+    await click("nav:7:0");
     await click("set:tabs:1");
-    await click("install:1");
-    await click("plugin:1");
+    await click("install:3");
+    await click("plugin:3");
     await click("set:tabs:1");
     await fill("pluginName", "test");
     await click("save");
-    await click("chat");
-    await fill("message", "hello");
+    await click("nav:1:0");
+    await click("openChat");
+    await pg.locator('dialog [data-key="message"]').fill("hello");
     await click("send:chat");
     await click("dismiss");
+    assert.equal(await pg.locator("article .chat p.me").last().textContent(), "hello");
     assert.equal(errors.length, 0);
     console.log("PASS");
   } finally {

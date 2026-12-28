@@ -1,0 +1,43 @@
+@import url("settings/style.css");
+
+body {
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  height: auto;
+  overflow: auto;
+}
+main {
+  display: block;
+  max-width: 940px;
+  margin: 8vh auto;
+  padding: var(--body);
+}
+header { padding: 0; height: auto; margin-bottom: var(--body); }
+h1 { font-size: 24px; }
+h2 { font-size: 14px; margin: var(--body) 0 10px; }
+nav, details div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr));
+  gap: 12px;
+}
+a {
+  color: var(--ink);
+  background: var(--card);
+  border-radius: var(--radius);
+  padding: var(--inset);
+  text-decoration: none;
+  font-weight: 600;
+}
+nav a { font-size: 16px; padding-block: var(--body); }
+a:hover, a:focus-visible { background: var(--soft); }
+small, p { color: var(--sub); font-size: 12px; font-weight: 400; }
+small { margin-top: 8px; }
+p { margin-block: var(--gap); }
+details { border-top: 1px solid var(--line); padding-block: var(--inset); }
+summary { cursor: pointer; font-size: 14px; font-weight: 600; }
+summary + div { margin-top: var(--inset); }
+
+@media (min-width: 520px) and (max-width: 900px) {
+  nav { grid-template-columns: repeat(2, 1fr); }
+}

@@ -235,15 +235,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
-name = "arbitrary"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
-dependencies = [
- "derive_arbitrary",
-]
-
-[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1274,17 +1265,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
-name = "derive_arbitrary"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "derive_more"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2288,9 +2268,11 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "socket2",
+ "system-configuration",
  "tokio",
  "tower-service",
  "tracing",
+ "windows-registry",
 ]
 
 [[package]]
@@ -3239,7 +3221,7 @@ checksum = "abda673a589707d580a7d80edb8f932be7daaa2401f296f296860486088a1d42"
 
 [[package]]
 name = "lumi"
-version = "3.2.2"
+version = "3.2.3"
 dependencies = [
  "aether-ui",
  "image",
@@ -4575,7 +4557,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plugin-moyu-buddy"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "aether-ui",
  "lumi-core",
@@ -4591,7 +4573,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-netguard"
-version = "1.0.7"
+version = "1.0.8"
 dependencies = [
  "aether-ui",
  "lumi-sdk",
@@ -4606,7 +4588,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-notify"
-version = "2.0.6"
+version = "2.0.7"
 dependencies = [
  "lumi-sdk",
  "serde",
@@ -4616,7 +4598,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-salary"
-version = "2.2.5"
+version = "2.2.6"
 dependencies = [
  "chrono",
  "lumi-sdk",
@@ -4628,23 +4610,25 @@ dependencies = [
 name = "plugin-snap-translate"
 version = "0.2.1"
 dependencies = [
+ "aether-ui",
  "ct2rs",
  "hex",
  "lumi-sdk",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "slint",
  "slint-build",
+ "tempfile",
  "ureq 2.12.1",
  "urlencoding",
  "windows 0.58.0",
- "zip",
 ]
 
 [[package]]
 name = "plugin-startup"
-version = "2.1.8"
+version = "2.1.9"
 dependencies = [
  "aether-ui",
  "chrono",
@@ -4659,7 +4643,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-tarot"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "aether-ui",
  "image",
@@ -4674,7 +4658,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-wallpaper"
-version = "3.0.7"
+version = "3.0.8"
 dependencies = [
  "aether-ui",
  "image",
@@ -6161,6 +6145,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "system-configuration"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a13f3d0daba03132c0aa9767f98351b3488edc2c100cda2d2ec2b04f3d8d3c8b"
+dependencies = [
+ "bitflags 2.13.2",
+ "core-foundation 0.9.4",
+ "system-configuration-sys",
+]
+
+[[package]]
+name = "system-configuration-sys"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
+
+[[package]]
 name = "taffy"
 version = "0.7.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7495,6 +7500,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-registry"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02752bf7fbdcce7f2a27a742f798510f3e5ad88dbe84871e5168e2120c3d5720"
+dependencies = [
+ "windows-link 0.2.1",
+ "windows-result 0.4.1",
+ "windows-strings 0.5.1",
+]
+
+[[package]]
 name = "windows-result"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8234,21 +8250,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zip"
-version = "2.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1dcb24d0152526ae49b9b96c1dcf71850ca1e0b882e4e28ed898a93c41334744"
-dependencies = [
- "arbitrary",
- "crc32fast",
- "crossbeam-utils",
- "flate2",
- "indexmap",
- "memchr",
- "zopfli",
-]
-
-[[package]]
 name = "zlib-rs"
 version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8259,18 +8260,6 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zopfli"
-version = "0.8.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
-dependencies = [
- "bumpalo",
- "crc32fast",
- "log",
- "simd-adler32",
-]
 
 [[package]]
 name = "zune-core"

@@ -223,18 +223,26 @@ export component MainWindow inherits Window {
             property <length> content-w: Math.max(1px, self.width - 2 * self.inset);
             changed width => { root.table-layout-resized(self.content-w / 1px); }
 
-            x: root.embedded ? 8px : 14px;
-            y: root.embedded ? 8px : 16px;
-            width: root.embedded ? parent.width - 16px : parent.width - 28px;
-            height: root.embedded ? parent.height - 16px : parent.height - 32px;
-            border-radius: root.embedded ? 20px : TarotTheme.radius-panel;
-            background: TarotTheme.panel-bg;
-            border-width: 1px;
+            x: Theme.seamless ? 0px : root.embedded ? 8px : 14px;
+            y: Theme.seamless ? 0px : root.embedded ? 8px : 16px;
+            width: Theme.seamless ? parent.width : root.embedded ? parent.width - 16px : parent.width - 28px;
+            height: Theme.seamless ? parent.height : root.embedded ? parent.height - 16px : parent.height - 32px;
+            border-radius: Theme.seamless ? 0px : root.embedded ? 20px : TarotTheme.radius-panel;
+            background: TarotTheme.panel-brush;
+            border-width: TarotTheme.panel-border-width;
             border-color: TarotTheme.panel-border;
-            drop-shadow-blur: 42px;
-            drop-shadow-offset-y: 18px;
+            drop-shadow-blur: Theme.seamless ? 0px : 42px;
+            drop-shadow-offset-y: Theme.seamless ? 0px : 18px;
             drop-shadow-color: TarotTheme.panel-shadow;
             clip: true;
+
+            if Theme.glass || Theme.acrylic || Theme.metal: Rectangle {
+                x: 24px;
+                y: 1px;
+                width: max(0px, parent.width - 48px);
+                height: 1px;
+                background: @linear-gradient(90deg, transparent 0%, Theme.card-top-highlight 18%, Theme.card-top-highlight 82%, transparent 100%);
+            }
 
             VerticalLayout {
                 padding-left: panel.inset;
@@ -1281,7 +1289,7 @@ export component MainWindow inherits Window {
                 width: 280px;
                 height: 36px;
                 border-radius: 999px;
-                background: TarotTheme.panel-bg;
+                background: TarotTheme.panel-brush;
                 border-width: 1px;
                 border-color: TarotTheme.gold-border;
                 drop-shadow-blur: 18px;

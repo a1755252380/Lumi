@@ -1,0 +1,94 @@
+/* 对应 Theme.titlebar-height 与 TitleTabBar。单标签页只显示第一行。 */
+body[data-current] header:has(.tools) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-rows: 46px;
+  grid-auto-rows: 56px;
+  height: auto;
+  padding: 0 12px 0 var(--body);
+  gap: 0 8px;
+}
+body[data-current] header:has(.tools) .tools,
+body[data-current] header:has(.tools) .win {
+  position: static;
+  display: flex;
+}
+header strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+  font-size: 16px;
+}
+header .tools button { min-height: 28px; padding-inline: 9px; }
+header .segment {
+  grid-column: 1 / -1;
+  align-self: start;
+  margin-top: 2px;
+  padding: 4px;
+  border-radius: 14px;
+  width: fit-content;
+  max-width: calc(100% - 12px);
+  height: 44px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+header .segment button { flex: none; padding-inline: 15px; border-radius: 10px; }
+.brand { padding-left: 4px; height: 52px; gap: 4px; }
+.brand small { font-size: 10px; }
+article[data-page="18"] .chat { height: max(220px, calc(100vh - 330px)); }
+article[data-page="18"] section { padding: var(--inset); }
+@media (max-height: 680px) {
+  aside { gap: 6px; }
+  nav button { height: 34px; }
+}
+
+.emptyChat {
+  display: grid;
+  height: 100%;
+  place-content: center;
+  gap: 8px;
+  text-align: center;
+  font-size: 16px;
+}
+article[data-page="18"] input[data-key="message"] { flex: 1; }
+article[data-page="18"] section > button { margin: 10px 8px 0 0; }
+
+.usageBar { display: flex; margin: 0 var(--inset); height: 8px; border-radius: 8px; overflow: hidden; }
+.usageBar i { background: var(--accent); }
+.usageBar i:nth-child(2) { background: #38bdf8; }
+.usageBar i:nth-child(3) { background: #10b981; }
+.usageBar i:nth-child(4) { background: #f59e0b; }
+.peopleGrid { display: grid; grid-template-columns: repeat(auto-fit,minmax(156px,1fr)); gap: 10px; }
+.peopleGrid button { height: auto; min-height: 80px; white-space: normal; overflow-wrap: anywhere; }
+.peopleGrid small { margin-top: 6px; color: inherit; }
+dialog.samplingDialog { width: min(900px,94vw); }
+#sampling { border: 0; width: 100%; height: 65vh; }
+
+article:has(#dailyTools) { padding: 0; overflow: hidden; }
+#dailyTools { width: 100%; height: 100%; border: none; display: block; }
+
+.lookShelf, .finishGrid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; padding: var(--inset); }
+.finishGrid button { height: auto; padding: 8px; }
+.finishGrid i { display: block; height: 44px; border-radius: 8px; margin-bottom: 8px; }
+[data-finish] { background: var(--finish, var(--canvas)); }
+[data-finish="liquid_glass"] { --finish: linear-gradient(125deg,var(--canvas),var(--soft),var(--side)); }
+[data-finish="acrylic"] { --finish: linear-gradient(145deg,var(--side),var(--soft)); }
+[data-finish="mica"] { --finish: color-mix(in srgb,var(--canvas) 90%,#7e93bd); }
+[data-finish="metal"] { --finish: linear-gradient(105deg,var(--control),var(--side),var(--control)); }
+[data-finish="paper"] { --finish: color-mix(in srgb,var(--canvas) 78%,#d6ae79); }
+[data-finish="obsidian"] { --finish: #202333; }
+[data-finish="borderless"] { --finish: var(--side); }
+html:not(.dark) body[data-finish="obsidian"] { --finish: color-mix(in srgb,var(--canvas) 88%,#202333); }
+body[data-finish="obsidian"] .win button { color: inherit; }
+@media (max-width: 1020px) {
+  .lookShelf { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+
+.peopleGrid svg { width: 136px; height: 106px; display: block; margin: auto; fill: revert; stroke: none; }
+article[data-page="17"] .scene { height: clamp(240px, 32vh, 360px); }
+article[data-page="17"] .sampleDock { bottom: 8%; }
+
+article[data-page="18"] .chat, dialog.chatWindow .chat {
+  background: color-mix(in srgb, var(--canvas) 82%, var(--accent));
+}

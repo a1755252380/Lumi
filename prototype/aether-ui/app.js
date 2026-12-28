@@ -1074,6 +1074,17 @@
   function renderOverlaysPage() {
     const frag = document.createDocumentFragment();
 
+    const collapse = createSection("Collapse 折叠面板", "交互原型", "components.js");
+    const controls = el("div", "demo-row");
+    controls.append("长对话压缩", UI.createJellyToggle({ label: "长对话压缩", checked: true }));
+    collapse.append(UI.createCollapse({
+      title: "高级设置",
+      summary: "语感 26 条 · 上限：不限",
+      content: controls,
+      onChange: open => logEvent("Collapse", open ? "展开" : "收起"),
+    }));
+    frag.append(collapse);
+
     // Drawer
     const drawerSec = createSection("Drawer (SettingsDrawer)", "L2 · Sheet", "SettingsDrawer.slint");
     const drawerCard = el("div", "demo-card");

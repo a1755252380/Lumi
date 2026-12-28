@@ -22,18 +22,20 @@ export component CompactButton inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: Theme.control-radius;
-        border-width: root.soft ? 1px : 0px;
-        border-color: root.soft ? Theme.accent-primary.transparentize(0.65) : transparent;
+        border-width: root.soft ? 1px : (!root.ghost && !root.emphasized && !root.danger && (Theme.glass || Theme.acrylic || Theme.seamless) ? 1px : 0px);
+        border-color: root.soft ? Theme.accent-primary.transparentize(0.65)
+            : (Theme.glass ? Theme.card-border-color : Theme.border-subtle);
         background: !root.enabled
             ? (root.ghost ? transparent : Theme.bg-control)
             : root.ghost ? (area.has-hover ? Theme.bg-card-hover : transparent)
             : root.danger ? Theme.danger.transparentize(area.has-hover ? 0.78 : 0.86)
             : root.emphasized ? (area.has-hover ? Theme.accent-hover : Theme.accent-primary)
             : root.soft ? (area.has-hover ? Theme.accent-primary.transparentize(0.76) : Theme.accent-soft)
-            : (area.has-hover ? Theme.bg-card-hover : Theme.bg-control);
-        drop-shadow-color: root.ghost || root.soft || !root.enabled || area.pressed ? transparent : Theme.card-shadow;
-        drop-shadow-offset-y: Theme.button-shadow-y;
-        drop-shadow-blur: Theme.button-blur;
+            : (area.has-hover ? Theme.bg-card-hover : (Theme.seamless ? Theme.float-face : (Theme.glass || Theme.acrylic ? Theme.card-brush : Theme.bg-control)));
+        drop-shadow-color: root.ghost || root.soft || !root.enabled || area.pressed ? transparent
+            : (Theme.seamless ? Theme.float-shadow : Theme.card-shadow);
+        drop-shadow-offset-y: Theme.seamless ? 3px : Theme.button-shadow-y;
+        drop-shadow-blur: Theme.seamless ? 12px : Theme.button-blur;
         animate width, height { duration: 160ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
     }
 
@@ -45,7 +47,7 @@ export component CompactButton inherits Rectangle {
         color: !root.enabled
             ? Theme.text-muted
             : root.danger ? Theme.danger
-            : root.emphasized ? #FFFFFF
+            : root.emphasized ? Theme.accent-ink
             : root.soft ? Theme.accent-text
             : root.ghost ? Theme.text-secondary
             : Theme.text-primary;
@@ -110,7 +112,9 @@ export component CompactSegment inherits Rectangle {
 
     height: 32px;
     border-radius: Theme.field-radius;
-    background: Theme.bg-control;
+    background: Theme.segment-track-brush;
+    border-width: Theme.seamless ? 0px : 1px;
+    border-color: Theme.glass ? Theme.card-border-color : Theme.border-subtle;
     property <length> cell-width: max(0px, self.width - 6px) / max(1, labels.length);
     property <float> clamped: max(0, min(root.selected, root.labels.length - 1));
 
@@ -120,12 +124,12 @@ export component CompactSegment inherits Rectangle {
         width: root.cell-width;
         height: parent.height - 6px;
         border-radius: Theme.thumb-radius;
-        background: Theme.bg-card;
+        background: Theme.segment-thumb-brush;
         border-width: 1px;
-        border-color: Theme.border-subtle;
-        drop-shadow-color: Theme.card-shadow;
-        drop-shadow-offset-y: Theme.thumb-shadow-y;
-        drop-shadow-blur: Theme.button-blur;
+        border-color: Theme.segment-thumb-border;
+        drop-shadow-color: Theme.segment-thumb-shadow;
+        drop-shadow-offset-y: Theme.seamless ? 3px : Theme.thumb-shadow-y;
+        drop-shadow-blur: Theme.seamless ? 14px : Theme.button-blur;
         animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     }
 
@@ -300,14 +304,19 @@ export component PanelButton inherits Rectangle {
     border-radius: Theme.control-radius;
     border-width: primary ? 0px : 1px;
     border-color: danger ? (dense ? #ef444440 : #ef444455)
-        : dense ? (Theme.dark-mode ? #ffffff18 : #00000014) : Theme.border-strong;
-    background: !enabled ? (Theme.dark-mode ? #2a2c35 : #e2e5ed)
+        : Theme.glass ? Theme.card-border-color
+        : (dense ? Theme.border-subtle : Theme.border-strong);
+    background: !enabled ? Theme.bg-control
         : primary ? (ta.pressed ? Theme.accent-primary.darker(0.15) : ta.has-hover ? Theme.accent-hover : Theme.accent-primary)
         : danger ? (dense ? (ta.pressed ? #ef444438 : ta.has-hover ? #ef444426 : #ef444416)
                           : (ta.pressed ? #ef444444 : ta.has-hover ? #ef444430 : #ef44441a))
-        : !dense ? (ta.pressed || ta.has-hover ? Theme.bg-card-hover : Theme.bg-card)
-        : ta.pressed ? (Theme.dark-mode ? #343744 : #d8dde8)
-        : ta.has-hover ? (Theme.dark-mode ? #2c2f3b : #e6eaf2) : (Theme.dark-mode ? #252731 : #eff1f7);
+        : (ta.pressed || ta.has-hover ? Theme.bg-card-hover
+            : (Theme.seamless ? Theme.float-face
+                : (Theme.glass || Theme.acrylic ? Theme.card-brush : (dense ? Theme.bg-control : Theme.bg-card))));
+    drop-shadow-color: !enabled || ta.pressed ? transparent
+        : (Theme.seamless ? Theme.float-shadow : (Theme.glass || Theme.acrylic ? Theme.card-shadow : transparent));
+    drop-shadow-offset-y: Theme.seamless ? 3px : Theme.button-shadow-y;
+    drop-shadow-blur: Theme.seamless ? 12px : Theme.button-blur;
 
     HorizontalLayout {
         padding-left: root.dense ? 12px : 14px;
@@ -318,10 +327,10 @@ export component PanelButton inherits Rectangle {
             font-family: Theme.font-sans;
             font-size: Theme.caption-size;
             font-weight: root.primary ? 600 : 500;
-            color: !root.enabled ? (Theme.dark-mode ? #666a78 : #9ba1b0)
-                : root.primary ? #ffffff
+            color: !root.enabled ? Theme.text-muted
+                : root.primary ? Theme.accent-ink
                 : root.danger ? (root.dense ? #ef4444 : Theme.danger)
-                : root.dense ? (Theme.dark-mode ? #e6e8f0 : #1e222d) : Theme.text-primary;
+                : Theme.text-primary;
             vertical-alignment: center;
         }
     }
@@ -339,9 +348,9 @@ export component PanelToast inherits Rectangle {
     width: min(available-width, caption.preferred-width + 32px);
     height: 34px;
     border-radius: self.height / 2;
-    background: Theme.bg-card;
+    background: Theme.surface != 7 ? Theme.card-brush : Theme.bg-card;
     border-width: 1px;
-    border-color: Theme.border-strong;
+    border-color: Theme.glass ? Theme.card-border-color : Theme.border-strong;
     drop-shadow-color: Theme.panel-shadow;
     drop-shadow-offset-y: Theme.card-shadow-y;
     drop-shadow-blur: Theme.toast-blur;

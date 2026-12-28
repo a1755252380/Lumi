@@ -149,7 +149,6 @@ fn options(dirs: &PluginDirs, status: (Option<OfflineModelId>, Option<OfflineMod
         let installed = models::is_installed(dirs, spec.id);
         let hint = if installed { "" }
             else if status.0 == Some(spec.id) { "下载中" }
-            else if !models::has_digest(spec) { "未发布校验值，暂不可下载" }
             else if status.1 == Some(spec.id) { "下载未完成，可重试" }
             else { "未下载" };
         rows.push(json!({"value":spec.id,"disabled":!installed,"hint":hint}));
@@ -161,7 +160,7 @@ fn options(dirs: &PluginDirs, status: (Option<OfflineModelId>, Option<OfflineMod
 fn option_snapshot_unlocks_only_after_model_installation() {
     let root = std::env::temp_dir().join(format!("lumi-snap-options-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
-    let dirs = PluginDirs { data_dir:root.clone(), cache_dir:root.clone(), download_dir:root.clone(), models_dir:root.clone() };
+    let dirs = PluginDirs { data_dir:root.clone(), cache_dir:root.clone(), models_dir:root.clone() };
     let manifest: lumi_sdk::Manifest = serde_json::from_str(include_str!("../manifest.json")).unwrap();
     manifest.validate().unwrap();
     let snapshot = || {

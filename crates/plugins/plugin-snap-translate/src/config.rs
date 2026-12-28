@@ -27,9 +27,9 @@ impl OnlineEngine {
 
     pub fn display_label(&self) -> &'static str {
         match self {
-            Self::Google => "Google 网页 ▾",
-            Self::Edge => "Edge 免费 ▾",
-            Self::Mymemory => "MyMemory ▾",
+            Self::Google => "Google 网页",
+            Self::Edge => "Edge 免费",
+            Self::Mymemory => "MyMemory",
         }
     }
 

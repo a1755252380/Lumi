@@ -1,0 +1,94 @@
+{
+  "opus-mt-ct2-int8": [
+    {
+      "folder": "en-zh",
+      "base": "https://huggingface.co/sankity/opus-mt-en-zh-ct2-int8/resolve/c0e4249e268c25d78771f0e9784665c7f03c94f3/",
+      "files": [
+        {
+          "name": "config.json",
+          "size": 287,
+          "sha256": "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8"
+        },
+        {
+          "name": "model.bin",
+          "size": 79567635,
+          "sha256": "327584c20bb83c7e89d595bcfa30b6ef3771c10816f707e892c4bbb1f808a8fb"
+        },
+        {
+          "name": "shared_vocabulary.json",
+          "size": 1303887,
+          "sha256": "37314a6abb25ed8f8497498aeeb31fcea98de892bf00ff7c2e8c966b26fe0b82"
+        },
+        {
+          "name": "source.spm",
+          "size": 806435,
+          "sha256": "5775ddc9e3ff2fae91554da56468ad35ff56edaba870fea74447bc7234bfdaa8"
+        },
+        {
+          "name": "target.spm",
+          "size": 804600,
+          "sha256": "81dc94efa84e4025ef38d25d5d07429fe41e3eb29d44003f1db6fe98487b0052"
+        }
+      ]
+    },
+    {
+      "folder": "zh-en",
+      "base": "https://huggingface.co/sankity/opus-mt-zh-en-ct2-int8/resolve/f3fc5a7b4c5c4775ae881b32a89642e765ff591f/",
+      "files": [
+        {
+          "name": "config.json",
+          "size": 287,
+          "sha256": "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8"
+        },
+        {
+          "name": "model.bin",
+          "size": 79567635,
+          "sha256": "e4955858cae9542bef37424a9b79720e3db2f32501fe62264c0cd3eac6319777"
+        },
+        {
+          "name": "shared_vocabulary.json",
+          "size": 1303998,
+          "sha256": "acbf13516c56af2bb78ebdb770c2e4648fd8232ddd17af75298119cbfa7ee33d"
+        },
+        {
+          "name": "source.spm",
+          "size": 804677,
+          "sha256": "e27a3a1b539f4959ec72ea60e453f49156289f95d4e6000b29332efc45616203"
+        },
+        {
+          "name": "target.spm",
+          "size": 806530,
+          "sha256": "6a881f4717cd7265f53fea54fd3dc689c767c05338fac7a4590f3088cb2d7855"
+        }
+      ]
+    }
+  ],
+  "nllb-200-600m-ct2-int8": [
+    {
+      "folder": "",
+      "base": "https://huggingface.co/JustFrederik/nllb-200-distilled-600M-ct2-int8/resolve/302d78f00e6fdb50a1064059df7c392b735e9d05/",
+      "files": [
+        {
+          "name": "config.json",
+          "size": 159,
+          "sha256": "0c2f6fa2057c7264d052fb4a62ba3476eeae70487acddfa8e779a53a00cbf44c"
+        },
+        {
+          "name": "model.bin",
+          "size": 622595991,
+          "sha256": "ed1beaf75134de7505315a5223162f56acff397eff6b50638a500d3936fe707b"
+        },
+        {
+          "name": "sentencepiece.bpe.model",
+          "size": 4852054,
+          "sha256": "14bb8dfb35c0ffdea7bc01e56cea38b9e3d5efcdcb9c251d6b40538e1aab555a"
+        },
+        {
+          "name": "shared_vocabulary.txt",
+          "size": 2568098,
+          "sha256": "a132a83330f45514c2476eb81d1d69b3c41762264d16ce0a7ea982e5d6c728e5"
+        }
+      ]
+    }
+  ]
+}

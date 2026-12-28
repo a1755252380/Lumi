@@ -66,37 +66,26 @@ pub struct PluginHotkeyDecl {
 
 /// 扫描插件根目录的 `manifest.json`，提取全部声明的全局快捷键。
 pub fn discover_declared_hotkeys(root: &Path) -> Vec<PluginHotkeyDecl> {
-    let mut out = Vec::new();
-    let plugins_dir = root.join("plugins");
-    let Ok(entries) = std::fs::read_dir(&plugins_dir) else {
-        return out;
+    // 与实际启动使用同一套安装校验和开发映射覆盖规则，排除暂存与备份目录。
+    let Ok(candidates) = load_candidates(root) else {
+        return Vec::new();
     };
-    let mut manifests = Vec::new();
-    for entry in entries.flatten() {
-        let manifest_path = entry.path().join("manifest.json");
-        if !manifest_path.is_file() {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&manifest_path) else {
-            continue;
-        };
-        if let Ok(manifest) = serde_json::from_slice::<lumi_sdk::Manifest>(&bytes)
-            && manifest.validate().is_ok()
-            && !manifest.hotkeys.is_empty()
-        {
-            manifests.push(manifest);
-        }
-    }
-    manifests.sort_by(|a, b| a.id.cmp(&b.id));
+    collect_hotkeys(candidates.values().map(|candidate| &candidate.manifest))
+}
+
+fn collect_hotkeys<'a>(
+    manifests: impl Iterator<Item = &'a lumi_sdk::Manifest>,
+) -> Vec<PluginHotkeyDecl> {
+    let mut out = Vec::new();
     for manifest in manifests {
-        for hk in manifest.hotkeys {
+        for hk in &manifest.hotkeys {
             out.push(PluginHotkeyDecl {
                 plugin_id: manifest.id.clone(),
                 plugin_name: manifest.name.clone(),
-                hotkey_id: hk.id,
-                label: hk.label,
-                description: hk.description,
-                default: hk.default,
+                hotkey_id: hk.id.clone(),
+                label: hk.label.clone(),
+                description: hk.description.clone(),
+                default: hk.default.clone(),
             });
         }
     }
@@ -425,7 +414,9 @@ impl Manager {
             return false;
         };
         entry.start(&self.root, &self.slots, &self.host_events);
-        entry.worker.is_some()
+        let started = entry.worker.is_some();
+        self.sync_declared_hotkeys();
+        started
     }
 
     /// 监控按需启动型插件的独立窗口关闭事件与 15 秒闲置超时，到期后优雅退出释放内存。
@@ -505,21 +496,16 @@ impl Manager {
     }
 
     fn sync_declared_hotkeys(&self) {
-        let mut decls = Vec::new();
-        for entry in self.entries.values() {
-            let manifest = &entry.candidate.manifest;
-            for hk in &manifest.hotkeys {
-                decls.push(PluginHotkeyDecl {
-                    plugin_id: manifest.id.clone(),
-                    plugin_name: manifest.name.clone(),
-                    hotkey_id: hk.id.clone(),
-                    label: hk.label.clone(),
-                    description: hk.description.clone(),
-                    default: hk.default.clone(),
-                });
-            }
+        // 设置中心列出全部候选项，只有已启动的插件需要占用系统热键。
+        let next = collect_hotkeys(self.entries.values()
+            .filter(|entry| entry.worker.is_some())
+            .map(|entry| &entry.candidate.manifest));
+        let mut current = self.declared_hotkeys.lock().unwrap();
+        if *current != next {
+            *current = next;
+            drop(current);
+            self.slots.wake();
         }
-        *self.declared_hotkeys.lock().unwrap() = decls;
     }
 
     fn run(mut self, mut pipe: Pipe, cancelled: &AtomicBool) {
@@ -1067,7 +1053,6 @@ impl Manager {
                 return Err(invalid("unknown plugin"));
             }
             self.replace(id, candidates.remove(id), true)?;
-            self.sync_declared_hotkeys();
             return Ok(1);
         }
         let mut reloaded = 0usize;
@@ -1164,6 +1149,7 @@ impl Manager {
             }
             self.entries.insert(id.to_owned(), entry);
         }
+        self.sync_declared_hotkeys();
         Ok(())
     }
 
@@ -1336,7 +1322,9 @@ impl Manager {
         let Some(entry) = self.entries.get_mut(id) else {
             return Ok(());
         };
-        match entry.stop() {
+        let result = entry.stop();
+        self.sync_declared_hotkeys();
+        match result {
             Ok(detail) => {
                 if !detail.is_empty() {
                     self.diagnostic = format!("{id}: {detail}");
@@ -1448,6 +1436,43 @@ fn should_trigger_rescan(root: &Path, event: &notify::Event) -> bool {
 mod tests {
     use super::*;
     use notify::{Event, event::ModifyKind};
+
+    #[test]
+    fn discovers_installed_plugin_hotkeys_and_applies_overrides() {
+        let root = std::env::temp_dir().join(format!("lumi-keys-{}", crate::dev_config::random_suffix().unwrap()));
+        for data in [
+            include_str!("../../../plugins/plugin-moyu-buddy/manifest.json"),
+            include_str!("../../../plugins/plugin-snap-translate/manifest.json"),
+        ] {
+            let manifest: lumi_sdk::Manifest = serde_json::from_str(data).unwrap();
+            manifest.validate().unwrap();
+            let dir = root.join("plugins").join(&manifest.id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("manifest.json"), data).unwrap();
+            std::fs::write(dir.join(manifest.entry), []).unwrap();
+        }
+        let decls = discover_declared_hotkeys(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(decls.len(), 5);
+        let mut general = lumi_core::config::General::default();
+        for (plugin, action, default) in [
+            ("moyu-buddy", "boss", "Ctrl+Shift+B"),
+            ("moyu-buddy", "restore", "Ctrl+Shift+R"),
+            ("moyu-buddy", "pause", "Ctrl+Shift+P"),
+            ("snap-translate", "snap", "Alt+S"),
+            ("snap-translate", "quick_translate", "Alt+T"),
+        ] {
+            let decl = decls.iter().find(|d| d.plugin_id == plugin && d.hotkey_id == action).unwrap();
+            assert_eq!(decl.default, default);
+            let key = lumi_core::config::General::plugin_hotkey_key(plugin, action);
+            for binding in ["Ctrl+F8", ""] {
+                general.plugin_hotkeys.insert(key.clone(), binding.into());
+                assert_eq!(general.resolve_plugin_hotkey(plugin, action, default), binding);
+            }
+            general.plugin_hotkeys.remove(&key);
+            assert_eq!(general.resolve_plugin_hotkey(plugin, action, default), default);
+        }
+    }
 
     #[test]
     fn sidebar_is_opt_in_and_uses_only_the_management_grid_slot() {

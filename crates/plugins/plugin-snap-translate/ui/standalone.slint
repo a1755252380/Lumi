@@ -1,3 +1,4 @@
+import { IconDisplay, IconSet } from "@lucide";
 import { TextEdit, ScrollView } from "std-widgets.slint";
 import { SnapTheme, SoftButton } from "surface_tokens.slint";
 
@@ -30,7 +31,7 @@ export component StandaloneWindow inherits Window {
     in-out property <bool> mode-ocr: false;
     in-out property <bool> ocr-expand-trans: false;
     in-out property <bool> zh-to-en: false;
-    in-out property <string> engine-chip: "Google 网页 ▾";
+    in-out property <string> engine-chip: "Google 网页";
     in-out property <bool> engine-menu-open: false;
     in-out property <string> source-text: "";
     in-out property <string> target-text: "";
@@ -47,7 +48,7 @@ export component StandaloneWindow inherits Window {
     in-out property <[OfflineModelItem]> offline-models: [];
 
     callback request-close();
-    callback request-drag();
+    callback request-drag(float, float);
     callback switch-mode(bool);
     callback source-edited(string);
     callback swap-languages();
@@ -69,7 +70,7 @@ export component StandaloneWindow inherits Window {
         width: 100%;
         height: 100%;
         border-radius: 22px;
-        background: SnapTheme.surface-bg;
+        background: SnapTheme.surface-bg.with-alpha(1);
         border-width: 1px;
         border-color: SnapTheme.surface-border;
         clip: true;
@@ -82,7 +83,12 @@ export component StandaloneWindow inherits Window {
             Rectangle {
                 height: 48px;
                 TouchArea {
-                    moved => { root.request-drag(); }
+                    moved => {
+                        if self.pressed {
+                            root.request-drag((self.mouse-x - self.pressed-x) / 1px,
+                                              (self.mouse-y - self.pressed-y) / 1px);
+                        }
+                    }
                 }
                 HorizontalLayout {
                     padding-left: 14px;
@@ -139,6 +145,8 @@ export component StandaloneWindow inherits Window {
                         alignment: end;
                         SoftButton {
                             label: root.engine-chip;
+                            show-icon: true;
+                            icon: IconSet.ChevronDown;
                             clicked => { root.engine-menu-open = !root.engine-menu-open; }
                         }
                         Rectangle {
@@ -146,12 +154,12 @@ export component StandaloneWindow inherits Window {
                             height: 28px;
                             border-radius: 10px;
                             background: close-ta.has-hover ? #f43f5e26 : transparent;
-                            Text {
-                                text: "✕";
-                                font-size: 12px;
-                                color: close-ta.has-hover ? SnapTheme.danger : SnapTheme.text-secondary;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                            IconDisplay {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                size: 14px;
+                                icon: IconSet.X;
+                                stroke: close-ta.has-hover ? SnapTheme.danger : SnapTheme.text-secondary;
                             }
                             close-ta := TouchArea {
                                 mouse-cursor: pointer;
@@ -261,7 +269,7 @@ export component StandaloneWindow inherits Window {
                                         enabled: false;
                                     }
                                     if model.installed : SoftButton {
-                                        label: model.active ? "已启用 ✓" : "设为兜底";
+                                        label: model.active ? "已启用" : "设为兜底";
                                         primary: model.active;
                                         clicked => { root.toggle-offline-model(model.id); }
                                     }
@@ -284,7 +292,9 @@ export component StandaloneWindow inherits Window {
                                     vertical-alignment: center;
                                 }
                                 SoftButton {
-                                    label: "↓ 下载模型";
+                                    label: "下载模型";
+                                    show-icon: true;
+                                    icon: IconSet.Download;
                                     primary: true;
                                     clicked => { root.download-model(model.id); }
                                 }
@@ -370,12 +380,16 @@ export component StandaloneWindow inherits Window {
                                 vertical-alignment: center;
                             }
                             SoftButton {
-                                label: "⇅ 互换";
+                                label: "互换";
+                                show-icon: true;
+                                icon: IconSet.ArrowUpDown;
                                 clicked => { root.swap-languages(); }
                             }
                         }
                         SoftButton {
-                            label: "✨ AI 精译";
+                            label: "AI 精译";
+                            show-icon: true;
+                            icon: IconSet.Sparkles;
                             ai: true;
                             clicked => { root.trigger-ai-refine(); }
                         }
@@ -420,7 +434,9 @@ export component StandaloneWindow inherits Window {
                                 vertical-alignment: center;
                             }
                             SoftButton {
-                                label: "✨ AI 润色";
+                                label: "AI 润色";
+                                show-icon: true;
+                                icon: IconSet.Sparkles;
                                 ai: true;
                                 clicked => { root.trigger-ai-polish-reply(); }
                             }

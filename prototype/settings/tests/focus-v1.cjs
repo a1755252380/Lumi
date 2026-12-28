@@ -70,7 +70,7 @@ const { chromium } = require("playwright-core");
       // 正式基线复用相同行为，不能自动跳页、写入示例规则或打开弹窗。
       await page.goto(pathToFileURL(path.resolve(__dirname, "../index.html")).href);
       assert.equal(await page.locator("dialog[open]").count(), 0);
-      await page.evaluate(() => nav(1, 3));
+      await page.evaluate(() => nav(2, 3));
       assert.equal(await page.evaluate(() => v.rules.length), 0);
       await click("resetTask");
       await press("Escape");

@@ -661,6 +661,18 @@ fn ensure_standalone(rt: &Rc<UiRuntime>) -> StandaloneWindow {
         win.set_engine_chip(guard.config.default_engine.display_label().into());
     }
 
+    let weak = win.as_weak();
+    win.on_request_drag(move |dx, dy| {
+        let Some(win) = weak.upgrade() else { return };
+        let window = win.window();
+        let pos = window.position();
+        let scale = window.scale_factor();
+        window.set_position(slint::PhysicalPosition::new(
+            pos.x + (dx * scale).round() as i32,
+            pos.y + (dy * scale).round() as i32,
+        ));
+    });
+
     let ipc_close = rt.ipc_tx.clone();
     win.window().on_close_requested(move || {
         let _ = ipc_close.send(IpcCommand::StandaloneClosed);
@@ -1362,7 +1374,7 @@ mod tests {
         let manifest: lumi_sdk::Manifest =
             serde_json::from_str(include_str!("../manifest.json")).unwrap();
         manifest.validate().unwrap();
-        assert_eq!(manifest.version, "0.2.0");
+        assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
         let values = manifest.config_values(Default::default()).unwrap();
         let cfg = config::SnapTranslateConfig::from_config_map(values).unwrap();
         assert_eq!(cfg.default_engine, OnlineEngine::Google);

@@ -49,7 +49,7 @@ const cities = [
   "东京 Tokyo",
   "伦敦 London",
 ];
-const storeNames = ["开机启动管理", "摸鱼搭子", "剪贴板工具"];
+const storeNames = ["开机启动管理", "摸鱼搭子", "译影", "剪贴板工具"];
 // 只遮盖本次模拟刷新的账号及关联额度卡，独立刷新不阻塞其他账号。
 function refreshQuota(target) {
   const buttons = document.querySelectorAll('.quota [data-action^="refreshQuota:"]');
@@ -240,6 +240,7 @@ function ai() {
   const names = providers.map((x) => x[0]),
     [name, models] = providers[v.channel || 0];
   return (
+    (currentSettings ? permissionsPanel() : "") +
     card(
       ...["气泡补货", "实时气泡", "人格生成"].map((l, i) =>
         row(l, select("route" + i, ["跟随默认渠道", ...names])),
@@ -248,6 +249,8 @@ function ai() {
     ) +
     card(
       row("默认渠道与模型", select("channel", names)),
+      currentSettings ? row("兼容渠道", bar(button("添加渠道", "addChannel"),
+        v.channel >= builtinChannels ? button("删除渠道", "removeChannel", "danger") : "")) : "",
       guides[v.channel || 0]
         ? row(name, button(v.guide ? "收起教程" : "免费额度获取教程", "toggle:guide"))
         : "",
@@ -281,7 +284,8 @@ function ai() {
         actions(["取消修改", "discard"], ["保存配置", "save", "primary"]),
       ),
     ) +
-    card(row("默认渠道诊断", button("测试连接", "testAI")))
+    card(row("默认渠道诊断", button("测试连接", "testAI")),
+      currentSettings ? row("模拟结果", select("diagnostic", ["连接成功", "模型繁忙", "额度耗尽", "密钥无效", "DNS 失败"])) : "")
   );
 }
 const draftKeys = () =>
@@ -313,6 +317,12 @@ function saveDraft() {
   return true;
 }
 function leave(fn) {
+  if (currentSettings && finishDirty()) {
+    pending = fn;
+    return popup("有未保存修改", "离开前应用设置中心材质？",
+      button("取消", "dismiss") + button("放弃修改", "discardFinishLeave") +
+      button("应用并继续", "saveFinishLeave", "primary"));
+  }
   if (!dirty()) return fn();
   pending = fn;
   popup(
@@ -323,9 +333,15 @@ function leave(fn) {
       button("保存并继续", "saveLeave", "primary"),
   );
 }
+function exportablePerson() {
+  const person = v["person" + v.person];
+  if (!person) return {name: v.people[v.person]};
+  // 仅导出公开编辑字段，排除私人记忆、锁定状态和版本记录。
+  return Object.fromEntries([...personKeys, "events"].map(key => [key, person[key]]));
+}
 function persona() {
   const n = v.person || 0;
-  return card(
+  return (currentSettings ? personaCards() : "") + card(
     row(
       bar("当前人格", select("person", v.people)),
       actions(
@@ -337,6 +353,8 @@ function persona() {
     row(
       actions(
         ["从聊天记录创建", "history"],
+        ...(currentSettings && v.sampleProgress ? [["继续分析", "resumeSampling"]] : []),
+        ...(currentSettings && n > 5 ? [["材料与版本", "archive"]] : []),
         ["导入 JSON", "importPerson"],
         ["导出", "exportPerson", "", !n],
         ["恢复默认", "resetPerson"],
@@ -406,17 +424,19 @@ function editor() {
 function conversation(id) {
   return (
     '<div class="chat">' +
-    (v[id] || []).map((m, i) => '<p class="' + (i % 2 ? "" : "me") + '">' + esc(m) + "</p>").join("") +
+    (currentSettings && id !== "trial" && !v[id]?.length
+      ? '<div class="emptyChat">想聊点什么？<small>离线模拟，请使用示例消息</small></div>'
+      : "") +
+    (id === "chat" && v.bubbleQuote ? "<small>引用 · " + esc(v.bubbleQuote) + "</small>" : "") +
+    (v[id] || []).map((m, i) => m ? '<p class="' + (i % 2 ? "" : "me") + '">' + esc(m) + "</p>" : "").join("") +
     "</div>" +
-    row(input("message", "输入消息"), button("发送", "send:" + id, "primary"))
+    row(input(currentSettings && id === "trial" ? "trialMessage" : "message", "输入消息"), button("发送", "send:" + id, "primary"))
   );
 }
 // 聊天和约定只维护当前标签页的示例状态，不注册系统提醒。
-function chat() {
+function chatBody() {
   const id = v.temporary ? "temporaryChat" : "chat";
-  popup(
-    "Lumi 陪伴聊天",
-    row(select("person", v.people), button("搜索", "searchChat")) +
+  return row(select("person", v.people), button("搜索", "searchChat")) +
       (v.chatSearch
         ? bar(input("query", "搜索聊天记录"), button("上一条", "find:-1"), button("下一条", "find:1"))
         : "") +
@@ -426,11 +446,20 @@ function chat() {
         ["查看约定", "plans"],
         ["新会话", "session"],
         [v.temporary ? "退出临时聊天" : "进入临时聊天", "temporary"],
-      ),
-    button("拍一拍 Lumi", "pat") + button("清空历史", "clearHistory", "danger") + button("关闭", "dismiss"),
-    "chatWindow",
-  );
-  $(".chat").scrollTop = $(".chat").scrollHeight;
+      );
+}
+function chatActions() {
+  return button("拍一拍 Lumi", "pat") + button("清空历史", "clearHistory", "danger");
+}
+function chat(standalone = false) {
+  if (currentSettings && p === 18 && !standalone && !(modal.open && modal.classList.contains("chatWindow"))) {
+    closeDialog();
+    render();
+  } else {
+    popup(currentSettings ? "轻语" : "Lumi 陪伴聊天", chatBody(), chatActions() + button("关闭", "dismiss"), "chatWindow");
+  }
+  const log = (modal.open ? modal : article).querySelector(".chat");
+  log.scrollTop = log.scrollHeight;
 }
 function memoryPanel() {
   v.memories ??= [];
@@ -468,7 +497,7 @@ function plans() {
   );
 }
 function findMessage(step) {
-  const lines = [...modal.querySelectorAll(".chat p")];
+  const lines = [...(modal.open ? modal : article).querySelectorAll(".chat p")];
   lines.forEach((el) => (el.style.outline = ""));
   const matches = lines.filter((el) => el.textContent.includes(v.query || ""));
   if (!matches.length) return toast("未找到匹配消息");
@@ -478,7 +507,7 @@ function findMessage(step) {
   el.scrollIntoView({ block: "nearest" });
 }
 function extensions() {
-  if (g === 7)
+  if (p === 12)
     return t
       ? card(
           row("参数配置", ""),
@@ -561,7 +590,7 @@ function general() {
             ),
           ),
           row("外观方案", button("编辑方案", "appearance")),
-        )
+        ) + (currentSettings ? finishPicker() : "")
       );
     case 1:
       return list(...range(0, 7));
@@ -569,7 +598,7 @@ function general() {
       return list(...range(7, 12));
     case 3:
       return (
-        card(row("软件版本与在线更新　v1.8.0", actions(["检查更新", "update"], ["发布页", "external"]))) +
+        card(row("软件版本与在线更新　v" + prototypeVersion, actions(["检查更新", "update"], ["发布页", "external"]))) +
         list(13, 14, 15, 16) +
         card(row("完全重置所有 Dock 容器", button("重置 Dock", "resetDock", "danger")))
       );
@@ -577,7 +606,12 @@ function general() {
 }
 function page() {
   switch (p) {
+    case 18:
+      if (currentSettings) return card(chatBody(), chatActions());
+      return desktopPage();
     case 8:
+      if (currentSettings && s === 1)
+        return '<iframe id="dailyTools" title="日常工具">日常工具</iframe>';
       return s === 0 ? mailPage() : s === 1 ? list(1) : weather();
     case 9:
       return quotaPage();
@@ -595,6 +629,11 @@ function page() {
   }
 }
 function historyWizard(step) {
+  if (currentSettings) {
+    return popup("1 / 4　从聊天记录创建人格",
+      form("historyName", "目标名称", "小林") + "<p>使用内置虚构对话。可排除样本、暂停分批分析并查看盲测结果。</p>",
+      button("取消", "dismiss") + button("预览样本", "samplePersona", "primary"));
+  }
   v.historyText ??= "目标：你好";
   const inputPanel = bar(
     input("historyRelation", "关系，如大学同学（可选）"),

@@ -53,7 +53,8 @@ const {chromium} = require("playwright-core");
         const row=document.querySelector("#localRow").getBoundingClientRect();
         const box=mask.getBoundingClientRect();
         return box.width===row.width && box.height>=row.height-1 &&
-          mask.getAnimations({subtree:true}).length===2;
+          mask.querySelectorAll(".blink-loader span").length===4 &&
+          mask.getAnimations({subtree:true}).length===(matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 4);
       }));
       await page.click("#notify");
       assert.equal(await page.getAttribute("#local","aria-busy"), "true");
@@ -62,7 +63,7 @@ const {chromium} = require("playwright-core");
       assert(await page.isHidden("#localMask"));
       await page.waitForSelector("output:empty",{state:"attached",timeout:4000});
       await page.goto(pathToFileURL(path.resolve(__dirname,"../index.html")).href);
-      await page.evaluate(()=>nav(3,0));
+      await page.evaluate(()=>nav(4,0));
       await page.click('.rings [data-action="refreshQuota:0"]');
       assert.equal(await page.locator(".quota .loading-mask").count(),2);
       assert.equal(await page.locator(".rings section:not([aria-busy])").count(),1);

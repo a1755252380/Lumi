@@ -1,6 +1,6 @@
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
-const url = require("node:url").pathToFileURL(require("node:path").resolve(__dirname, "../index.html")).href;
+const url = require("node:url").pathToFileURL(require("node:path").resolve(__dirname, "../baseline/index.html")).href;
 (async () => {
   const browser = await chromium.launch({ channel: "msedge" });
   try {

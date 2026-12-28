@@ -118,7 +118,8 @@ pub fn provider_rows(config: &BubbleAi) -> Vec<crate::BubbleProviderItem> {
         .map(|preset| crate::BubbleProviderItem {
             id: preset.id.into(),
             // 将计费条件独立成行，窄窗中避免末尾仅剩一两个字。
-            label: preset.label.replacen('（', "\n（", 1).into(),
+            label: preset.label.trim_end_matches('）').replacen('（', "\n", 1)
+                .replace("OpenAI 兼容中转", "OpenAI\n兼容中转").into(),
             selected: preset.id == active_id,
             configured: config.has_configured_key(preset.id),
         })

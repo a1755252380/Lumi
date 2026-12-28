@@ -117,7 +117,7 @@ impl OfflineTranslatorManager {
                     slot.translator
                         .translate_batch_with_target_prefix(
                             &[prefixed.as_str()],
-                            &[vec![tgt_lang]],
+                            &vec![vec![tgt_lang]],
                             &ct2rs::TranslationOptions::default(),
                             None,
                         )

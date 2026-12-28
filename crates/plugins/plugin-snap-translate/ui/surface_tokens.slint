@@ -1,3 +1,4 @@
+import { Icon, IconDisplay, IconSet } from "@lucide";
 // Lumi 译影 · theme.surface.v1 材质适配层
 export global SnapTheme {
     in-out property <int> material: 0; // 0:liquid_glass 1:acrylic 2:mica 3:metal 4:paper 5:obsidian 6:borderless
@@ -47,6 +48,8 @@ export global SnapTheme {
 
 export component SoftButton inherits Rectangle {
     in property <string> label;
+    in property <bool> show-icon;
+    in property <Icon> icon: IconSet.ChevronDown;
     in property <bool> primary: false;
     in property <bool> ai: false;
     in property <bool> danger: false;
@@ -68,7 +71,13 @@ export component SoftButton inherits Rectangle {
         padding-left: 11px;
         padding-right: 11px;
         alignment: center;
-        Text {
+        spacing: root.show-icon ? 4px : 0px;
+        if root.show-icon : IconDisplay {
+            icon: root.icon;
+            size: 14px;
+            stroke: caption.color;
+        }
+        caption := Text {
             text: root.label;
             font-size: 12px;
             font-weight: primary ? 600 : 500;

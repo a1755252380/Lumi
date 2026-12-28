@@ -1,7 +1,7 @@
 [package]
 name = "plugin-snap-translate"
-version = "0.2.1"
-metadata.lumi.package-source = "d7e1d677b96e99d4ff7b4eecdf9a577e0309a3865d542e06ee8d96bf66f195ba"
+version = "0.2.2"
+metadata.lumi.package-source = "bbebbf9f668867faf57ea66b7a2ea0e9d695365d1c5ebfedcd4f9050902bd08b"
 edition = "2021"
 description = "Lumi 译影：快捷截图提字、原位覆盖译文、中英快译与对照回复 Sidecar 插件"
 
@@ -16,6 +16,7 @@ default = []
 offline-ct2 = ["dep:ct2rs"]
 
 [dependencies]
+tempfile = "3"
 lumi-sdk = { path = "../../foundation/lumi-sdk" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -24,7 +25,7 @@ ureq = { version = "2", features = ["json"] }
 urlencoding = "2"
 sha2 = "0.10"
 hex = "0.4"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "system-proxy"] }
 ct2rs = { version = "0.9", optional = true, default-features = false, features = ["ruy", "sentencepiece"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -46,4 +47,5 @@ windows = { version = "0.58", features = [
 ] }
 
 [build-dependencies]
+aether-ui = { path = "../../foundation/aether-ui" }
 slint-build = "1.9"

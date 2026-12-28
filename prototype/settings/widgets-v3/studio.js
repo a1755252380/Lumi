@@ -487,6 +487,7 @@ const c = state.cards[selected],tasks=state.cards[target]?.items;
       render();
       break;
     case "cancel":
+      if (settingsPort) return settingsPort.postMessage(null);
       other.state=structuredClone(other.saved);other.undo.length=other.redo.length=0;state = structuredClone(saved);
       undo.length = redo.length = 0;
       mode = "saved";
@@ -494,6 +495,11 @@ const c = state.cards[selected],tasks=state.cards[target]?.items;
       toast("已放弃本次编辑");
       break;
     case "save":
+      if (settingsPort) {
+        // 切屏只交换工作副本，提交时按固定的主、副屏顺序保存。
+        const screens = display ? [other.state, state] : [state, other.state];
+        return settingsPort.postMessage({screens});
+      }
       other.saved=structuredClone(other.state);
       saved = structuredClone(state);
       mode = "saved";
@@ -749,3 +755,35 @@ setInterval(() => {
   }
 }, 1000);
 render();
+
+let settingsPort;
+if (parent !== window && location.search === "?embedded") {
+  window.addEventListener("message", event => {
+    if (event.source !== parent || !event.ports[0]) return;
+    settingsPort = event.ports[0];
+    const data = event.data;
+    if (data.screens) {
+      [state, other.state] = data.screens;
+      for (const screen of data.screens)
+        for (const id of Object.keys(screen.cards)) sequence = Math.max(sequence, Number(id.split("-")[1]) || 0);
+    } else {
+      // 首次进入给额外开启的组件分配独立位置，避免在中心叠放。
+      const initial = {calendar:[.5,.22], stats:[.5,.76], days:[.26,.5], battery:[.75,.5]};
+      for (const [id, [x,y]] of Object.entries(initial)) Object.assign(state.cards[id], {x,y,size:0});
+    }
+    for (const [id,on] of Object.entries(data.enabled)) state.cards[id].on = on;
+    if (Number.isInteger(data.layout)) {
+      showPlan("g" + (data.layout % gallery.length));
+      closeTrial(true);
+    }
+    if (data.material) state.global = data.material;
+    Object.assign(state.cards.todo, {items:data.todos, hide:data.hideDone});
+    if (data.countdown) Object.assign(state.cards.days, {title:data.countdown.title, target:data.countdown.targetDate});
+    saved = structuredClone(state);
+    other.saved = structuredClone(other.state);
+    render();
+    if (data.focusCard && state.cards[data.focusCard]) add(data.focusCard);
+    settingsPort.postMessage({viewport: innerWidth});
+  }, {once:true});
+  parent.postMessage("editor-ready", "*");
+}

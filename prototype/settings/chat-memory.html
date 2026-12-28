@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-accent="1">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'">
+<title>轻语 · 记忆设置</title>
+<link rel="stylesheet" href="../aether-ui/tokens.css">
+<link rel="stylesheet" href="../aether-ui/components.css">
+<style>
+  body {
+    background: radial-gradient(at bottom left,#acf2ff,transparent 48%),
+      linear-gradient(135deg,#b1d2fb,#e3eafa 46%,#bedaff);
+    background-attachment: fixed;
+    padding: 12px;
+    height: auto;
+    min-height: 100%;
+  }
+  [data-theme=dark] body { background: var(--bg-canvas); }
+  main {
+    max-width: 1150px;
+    margin: auto;
+    background: color-mix(in srgb,var(--bg-card) 32%,transparent);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--card-radius);
+  }
+  header, .line { display: flex; align-items: center; gap: 10px; }
+  header {
+    padding: 8px 14px;
+    background: color-mix(in srgb,var(--bg-card) 48%,transparent);
+    border-radius: var(--card-radius) var(--card-radius) 0 0;
+  }
+  .line { min-height: 40px; padding: 5px 0; }
+  .line > :first-child, header div { flex: 1; min-width: 0; }
+  small { display: block; color: var(--text-secondary); font-size: 12px; }
+  #cards { display: grid; gap: 12px; padding: 16px; grid-template-columns: minmax(0,1fr); }
+  section, .ae-collapse {
+    border-radius: var(--card-radius);
+    background: color-mix(in srgb,var(--bg-card) 70%,transparent);
+    box-shadow: 0 3px 12px var(--border-subtle);
+  }
+  section { padding: 8px 14px; }
+  button:not(.ae-toggle), input {
+    color: inherit;
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--control-radius);
+    padding: 6px 10px;
+    font: inherit;
+  }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; }
+  .split { border-top: 1px solid var(--border-strong); margin-top: 6px; padding-top: 10px; }
+  [hidden] { display: none; }
+</style>
+<body>
+<main>
+  <header>
+    <div>微光<small>记忆设置 · 本地模拟</small></div>
+    <button id="theme">深浅切换</button>
+  </header>
+  <div id="cards">
+    <section>
+      <div class="line" data-toggle><div>长期记忆<small>仅手动确认后记录</small></div></div>
+      <div class="line split"><input disabled placeholder="添加记忆，例如：桌宠叫栗子 #桌宠"><button disabled>记住</button></div>
+      <div class="line split" data-toggle><div>发送相关记忆<small>匹配时先预览</small></div></div>
+      <div class="line" data-toggle><div>本地记忆建议<small>仅本机提取</small></div></div>
+    </section>
+    <section>
+      <div class="line" data-toggle><div>保存聊天记录<small>本机加密保存</small></div><button disabled>清空</button></div>
+      <div class="line split" data-toggle="off"><div>临时聊天<small>不读写历史与记忆</small></div></div>
+    </section>
+    <section><div class="line"><div>约定提醒</div><button disabled>＋ 新建</button></div></section>
+  </div>
+</main>
+<template id="advanced">
+  <div class="line" data-toggle id="compression"><div>长对话压缩</div></div>
+  <div id="model">
+    <div class="line" data-toggle><div>模型滚动摘要<small>关闭则本地提取</small></div></div>
+    <div class="line"><small id="status">暂无摘要</small><button id="organize">立即整理</button></div>
+  </div>
+  <div class="line split" data-toggle><div>防出戏纠偏<small>自动过滤 AI 腔</small></div></div>
+  <div class="line"><div>语感样本<small id="samples">已收录 26 条</small></div><button id="clear">清空</button></div>
+  <div class="line" data-toggle><div>自动识别日期<small>聊天中提及时建议约定</small></div></div>
+  <div class="line split"><div>本次用量<small>0 Tokens</small></div><button id="budget">上限：不限</button></div>
+  <div class="line"><div>当前渠道</div><small>模拟渠道</small></div>
+</template>
+<script src="../aether-ui/components.js"></script>
+<script>
+  const $ = selector => document.querySelector(selector);
+  const panel = AetherUI.createCollapse({
+    title: "高级设置",
+    summary: "语感 26 条 · 上限：不限",
+    content: $("#advanced").content,
+  });
+  $("#cards").append(panel);
+  for (const line of document.querySelectorAll("[data-toggle]")) {
+    line.append(AetherUI.createJellyToggle({
+      label: line.firstElementChild.firstChild.textContent,
+      checked: line.dataset.toggle !== "off",
+      onChange(checked) {
+        if (line.id === "compression") $("#model").hidden = !checked;
+      },
+    }));
+  }
+  function updateSummary() {
+    panel.setSummary(($("#clear").hidden ? "" : "语感 26 条 · ") + $("#budget").textContent);
+  }
+  $("#clear").onclick = () => {
+    $("#samples").textContent = "暂无语感样本";
+    $("#clear").hidden = true;
+    updateSummary();
+  };
+  $("#budget").onclick = event => {
+    const button = event.currentTarget;
+    button.textContent = button.textContent === "上限：不限" ? "上限：10,000" : "上限：不限";
+    updateSummary();
+  };
+  $("#organize").onclick = event => {
+    const clear = event.currentTarget.textContent === "清除";
+    $("#status").textContent = clear ? "暂无摘要" : "模拟摘要 · 周末去公园散步";
+    event.currentTarget.textContent = clear ? "立即整理" : "清除";
+  };
+  $("#theme").onclick = () => {
+    const root = document.documentElement;
+    root.dataset.theme = root.dataset.theme === "light" ? "dark" : "light";
+  };
+</script>
+</body>
+</html>

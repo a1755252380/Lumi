@@ -33,6 +33,7 @@ pub struct Hotkeys {
     host: HWND,
     bindings: [Option<(HOT_KEY_MODIFIERS, u32)>; 3],
     plugin_bindings: Vec<RegisteredPluginHotkey>,
+    declarations: Vec<PluginHotkeyDecl>,
 }
 
 impl Hotkeys {
@@ -41,11 +42,13 @@ impl Hotkeys {
             host,
             bindings: [None; 3],
             plugin_bindings: Vec::new(),
+            declarations: Vec::new(),
         }
     }
 
     pub fn register_with_plugins(&mut self, config: &AppConfig, plugins: &[PluginHotkeyDecl]) {
         self.clear();
+        self.declarations = plugins.to_vec();
         let entries = [
             ("audio output", config.audio.hotkey_cycle_output.as_str()),
             ("audio input", config.audio.hotkey_cycle_input.as_str()),
@@ -97,6 +100,12 @@ impl Hotkeys {
                     decl.plugin_id, decl.hotkey_id
                 ),
             }
+        }
+    }
+
+    pub(crate) fn sync_plugins(&mut self, config: &AppConfig, plugins: &[PluginHotkeyDecl]) {
+        if self.declarations != plugins {
+            self.register_with_plugins(config, plugins);
         }
     }
 

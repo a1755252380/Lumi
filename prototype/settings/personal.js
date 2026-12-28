@@ -41,7 +41,7 @@ Object.assign(v, structuredClone(defaults));
 
 function wallpaper(i, id) {
   const [, sky, glow, hills, base] = looks[i];
-  const sun = [640, 690, 310, 420, 365, 680][i];
+  const sun = [640, 690, 310, 420, 365, 680, 430, 620][i];
   const stars = [1, 2].includes(i)
     ? range(1, 65)
         .map(
@@ -124,6 +124,7 @@ function stageScene() {
   return '<div class="scene">' + scene() + "</div>";
 }
 function themeCenter() {
+  if (currentSettings) return themeGallery();
   const custom = v.dockNames.filter((_, i) => v["4." + i + ".custom"]).length;
   const pending = lookChanges();
   return (
@@ -166,6 +167,7 @@ function themeCenter() {
 function lookChanges() {
   const changes = {},
     i = v.look;
+  if (currentSettings) Object.assign(changes, themeExtras(i));
   if (v.scopeApp) Object.assign(changes, { theme: looks[i][5], accent: looks[i][6] });
   if (v.scopeIsland) changes["1.2"] = looks[i][5] === 1 ? 2 : 1;
 
@@ -246,6 +248,9 @@ function dockPage() {
             bar("全局 Dock", toggle("globalDock", "全局 Dock")),
           ),
           row("绑定显示器", select(key("display"), displayNames)),
+          ...(currentSettings && v[key("sync")] ? [
+            row("桌面联动栏", select(key("folder"), ["桌面", "桌面 / 项目", "桌面 / 图片"]), "仅模拟文件夹选择"),
+          ] : []),
         ]
       : []),
   );
@@ -328,6 +333,7 @@ function effectsPage() {
   );
 }
 function clockColor(i) {
+  if (currentSettings) return ThemeCenterV3.OFFICIAL_PRESETS[i].clockColor;
   return ["#fff", "#f3edff", "#ffe2fa", "#f4ffe4", "#f8f4ff", "#fff4de"][i];
 }
 function dockCanvas() {

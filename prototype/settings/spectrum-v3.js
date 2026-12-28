@@ -1,5 +1,5 @@
 "use strict";
-// 只在独立原型入口替换页面，沿用模拟数据与交互，不读写正式配置。
+// 主入口与专项页复用同一频谱布局，沿用模拟数据与交互，不读写正式配置。
 let showSpectrumDetails = false;
 spectrum = function () {
   return spectrumCanvas() +
@@ -18,4 +18,4 @@ document.addEventListener("click", (event) => {
   render();
 }, true);
 const groupIndex = groups.findIndex(group => group[2].some(tab => tab[1] === 2));
-nav(groupIndex, groups[groupIndex][2].findIndex(tab => tab[1] === 2));
+if (!currentSettings) nav(groupIndex, groups[groupIndex][2].findIndex(tab => tab[1] === 2));

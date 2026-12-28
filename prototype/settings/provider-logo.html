@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>渠道与额度 · 纯 Logo 预览</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:linear-gradient(120deg,#cbe9ff,#d4dafa);color:#0e2544;font:13px/1.45 "Microsoft YaHei UI",sans-serif}
+main{margin:32px auto;width:min(1180px,96%);display:grid;grid-template-columns:minmax(0,680px) minmax(340px,1fr);gap:20px;align-items:start}
+section{padding:20px;background:#f4f8ff;border-radius:18px}
+h2{font-size:15px;margin:0}
+header,footer,label,article,.line{display:flex;align-items:center;gap:10px}
+header,footer,label{justify-content:space-between}
+button,select,input{font:inherit;color:inherit;background:#ffffff90;border:1px solid #d4dfed;border-radius:9px;padding:7px 11px;min-width:0}
+button{cursor:pointer}
+button:hover{border-color:#7490bf}
+button[aria-pressed=true],.primary{color:white;background:#385e99;border-color:#385e99}
+#grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:14px}
+#grid button{display:flex;align-items:center;gap:8px;text-align:left;background-color:#e7f1fc;padding:6px 9px;min-height:54px;font-size:12px}
+#grid button[aria-pressed=true]{background:#385e99}
+small{display:block;font-size:11px;opacity:.8}
+img,svg{display:block;width:22px;height:22px;flex:none}
+[aria-pressed=true] .tint{filter:brightness(0) invert(1)}
+form,footer{margin-top:16px;border-top:1px solid #d4dfed;padding-top:14px}
+form,aside{display:grid;gap:12px}
+input{width:55%}
+.line input{flex:1}
+#grid span{text-wrap:pretty}
+#grid button{min-height:64px}
+@media(max-width:540px){.line{flex-wrap:wrap}.line input{width:60%}}
+select{flex:1}
+.line{width:70%}
+footer span{flex:1}
+article{margin-top:12px;padding:12px 0;border-top:1px solid #d4dfed}
+article:last-child{padding-bottom:0}
+article span{flex:1}
+strong{font-weight:500;color:#385e99}
+.large img{width:46px;height:46px}
+#feedback{color:#385e99;font-size:12px}
+@media(max-width:1060px){main{grid-template-columns:1fr;max-width:680px}}
+@media(max-width:640px){#grid{grid-template-columns:repeat(3,1fr)}section{padding:14px}}
+@media(max-width:500px){#grid{grid-template-columns:repeat(2,1fr)}.line,input{width:74%}}
+</style>
+<main>
+<section id="editor">
+<header><h2>添加模型 / 渠道</h2><button data-close>关闭</button></header>
+<div id="grid"></div>
+<form onsubmit="return false">
+<label>API Key<span class="line"><input id="key" readonly value="••••••••••••••••••"><button id="reveal">显示</button></span></label>
+<label>模型选择<span class="line"><select id="models"></select><button>拉取模型</button><button>官方列表 ↗</button></span></label>
+<label>Base URL<input readonly id="url"></label>
+</form>
+<footer><button>测试连接</button><span id="feedback"></span><button data-close>取消</button><button class="primary">保存配置</button></footer>
+</section>
+<aside>
+<section><header><h2>已配置模型</h2><button id="open">＋ 添加模型 / 渠道</button></header><div id="configured"></div></section>
+<section><h2>AI 额度监控</h2><div id="quota"></div></section>
+<section><h2>已连接账号</h2><div id="accounts"></div></section>
+</aside>
+</main>
+<script>
+const providers = [
+  ["Google Gemini", "gemini.png", "免费额度"],
+  ["智谱 BigModel", "glm.svg", "Flash 免费"],
+  ["硅基流动", "siliconflow.png", "部分模型免费"],
+  ["Groq", "groq.svg", "免费额度"],
+  ["OpenRouter", "openrouter.svg", "含免费/收费模型"],
+  ["DeepSeek", "deepseek.png"],
+  ["通义千问 DashScope", "qwen.png"],
+  ["火山方舟 / 豆包", "doubao.png"],
+  ["月之暗面 Kimi", "kimi.svg"],
+  ["OpenAI", "openai.svg"],
+  ["Claude / OpenAI<br>兼容中转", ""],
+  ["自定义 OpenAI 兼容", "", "视渠道而定"],
+  ["Antigravity CLI", "antigravity.png"],
+  ["Codex 订阅", "openai.svg"]
+];
+function logo(index) {
+ const file=providers[index][1];
+ const tint=["glm.svg","kimi.svg","openai.svg","openrouter.svg","deepseek.png","siliconflow.png"].includes(file);
+ return file ? '<img alt="" class="'+(tint?"tint":"")+'" src="../../assets/icons/providers/'+file+'">' : '';
+}
+const get=id=>document.getElementById(id);
+function choose(index){
+ Array.from(get("grid").children).forEach((button,i)=>button.setAttribute("aria-pressed",i===index));
+ get("models").replaceChildren(new Option(index===5?"deepseek-flash":index===1?"GLM-4.7-Flash":"示例模型"));
+ get("url").value=index===5?"https://api.deepseek.com/v1":"https://example.invalid/v1";
+ get("feedback").textContent="";
+}
+providers.slice(0,12).forEach(([name,,hint],index)=>{
+ const button=document.createElement("button");
+ button.innerHTML=logo(index)+"<span>"+name+"<small>"+(hint||"按量收费")+"</small></span>";
+ button.onclick=()=>choose(index);
+ get("grid").append(button);
+});
+function row(index,detail,status=""){
+ return '<article>'+logo(index)+'<span>'+providers[index][0]+'<small>'+detail+'</small></span><strong>'+status+'</strong></article>';
+}
+get("configured").innerHTML=row(1,"GLM-4.7-Flash")+row(5,"deepseek-flash","默认");
+get("quota").innerHTML=row(12,"Claude / GPT 本周","剩余 50%")+row(5,"9.27 CNY").replace("<article>",'<article class="large">')+row(13,"本周","剩余 70%");
+get("accounts").innerHTML=[12,5,13].map(i=>row(i,"更新于 12-28 22:32")).join("");
+get("open").onclick=()=>get("editor").hidden=false;
+document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>get("editor").hidden=true);
+document.querySelectorAll("form button:not(#reveal),footer button:not([data-close])").forEach(b=>b.onclick=()=>get("feedback").textContent="仅模拟预览");
+get("reveal").onclick=()=>{
+ const reveal=get("reveal").textContent==="显示";
+ get("key").value=reveal?"demo-key":"••••••••••••••••••";
+ get("reveal").textContent=reveal?"隐藏":"显示";
+};
+choose(5);
+</script></html>

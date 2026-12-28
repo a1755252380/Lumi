@@ -1,7 +1,4 @@
-//! 离线 CTranslate2 模型管理器 + 活跃离线模型状态持久化
-//! 跨盘安全安装事务流：
-//!   download_dir()/<id>.zip.part -> SHA-256 校验 -> models_dir()/.staging-<id>/ (防路径穿越)
-//!   -> 同卷原子重命名为 models_dir()/<id>/ -> 删除 download_dir() 临时包
+//! 固定模型仓库版本，逐文件验证 SHA-256，在模型目录内完成原子安装。
 
 use crate::config::OfflineModelId;
 use crate::storage_paths::PluginDirs;
@@ -9,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -20,9 +17,6 @@ pub struct OfflineModelSpec {
     pub title: &'static str,
     pub size_label: &'static str,
     pub tier_label: &'static str,
-    pub archive_bytes: u64,
-    pub download_url: &'static str,
-    pub sha256: &'static str,
     pub required_files: &'static [&'static str],
 }
 
@@ -31,22 +25,16 @@ pub const MODEL_SPECS: &[OfflineModelSpec] = &[
         id: OfflineModelId::OpusMtInt8,
         slug: "opus-mt-ct2-int8",
         title: "Opus-MT (INT8) 轻量双向",
-        size_label: "~142 MB",
+        size_label: "~156 MB",
         tier_label: "省空间 · 极速响应",
-        archive_bytes: 149_000_000,
-        download_url: "https://github.com/a1755252380/Lumi-plugins/releases/download/models-v1/opus-mt-ct2-int8.zip",
-        sha256: "REPLACE_WITH_PUBLISHED_SHA256_OPUS_MT_INT8",
         required_files: &["zh-en/model.bin", "en-zh/model.bin"],
     },
     OfflineModelSpec {
         id: OfflineModelId::Nllb200600mInt8,
         slug: "nllb-200-600m-ct2-int8",
         title: "NLLB-200-600M (INT8) 高精",
-        size_label: "~600 MB",
+        size_label: "~601 MB",
         tier_label: "高准确度 · 长难句推荐",
-        archive_bytes: 629_000_000,
-        download_url: "https://github.com/a1755252380/Lumi-plugins/releases/download/models-v1/nllb-200-600m-ct2-int8.zip",
-        sha256: "REPLACE_WITH_PUBLISHED_SHA256_NLLB_200_600M_INT8",
         required_files: &["model.bin", "config.json"],
     },
 ];
@@ -71,10 +59,6 @@ pub fn model_dir(dirs: &PluginDirs, id: OfflineModelId) -> Option<PathBuf> {
     id.dir_name().map(|name| dirs.models_dir.join(name))
 }
 
-pub fn has_digest(spec: &OfflineModelSpec) -> bool {
-    spec.sha256.len() == 64 && spec.sha256.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 pub fn is_installed(dirs: &PluginDirs, id: OfflineModelId) -> bool {
     let Some(spec) = spec_for(id) else {
         return false;
@@ -85,7 +69,9 @@ pub fn is_installed(dirs: &PluginDirs, id: OfflineModelId) -> bool {
     if !dir.join("installed.json").is_file() {
         return false;
     }
-    spec.required_files.iter().all(|rel| dir.join(rel).is_file())
+    spec.required_files
+        .iter()
+        .all(|rel| dir.join(rel).is_file())
 }
 
 /// 读取用户已选中的离线兜底模型；若该模型未下载则强制回落为 None
@@ -136,33 +122,6 @@ pub fn delete_model(dirs: &PluginDirs, id: OfflineModelId) -> io::Result<()> {
     Ok(())
 }
 
-pub fn sanitize_zip_entry(rel: &str) -> io::Result<PathBuf> {
-    let path = Path::new(rel);
-    if path.is_absolute() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "zip entry contains absolute path",
-        ));
-    }
-    let mut clean = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Normal(seg) => clean.push(seg),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "zip entry attempts path traversal",
-                ));
-            }
-        }
-    }
-    if clean.as_os_str().is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "empty zip entry"));
-    }
-    Ok(clean)
-}
-
 #[cfg(windows)]
 fn check_free_space(target_dir: &Path, required_bytes: u64) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
@@ -197,140 +156,132 @@ fn check_free_space(_target_dir: &Path, _required_bytes: u64) -> io::Result<()> 
     Ok(())
 }
 
+#[derive(Deserialize)]
+struct Repository {
+    folder: String,
+    base: String,
+    files: Vec<ModelFile>,
+}
+
+#[derive(Deserialize)]
+struct ModelFile {
+    name: String,
+    size: u64,
+    sha256: String,
+}
+
+fn repositories(spec: &OfflineModelSpec) -> io::Result<Vec<Repository>> {
+    let mut catalog: std::collections::HashMap<String, Vec<Repository>> =
+        serde_json::from_str(include_str!("model_files.json"))?;
+    catalog
+        .remove(spec.slug)
+        .ok_or_else(|| io::Error::other("缺少模型文件清单"))
+}
+
+fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "用户已取消下载"));
+    }
+    Ok(())
+}
+
 pub fn download_and_install(
     dirs: &PluginDirs,
     id: OfflineModelId,
     cancel: Arc<AtomicBool>,
     mut on_progress: impl FnMut(f32),
 ) -> io::Result<()> {
-    let spec = spec_for(id).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unknown model"))?;
-    if !has_digest(spec) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "模型尚未提供校验值，暂不可下载"));
+    let spec = spec_for(id).ok_or_else(|| io::Error::other("未知模型"))?;
+    let repos = repositories(spec)?;
+    let total: u64 = repos
+        .iter()
+        .flat_map(|repo| &repo.files)
+        .map(|file| file.size)
+        .sum();
+    let target = dirs.models_dir.join(spec.slug);
+    if is_installed(dirs, id) {
+        return Ok(());
     }
-    let required = (spec.archive_bytes as f64 * 1.5) as u64;
-    check_free_space(&dirs.models_dir, required)?;
-
-    let part_path = dirs.download_dir.join(format!("{}.zip.part", spec.slug));
-    let staging_dir = dirs.models_dir.join(format!(".staging-{}", spec.slug));
-    let final_dir = dirs.models_dir.join(spec.slug);
-
-    let _ = fs::remove_file(&part_path);
-    let _ = fs::remove_dir_all(&staging_dir);
-
-    let agent = ureq::AgentBuilder::new()
-        .try_proxy_from_env(true)
-        .timeout_connect(std::time::Duration::from_secs(10))
-        .build();
-
-    let resp = agent
-        .get(spec.download_url)
-        .call()
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("下载模型失败: {e}")))?;
-
-    let total = resp
-        .header("Content-Length")
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(spec.archive_bytes);
-
-    let mut reader = resp.into_reader();
-    let mut out = File::create(&part_path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut downloaded: u64 = 0;
-
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            drop(out);
-            let _ = fs::remove_file(&part_path);
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "用户已取消下载"));
-        }
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        out.write_all(&buf[..n])?;
-        hasher.update(&buf[..n]);
-        downloaded += n as u64;
-        let pct = (downloaded as f32 / total.max(1) as f32).clamp(0.0, 0.92);
-        on_progress(pct);
-    }
-    out.flush()?;
-    drop(out);
-
-    let actual_sha = hex::encode(hasher.finalize());
-    if !actual_sha.eq_ignore_ascii_case(spec.sha256) {
-        let _ = fs::remove_file(&part_path);
+    if target.exists() {
         return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "模型 SHA-256 校验失败，已自动清理临时文件",
+            io::ErrorKind::AlreadyExists,
+            format!("已有不完整模型，请先移走目录 {}", target.display()),
         ));
     }
-
-    fs::create_dir_all(&staging_dir)?;
-    let zip_file = File::open(&part_path)?;
-    let mut archive = zip::ZipArchive::new(zip_file)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("解压失败: {e}")))?;
-
-    let max_uncompressed = spec.archive_bytes.saturating_mul(3);
-    let mut total_unpacked: u64 = 0;
-
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-        if entry.is_symlink() {
-            let _ = fs::remove_dir_all(&staging_dir);
-            let _ = fs::remove_file(&part_path);
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "禁止符号链接条目"));
-        }
-        let rel = sanitize_zip_entry(entry.name())?;
-        let dest = staging_dir.join(rel);
-        if entry.is_dir() {
-            fs::create_dir_all(&dest)?;
-        } else {
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent)?;
+    check_free_space(&dirs.models_dir, total + 6 * 1024 * 1024)?;
+    let client = reqwest::blocking::Client::builder()
+        .https_only(true)
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(1800))
+        .build()
+        .map_err(io::Error::other)?;
+    // 临时目录和模型在同一卷，取消或校验失败时仅清理本次写入。
+    let stage = tempfile::Builder::new()
+        .prefix(".snap-")
+        .tempdir_in(&dirs.models_dir)?;
+    let mut downloaded = 0u64;
+    let mut digest = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    for repo in repos {
+        let folder = stage.path().join(repo.folder);
+        fs::create_dir_all(&folder)?;
+        for file in repo.files {
+            check_cancel(&cancel)?;
+            let mut response = client
+                .get(format!("{}{}", repo.base, file.name))
+                .send()
+                .and_then(|r| r.error_for_status())
+                .map_err(|e| {
+                    io::Error::other(format!("{} 下载失败：{}", file.name, e.without_url()))
+                })?;
+            let mut output = File::create(folder.join(&file.name))?;
+            let mut hash = Sha256::new();
+            let mut size = 0u64;
+            loop {
+                check_cancel(&cancel)?;
+                let n = response.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                size += n as u64;
+                if size > file.size {
+                    return Err(io::Error::other(format!("{} 超出清单大小", file.name)));
+                }
+                output.write_all(&buf[..n])?;
+                hash.update(&buf[..n]);
+                downloaded += n as u64;
+                on_progress(0.99 * downloaded as f32 / total as f32);
             }
-            let mut dest_file = File::create(&dest)?;
-            let copied = io::copy(&mut entry, &mut dest_file)?;
-            total_unpacked = total_unpacked.saturating_add(copied);
-            if total_unpacked > max_uncompressed {
-                let _ = fs::remove_dir_all(&staging_dir);
-                let _ = fs::remove_file(&part_path);
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "解压体积超出安全上限"));
+            let actual = hash.finalize();
+            if size != file.size || hex::encode(actual) != file.sha256 {
+                return Err(io::Error::other(format!(
+                    "{} 文件长度或 SHA-256 校验失败",
+                    file.name
+                )));
+            }
+            digest.update(actual);
+            // NLLB 共用一份分词表，ct2rs 按源语言和目标语言分别查找。
+            if file.name == "sentencepiece.bpe.model" {
+                drop(output);
+                fs::rename(folder.join(file.name), folder.join("source.spm"))?;
+                fs::copy(folder.join("source.spm"), folder.join("target.spm"))?;
             }
         }
     }
-
-    for req in spec.required_files {
-        if !staging_dir.join(req).is_file() {
-            let _ = fs::remove_dir_all(&staging_dir);
-            let _ = fs::remove_file(&part_path);
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("模型包缺少必需文件: {req}"),
-            ));
-        }
-    }
-
     let meta = InstalledModelMeta {
         slug: spec.slug.to_string(),
-        sha256: actual_sha,
+        sha256: hex::encode(digest.finalize()),
         installed_unix_secs: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs(),
     };
     fs::write(
-        staging_dir.join("installed.json"),
-        serde_json::to_vec_pretty(&meta).unwrap_or_default(),
+        stage.path().join("installed.json"),
+        serde_json::to_vec_pretty(&meta)?,
     )?;
-
-    if final_dir.exists() {
-        fs::remove_dir_all(&final_dir)?;
-    }
-    fs::rename(&staging_dir, &final_dir)?;
-    let _ = fs::remove_file(&part_path);
+    check_cancel(&cancel)?;
+    fs::rename(stage.path(), target)?;
     on_progress(1.0);
     Ok(())
 }
@@ -340,9 +291,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_zip_slip() {
-        assert!(sanitize_zip_entry("../evil.dll").is_err());
-        assert!(sanitize_zip_entry("/etc/passwd").is_err());
-        assert!(sanitize_zip_entry("zh-en/model.bin").is_ok());
+    fn cancellation_discards_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = PluginDirs {
+            data_dir: root.path().into(),
+            cache_dir: root.path().into(),
+            models_dir: root.path().into(),
+        };
+        let result = download_and_install(
+            &dirs,
+            OfflineModelId::OpusMtInt8,
+            Arc::new(AtomicBool::new(true)),
+            |_| {},
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    #[ignore = "联网下载两套完整模型，仅在手动验收时运行"]
+    fn install_from_pinned_repositories() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = PluginDirs {
+            data_dir: root.path().into(),
+            cache_dir: root.path().into(),
+            models_dir: root.path().into(),
+        };
+        for spec in MODEL_SPECS {
+            download_and_install(&dirs, spec.id, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+            assert!(is_installed(&dirs, spec.id));
+            eprintln!("{} installed", spec.slug);
+        }
+    }
+
+    #[test]
+    fn catalog_covers_both_translation_directions() {
+        for spec in MODEL_SPECS {
+            let repos = repositories(spec).unwrap();
+            let folders: Vec<_> = repos.iter().map(|r| r.folder.as_str()).collect();
+            if spec.id == OfflineModelId::OpusMtInt8 {
+                assert_eq!(folders, ["en-zh", "zh-en"]);
+            } else {
+                assert_eq!(folders, [""]);
+            }
+            for repo in repos {
+                assert!(repo.files.iter().any(|f| f.name == "model.bin"));
+                for file in repo.files {
+                    assert_eq!(hex::decode(file.sha256).unwrap().len(), 32);
+                    assert!(file.size > 0);
+                }
+            }
+        }
     }
 }

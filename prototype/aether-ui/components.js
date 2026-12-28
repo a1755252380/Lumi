@@ -1360,7 +1360,24 @@
     }
   });
 
+  // 使用原生 disclosure 语义，收起时保留子控件状态并自动移出键盘焦点序列。
+  function createCollapse({ title, summary = "", content, expanded = false, onChange }) {
+    const panel = el("details", "ae-collapse");
+    const header = el("summary", "ae-collapse-header");
+    const hint = el("span", "ae-collapse-summary", summary);
+    const arrow = svgPath("M9 6l6 6-6 6", "0 0 24 24", "ae-collapse-arrow");
+    header.append(el("span", "ae-collapse-title", title), hint, arrow);
+    const body = el("div", "ae-collapse-body");
+    body.append(content);
+    panel.append(header, body);
+    panel.open = expanded;
+    panel.setSummary = value => { hint.textContent = value; };
+    if (onChange) panel.addEventListener("toggle", () => onChange(panel.open));
+    return panel;
+  }
+
   global.AetherUI = {
+    createCollapse,
     el,
     svgPath,
     PLUGIN_GLYPHS,

@@ -24,17 +24,20 @@ const { chromium } = require("playwright-core");
         v = structuredClone(defaults);
         nav(x, y);
       }
-      for (let x = 0; x < 8; x++)
+      for (let x = 0; x < groups.length + 2; x++)
         for (let y = 0; y < (groups[x]?.[2].length || 2); y++) {
           begin(x, y);
           const actions = [...document.querySelectorAll("header .tools button, article button")]
             .filter((el) => !el.disabled)
-            .map((el) => el.dataset.action);
-          for (let a of actions)
+            .map((el, index) => ({action: el.dataset.action, index}));
+          for (const {action: a, index} of actions)
             test(() => {
               begin(x, y);
               if(a==="editDesktop")return; // 独立窗口在 navigation.cjs 中验证。
-              handle(a);
+              if (p === 19) {
+                const buttons = document.querySelectorAll("header .tools button, article button");
+                [...buttons].filter(el => !el.disabled)[index].click();
+              } else handle(a);
               if (modal.open && modal.querySelector("[data-action=confirm]")) handle("confirm");
             });
           begin(x, y);
@@ -44,7 +47,7 @@ const { chromium } = require("playwright-core");
             if (k === "toggle") test(() => change(key(i), 1));
           }
         }
-      begin(3, 0);
+      begin(4, 0);
       for (let j = 0; j < sourceSpecs.length; j++)
         test(() => {
           handle("drawer:quota");
@@ -52,13 +55,13 @@ const { chromium } = require("playwright-core");
           saveAccount("quota");
           closeDialog();
         });
-      begin(4, 0);
+      begin(5, 0);
       for (let j = 0; j < providers.length; j++)
         test(() => {
           change("channel", j);
           change("guide", 1);
         });
-      begin(4, 1);
+      begin(5, 1);
       handle("newPerson");
       for (let j = 0; j < 5; j++) test(() => change("editorTab", j));
       for (const a of [

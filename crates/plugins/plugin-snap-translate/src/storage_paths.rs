@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[derive(Debug, Clone)]
 pub struct PluginDirs {
     pub data_dir: PathBuf,
-    pub download_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub models_dir: PathBuf,
 }
@@ -38,7 +37,6 @@ pub fn init_from_snapshot(
 
     Ok(PluginDirs {
         data_dir: base,
-        download_dir: dl,
         cache_dir: cache,
         models_dir: models,
     })

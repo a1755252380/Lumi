@@ -1619,7 +1619,7 @@ fn build_slot_payload(
     } else if camera_busy {
         "等待系统解锁或摄像头空闲，随后自动恢复".into()
     } else if state == GuardState::Triggered && !last_summary.is_empty() {
-        format!("{last_summary} · 按 Ctrl+Shift+R 恢复")
+        format!("{last_summary} · 可用「恢复原样」还原")
     } else {
         format!(
             "{} · {} · {}人(区:{})",

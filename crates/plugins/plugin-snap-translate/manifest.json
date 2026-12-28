@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "snap-translate",
   "name": "译影",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "kind": "sidecar",
   "autostart": true,
   "runtime": "Sidecar",
@@ -82,12 +82,7 @@
       "options": ["none", "opus_mt_int8", "nllb200600m_int8"],
       "option_labels": {"none": "跟随管理面板", "opus_mt_int8": "Opus-MT", "nllb200600m_int8": "NLLB-200"},
       "default": "none",
-      "dynamic_options": true,
-      "actions": [
-        {"id": "download_opus_mt", "label": "下载 Opus-MT（约 142 MB）"},
-        {"id": "download_nllb_200", "label": "下载 NLLB-200（约 600 MB）"},
-        {"id": "cancel_download", "label": "取消下载"}
-      ]
+      "dynamic_options": true
     },
     {
       "key": "offline_idle_secs",

@@ -59,7 +59,7 @@ const defaults = {
   mail: [],
   quota: ["Codex #1", "Codex #2"],
   dockNames: ["Dock 1"],
-  plugins: ["开机启动管理"],
+  plugins: ["开机启动管理", "摸鱼搭子", "译影"],
   people: ["默认", ...presets],
 };
 for (const [p, a] of [
@@ -184,7 +184,7 @@ function field(i, mode = "", override = "") {
       ctl = input(k, hint || name);
       break;
     case "info":
-      return row(l + "1.8.0");
+      return row(l + prototypeVersion);
     default:
       ctl = button(kind === "resetall" ? "恢复主配置" : "打开", kind, kind === "resetall" ? "danger" : "");
   }

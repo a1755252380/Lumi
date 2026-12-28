@@ -11,26 +11,28 @@ export global TarotTheme {
         ? @linear-gradient(155deg, #1b213a 0%, #0b0d17 55%, #05060b 100%)
         : @linear-gradient(155deg, #fdf9f1 0%, #f3ece0 55%, #e6dac4 100%);
 
-    out property <color> panel-bg: Theme.surface != 7 ? Theme.card-fill : dark-mode ? #0f121ecc : #fffcf6d9;
-    out property <color> panel-border: Theme.surface != 7 ? Theme.surface-edge : dark-mode ? #d8b67940 : #8b65303d;
-    out property <color> panel-shadow: dark-mode ? #000000c8 : #4834182e;
+    out property <color> panel-bg: Theme.surface != 7 ? Theme.bg-card : dark-mode ? #0f121ecc : #fffcf6d9;
+    out property <brush> panel-brush: Theme.surface != 7 ? Theme.card-brush : panel-bg;
+    out property <color> panel-border: Theme.surface != 7 ? Theme.card-border-color : dark-mode ? #d8b67940 : #8b65303d;
+    out property <length> panel-border-width: Theme.surface != 7 ? Theme.card-border-width : 1px;
+    out property <color> panel-shadow: Theme.surface != 7 ? Theme.card-shadow : dark-mode ? #000000c8 : #4834182e;
 
     // Surface & Borders
-    out property <color> surface: dark-mode ? #ffffff0a : #8b65300d;
-    out property <color> surface-hover: dark-mode ? #d8b6791a : #8b65301a;
-    out property <color> surface-border: dark-mode ? #d8b6792e : #8b653033;
+    out property <color> surface: Theme.surface != 7 ? (Theme.seamless ? Theme.float-face : Theme.input-bg) : dark-mode ? #ffffff0a : #8b65300d;
+    out property <color> surface-hover: Theme.surface != 7 ? Theme.bg-card-hover : dark-mode ? #d8b6791a : #8b65301a;
+    out property <color> surface-border: Theme.surface != 7 ? Theme.border-subtle : dark-mode ? #d8b6792e : #8b653033;
 
     // Typography colors
-    out property <color> text-primary: dark-mode ? #f5efe6 : #241e17;
-    out property <color> text-secondary: dark-mode ? #bbb2a2 : #635543;
-    out property <color> text-muted: dark-mode ? #7c7468 : #93836e;
+    out property <color> text-primary: Theme.surface != 7 ? Theme.text-primary : dark-mode ? #f5efe6 : #241e17;
+    out property <color> text-secondary: Theme.surface != 7 ? Theme.text-secondary : dark-mode ? #bbb2a2 : #635543;
+    out property <color> text-muted: Theme.surface != 7 ? Theme.text-muted : dark-mode ? #7c7468 : #93836e;
 
-    // Gold accents
+    // Gold accents (随材质自适应主色与对比度，保留牌面古典金)
     out property <color> gold: Theme.surface != 7 ? Theme.accent-primary : dark-mode ? #d8b679 : #8c652f;
-    out property <color> gold-bright: dark-mode ? #f5dea9 : #6a491b;
-    out property <color> gold-soft: dark-mode ? #d8b67924 : #8b65301f;
-    out property <color> gold-strong: dark-mode ? #d8b67942 : #8b653036;
-    out property <color> gold-border: dark-mode ? #d8b67975 : #8b65306b;
+    out property <color> gold-bright: Theme.surface != 7 ? Theme.accent-text : dark-mode ? #f5dea9 : #6a491b;
+    out property <color> gold-soft: Theme.surface != 7 ? Theme.accent-soft : dark-mode ? #d8b67924 : #8b65301f;
+    out property <color> gold-strong: Theme.surface != 7 ? Theme.accent-primary.transparentize(0.72) : dark-mode ? #d8b67942 : #8b653036;
+    out property <color> gold-border: Theme.surface != 7 ? Theme.accent-primary.transparentize(0.45) : dark-mode ? #d8b67975 : #8b65306b;
 
     // Crimson (Reversed pill)
     out property <color> crimson: dark-mode ? #e59393 : #a84949;

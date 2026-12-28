@@ -1,3 +1,4 @@
+import { Theme } from "@aether-ui";
 import { TarotTheme } from "theme.slint";
 import { SlotCardItem, ReadingCardItem } from "types.slint";
 
@@ -17,7 +18,7 @@ export component GoldButton inherits Rectangle {
     opacity: enabled ? (ta.pressed ? 0.90 : 1.0) : 0.42;
     drop-shadow-blur: ta.has-hover && enabled ? 28px : 16px;
     drop-shadow-offset-y: ta.pressed ? 3px : (ta.has-hover && enabled ? 10px : 7px);
-    drop-shadow-color: #d8b67958;
+    drop-shadow-color: Theme.surface != 7 ? Theme.accent-glow : #d8b67958;
 
     animate drop-shadow-blur, drop-shadow-offset-y, border-color {
         duration: 240ms;
@@ -102,7 +103,7 @@ export component SpreadCard inherits Rectangle {
     background: active ? TarotTheme.gold-soft : (ta.has-hover ? TarotTheme.surface-hover : TarotTheme.surface);
     drop-shadow-blur: active ? 24px : (ta.has-hover ? 14px : 0px);
     drop-shadow-offset-y: active ? 8px : (ta.has-hover ? 4px : 0px);
-    drop-shadow-color: #d8b67948;
+    drop-shadow-color: Theme.surface != 7 ? Theme.accent-glow : #d8b67948;
 
     animate background, border-color, drop-shadow-blur, drop-shadow-offset-y {
         duration: 280ms;
@@ -557,7 +558,7 @@ export component TokenConfirmModal inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: 22px;
-        background: TarotTheme.dark-mode ? #141828f5 : #fffcf6f8;
+        background: Theme.surface != 7 ? Theme.card-brush : (TarotTheme.dark-mode ? #141828f5 : #fffcf6f8);
         border-width: 1px;
         border-color: TarotTheme.gold-border;
         drop-shadow-blur: 40px;

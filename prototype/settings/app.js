@@ -9,12 +9,18 @@ system.onchange = () => theme();
 const svg = (path) => '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + path + '"/></svg>';
 const boxes = "M4 4H10V10H4Z M14 4H20V10H14Z M4 14H10V20H4Z M14 14H20V20H14Z";
 function toolbar() {
+  if (currentSettings && p === 10 && !s) return button("恢复材质跟随", "followFinish");
   switch (p) {
+    case 18:
+      return currentSettings ? button("独立窗口 ↗", "openChat") : "";
+    case 19:
+      return "";
     case 17:
       return s ? button("恢复桌面效果", "reset") : button("导入方案", "importTheme") + button("导出方案", "exportTheme");
     case 4:
       return (
         button("+ 新增 Dock", "addDock") +
+        (currentSettings ? button("+ 桌面联动栏", "addSyncDock") : "") +
         button("删除容器", "deleteDock", "danger", !v.dockNames.length) +
         button("恢复默认", "reset")
       );
@@ -46,6 +52,11 @@ function paintSlider(el) {
 }
 function render() {
   theme();
+  if (currentSettings) renderCurrentFrame();
+  else renderLegacyFrame();
+  renderContent();
+}
+function renderLegacyFrame() {
   $("aside").innerHTML =
     '<div class="brand"><i class="logo"></i><div>Lumi<small>微光 · v1.8.0</small></div></div><nav><b>默认</b>' +
     groups.map(([l, path], i) => button(svg(path) + l, "nav:" + i + ":0", g === i ? "on" : "")).join("") +
@@ -73,8 +84,11 @@ function render() {
     button("□", "maximize") +
     button("×", "close") +
     "</div>";
+}
+function renderContent() {
   article.dataset.page = p;
   article.innerHTML = page();
+  if (currentSettings && p === 8 && s === 1) mountDailyTools();
   article.querySelectorAll("input[type=range]").forEach(paintSlider);
   const islandNode = $(".island");
   if (islandNode && v.expanded) {
@@ -102,7 +116,7 @@ function nav(group, tab = 0, plugin = 0) {
     t = tab;
     recording = "";
     v.plugin = plugin;
-    [, p, s] = g < 6 ? groups[g][2][t] : ["", g + 5, 0];
+    [, p, s] = groups[g] ? groups[g][2][t] : ["", g === groups.length ? 11 : 12, 0];
     loadDraft();
     render();
     article.scrollTop = 0;
@@ -116,6 +130,8 @@ function reset(scope) {
   if (p === 17) ids = [5,6,7,9];
   if (p === 0) delete v["17.8"];
   restore(ids);
+  if (p === 1 && s === 4)
+    for (const key of ["initiative", "quietFull", "quietFocus", "syncBubble", "bubbleClick", "bubbleMode"]) delete v[key];
   if (p === 1 && s === 0) v.expanded = 0;
   if (p === 1 && s === 1) for (const k of ["slots", "left", "right"]) v[k] = [...defaults[k]];
   if (p === 10 && s === 0) v.theme = v.accent = 0;
@@ -177,6 +193,7 @@ function change(k, n) {
   if (k === "1.5") v.expanded = 1;
   if (k === "1.0") v.expanded = 0;
   if (/^rule\d+$/.test(k)) v.rules[+k.slice(4)][1] = n;
+  if (k === "person") v.materialText = "";
   v[k] = n;
   if (["1.36", "1.37"].includes(k)) {
     const track = k === "1.36" ? "left" : "right";
@@ -224,7 +241,7 @@ function startPerson(type) {
   v.personBaseline = personSnapshot();
   v.editorTab = 0;
   v.trial = [];
-  v.message = "";
+  v[currentSettings ? "trialMessage" : "message"] = "";
   editor();
 }
 function savePerson() {
@@ -236,8 +253,16 @@ function savePerson() {
   }
   if (!v.editing) v.person = v.people.length;
   v.people[v.person] = v.nickname.trim();
+  const existing = v.editing ? v["person" + v.person] : null;
   v["person" + v.person] = Object.fromEntries(personKeys.map((k) => [k, v[k]]));
   v["person" + v.person].events = structuredClone(v.eventDrafts);
+  if (currentSettings) {
+    const person = v["person" + v.person];
+    person.versions = existing?.versions || [];
+    person.memories = existing?.memories || [];
+    person.locked = existing?.locked || false;
+    saveVersion(person);
+  }
   closeDialog();
   render();
   toast("人格已保存");
@@ -261,12 +286,43 @@ function handle(action) {
     case "nav":
       return nav(i, j);
     case "plugin":
-      return nav(7, 0, i);
+      return nav(groups.length + 1, 0, i);
+    case "addChannel":
+      return addChannel();
+    case "createChannel":
+      return createChannel();
+    case "removeChannel":
+      return removeChannel();
+    case "policy":
+      return editPolicy(i);
+    case "commitPolicy":
+      return commitPolicy(i);
+    case "simulate":
+      return simulatePlugin(i);
+    case "archive":
+      v.materialText = "";
+      return archivePanel();
+    case "correctAddress":
+    case "suggestMaterial":
+    case "previewRecall":
+    case "keepMemory":
+    case "dropMemory":
+    case "restorePerson":
+      return archiveAction(a, i);
+    case "samplePersona":
+      return samplePersona();
     case "toggle":
+      if (b === "lockAddress") return archiveAction(b);
+      if (/^allow[01]$/.test(b)) {
+        const policy = v.policies[Number(b.slice(-1))];
+        policy.allowed = !policy.allowed;
+        return render();
+      }
       return change(b, +!(v[b] ?? defaults[b.replace(/^4\.\d+\./, "4.")]));
     case "set":
       return change(b, j);
     case "dismiss":
+      if (currentSettings && $("#sampling")) render();
       if (modal.querySelector('[data-action="resumePerson"]')) return editor();
       if (modal.querySelector('[data-action="set:editorTab:0"]') && v.personBaseline !== personSnapshot()) {
         return popup(
@@ -278,6 +334,7 @@ function handle(action) {
         );
       }
       v.secret = "";
+      if (currentSettings && p === 18) render();
       theme();
       return closeDialog();
     case "resumePerson":
@@ -317,6 +374,10 @@ function handle(action) {
       return confirmAction("恢复全部主配置", () => {
         for (const k of Object.keys(v)) if (/^\d+\./.test(k) && !k.startsWith("4.")) delete v[k];
         delete v.editorState;
+        delete v.editorBackup;
+        for (const key of ["finish", "finishDraft", "studioMaterial", "recommendedLayout", "customLook",
+          "initiative", "syncBubble", "bubbleClick", "bubbleMode", "quietFull", "quietFocus"]) delete v[key];
+        delete v.daily;
         delete v.undoLook;
         Object.assign(v, structuredClone(defaults), {
           mail: v.mail,
@@ -329,6 +390,14 @@ function handle(action) {
     case "preset":
       if (p === 2 && i === 22) delete v.waveOffset;
       restore(i === 9 ? [7, 8] : [17, 18, 19, 20, 21]);
+      break;
+    case "clearPluginHotkey":
+      v[b] = "";
+      break;
+    case "resetPluginHotkey":
+      if (shortcutConflict(b, pluginBindings.find(([, id]) => id === b)[3]))
+        return toast("默认快捷键已被占用，请先修改冲突项。");
+      delete v[b];
       break;
     case "record":
       recording = b;
@@ -358,9 +427,11 @@ function handle(action) {
       if (!/^#?[a-f\d]{6}$/i.test(v.hexDraft)) return toast("请输入 6 位 HEX 颜色");
       v.hex = "#" + v.hexDraft.replace("#", "");
       break;
+    case "addSyncDock":
     case "addDock":
       v.dock = v.dockNames.length;
-      v.dockNames.push("Dock " + (v.dock + 1));
+      v.dockNames.push((a === "addSyncDock" ? "桌面联动栏 " : "Dock ") + (v.dock + 1));
+      if (a === "addSyncDock") v[key("sync")] = true;
       setMaterial(v.dock,v.dockLook,false);
       break;
     case "deleteDock":
@@ -379,7 +450,51 @@ function handle(action) {
       });
     case "resetDock":
       return confirmAction("重置 Dock", clearDocks);
+    case "tryBubble": {
+      if (v.quietFull && document.fullscreenElement) return toast("全屏免打扰已开启");
+      if (v.quietFocus && v.mockFocus) return toast("专注免打扰已开启");
+      if (v.initiative === 0) return toast("静默模式已停止主动气泡");
+      const line = "忙了一阵，休息一下吧。";
+      if (v.syncBubble && !v.temporary) {
+        if (v.bubbleMode === 1) (v.chat ??= []).push("", line);
+        else v.bubbleQuote = line;
+      }
+      if (v.bubbleClick) return popup("陪伴互动", line, button("继续聊", "continueBubble"));
+      return toast(line);
+    }
+    case "continueBubble":
+      closeDialog();
+      return nav(1);
+    case "compareFinish":
+      return updateFinish();
+    case "discardFinishLeave":
+    case "saveFinishLeave":
+      if (a === "saveFinishLeave") saveFinish();
+      delete v.finishDraft;
+      closeDialog();
+      return pending();
+    case "saveFinish":
+      saveFinish();
+      break;
+    case "followFinish":
+      v.finishDraft = -1;
+      return render();
+    case "discardFinish":
+      delete v.finishDraft;
+      break;
+    case "rememberLook":
+      v.customLook = Object.fromEntries(["theme", "accent", "dockLook", "widgetLook", "finish", "studioMaterial", "17.9", "1.2"].map(key => [key, v[key]]));
+      toast("已保存当前样式");
+      break;
+    case "loadLook":
+      v.undoLook = Object.entries(v.customLook).map(([key, value]) => [key, v[key], value]);
+      v.previousLook = v.appliedLook ?? v.dockLook;
+      Object.assign(v, v.customLook);
+      v.look = v.appliedLook = v.dockLook;
+      break;
     case "applyLook":
+      if (currentSettings && (v.scopeLayout || v.scopeHideIcons || v.overrideDock))
+        return confirmAction("应用主题", applyLook, "将按勾选范围更新模拟桌面，包括所选布局、图标或独立 Dock 材质。");
       return applyLook();
     case "undoLook":
       return undoLook();
@@ -389,6 +504,8 @@ function handle(action) {
       return confirmAction("恢复跟随主题", () => setMaterial(v.dock || 0, v.dockLook, false), "当前 Dock 的独立材质将替换为主题材质，位置和图标保持不变。");
     case "editDesktop":
       return editDesktop();
+    case "restoreDesktop":
+      return restoreDesktop();
     case "scan":
       v.scanned = 1;
       toast("模拟扫描完成");
@@ -458,6 +575,7 @@ function handle(action) {
       break;
     case "models":
     case "testAI":
+      if (currentSettings && a === "testAI") return diagnoseChannel();
       return toast(
         dirty()
           ? "请先保存配置"
@@ -519,6 +637,8 @@ function handle(action) {
       return confirmAction("删除人格", () => {
         v.people.splice(v.person, 1);
         for (let k = v.person; k < v.people.length; k++) v["person" + k] = v["person" + (k + 1)];
+        delete v["person" + v.people.length];
+        v.materialText = "";
         v.person = 0;
       });
     case "history":
@@ -540,24 +660,32 @@ function handle(action) {
       return editor();
     case "linePreview":
       return toast(v.lines?.split("|")[0] || "今天也慢慢来");
+    case "resumeSampling":
+      return resumeSampling();
+    case "openChat":
+      return chat(true);
     case "chat":
       return chat();
     case "clearChat":
       v[b] = [];
       return b === "trial" ? editor() : chat();
     case "sample":
-      v.message = ["今天有点累", "猜猜发生了什么", "讲个笑话吧"][i];
+      v[currentSettings ? "trialMessage" : "message"] = ["今天有点累", "猜猜发生了什么", "讲个笑话吧"][i];
       return handle("send:trial");
-    case "send":
-      if (!v.message?.trim()) return toast("请输入消息");
+    case "send": {
+      const draft = b === "trial" && currentSettings ? "trialMessage" : "message";
+      if (!v[draft]?.trim()) return toast("请输入消息");
       (v[b === "chat" && v.temporary ? "temporaryChat" : b] ??= []).push(
-        v.message,
+        v[draft],
         "（离线模拟）收到啦，今天也慢慢来。",
       );
-      v.message = "";
+      v[draft] = "";
+      if (b === "chat" && !v.temporary) delete v.bubbleQuote;
       b === "trial" ? editor() : chat();
-      $(".chat").scrollTop = $(".chat").scrollHeight;
+      const log = (modal.open ? modal : article).querySelector(".chat");
+      log.scrollTop = log.scrollHeight;
       return;
+    }
     case "calibrate":
       v.speech = "自然、简短";
       return toast("已写入说话习惯草稿");
@@ -633,7 +761,7 @@ function handle(action) {
       v.chatSearch = !v.chatSearch;
       v.matchIndex = -1;
       chat();
-      return modal.querySelector("[data-key=query]")?.focus();
+      return (modal.open ? modal : article).querySelector("[data-key=query]")?.focus();
     case "find":
       return findMessage(i);
     case "install":
@@ -683,7 +811,7 @@ function handle(action) {
           esc(
             JSON.stringify(
               a === "exportPerson"
-                ? v["person" + v.person] || { name: v.people[v.person] }
+                ? exportablePerson()
                 : { theme: v.theme, accent: v.accent, dock: looks[v.dockLook][0], widgets: looks[v.widgetLook][0], island: v["1.2"] || 0 },
               null,
               2,
@@ -693,7 +821,7 @@ function handle(action) {
         button("复制 JSON", "copy"),
       );
     case "update":
-      return info("软件版本与在线更新", "v1.8.0 · 离线模拟，暂无可用更新");
+      return info("软件版本与在线更新", "v" + prototypeVersion + " · 离线模拟，暂无可用更新");
     case "opendiagnostics":
       return info("运行日志", "[模拟] Lumi 设置中心已启动");
     case "guide":
@@ -761,22 +889,25 @@ modal.oncancel = (e) => {
   handle("dismiss");
 };
 document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey && e.key === "f" && modal.open && modal.classList.contains("chatWindow")) {
+  if (e.ctrlKey && e.key === "f" && (modal.open ? modal.classList.contains("chatWindow") : p === 18 && currentSettings)) {
     e.preventDefault();
     return handle("searchChat");
   }
   if (recording) {
     e.preventDefault();
     if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
-    if (e.key !== "Escape")
-      v[recording] = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.key.toUpperCase()]
-        .filter(Boolean)
-        .join("+");
+    if (e.key !== "Escape") {
+      const modifiers = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Win"].filter(Boolean);
+      const shortcut = [...modifiers, e.key.toUpperCase()].join("+");
+      if (!modifiers.length || !/^([a-z0-9]|F[1-9]|F1[0-2])$/i.test(e.key)) toast("请输入带修饰键的组合键");
+      else if (shortcutConflict(recording, shortcut)) toast("该组合键已被占用");
+      else v[recording] = shortcut;
+    }
     recording = "";
     return render();
   }
-  if (e.key === "Enter" && e.target.dataset.key === "message")
-    return handle("send:" + (modal.querySelector(".segment") ? "trial" : "chat"));
+  if (e.key === "Enter" && !e.isComposing && ["message", "trialMessage"].includes(e.target.dataset.key))
+    return handle("send:" + (modal.open && modal.querySelector('[data-action="send:trial"]') ? "trial" : "chat"));
   const parent = e.target.closest(".segment,.tabs,nav");
   if (!parent || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return;
   e.preventDefault();
@@ -819,4 +950,4 @@ article.onwheel = (e) => {
 $("header").ondblclick = (e) => {
   if (!e.target.closest("button")) handle("maximize");
 };
-nav(1);
+nav(currentSettings ? 0 : 1);

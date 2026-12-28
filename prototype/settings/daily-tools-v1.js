@@ -5,23 +5,8 @@
   const MAX_TODO_CHARS = 100;
   const MAX_COUNTDOWN_CHARS = 40;
 
-  function localToday() {
-    const now = new Date();
-    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  }
-
-  function formatDate(date) {
-    const y = date.getFullYear();
-    const m = String(date.getMonth() + 1).padStart(2, "0");
-    const d = String(date.getDate()).padStart(2, "0");
-    return `${y}-${m}-${d}`;
-  }
-
-  function addDays(base, offset) {
-    const copy = new Date(base.getFullYear(), base.getMonth(), base.getDate() + offset);
-    return formatDate(copy);
-  }
-
+  const {localToday, formatDate, addDays, createInitialState} = dailyData;
+  let settingsPort;
   // 与 Rust 侧 lumi_render::widgets::days_until 保持一致：严格校验 YYYY-MM-DD 与闰年/当月天数。
   function daysUntil(dateStr) {
     const raw = (dateStr || "").trim();
@@ -57,37 +42,6 @@
     }
     const past = Math.abs(delta);
     return { prefix: "已过", number: String(past), unit: "天", label: `已过 ${past} 天`, cls: "is-past", ratio: 100 };
-  }
-
-  function createInitialState() {
-    const today = localToday();
-    return {
-      dark: false,
-      surface: "glass",
-      viewport: "1260x760",
-      widgetsEnabled: true,
-      countdownEnabled: true,
-      todoEnabled: true,
-      todoHideDone: false,
-      clipboardEnabled: true,
-      todoFilter: "all",
-      editingCountdownId: null,
-      editingTodoId: null,
-      countdownActiveIndex: 0,
-      nextId: 100,
-      countdownItems: [
-        { id: 1, title: "年度总结提交", targetDate: addDays(today, 12) },
-        { id: 2, title: "春节假期", targetDate: addDays(today, 38) },
-        { id: 3, title: "项目里程碑复盘", targetDate: addDays(today, -3) },
-      ],
-      todos: [
-        { id: 11, text: "确认日常工具原型交互细节", done: false },
-        { id: 12, text: "整理本周会议纪要", done: false },
-        { id: 13, text: "备份桌面小组件布局", done: true },
-        { id: 14, text: "回复设计评审意见", done: false },
-        { id: 15, text: "更新本地工作笔记", done: true },
-      ],
-    };
   }
 
   let state = createInitialState();
@@ -601,6 +555,7 @@
     renderTodoSection();
     setToggleState("toggle-clipboard-enabled", state.clipboardEnabled);
     renderSimulatedDesktop();
+    settingsPort?.postMessage(state);
   }
 
   function bindEvents() {
@@ -656,6 +611,10 @@
 
     for (const btn of document.querySelectorAll('[data-action="open-style"]')) {
       btn.addEventListener("click", () => {
+        if (settingsPort) {
+          settingsPort.postMessage({edit:btn.dataset.kind});
+          return;
+        }
         const name = btn.dataset.kind === "countdown" ? "倒数日" : "待办事项";
         showToast(`原型提示：正式版将跳转到桌面编辑器并选中「${name}」`);
       });
@@ -807,5 +766,13 @@
   }
 
   bindEvents();
-  render();
+  if (parent !== window && location.search === "?embedded") {
+    document.body.classList.add("embedded");
+    window.addEventListener("message", event => {
+      if (event.source !== parent || !event.ports[0]) return;
+      settingsPort = event.ports[0];
+      state = event.data;
+      render();
+    }, {once: true});
+  } else render();
 })();

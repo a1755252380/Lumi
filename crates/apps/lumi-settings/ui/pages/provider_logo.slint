@@ -1,0 +1,43 @@
+import { Theme } from "@aether-ui";
+
+// 多种登录方式共用同一品牌。自定义接口及通用中转只显示名称。
+export component ProviderLogo inherits Image {
+    in property <string> provider-id;
+    in property <length> size: 22px;
+    in property <bool> on-primary;
+    private property <bool> monochrome: provider-id == "openai" || provider-id == "codex_subscription" || provider-id == "codex_cli" || provider-id == "codex_local"
+        || provider-id == "opencode_go"
+        || provider-id == "openrouter"
+        || provider-id == "grok_bot"
+        || provider-id == "zhipu" || provider-id == "glm"
+        || provider-id == "one_api"
+        || provider-id == "moonshot" || provider-id == "kimi" || provider-id == "kimi_coding";
+    source:
+        provider-id == "gemini" || provider-id == "gemini_web" || provider-id == "gemini_local" || provider-id == "gemini_code_assist" ? @image-url("../../../../../assets/icons/providers/gemini.png") :
+        provider-id == "zhipu" || provider-id == "glm" ? @image-url("../../../../../assets/icons/providers/glm.svg") :
+        provider-id == "siliconflow" ? @image-url("../../../../../assets/icons/providers/siliconflow.png") :
+        provider-id == "groq" ? @image-url("../../../../../assets/icons/providers/groq.svg") :
+        provider-id == "openrouter" ? @image-url("../../../../../assets/icons/providers/openrouter.svg") :
+        provider-id == "deepseek" ? @image-url("../../../../../assets/icons/providers/deepseek.png") :
+        provider-id == "qwen" ? @image-url("../../../../../assets/icons/providers/qwen.png") :
+        provider-id == "doubao" ? @image-url("../../../../../assets/icons/providers/doubao.png") :
+        provider-id == "moonshot" || provider-id == "kimi" || provider-id == "kimi_coding" ? @image-url("../../../../../assets/icons/providers/kimi.svg") :
+        provider-id == "openai" || provider-id == "codex_subscription" || provider-id == "codex_cli" || provider-id == "codex_local" ? @image-url("../../../../../assets/icons/providers/openai.svg") :
+        provider-id == "claude_local" || provider-id == "claude" || provider-id == "anthropic" ? @image-url("../../../../../assets/icons/providers/claude.svg") :
+        provider-id == "opencode_go" ? @image-url("../../../../../assets/icons/providers/opencode.svg") :
+        provider-id == "grok_bot" ? @image-url("../../../../../assets/icons/providers/grok.svg") :
+        provider-id == "minimax" ? @image-url("../../../../../assets/icons/providers/minimax.png") :
+        provider-id == "workbuddy" ? @image-url("../../../../../assets/icons/providers/workbuddy.svg") :
+        provider-id == "kiro" ? @image-url("../../../../../assets/icons/providers/kiro.svg") :
+        provider-id == "antigravity_cli" || provider-id == "antigravity_local" || provider-id == "antigravity_oauth" || provider-id == "antigravity" ? @image-url("../../../../../assets/icons/providers/antigravity.png") :
+        provider-id == "newapi" ? @image-url("../../../../../assets/icons/providers/newapi.png") :
+        provider-id == "one_api" ? @image-url("../../../../../assets/icons/providers/oneapi.png") :
+        provider-id == "sub2api" ? @image-url("../../../../../assets/icons/providers/sub2api.svg") :
+        @image-url("");
+    width: self.source.width > 0 ? size : 0px;
+    height: self.width;
+    image-fit: contain;
+    // 豆包、WorkBuddy 等图形依靠内部色块区分细节，不能整张染成单色。
+    colorize: on-primary && (monochrome || provider-id == "deepseek" || provider-id == "siliconflow") ? Theme.accent-ink
+        : monochrome && Theme.dark-mode ? Theme.text-primary : transparent;
+}

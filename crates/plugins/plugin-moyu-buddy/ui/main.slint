@@ -103,10 +103,26 @@ export component MoyuPreviewWindow inherits Window {
         // 顶部状态与模拟 Lumi 小表情栏
         Rectangle {
             height: 68px;
-            border-radius: Theme.tile-radius;
-            background: is-triggered ? (Theme.dark-mode ? #3b141a : #fee2e2) : Theme.bg-card;
-            border-width: 1px;
-            border-color: is-triggered ? #f8717166 : Theme.border-subtle;
+            border-radius: Theme.seamless ? 0px : Theme.tile-radius;
+            background: is-triggered ? (Theme.dark-mode ? #3b141a : #fee2e2) : Theme.card-brush;
+            border-width: is-triggered ? 1px : Theme.card-border-width;
+            border-color: is-triggered ? #f8717166 : Theme.card-border-color;
+            drop-shadow-color: Theme.card-shadow;
+            drop-shadow-offset-y: Theme.glass ? 6px : Theme.acrylic ? 4px : Theme.card-shadow-y;
+            drop-shadow-blur: Theme.glass ? 20px : Theme.acrylic ? 16px : Theme.card-blur;
+            if !is-triggered && (Theme.glass || Theme.acrylic || Theme.metal): Rectangle {
+                x: 12px;
+                y: 1px;
+                width: max(0px, parent.width - 24px);
+                height: 1px;
+                background: @linear-gradient(90deg, transparent 0%, Theme.card-top-highlight 18%, Theme.card-top-highlight 82%, transparent 100%);
+            }
+            if !is-triggered && Theme.seamless: Rectangle {
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border-subtle;
+            }
 
             HorizontalLayout {
                 padding-left: 16px;
@@ -142,9 +158,12 @@ export component MoyuPreviewWindow inherits Window {
                         width: 224px;
                         height: 46px;
                         border-radius: Theme.preview-radius;
-                        background: Theme.bg-control;
+                        background: Theme.seamless ? Theme.float-face : Theme.input-bg;
                         border-width: 1.5px;
                         border-color: root.face-accent;
+                        drop-shadow-color: Theme.seamless ? Theme.float-shadow : transparent;
+                        drop-shadow-offset-y: Theme.seamless ? 3px : 0px;
+                        drop-shadow-blur: Theme.seamless ? 12px : 0px;
 
                         HorizontalLayout {
                             padding-left: 12px;
@@ -389,7 +408,7 @@ export component MoyuPreviewWindow inherits Window {
                 spacing: 10px;
                 alignment: end;
                 Text {
-                    text: "鼠标拖拽画警戒区 · 全局热键 Ctrl+Shift+B 切屏 / R 恢复 / P 暂停";
+                    text: "鼠标拖拽画警戒区 · 在「智脑 → 快捷键」设置切屏、恢复与暂停";
                     font-family: "MiSans";
                     font-size: Theme.hint-size;
                     color: Theme.text-muted;
@@ -424,13 +443,21 @@ export component MoyuPreviewWindow inherits Window {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: Theme.dialog-radius;
-            background: Theme.bg-card;
+            background: Theme.surface != 7 ? Theme.card-brush : Theme.bg-card;
             border-width: 1px;
-            border-color: Theme.border-strong;
+            border-color: Theme.glass ? Theme.card-border-color : Theme.border-strong;
             drop-shadow-color: Theme.panel-shadow;
             drop-shadow-offset-y: Theme.panel-shadow-y;
             drop-shadow-blur: Theme.panel-blur;
             clip: true;
+
+            if Theme.glass || Theme.acrylic || Theme.metal: Rectangle {
+                x: 16px;
+                y: 1px;
+                width: max(0px, parent.width - 32px);
+                height: 1px;
+                background: @linear-gradient(90deg, transparent 0%, Theme.card-top-highlight 18%, Theme.card-top-highlight 82%, transparent 100%);
+            }
 
             // 拦截弹窗内部点击，避免误触遮罩关闭
             TouchArea {}
@@ -477,9 +504,9 @@ export component MoyuPreviewWindow inherits Window {
                 Rectangle {
                     height: 76px;
                     border-radius: Theme.preview-radius;
-                    background: Theme.bg-control;
+                    background: Theme.seamless ? Theme.float-face : Theme.input-bg;
                     border-width: 1px;
-                    border-color: root.owner-enrolled ? #4ade8055 : Theme.border-subtle;
+                    border-color: root.owner-enrolled ? #4ade8055 : Theme.surface-edge;
 
                     HorizontalLayout {
                         padding-left: 12px;
@@ -643,9 +670,9 @@ export component MoyuPreviewWindow inherits Window {
                 Rectangle {
                     vertical-stretch: 1;
                     border-radius: Theme.preview-radius;
-                    background: Theme.bg-control;
-                    border-width: 1px;
-                    border-color: Theme.border-subtle;
+                    background: Theme.seamless ? transparent : Theme.input-bg;
+                    border-width: Theme.seamless ? 0px : 1px;
+                    border-color: Theme.surface-edge;
                     clip: true;
 
                     if root.archive-people.length == 0: VerticalLayout {
@@ -682,9 +709,9 @@ export component MoyuPreviewWindow inherits Window {
                             for item in root.archive-people: Rectangle {
                                 height: 64px;
                                 border-radius: Theme.field-radius;
-                                background: Theme.bg-card;
+                                background: Theme.seamless ? Theme.float-face : Theme.card-brush;
                                 border-width: 1px;
-                                border-color: Theme.border-subtle;
+                                border-color: Theme.glass ? Theme.card-border-color : Theme.border-subtle;
 
                                 HorizontalLayout {
                                     padding-left: 10px;
@@ -878,9 +905,9 @@ export component MoyuPreviewWindow inherits Window {
         x: parent.width - self.width - 24px;
         y: parent.height - self.height - 68px;
         border-radius: Theme.field-radius;
-        background: #0f172ae6;
+        background: Theme.surface != 7 ? Theme.card-brush : Theme.bg-card;
         border-width: 1px;
-        border-color: #38bdf866;
+        border-color: Theme.glass ? Theme.card-border-color : Theme.border-strong;
         drop-shadow-color: Theme.panel-shadow;
         drop-shadow-offset-y: Theme.card-shadow-y;
         drop-shadow-blur: Theme.hint-blur;
@@ -893,7 +920,7 @@ export component MoyuPreviewWindow inherits Window {
                 text: root.toast-text;
                 font-family: "MiSans";
                 font-size: Theme.caption-size;
-                color: #e0f2fe;
+                color: Theme.text-primary;
                 vertical-alignment: center;
                 overflow: elide;
             }
@@ -948,10 +975,23 @@ export component LivePreviewWindow inherits Window {
         // 顶部精简状态与控制条
         Rectangle {
             height: 40px;
-            border-radius: Theme.field-radius;
-            background: root.is-triggered ? (Theme.dark-mode ? #3b141a : #fee2e2) : Theme.bg-card;
-            border-width: 1px;
-            border-color: root.is-triggered ? #f8717166 : Theme.border-subtle;
+            border-radius: Theme.seamless ? 0px : Theme.field-radius;
+            background: root.is-triggered ? (Theme.dark-mode ? #3b141a : #fee2e2) : Theme.card-brush;
+            border-width: root.is-triggered ? 1px : Theme.card-border-width;
+            border-color: root.is-triggered ? #f8717166 : Theme.card-border-color;
+            if !root.is-triggered && (Theme.glass || Theme.acrylic || Theme.metal): Rectangle {
+                x: 8px;
+                y: 1px;
+                width: max(0px, parent.width - 16px);
+                height: 1px;
+                background: @linear-gradient(90deg, transparent 0%, Theme.card-top-highlight 18%, Theme.card-top-highlight 82%, transparent 100%);
+            }
+            if !root.is-triggered && Theme.seamless: Rectangle {
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border-subtle;
+            }
 
             HorizontalLayout {
                 padding-left: 10px;

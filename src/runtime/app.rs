@@ -199,9 +199,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     services.reload_packs(&config, &path, events.thread);
     scene.set_light_mode(services.light_mode(&config), false);
     let mut hotkeys = Hotkeys::new(host.0);
-    let plugin_hotkey_decls =
-        lumi_plugin_host::discover_declared_hotkeys(&lumi_core::config::AppConfig::data_dir());
-    hotkeys.register_with_plugins(&config, &plugin_hotkey_decls);
+    hotkeys.register_with_plugins(&config, &services.declared_plugin_hotkeys());
     let mut lyrics = Lyrics::default();
     if config.island.enabled {
         scene.refresh_endpoints(&config.audio);
@@ -275,7 +273,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         // Win32 模态循环（如托盘右键 TrackPopupMenu）会吞掉 PostThreadMessageW 投递的
         // BRIDGE_EVENTS 导致 SlotHub::dirty 长期置位；每轮阻塞前补偿同步可保证插件卸载与更新即时生效。
         if services.dev_plugins.as_ref().is_some_and(DevHost::has_pending_updates)
-            && sync_dev_plugins(&mut scene, &mut services, host.0, &config)?
+            && sync_dev_plugins(&mut scene, &mut services, &mut hotkeys, host.0, &config)?
             && config.island.enabled
         {
             scene.redraw(host.0, &config.island)?;
@@ -786,7 +784,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 None
             }
             BRIDGE_EVENTS => {
-                let mut redraw = sync_dev_plugins(&mut scene, &mut services, host.0, &config)?;
+                let mut redraw = sync_dev_plugins(&mut scene, &mut services, &mut hotkeys, host.0, &config)?;
                 let mut pipe_updated = false;
                 let mut wnp_updated = false;
                 if let Some(bridge) = &services.bridge {
@@ -1874,23 +1872,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 if !updated.devices.enabled {
                     scene.state.update_wireless_devices(Vec::new());
                 }
-                if config.audio.hotkey_cycle_output != updated.audio.hotkey_cycle_output
-                    || config.audio.hotkey_cycle_input != updated.audio.hotkey_cycle_input
-                    || config.general.hotkey_open_chat != updated.general.hotkey_open_chat
-                    || config.general.plugin_hotkeys != updated.general.plugin_hotkeys
-                {
-                    let decls = {
-                        let live = services.declared_plugin_hotkeys();
-                        if live.is_empty() {
-                            lumi_plugin_host::discover_declared_hotkeys(
-                                &lumi_core::config::AppConfig::data_dir(),
-                            )
-                        } else {
-                            live
-                        }
-                    };
-                    hotkeys.register_with_plugins(&updated, &decls);
-                }
                 if config.general.autostart != updated.general.autostart
                     || config.general.autostart_high_priority
                         != updated.general.autostart_high_priority
@@ -1942,6 +1923,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 services.configure_mail_quota(&updated, Some(&config), events.thread);
                 services.configure_devices(&updated, Some(&config), &events, &path);
                 services.configure(host.0, &updated, Some(&config), &events)?;
+                if config.audio.hotkey_cycle_output != updated.audio.hotkey_cycle_output
+                    || config.audio.hotkey_cycle_input != updated.audio.hotkey_cycle_input
+                    || config.general.hotkey_open_chat != updated.general.hotkey_open_chat
+                    || config.general.plugin_hotkeys != updated.general.plugin_hotkeys
+                    || config.plugins.enabled != updated.plugins.enabled
+                {
+                    hotkeys.register_with_plugins(&updated, &services.declared_plugin_hotkeys());
+                }
                 if config.plugins.enabled && config.plugins.pipe_server && services.bridge.is_none() {
                     scene.apply_plugin_payload(host.0, &updated, PluginUiPayload::Registrations {
                         widgets: Vec::new(),
@@ -2096,10 +2085,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 fn sync_dev_plugins(
     scene: &mut Scene,
     services: &mut Services,
+    hotkeys: &mut Hotkeys,
     host: HWND,
     config: &AppConfig,
 ) -> windows::core::Result<bool> {
     let mut redraw = scene.refresh_managed_slots(host, services.dev_plugins.as_ref())?;
+    hotkeys.sync_plugins(config, &services.declared_plugin_hotkeys());
     if let Some(host_events) = services.dev_plugins.as_ref().map(|h| h.take_host_events()) {
         for plugin_event in host_events {
             match plugin_event {

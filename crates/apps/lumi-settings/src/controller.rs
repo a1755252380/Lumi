@@ -320,7 +320,11 @@ impl State {
     }
 }
 
+const HOTKEY_TAB: usize = 15;
+
 pub struct Controller {
+    plugin_hotkeys: Arc<std::sync::Mutex<Vec<lumi_plugin_host::PluginHotkeyDecl>>>,
+    scanning_hotkeys: Cell<bool>,
     state: RefCell<State>,
     path: PathBuf,
     pub ipc: MessageHost,
@@ -462,6 +466,8 @@ impl Controller {
         let dock = config.dock.bars.first().map(|bar| bar.id.clone());
         let devices_filter = usize::from(!config.devices.show_offline_devices);
         Rc::new(Self {
+            plugin_hotkeys: Default::default(),
+            scanning_hotkeys: Cell::new(false),
             state: RefCell::new(State {
                 file: ConfigFile::new(config), page: ISLAND_LOOK_TAB, dock,
                 outputs: Vec::new(), inputs: Vec::new(),
@@ -591,6 +597,9 @@ impl Controller {
                     ui.global::<Settings>().set_lyrics_image(Default::default());
                 }
                 ctl.state.borrow_mut().page = page;
+                if page == HOTKEY_TAB || page == crate::pages::AUDIO_TAB {
+                    ctl.refresh_plugin_hotkeys(&ui);
+                }
                 let extensions = ui.global::<crate::Extensions>();
                 if !extensions.get_feature_id().is_empty() {
                     extensions.invoke_request("close".into(), "".into());
@@ -1179,28 +1188,48 @@ impl Controller {
         self.apply(ui, change);
     }
 
+    fn refresh_plugin_hotkeys(&self, ui: &SettingsCenter) {
+        if self.scanning_hotkeys.replace(true) {
+            return;
+        }
+        let cache = Arc::clone(&self.plugin_hotkeys);
+        let weak = ui.as_weak();
+        // 插件宿主的 data_root 与主程序配置目录独立。清单校验及文件查询放到后台。
+        std::thread::spawn(move || {
+            let decls = std::env::var_os("APPDATA")
+                .map(|base| lumi_plugin_host::discover_declared_hotkeys(&PathBuf::from(base).join("Lumi")))
+                .unwrap_or_default();
+            *cache.lock().unwrap() = decls;
+            let _ = weak.upgrade_in_event_loop(|ui| {
+                ui.global::<Settings>().invoke_action("hotkeys-loaded".into());
+            });
+        });
+    }
+
     fn plugin_hotkey_decls(&self) -> Vec<lumi_plugin_host::PluginHotkeyDecl> {
-        lumi_plugin_host::discover_declared_hotkeys(&AppConfig::data_dir())
+        self.plugin_hotkeys.lock().unwrap().clone()
     }
 
     fn hotkey_conflict(
         &self,
         modifiers: windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS,
         key: u32,
-        exclude_builtin_label: Option<&str>,
+        exclude_builtin: Option<&crate::pages::Binding<String>>,
         exclude_plugin_key: Option<&str>,
     ) -> bool {
         let state = self.state.borrow();
         let cfg = &state.file.config;
-        let builtins = [
-            ("唤起陪伴聊天", cfg.general.hotkey_open_chat.as_str()),
-            ("切换播放设备", cfg.audio.hotkey_cycle_output.as_str()),
-            ("切换录制设备", cfg.audio.hotkey_cycle_input.as_str()),
-        ];
-        if builtins.iter().any(|(label, other)| {
-            exclude_builtin_label != Some(*label) && parse_hotkey(other) == Some((modifiers, key))
-        }) {
-            return true;
+        // 音频页和快捷键页共用字段，以当前配置里的字段身份排除自身，避免依赖显示文案。
+        let current = exclude_builtin.map(|binding| binding.read(cfg, state.dock_index()));
+        for row in TABS[HOTKEY_TAB].rows {
+            if let Control::Hotkey(binding) = &row.control {
+                let other = binding.read(cfg, state.dock_index());
+                if !current.is_some_and(|field| std::ptr::eq(field, other))
+                    && parse_hotkey(other) == Some((modifiers, key))
+                {
+                    return true;
+                }
+            }
         }
         let decls = self.plugin_hotkey_decls();
         decls.iter().any(|decl| {
@@ -1246,19 +1275,18 @@ impl Controller {
 
     fn record_hotkey(self: &Rc<Self>, ui: &SettingsCenter, row: usize, value: &str) {
         let tab = self.state.borrow().page;
-        let Some(title) = TABS[tab]
-            .rows
-            .get(row)
-            .filter(|r| matches!(r.control, Control::Hotkey(_)))
-            .map(|r| r.title)
-        else {
+        let Some(Control::Hotkey(binding)) = TABS[tab].rows.get(row).map(|row| &row.control) else {
             return;
         };
         let Some((modifiers, key)) = parse_hotkey(value) else {
             self.status(ui, "请选择带 Alt、Ctrl、Shift 或 Win 的字母、数字或 F1–F12 组合键。");
             return;
         };
-        if self.hotkey_conflict(modifiers, key, Some(title), None) {
+        if self.scanning_hotkeys.get() {
+            self.status(ui, "正在读取插件快捷键，请稍后重试。");
+            return;
+        }
+        if self.hotkey_conflict(modifiers, key, Some(binding), None) {
             self.status(ui, "该组合键已被其他功能或插件占用，请换一个快捷键。");
             return;
         }
@@ -1272,6 +1300,10 @@ impl Controller {
             self.status(ui, "请选择带 Alt、Ctrl、Shift 或 Win 的字母、数字或 F1–F12 组合键。");
             return;
         };
+        if self.scanning_hotkeys.get() {
+            self.status(ui, "正在读取插件快捷键，请稍后重试。");
+            return;
+        }
         if self.hotkey_conflict(modifiers, key, None, Some(full_key)) {
             self.status(ui, "该组合键已被其他功能或插件占用，请换一个快捷键。");
             return;
@@ -1289,6 +1321,17 @@ impl Controller {
     }
 
     fn reset_plugin_hotkey(self: &Rc<Self>, ui: &SettingsCenter, full_key: &str) {
+        let Some(decl) = self.plugin_hotkey_decls().into_iter().find(|decl| {
+            lumi_core::config::General::plugin_hotkey_key(&decl.plugin_id, &decl.hotkey_id) == full_key
+        }) else {
+            return;
+        };
+        if let Some((modifiers, key)) = parse_hotkey(&decl.default)
+            && self.hotkey_conflict(modifiers, key, None, Some(full_key))
+        {
+            self.status(ui, "默认快捷键已被占用，请先修改冲突项。");
+            return;
+        }
         self.apply(
             ui,
             Change::SetPluginHotkey {
@@ -1786,6 +1829,12 @@ impl Controller {
                     });
                 }
             }
+            "hotkeys-loaded" => {
+                self.scanning_hotkeys.set(false);
+                if self.state.borrow().page == HOTKEY_TAB {
+                    self.sync_plugin_hotkeys(ui);
+                }
+            }
             "storage-worker-done" => {
                 let done = self.storage_result.lock().ok().and_then(|mut g| g.take());
                 let Some(done) = done else {
@@ -2056,7 +2105,7 @@ impl Controller {
             settings.set_section_offsets(model(section_offsets.collect()));
             settings.set_fields(model(tab.rows.iter().map(|row| state.field(row)).collect()));
         }
-        if state.page == 15 {
+        if state.page == HOTKEY_TAB {
             self.sync_plugin_hotkeys_with_config(&settings, config);
         }
         settings.set_dock(dock as i32);

@@ -46,7 +46,7 @@
     ["mist", "晨雾"],
   ];
 
-  const multiPreview = new URLSearchParams(location.search).has("screens");
+  const multiPreview = currentSettings || new URLSearchParams(location.search).has("screens");
   const state = {
     mirror: false,
     enabled: true,
@@ -90,15 +90,16 @@
     }, 2000);
   }
 
-  // 在「个性化」分组紧跟「桌面频谱」插入「桌面歌词」入口（p = 18）
+  // 旧演示使用 18，当前版将 18 留给轻语。
+  const lyricsId = currentSettings ? 19 : 18;
   const personalGroupIdx = groups.findIndex((group) =>
     group[2].some((tab) => tab[1] === 2),
   );
-  if (personalGroupIdx >= 0) {
+  if (!currentSettings && personalGroupIdx >= 0) {
     const tabs = groups[personalGroupIdx][2];
     const specIdx = tabs.findIndex((tab) => tab[1] === 2);
-    if (!tabs.some((tab) => tab[1] === 18)) {
-      tabs.splice(specIdx + 1, 0, ["桌面歌词", 18, 0]);
+    if (!tabs.some((tab) => tab[1] === lyricsId)) {
+      tabs.splice(specIdx + 1, 0, ["桌面歌词", lyricsId, 0]);
     }
   }
 
@@ -128,7 +129,7 @@
 
   function lyrToggle(field, label, disabled = false) {
     const on = Boolean(state[field]);
-    return `<button type="button" class="toggle${on ? " on" : ""}" role="switch" aria-checked="${on}" aria-label="${esc(label)}" data-lyr-toggle="${field}"${disabled ? " disabled" : ""}></button>`;
+    return `<button type="button" class="switch${on ? " on" : ""}" role="switch" aria-checked="${on}" aria-label="${esc(label)}" data-lyr-toggle="${field}"${disabled ? " disabled" : ""}></button>`;
   }
 
   function lyrSlider(field, min, max, step, unit) {
@@ -248,7 +249,7 @@
           state.mirror ? "模拟主屏和副屏同步显示，全屏时仅隐藏所在屏幕的歌词" : "拖动歌词可记住所选屏幕，断开时暂回主屏"),
       ] : []),
       row("挂载层级", lyrSelect("layer", LAYERS), "悬浮置顶盖在窗口上方；桌面背景层位于工作窗口之下"),
-      row("歌词设计", lyrSelect("style", LYRIC_STYLES), "Phase 2A 首批落地前 3 式，其余 4 式将于 Phase 2B 接入"),
+      row("歌词设计", lyrSelect("style", LYRIC_STYLES)),
       row("动效模式", lyrSelect("render_mode", RENDER_MODES)),
       row("双语译文", lyrToggle("show_translation", "双语译文")),
       row("鼠标穿透锁定", lyrToggle("click_through", "鼠标穿透锁定"), "开启后不误触下层窗口，按住 Alt 可临时解锁"),
@@ -305,7 +306,7 @@
 
   const origDesktopPage = desktopPage;
   desktopPage = function () {
-    if (p === 18) return renderLyricsPage();
+    if (p === lyricsId) return renderLyricsPage();
     return origDesktopPage();
   };
 
@@ -455,8 +456,8 @@
     dragging = null;
   });
 
-  if (personalGroupIdx >= 0) {
-    const tabIdx = groups[personalGroupIdx][2].findIndex((tab) => tab[1] === 18);
+  if (!currentSettings && personalGroupIdx >= 0) {
+    const tabIdx = groups[personalGroupIdx][2].findIndex((tab) => tab[1] === lyricsId);
     nav(personalGroupIdx, tabIdx);
   }
 })();

@@ -119,10 +119,19 @@ export component ManagerWindow inherits Window {
         width: parent.width;
         height: parent.height;
         background: Theme.bg-canvas;
-        border-radius: root.embedded ? 0px : Theme.dialog-radius;
-        border-width: root.embedded ? 0px : 1px;
-        border-color: Theme.border-subtle;
+        border-radius: root.embedded || Theme.seamless ? 0px : Theme.dialog-radius;
+        border-width: root.embedded || Theme.seamless ? 0px : 1px;
+        border-color: Theme.glass ? Theme.card-border-color : Theme.border-subtle;
         clip: true;
+
+        // 独立窗口模式下的材质顶部高光
+        if !root.embedded && (Theme.glass || Theme.acrylic || Theme.metal): Rectangle {
+            x: 16px;
+            y: 1px;
+            width: max(0px, parent.width - 32px);
+            height: 1px;
+            background: @linear-gradient(90deg, transparent 0%, Theme.card-top-highlight 18%, Theme.card-top-highlight 82%, transparent 100%);
+        }
 
         VerticalLayout {
             padding-left: root.embedded ? 6px : 24px;
@@ -509,12 +518,12 @@ export component ManagerWindow inherits Window {
                         property <bool> is-dragging: root.drag-from == idx;
                         property <bool> is-drop-above: root.drag-from >= 0 && root.drag-to == idx && root.drag-to < root.drag-from;
                         property <bool> is-drop-below: root.drag-from >= 0 && root.drag-to == idx && root.drag-to > root.drag-from;
-                        background: self.is-dragging ? Theme.accent-soft : Theme.bg-card;
+                        background: self.is-dragging ? Theme.accent-soft : Theme.card-brush;
                         border-color: self.is-dragging
                             ? Theme.accent-primary
                             : item.managed
                                 ? Theme.accent-primary.transparentize(0.55)
-                                : Theme.border-subtle;
+                                : Theme.card-border-color;
                         opacity: self.is-dragging ? 0.82 : 1.0;
 
                         if !root.managing && item.managed && item.included && (idx == 0 || root.items[idx - 1].stage != item.stage): Rectangle {

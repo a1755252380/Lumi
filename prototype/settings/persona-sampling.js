@@ -87,6 +87,10 @@ let mode = 1,
   steps = [],
   done = 0,
   timer;
+let progressPort;
+function checkpoint(stage) {
+  progressPort?.postMessage({progress:{mode, excluded, extra, done, stage}});
+}
 const key = (r) => r.q + r.a;
 const length = (s) => [...s.replaceAll("｜", "")].length;
 function plan() {
@@ -184,6 +188,7 @@ function plan() {
   el("undo").disabled = !excluded.size;
   el("clear").disabled = excluded.size === rows.length;
   list();
+  checkpoint("plan");
 }
 function list() {
   const box = el("list"),
@@ -244,6 +249,7 @@ function run() {
   bar.max = steps.length;
   function tick() {
     bar.value = done;
+    checkpoint("work");
     if (done === steps.length) {
       stop();
       result();
@@ -260,6 +266,7 @@ function run() {
 }
 function result() {
   page("result");
+  checkpoint("result");
   const gap = (r) => Math.abs(length(r.pred) - length(r.a));
   const diff = test.filter((r) => r.pred !== r.a);
   el("score").textContent = test.length
@@ -347,3 +354,36 @@ el("back").onclick = el("revise").onclick = () => {
   page("plan");
 };
 plan();
+
+if (window.parent !== window && location.search === "?embedded") {
+  window.addEventListener("message", event => {
+    if (event.source !== parent || !event.ports[0]) return;
+    const port = event.ports[0];
+    const progress = event.data.progress;
+    if (progress) {
+      ({mode, excluded, extra} = progress);
+      plan();
+      done = progress.done;
+      if (progress.stage === "result") result();
+      if (progress.stage === "work") {
+        page("work");
+        el("stage").textContent = "已暂停 · 已完成 " + done + " / " + steps.length;
+        document.querySelector("progress").max = steps.length;
+        document.querySelector("progress").value = done;
+        el("pause").textContent = "继续分析";
+      }
+    }
+    progressPort = port;
+    checkpoint(progress?.stage || "plan");
+    document.body.classList.toggle("dark", event.data.dark);
+    el("theme").hidden = true;
+    const use = document.createElement("button");
+    use.textContent = "编辑人格草稿";
+    use.className = "primary";
+    use.onclick = () => {
+      const evidence = scenes.filter((_, i) => train.some(row => row.s === i));
+      port.postMessage({speech: evidence.map(scene => scene[5]).join("，")});
+    };
+    el("retry").after(use);
+  }, {once: true});
+}
