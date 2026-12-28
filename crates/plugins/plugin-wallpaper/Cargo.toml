@@ -1,7 +1,7 @@
 [package]
 name = "plugin-wallpaper"
-version = "3.0.7"
-metadata.lumi.package-source = "3942b87b3cc753f41cc3bab245c06d94fd945ddf0033e6f42cac90600066be05"
+version = "3.0.8"
+metadata.lumi.package-source = "74d80a24539a8e267d48a7bab82a87bb3ec3f7561887c6f44c719257e6b842d2"
 edition = "2024"
 
 [[bin]]

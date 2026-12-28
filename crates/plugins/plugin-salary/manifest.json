@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "salary",
   "name": "碎银几两",
-  "version": "2.2.5",
+  "version": "2.2.6",
   "kind": "data",
   "autostart": true,
   "runtime": "Data",

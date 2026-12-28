@@ -1,7 +1,7 @@
 [package]
 name = "plugin-startup"
-version = "2.1.8"
-metadata.lumi.package-source = "b7cd4df5d2bca9636002191a3b76e031a4ed408ad73bc3e0c87f9bffe380242a"
+version = "2.1.9"
+metadata.lumi.package-source = "e7efa2709bfb0ed2b336f7a61a06e322b58c9ded6e3a4a541510f3482fe006d3"
 edition = "2021"
 description = "Lumi（微光）开机启动顺序调度、备份恢复与灵动岛进度 Sidecar 插件"
 
