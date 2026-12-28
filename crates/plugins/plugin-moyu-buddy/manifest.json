@@ -8,6 +8,10 @@
   "runtime": "Sidecar",
   "entry": "plugin-moyu-buddy.exe",
   "icon": {
+    "cover": {
+      "file": "assets/cover.png",
+      "vector": "assets/cover.svg"
+    },
     "key": "eye",
     "file": "assets/icon.png",
     "accent": "#38BDF8"
@@ -15,9 +19,9 @@
   "summary": "本地摄像头智能望风、无痕切屏静音、兜底工作软件与灵动岛小表情联动。",
   "description": "本地视觉望风（画面不落盘，身份特征按需加密保存）：发现身后有人靠近时瞬间精准静音、无痕隐身/最小化/关闭摸鱼软件，并切换或自动启动兜底工作软件；支持全局快捷键一键恢复原样，并与 Lumi 灵动岛小表情深度联动。",
   "highlights": [
-    "L1 运动门控 + 本地 ONNX 人脸识别，支持可选的本人排除与人物标记",
-    "支持无痕隐身 / 最小化 / 强制关闭进程、Core Audio 精准静音与兜底工作软件启动",
-    "内置现场快照与全局快捷键 Ctrl+Shift+R 一键恢复原样，联动 Lumi 放哨/预警/装乖表情"
+    "本地人脸识别",
+    "窗口与静音联动",
+    "快捷键恢复"
   ],
   "latest_change": "新增离线身份守护和人物分级 · 本地摄像头识别、无痕隐身与快照恢复、兜底软件拉起及灵动岛小表情联动",
   "protocol": {
@@ -30,6 +34,26 @@
     "sidecar-anchor",
     "settings-sidebar",
     "standalone-window"
+  ],
+  "hotkeys": [
+    {
+      "id": "boss",
+      "label": "摸鱼老板键",
+      "description": "立即静音并切换至工作软件",
+      "default": "Ctrl+Shift+B"
+    },
+    {
+      "id": "restore",
+      "label": "恢复原样",
+      "description": "恢复被隐藏或静音的窗口状态",
+      "default": "Ctrl+Shift+R"
+    },
+    {
+      "id": "pause",
+      "label": "暂停/恢复望风",
+      "description": "临时暂停或恢复摄像头望风检测",
+      "default": "Ctrl+Shift+P"
+    }
   ],
   "sidebar_icon": "M 2 12 C 5 6.5 8.5 4.5 12 4.5 C 15.5 4.5 19 6.5 22 12 C 19 17.5 15.5 19.5 12 19.5 C 8.5 19.5 5 17.5 2 12 Z M 12 9 A 3 3 0 1 0 12 15 A 3 3 0 1 0 12 9 Z",
   "slots": [

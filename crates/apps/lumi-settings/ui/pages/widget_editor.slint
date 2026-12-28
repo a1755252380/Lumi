@@ -1,4 +1,5 @@
 import { Theme } from "@aether-ui";
+import { IconDisplay, IconSet } from "@lucide";
 import { ScrollView } from "std-widgets.slint";
 
 export struct DesktopTile {
@@ -89,7 +90,7 @@ component HudSection inherits Rectangle {
     border-color: Hud.line;
 }
 
-/// 统一风格的 16×16 线性矢量图标
+/// 统一风格的 Lucide 线性矢量图标
 component EditorGlyph inherits Rectangle {
     in property <string> icon;
     in property <color> tint: Hud.ink;
@@ -97,155 +98,42 @@ component EditorGlyph inherits Rectangle {
     height: 16px;
     background: transparent;
 
-    if root.icon == "gear": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 8 5.2 A 2.8 2.8 0 1 0 8 10.8 A 2.8 2.8 0 1 0 8 5.2 M 8 1.5 L 8 3.3 M 8 12.7 L 8 14.5 M 1.5 8 L 3.3 8 M 12.7 8 L 14.5 8 M 3.4 3.4 L 4.7 4.7 M 11.3 11.3 L 12.6 12.6 M 12.6 3.4 L 11.3 4.7 M 4.7 11.3 L 3.4 12.6";
-    }
-    if root.icon == "lock": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.6px; fill: transparent;
-        commands: "M 5 7.2 L 5 5.2 A 3 3 0 0 1 11 5.2 L 11 7.2 M 3.8 7.2 L 12.2 7.2 L 12.2 13.5 L 3.8 13.5 Z M 8 9.8 L 8 11.4";
-    }
-    if root.icon == "unlock": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.6px; fill: transparent;
-        commands: "M 9.2 7.2 L 9.2 4.6 A 2.6 2.6 0 0 1 14 4.2 M 3.5 7.2 L 11.8 7.2 L 11.8 13.5 L 3.5 13.5 Z M 7.6 9.8 L 7.6 11.4";
-    }
-    if root.icon == "close": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.7px; fill: transparent;
-        commands: "M 4 4 L 12 12 M 12 4 L 4 12";
-    }
-    if root.icon == "clock": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 8 2 A 6 6 0 1 0 8 14 A 6 6 0 1 0 8 2 M 8 4.6 L 8 8 L 10.6 9.5";
-    }
-    if root.icon == "music": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 6.5 12.2 L 6.5 4.2 L 13 3 L 13 10.8 M 4.8 10.7 A 1.7 1.7 0 1 0 4.8 14.1 A 1.7 1.7 0 1 0 4.8 10.7 M 11.3 9.3 A 1.7 1.7 0 1 0 11.3 12.7 A 1.7 1.7 0 1 0 11.3 9.3";
-    }
-    if root.icon == "hardware": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 4.5 4.5 L 11.5 4.5 L 11.5 11.5 L 4.5 11.5 Z M 6.8 6.8 L 9.2 6.8 L 9.2 9.2 L 6.8 9.2 Z M 6.5 2 L 6.5 4.5 M 9.5 2 L 9.5 4.5 M 6.5 11.5 L 6.5 14 M 9.5 11.5 L 9.5 14 M 2 6.5 L 4.5 6.5 M 2 9.5 L 4.5 9.5 M 11.5 6.5 L 14 6.5 M 11.5 9.5 L 14 9.5";
-    }
-    if root.icon == "countdown": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 4 2.2 L 12 2.2 M 4 13.8 L 12 13.8 M 4.8 2.2 L 4.8 4.8 L 8 8 L 4.8 11.2 L 4.8 13.8 M 11.2 2.2 L 11.2 4.8 L 8 8 L 11.2 11.2 L 11.2 13.8";
-    }
-    if root.icon == "calendar": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 2.5 4 L 13.5 4 L 13.5 13.5 L 2.5 13.5 Z M 2.5 7.2 L 13.5 7.2 M 5.5 2 L 5.5 4.5 M 10.5 2 L 10.5 4.5";
-    }
-    if root.icon == "weather": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 5.2 12.8 L 11.5 12.8 A 2.5 2.5 0 0 0 11.5 7.8 A 3.4 3.4 0 0 0 5 6.8 A 2.8 2.8 0 0 0 5.2 12.8";
-    }
-    if root.icon == "battery": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 2 5 L 12.2 5 L 12.2 11 L 2 11 Z M 14 6.8 L 14 9.2 M 4.5 7.2 L 4.5 8.8 M 7 7.2 L 7 8.8";
-    }
-    if root.icon == "todo": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 3 3 L 13 3 L 13 13 L 3 13 Z M 5.5 8.2 L 7.3 10 L 10.8 6.2";
-    }
-    if root.icon == "companion": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 2.5 3.5 L 13.5 3.5 L 13.5 10.8 L 7.4 10.8 L 4.4 13.5 L 4.4 10.8 L 2.5 10.8 Z";
-    }
-    if root.icon == "material": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 8 2.2 L 13.8 5.6 L 8 9 L 2.2 5.6 Z M 2.6 8.6 L 8 11.8 L 13.4 8.6 M 2.6 11.2 L 8 14.2 L 13.4 11.2";
-    }
-    if root.icon == "ambient": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 12.6 9.8 A 5.2 5.2 0 1 1 6.2 3.4 A 4.2 4.2 0 0 0 12.6 9.8 Z";
-    }
-    if root.icon == "reset": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 3.2 7.5 A 4.8 4.8 0 1 1 4.6 11.4 M 3.2 3.5 L 3.2 7.5 L 7.2 7.5";
-    }
-    if root.icon == "preview": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 1.8 8 Q 8 2.5 14.2 8 Q 8 13.5 1.8 8 Z M 8 6.2 A 1.8 1.8 0 1 0 8 9.8 A 1.8 1.8 0 1 0 8 6.2";
-    }
-    if root.icon == "undo": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 6.2 4.2 L 2.8 7.6 L 6.2 11 M 3.2 7.6 L 9.8 7.6 A 3.4 3.4 0 0 1 13.2 11 L 13.2 12.2";
-    }
-    if root.icon == "redo": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 9.8 4.2 L 13.2 7.6 L 9.8 11 M 12.8 7.6 L 6.2 7.6 A 3.4 3.4 0 0 0 2.8 11 L 2.8 12.2";
-    }
-    if root.icon == "layout": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 2.5 2.5 L 7.2 2.5 L 7.2 8.8 L 2.5 8.8 Z M 9.2 2.5 L 13.5 2.5 L 13.5 6.2 L 9.2 6.2 Z M 2.5 10.8 L 7.2 10.8 L 7.2 13.5 L 2.5 13.5 Z M 9.2 8.2 L 13.5 8.2 L 13.5 13.5 L 9.2 13.5 Z";
-    }
-    if root.icon == "sliders": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 2 4.5 L 5.5 4.5 M 8.5 4.5 L 14 4.5 M 5.5 3 L 8.5 3 L 8.5 6 L 5.5 6 Z M 2 11.5 L 8.5 11.5 M 11.5 11.5 L 14 11.5 M 8.5 10 L 11.5 10 L 11.5 13 L 8.5 13 Z";
-    }
-    if root.icon == "sun": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 8 5 A 3 3 0 1 0 8 11 A 3 3 0 1 0 8 5 M 8 1.5 L 8 3 M 8 13 L 8 14.5 M 1.5 8 L 3 8 M 13 8 L 14.5 8 M 3.4 3.4 L 4.5 4.5 M 11.5 11.5 L 12.6 12.6 M 12.6 3.4 L 11.5 4.5 M 4.5 11.5 L 3.4 12.6";
-    }
-    if root.icon == "moon": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 12.8 9.8 A 5.2 5.2 0 1 1 6.2 3.2 A 4.2 4.2 0 0 0 12.8 9.8 Z";
-    }
-    if root.icon == "close": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.6px; fill: transparent;
-        commands: "M 4 4 L 12 12 M 12 4 L 4 12";
-    }
-    if root.icon == "copy": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 5.5 5.5 L 13 5.5 L 13 13 L 5.5 13 Z M 3 10.5 L 3 3 L 10.5 3";
-    }
-    if root.icon == "trash": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 3 4.5 L 13 4.5 M 6 4.5 L 6 2.8 L 10 2.8 L 10 4.5 M 4.5 4.5 L 5.2 13.2 L 10.8 13.2 L 11.5 4.5";
-    }
-    if root.icon == "check": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.8px; fill: transparent;
-        commands: "M 3.2 8.4 L 6.6 11.8 L 12.8 4.4";
-    }
-    if root.icon == "opacity": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 8 2 A 6 6 0 1 0 8 14 A 6 6 0 1 0 8 2 M 8 2 L 8 14";
-    }
-    if root.icon == "scale": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 3 9.5 L 3 13 L 6.5 13 M 3.2 12.8 L 12.8 3.2 M 9.5 3 L 13 3 L 13 6.5";
-    }
-    if root.icon == "monitor": Path {
-        width: 100%; height: 100%; viewbox-width: 16; viewbox-height: 16;
-        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
-        commands: "M 2 3 L 14 3 L 14 11 L 2 11 Z M 6 13.5 L 10 13.5 M 8 11 L 8 13.5";
+    IconDisplay {
+        width: 100%;
+        height: 100%;
+        size: min(root.width, root.height);
+        stroke: root.tint;
+        stroke-width: 1.9;
+        icon: root.icon == "gear" ? IconSet.Settings
+            : root.icon == "lock" ? IconSet.Lock
+            : root.icon == "unlock" ? IconSet.LockOpen
+            : root.icon == "close" ? IconSet.X
+            : root.icon == "clock" ? IconSet.Clock
+            : root.icon == "music" ? IconSet.Music
+            : root.icon == "hardware" ? IconSet.Cpu
+            : root.icon == "countdown" ? IconSet.Hourglass
+            : root.icon == "calendar" ? IconSet.Calendar
+            : root.icon == "weather" ? IconSet.CloudSun
+            : root.icon == "battery" ? IconSet.BatteryMedium
+            : root.icon == "todo" ? IconSet.SquareCheck
+            : root.icon == "companion" ? IconSet.MessageSquare
+            : root.icon == "material" ? IconSet.Layers
+            : root.icon == "ambient" ? IconSet.Moon
+            : root.icon == "reset" ? IconSet.RotateCcw
+            : root.icon == "preview" ? IconSet.Eye
+            : root.icon == "undo" ? IconSet.Undo2
+            : root.icon == "redo" ? IconSet.Redo2
+            : root.icon == "layout" ? IconSet.LayoutGrid
+            : root.icon == "sliders" ? IconSet.SlidersHorizontal
+            : root.icon == "sun" ? IconSet.Sun
+            : root.icon == "moon" ? IconSet.Moon
+            : root.icon == "copy" ? IconSet.Copy
+            : root.icon == "trash" ? IconSet.Trash2
+            : root.icon == "check" ? IconSet.Check
+            : root.icon == "opacity" ? IconSet.Contrast
+            : root.icon == "scale" ? IconSet.Maximize2
+            : root.icon == "monitor" ? IconSet.Monitor
+            : IconSet.LayoutGrid;
     }
 }
 
@@ -342,6 +230,7 @@ component HudPillBtn inherits Rectangle {
         txt := Text {
             text: root.label;
             font-size: root.font-size;
+            font-family: root.font-size <= 12px ? Theme.font-sans : Theme.font-display;
             font-weight: root.primary || root.emphasized ? 600 : 500;
             color: root.primary || (root.danger && area.has-hover) ? Hud.accent-ink
                 : root.danger ? #fca5a5
@@ -418,7 +307,7 @@ component HudScrub inherits Rectangle {
         height: parent.height;
         text: root.value-text != "" ? root.value-text : (root.value + root.unit);
         color: Hud.ink;
-        font-size: 11px;
+        font-size: 11px; font-family: Theme.font-sans;
         font-weight: 600;
         horizontal-alignment: right;
         vertical-alignment: center;
@@ -499,7 +388,7 @@ component HudInput inherits Rectangle {
         height: parent.height;
         text: root.placeholder-text;
         color: Hud.muted;
-        font-size: 11.5px;
+        font-size: 11.5px; font-family: Theme.font-sans;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -510,7 +399,7 @@ component HudInput inherits Rectangle {
         height: parent.height;
         text <=> root.text;
         color: Hud.ink;
-        font-size: 11.5px;
+        font-size: 11.5px; font-family: Theme.font-sans;
         single-line: true;
         vertical-alignment: center;
         accessible-label: root.input-label;
@@ -553,7 +442,7 @@ component HudSegmented inherits Rectangle {
             Text {
                 width: 100%; height: 100%;
                 text: opt;
-                font-size: 11px;
+                font-size: 11px; font-family: Theme.font-sans;
                 font-weight: i == root.current ? 600 : 400;
                 color: i == root.current || seg-area.has-hover ? Hud.ink : Hud.secondary;
                 horizontal-alignment: center;
@@ -701,7 +590,7 @@ component WidgetInspectorBody inherits Rectangle {
                     alignment: start;
                     padding: 12px;
                     spacing: 10px;
-                    HudText { text: "显示与交互"; font-weight: 600; color: Hud.secondary; font-size: 11px; }
+                    HudText { text: "显示与交互"; font-weight: 600; color: Hud.secondary; font-size: 11px; font-family: Theme.font-sans; }
                     HorizontalLayout {
                         height: 26px; vertical-stretch: 0;
                         HudText { text: "静默环境态"; horizontal-stretch: 1; }
@@ -709,7 +598,7 @@ component WidgetInspectorBody inherits Rectangle {
                     }
                     HudText {
                         text: "静默态平时柔和淡出，悬停组件即可浮现胶囊并直接拖动、缩放或操作；按住 Alt 拖动暂停边缘吸附。";
-                        color: Hud.muted; font-size: 11px; wrap: word-wrap;
+                        color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; wrap: word-wrap;
                     }
                     Rectangle { height: 1px; vertical-stretch: 0; background: Hud.line; }
                     HorizontalLayout {
@@ -732,7 +621,7 @@ component WidgetInspectorBody inherits Rectangle {
                         HudText { text: "昼夜自动深浅切换"; horizontal-stretch: 1; }
                         HudToggle { y: (parent.height - self.height) / 2; label: "昼夜自动深浅切换"; checked: root.day-night; toggled(v) => { root.action("day-night", v ? 1 : 0); } }
                     }
-                    HudText { text: "全局组件色调"; color: Hud.muted; font-size: 11px; }
+                    HudText { text: "全局组件色调"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                     HudSegmented {
                         options: ["跟随", "白色", "暗色"];
                         current: root.global-theme-mode;
@@ -753,7 +642,7 @@ component WidgetInspectorBody inherits Rectangle {
                     }
                     HudText {
                         text: "拖动组件至任意显示器时将记住所在屏幕；副屏断开时临时回退主屏。";
-                        color: Hud.muted; font-size: 11px; wrap: word-wrap;
+                        color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; wrap: word-wrap;
                     }
                 }
             }
@@ -771,16 +660,16 @@ component WidgetInspectorBody inherits Rectangle {
                         spacing: 8px;
                         HorizontalLayout {
                             height: 18px; vertical-stretch: 0;
-                            HudText { text: "外观与材质"; font-weight: 600; color: Hud.secondary; font-size: 11px; horizontal-stretch: 1; }
-                            if root.material-label != "": HudText { text: root.material-label; color: Hud.muted; font-size: 11px; }
+                            HudText { text: "外观与材质"; font-weight: 600; color: Hud.secondary; font-size: 11px; font-family: Theme.font-sans; horizontal-stretch: 1; }
+                            if root.material-label != "": HudText { text: root.material-label; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                         }
-                        HudText { text: "外观色调"; color: Hud.muted; font-size: 11px; }
+                        HudText { text: "外观色调"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                         HudSegmented {
                             options: ["跟随", "白色", "暗色"];
                             current: root.card-theme-mode;
                             choose(idx) => { root.action("card-theme", idx); }
                         }
-                        HudText { text: "静默环境态"; color: Hud.muted; font-size: 11px; }
+                        HudText { text: "静默环境态"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                         HudSegmented {
                             options: ["跟随", "开启", "关闭"];
                             current: root.card-ambient-mode;
@@ -828,14 +717,14 @@ component WidgetInspectorBody inherits Rectangle {
                         alignment: start;
                         padding: 12px;
                         spacing: 8px;
-                        HudText { text: "规格与内容"; font-weight: 600; color: Hud.secondary; font-size: 11px; }
+                        HudText { text: "规格与内容"; font-weight: 600; color: Hud.secondary; font-size: 11px; font-family: Theme.font-sans; }
                         if root.size-options.length > 0: VerticalLayout {
                             alignment: start;
                             spacing: 4px;
                             HorizontalLayout {
                                 height: 16px; vertical-stretch: 0;
-                                HudText { text: "尺寸规格"; color: Hud.muted; font-size: 11px; horizontal-stretch: 1; }
-                                if root.size-dim-text != "": HudText { text: root.size-dim-text; color: Hud.muted; font-size: 10.5px; }
+                                HudText { text: "尺寸规格"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; horizontal-stretch: 1; }
+                                if root.size-dim-text != "": HudText { text: root.size-dim-text; color: Hud.muted; font-size: 10.5px; font-family: Theme.font-sans; }
                             }
                             HudSegmented {
                                 options: root.size-options;
@@ -846,7 +735,7 @@ component WidgetInspectorBody inherits Rectangle {
                         if root.selected != 9 && root.variant-options.length > 0: VerticalLayout {
                             alignment: start;
                             spacing: 4px;
-                            HudText { text: "组件样式"; color: Hud.muted; font-size: 11px; }
+                            HudText { text: "组件样式"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                             HudSegmented {
                                 options: root.variant-options;
                                 current: root.variant-index;
@@ -856,7 +745,7 @@ component WidgetInspectorBody inherits Rectangle {
                         if root.selected == 9: VerticalLayout {
                             alignment: start;
                             spacing: 5px;
-                            HudText { text: "卡片外观"; color: Hud.muted; font-size: 11px; }
+                            HudText { text: "卡片外观"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                             HudSegmented {
                                 options: [root.variant-options[0], root.variant-options[1], root.variant-options[2], root.variant-options[3]];
                                 current: root.variant-index;
@@ -867,7 +756,7 @@ component WidgetInspectorBody inherits Rectangle {
                                 current: root.variant-index - 4;
                                 choose(idx) => { root.action("variant", idx + 4); }
                             }
-                            HudText { text: "歌词效果 · 所有歌词卡片"; color: Hud.muted; font-size: 11px; }
+                            HudText { text: "歌词效果 · 所有歌词卡片"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                             for row in [0, 5]: HudSegmented {
                                 options: [root.lyric-effects[row], root.lyric-effects[row+1], root.lyric-effects[row+2], root.lyric-effects[row+3], root.lyric-effects[row+4]];
                                 current: root.lyric-effect - row;
@@ -900,14 +789,14 @@ component WidgetInspectorBody inherits Rectangle {
                             alignment: start;
                             spacing: 6px;
                             Rectangle { height: 1px; vertical-stretch: 0; background: Hud.line; }
-                            HudText { text: "事件名称"; color: Hud.muted; font-size: 11px; }
+                            HudText { text: "事件名称"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                             HudInput {
                                 input-label: "事件名称";
                                 placeholder-text: "例如：新年倒计时";
                                 text <=> root.event-name;
                                 edited(v) => { root.action("event", 0); }
                             }
-                            HudText { text: "目标日期"; color: Hud.muted; font-size: 11px; }
+                            HudText { text: "目标日期"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                             HudInput {
                                 input-label: "目标日期";
                                 placeholder-text: "YYYY-MM-DD";
@@ -964,7 +853,7 @@ component WidgetInspectorBody inherits Rectangle {
                                         text: item.label;
                                         color: item.done ? Hud.muted : Hud.ink;
                                         horizontal-stretch: 1;
-                                        font-size: 11.5px;
+                                        font-size: 11.5px; font-family: Theme.font-sans;
                                     }
                                     HudIconBtn {
                                         width: 24px; height: 24px; icon-size: 12px;
@@ -984,27 +873,27 @@ component WidgetInspectorBody inherits Rectangle {
                             Rectangle { height: 1px; vertical-stretch: 0; background: Hud.line; }
                             HorizontalLayout {
                                 height: 20px; vertical-stretch: 0;
-                                HudText { text: "定位方式"; color: Hud.muted; font-size: 11px; horizontal-stretch: 1; }
-                                if root.weather-city != "": HudText { text: "当前：" + root.weather-city; color: Hud.secondary; font-size: 11px; }
+                                HudText { text: "定位方式"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; horizontal-stretch: 1; }
+                                if root.weather-city != "": HudText { text: "当前：" + root.weather-city; color: Hud.secondary; font-size: 11px; font-family: Theme.font-sans; }
                             }
                             HudSegmented {
                                 options: ["自动定位", "手动城市"];
                                 current: root.weather-auto-ip ? 0 : 1;
                                 choose(idx) => { root.action("weather-loc", idx); }
                             }
-                            HudText { text: "温度单位"; color: Hud.muted; font-size: 11px; }
+                            HudText { text: "温度单位"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                             HudSegmented {
                                 options: ["摄氏 °C", "华氏 °F"];
                                 current: root.weather-fahrenheit ? 1 : 0;
                                 choose(idx) => { root.action("weather-temp", idx); }
                             }
-                            HudText { text: "风速单位"; color: Hud.muted; font-size: 11px; }
+                            HudText { text: "风速单位"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                             HudSegmented {
                                 options: ["km/h", "m/s"];
                                 current: root.weather-wind-ms ? 1 : 0;
                                 choose(idx) => { root.action("weather-wind", idx); }
                             }
-                            HudText { text: "刷新频率"; color: Hud.muted; font-size: 11px; }
+                            HudText { text: "刷新频率"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                             HudSegmented {
                                 options: ["15 分钟", "30 分钟", "60 分钟"];
                                 current: root.weather-interval-idx;
@@ -1028,7 +917,7 @@ component WidgetInspectorBody inherits Rectangle {
                                 value: root.dev-low-threshold;
                                 edited(v) => { root.action("dev-low", v); }
                             }
-                            HudText { text: "轮询刷新周期"; color: Hud.muted; font-size: 11px; }
+                            HudText { text: "轮询刷新周期"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                             HudSegmented {
                                 options: ["1 分钟", "2 分钟", "4 分钟", "10 分钟"];
                                 current: root.dev-poll-idx;
@@ -1055,7 +944,7 @@ component WidgetInspectorBody inherits Rectangle {
                         if root.widget-hint != "": HudText {
                             text: root.widget-hint;
                             color: Hud.muted;
-                            font-size: 11px;
+                            font-size: 11px; font-family: Theme.font-sans;
                             wrap: word-wrap;
                         }
                     }
@@ -1067,7 +956,7 @@ component WidgetInspectorBody inherits Rectangle {
                         alignment: start;
                         padding: 12px;
                         spacing: 8px;
-                        HudText { text: "尺寸与位置"; font-weight: 600; color: Hud.secondary; font-size: 11px; }
+                        HudText { text: "尺寸与位置"; font-weight: 600; color: Hud.secondary; font-size: 11px; font-family: Theme.font-sans; }
                         HudScrub {
                             icon: "scale";
                             label: "缩放比例";
@@ -1117,7 +1006,7 @@ component WidgetInspectorBody inherits Rectangle {
                         }
                         HudText {
                             text: "锁定后空白区穿透桌面图标，内部功能按钮仍可直接点击。";
-                            color: Hud.muted; font-size: 10.5px; wrap: word-wrap;
+                            color: Hud.muted; font-size: 10.5px; font-family: Theme.font-sans; wrap: word-wrap;
                         }
                         if root.show-hide-btn: HudPillBtn {
                             height: 28px;
@@ -1142,7 +1031,7 @@ component WidgetInspectorBody inherits Rectangle {
                             EditorGlyph { width: 13px; height: 13px; icon: "monitor"; tint: Hud.secondary; }
                             HudText {
                                 text: root.target-screen < 0 ? "原显示器已断开，暂用主屏" : "所在显示器";
-                                font-weight: 600; color: Hud.secondary; font-size: 11px;
+                                font-weight: 600; color: Hud.secondary; font-size: 11px; font-family: Theme.font-sans;
                                 horizontal-stretch: 1;
                             }
                         }
@@ -1164,6 +1053,7 @@ component WidgetInspectorBody inherits Rectangle {
 /// 独立轻量组件属性浮窗（点击日常桌面组件右上角齿轮弹出，采用图 1 深色 HUD 风格）
 export component WidgetPanelWindow inherits Window {
     title: "Lumi · 组件属性";
+    default-font-family: "ChillRoundM";
     no-frame: true;
     background: transparent;
     always-on-top: true;
@@ -1329,7 +1219,7 @@ export component WidgetPanelWindow inherits Window {
                     width: parent.width - 20px;
                     height: 100%;
                     text: root.error-message;
-                    font-size: 11px;
+                    font-size: 11px; font-family: Theme.font-sans;
                     horizontal-alignment: center;
                 }
             }
@@ -1425,6 +1315,7 @@ export component WidgetPanelWindow inherits Window {
 /// 全屏桌面组件编辑模式：图 1 深色 HUD 风格 + 底部统一悬浮控制坞 + 无裁切阴影实时画布
 export component DesktopEditor inherits Window {
     title: "Lumi · 桌面组件编辑";
+    default-font-family: "ChillRoundM";
     no-frame: true;
     background: transparent;
     in property <[DesktopTile]> tiles;
@@ -1759,7 +1650,7 @@ export component DesktopEditor inherits Window {
                 height: 34px;
                 vertical-stretch: 0;
                 spacing: 8px;
-                HudText { text: "全局色调"; color: Hud.secondary; font-size: 11px; horizontal-stretch: 0; width: 52px; }
+                HudText { text: "全局色调"; color: Hud.secondary; font-size: 11px; font-family: Theme.font-sans; horizontal-stretch: 0; width: 52px; }
                 HudSegmented {
                     horizontal-stretch: 1;
                     options: ["跟随", "白色", "暗色"];
@@ -1794,7 +1685,7 @@ export component DesktopEditor inherits Window {
         tip-label := Text {
             text: root.dock-tip;
             color: Hud.tip-ink;
-            font-size: 11px;
+            font-size: 11px; font-family: Theme.font-sans;
             font-weight: 500;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -1813,7 +1704,7 @@ export component DesktopEditor inherits Window {
             width: parent.width - 24px;
             height: 100%;
             text: root.error-message;
-            font-size: 11.5px;
+            font-size: 11.5px; font-family: Theme.font-sans;
             horizontal-alignment: center;
         }
     }
@@ -2108,7 +1999,7 @@ export component DesktopEditor inherits Window {
                             }
                             HudText {
                                 text: "自动采样卡片正下方壁纸亮度，保障复杂壁纸下的可读性。";
-                                color: Hud.muted; font-size: 11px; wrap: word-wrap;
+                                color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; wrap: word-wrap;
                             }
                         }
                     }
@@ -2121,8 +2012,8 @@ export component DesktopEditor inherits Window {
                             spacing: 8px;
                             HorizontalLayout {
                                 height: 20px; vertical-stretch: 0;
-                                HudText { text: "我的布局 · 限本屏"; font-weight: 600; color: Hud.secondary; font-size: 11px; horizontal-stretch: 1; }
-                                HudText { text: root.plans.length + " 个"; color: Hud.muted; font-size: 11px; }
+                                HudText { text: "我的布局 · 限本屏"; font-weight: 600; color: Hud.secondary; font-size: 11px; font-family: Theme.font-sans; horizontal-stretch: 1; }
+                                HudText { text: root.plans.length + " 个"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                             }
                             HorizontalLayout {
                                 height: 32px; vertical-stretch: 0;
@@ -2143,7 +2034,7 @@ export component DesktopEditor inherits Window {
                             }
                             if root.plans.length == 0: HudText {
                                 text: "暂未保存本屏布局。调整好位置后输入名称点击「另存为」即可备份。";
-                                color: Hud.muted; font-size: 11px; wrap: word-wrap;
+                                color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; wrap: word-wrap;
                             }
                             for name[i] in root.plans: Rectangle {
                                 height: 34px;
@@ -2156,7 +2047,7 @@ export component DesktopEditor inherits Window {
                                     padding-left: 10px;
                                     padding-right: 6px;
                                     spacing: 4px;
-                                    HudText { text: name; horizontal-stretch: 1; font-size: 11.5px; }
+                                    HudText { text: name; horizontal-stretch: 1; font-size: 11.5px; font-family: Theme.font-sans; }
                                     HudPillBtn { y: (parent.height - self.height) / 2; height: 24px; font-size: 10.5px; label: "预览"; activated => { root.action("try-plan", i); } }
                                     HudPillBtn { y: (parent.height - self.height) / 2; height: 24px; font-size: 10.5px; label: "改名"; activated => { root.action("rename-plan", i); } }
                                     HudIconBtn {
@@ -2176,7 +2067,7 @@ export component DesktopEditor inherits Window {
                             alignment: start;
                             padding: 12px;
                             spacing: 6px;
-                            HudText { text: "组件实例 · 内容保留，可随时恢复"; font-weight: 600; color: Hud.secondary; font-size: 11px; }
+                            HudText { text: "组件实例 · 内容保留，可随时恢复"; font-weight: 600; color: Hud.secondary; font-size: 11px; font-family: Theme.font-sans; }
                             for tile[i] in root.tiles: Rectangle {
                                 height: 36px;
                                 vertical-stretch: 0;
@@ -2199,7 +2090,7 @@ export component DesktopEditor inherits Window {
                                     HudText {
                                         text: tile.title;
                                         color: tile.active ? Hud.ink : Hud.secondary;
-                                        font-size: 12px;
+                                        font-size: 12px; font-family: Theme.font-sans;
                                         horizontal-stretch: 1;
                                     }
                                     HudPillBtn {

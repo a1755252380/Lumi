@@ -43,7 +43,7 @@ export component SettingsDrawerForm inherits VerticalLayout {
             Text {
                 text: "有未保存修改";
                 color: Theme.accent-text;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 font-weight: 500;
                 vertical-alignment: center;
             }
@@ -261,7 +261,7 @@ export component SettingsLogWindow inherits FocusScope {
                 Text {
                     text: root.meta-text;
                     color: Theme.text-muted;
-                    font-size: 11px;
+                    font-size: 11px; font-family: Theme.font-sans;
                     vertical-alignment: center;
                     horizontal-alignment: right;
                     overflow: elide;
@@ -390,7 +390,7 @@ export component DeviceAuditWindow inherits FocusScope {
                 Text {
                     text: root.meta-text;
                     color: Theme.text-muted;
-                    font-size: 11px;
+                    font-size: 11px; font-family: Theme.font-sans;
                     vertical-alignment: center;
                     horizontal-alignment: right;
                     overflow: elide;
@@ -409,7 +409,7 @@ export component DeviceAuditWindow inherits FocusScope {
                 Text {
                     text: root.empty-text;
                     color: Theme.text-muted;
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
@@ -446,7 +446,7 @@ export component DeviceAuditWindow inherits FocusScope {
                                         height: parent.height;
                                         text: row.device;
                                         color: Theme.accent-text;
-                                        font-size: 11px;
+                                        font-size: 11px; font-family: Theme.font-sans;
                                         font-weight: 600;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
@@ -473,7 +473,7 @@ export component DeviceAuditWindow inherits FocusScope {
                                         height: parent.height;
                                         text: row.tag;
                                         color: Theme.text-secondary;
-                                        font-size: 10.5px;
+                                        font-size: 10.5px; font-family: Theme.font-sans;
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
                                     }
@@ -484,12 +484,12 @@ export component DeviceAuditWindow inherits FocusScope {
                                 Text {
                                     text: "开始：" + row.started-at;
                                     color: Theme.text-muted;
-                                    font-size: 11.5px;
+                                    font-size: 11.5px; font-family: Theme.font-sans;
                                 }
                                 Text {
                                     text: "已持续：" + row.duration;
                                     color: Theme.text-muted;
-                                    font-size: 11.5px;
+                                    font-size: 11.5px; font-family: Theme.font-sans;
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                             }
@@ -762,7 +762,7 @@ export component AppUpdateCard inherits VerticalLayout {
                 Text {
                     text: root.status-text != "" ? root.status-text : "正在下载更新…";
                     color: root.downloading ? Theme.accent-text : Theme.text-secondary;
-                    font-size: 12px;
+                    font-size: 12px; font-family: Theme.font-sans;
                     horizontal-stretch: 1;
                     overflow: elide;
                 }

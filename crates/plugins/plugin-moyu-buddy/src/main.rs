@@ -174,6 +174,7 @@ fn run_plugin(
         let stop = Arc::clone(&shutdown_flag);
         let toast = show_toast.clone();
         let worker_data_dir = data_dir.clone();
+        let use_local_hotkeys = client.is_none();
         thread::Builder::new()
             .name("moyu-buddy-worker".into())
             .spawn(move || {
@@ -187,6 +188,7 @@ fn run_plugin(
                     vis,
                     live_vis,
                     stop,
+                    use_local_hotkeys,
                     toast,
                 );
             })?
@@ -703,6 +705,17 @@ fn run_rpc_loop(
                     }
                     Ok(())
                 }),
+            rpc::HOTKEY_TRIGGERED => {
+                if let Ok(hk) = serde_json::from_value::<rpc::HotkeyTriggered>(call.params) {
+                    match hk.id.as_str() {
+                        "boss" => { let _ = cmd_tx.send(WorkerCommand::ManualTrigger); }
+                        "restore" => { let _ = cmd_tx.send(WorkerCommand::RestoreScene); }
+                        "pause" => { let _ = cmd_tx.send(WorkerCommand::TogglePause); }
+                        _ => {}
+                    }
+                }
+                Ok(())
+            }
             ACTION_INVOKE => serde_json::from_value::<SlotAction>(call.params)
                 .map_err(io::Error::from)
                 .map(|action| match action.action.as_str() {
@@ -806,6 +819,7 @@ fn run_guard_worker(
     preview_visible: Arc<AtomicBool>,
     live_preview_visible: Arc<AtomicBool>,
     shutdown_flag: Arc<AtomicBool>,
+    use_local_hotkeys: bool,
     show_toast: impl Fn(String) + Send + 'static,
 ) {
     let mut identity = identity::Identity::new(data_dir);
@@ -813,8 +827,9 @@ fn run_guard_worker(
     let mut sm = MoyuStateMachine::new();
     let mut executor = BossActionExecutor::new(PREVIEW_WINDOW_TITLE);
     let mut camera = CameraCapture::new(cfg.camera_index, cfg.identity_enabled);
+    // 托管模式下由 Lumi 宿主统一注册与派发快捷键；独立运行时保留本地监听兜底。
     let mut hotkeys: Option<GlobalHotkeyGuard> =
-        cfg.enable_global_hotkeys.then(GlobalHotkeyGuard::start);
+        (use_local_hotkeys && cfg.enable_global_hotkeys).then(GlobalHotkeyGuard::start);
 
     let mut moyu_running_cached = false;
     let mut last_moyu_check = Instant::now() - Duration::from_secs(5);
@@ -886,7 +901,9 @@ fn run_guard_worker(
                     {
                         camera.configure(next_cfg.camera_index, next_cfg.identity_enabled);
                     }
-                    if next_cfg.enable_global_hotkeys != cfg.enable_global_hotkeys {
+                    if use_local_hotkeys
+                        && next_cfg.enable_global_hotkeys != cfg.enable_global_hotkeys
+                    {
                         if next_cfg.enable_global_hotkeys {
                             hotkeys = Some(GlobalHotkeyGuard::start());
                         } else {

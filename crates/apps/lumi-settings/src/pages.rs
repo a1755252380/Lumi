@@ -243,6 +243,7 @@ pub(super) enum Control {
     OpenDiagnostics,
     OpenDeviceAudit,
     OpenDataDirectory,
+    StorageDirectory(lumi_core::storage_paths::StorageKind),
     ExpressionPreviews(&'static str),
     Section,
     ResetAll,
@@ -435,6 +436,7 @@ impl Tab {
                 Control::OpenDiagnostics
                 | Control::OpenDeviceAudit
                 | Control::OpenDataDirectory
+                | Control::StorageDirectory(_)
                 | Control::ResetAll
                 | Control::ExpressionPreviews(_)
                 | Control::Section
@@ -717,7 +719,7 @@ pub(super) const TABS: [Tab; 20] = [
                 "灵动岛字体",
                 "",
                 island.font_family,
-                &[("跟随系统", "auto"), ("MiSans", "misans"), ("微软雅黑", "yahei"), ("Segoe UI", "segoe")]
+                &[("默认（寒蝉半圆体）", "auto"), ("MiSans", "misans"), ("微软雅黑", "yahei"), ("Segoe UI", "segoe")]
             ),
             slider!(
                 "缩略态字号",
@@ -1525,7 +1527,7 @@ pub(super) const TABS: [Tab; 20] = [
     Tab {
         nav: "音频快捷键",
         title: "音频设备与快捷键",
-        description: "",
+        description: "设置显示设备与音频切换快捷键；所有全局快捷键也可在「智脑 → 快捷键」统一管理",
         rows: &[
             Row {
                 title: "切换播放设备快捷键",
@@ -1737,8 +1739,26 @@ pub(super) const TABS: [Tab; 20] = [
             section("数据与维护"),
             Row {
                 title: "数据目录",
-                description: "",
-                control: Control::OpenDataDirectory,
+                description: "主配置、账号密钥与扩展安装目录",
+                control: Control::StorageDirectory(lumi_core::storage_paths::StorageKind::Data),
+                presets: false,
+            },
+            Row {
+                title: "下载目录",
+                description: "插件包、主程序更新包与默认下载位置",
+                control: Control::StorageDirectory(lumi_core::storage_paths::StorageKind::Download),
+                presets: false,
+            },
+            Row {
+                title: "缓存目录",
+                description: "插件图标、天气、气泡语料与导入断点缓存",
+                control: Control::StorageDirectory(lumi_core::storage_paths::StorageKind::Cache),
+                presets: false,
+            },
+            Row {
+                title: "模型目录",
+                description: "后续按需下载的本地模型统一存放位置",
+                control: Control::StorageDirectory(lumi_core::storage_paths::StorageKind::Models),
                 presets: false,
             },
             Row {
@@ -1795,8 +1815,9 @@ pub(super) const TABS: [Tab; 20] = [
     Tab {
         nav: "快捷键",
         title: "快捷键",
-        description: "配置全局快捷键，修改保存后立即生效",
+        description: "统一管理核心功能与插件的全局快捷键，保存后立即生效",
         rows: &[
+            section("核心快捷键"),
             Row {
                 title: "唤起陪伴聊天",
                 description: "在任意窗口按下组合键，快速打开或切回 1 对 1 陪伴聊天窗口（默认 Alt+L）",

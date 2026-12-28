@@ -8,6 +8,10 @@
   "runtime": "Sidecar",
   "entry": "plugin-tarot.exe",
   "icon": {
+    "cover": {
+      "file": "assets/cover.png",
+      "vector": "assets/cover.svg"
+    },
     "key": "orbit",
     "file": "assets/icon.png",
     "accent": "#D8B679"
@@ -16,9 +20,9 @@
   "summary": "1909 经典韦特 78 张塔罗占卜，含星尘星盘、物理切牌、3 排全牌桌与 3D 翻牌。",
   "description": "Lumi · 星语典藏沉浸版：原生 Rust + Slint 复刻 1909 经典韦特 78 张塔罗占卜全流程，支持动态月相、黑曜金/羊皮卷双主题、强制洗牌与物理切牌仪式、78 张 3 排直觉选牌、贝塞尔飞牌与 3D 翻牌、离线 78 牌详解与宿主 AI 深度推演。",
   "highlights": [
-    "完整 78 张 1909 经典韦特塔罗（22 大阿卡纳 + 56 小阿卡纳）与三层原画容灾",
-    "洗牌锁序 + 物理切牌 + 3 排 78 张全牌桌 + 贝塞尔飞牌与 3D 翻牌动效",
-    "支持设置中心侧边栏嵌入、独立顶层窗口、深浅主题联动与宿主 AI 推演"
+    "78 张韦特牌",
+    "3D 翻牌",
+    "可选 AI 推演"
   ],
   "latest_change": "AI 深度推演支持流式显示，断流后切换到离线解读，重置牌阵不再显示旧回复。",
   "protocol": {

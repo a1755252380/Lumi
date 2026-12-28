@@ -65,7 +65,7 @@ export component SpectrumPage inherits VerticalLayout {
             Text {
                 text: Settings.spectrum-status + (root.embedded ? " · 灵动岛" : Settings.spectrum-unlocked ? " · 可拖动缩放" : " · 已固定");
                 color: Theme.text-muted;
-                font-size: 11.5px;
+                font-size: 11.5px; font-family: Theme.font-sans;
                 vertical-alignment: center;
             }
         }
@@ -86,7 +86,7 @@ export component SpectrumPage inherits VerticalLayout {
                     height: parent.height;
                     text: "Lumi";
                     color: Theme.island-fg;
-                    font-size: 10px;
+                    font-size: 10px; font-family: Theme.font-sans;
                     vertical-alignment: center;
                 }
             }
@@ -154,14 +154,14 @@ export component SpectrumPage inherits VerticalLayout {
                         : Settings.fields.length > 17 && Settings.fields[17].value >= 0 && Settings.fields[17].value < Settings.fields[17].options.length
                             ? Settings.fields[17].options[Settings.fields[17].value].label : "自由悬浮");
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
             Text {
                 text: Settings.fields.length > 3 && Settings.fields[3].on ? "实时预览" : "预览已暂停";
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 vertical-alignment: center;
             }
             JellyToggle {

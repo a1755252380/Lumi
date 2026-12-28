@@ -1,4 +1,5 @@
 import { IconButton, ActionPill, QuietButton, SettingInput, JellyToggle, Theme } from "@aether-ui";
+import { IconDisplay, IconSet } from "@lucide";
 import { ScrollView } from "std-widgets.slint";
 
 export struct MemoryRow { body: string, source: string }
@@ -17,7 +18,7 @@ export struct ChatLine {
 }
 
 component Note inherits Text {
-    font-size: 12.5px;
+    font-size: 12.5px; font-family: Theme.font-sans;
     color: Theme.dark-mode ? #9CA0AA : #5E626E;
     wrap: word-wrap;
 }
@@ -46,7 +47,7 @@ component MemSwitchRow inherits HorizontalLayout {
         }
         if root.subtitle != "": Text {
             text: root.subtitle;
-            font-size: 11.5px;
+            font-size: 11.5px; font-family: Theme.font-sans;
             color: Theme.dark-mode ? #9CA0AA : #5E626E;
             overflow: elide;
         }
@@ -476,7 +477,7 @@ export component CompanionChatView inherits Rectangle {
                         }
                         Text {
                             text: ChatState.pending && !ChatState.ready ? "正在加载…" : !ChatState.ready ? "未配置模型" : ChatState.pending ? "正在输入..." : ChatState.managing ? "记忆设置" : ChatState.status-text;
-                            font-size: 11px;
+                            font-size: 11px; font-family: Theme.font-sans;
                             color: ChatState.pending || ChatState.status-text == "正在输入..." ? root.accent-c : root.fg-secondary;
                             overflow: elide;
                         }
@@ -494,12 +495,13 @@ export component CompanionChatView inherits Rectangle {
                         active: ChatState.search-open;
                         label: "搜索聊天记录 (Ctrl+F)";
                         clicked => { ChatState.search-open = !ChatState.search-open; }
-                        Path {
-                            x: 8px; y: 8px; width: 14px; height: 14px;
-                            viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                        IconDisplay {
+                            x: 8px;
+                            y: 8px;
+                            size: 14px;
+                            icon: IconSet.Search;
                             stroke: parent.active ? root.accent-c : root.fg-secondary;
-                            stroke-width: 2px;
-                            commands: "M 18 11 A 7 7 0 1 1 4 11 A 7 7 0 1 1 18 11 M 20 20 L 16.5 16.5";
+                            stroke-width: 2.0;
                         }
                     }
 
@@ -507,11 +509,13 @@ export component CompanionChatView inherits Rectangle {
                         y: (header.height - self.height) / 2;
                         label: root.docked ? "弹出独立单聊窗" : "收回岛内";
                         clicked => { root.dock-chat(!root.docked); }
-                        Path {
-                            x: 8px; y: 8px; width: 14px; height: 14px;
-                            viewbox-width: 24; viewbox-height: 24;
-                            stroke: root.fg-secondary; stroke-width: 2px;
-                            commands: root.docked ? "M15 3H21V9 M10 14L21 3 M18 13V21H3V6H11" : "M3 15V21H9 M3 21L14 10 M6 11V3H21V18H13";
+                        IconDisplay {
+                            x: 8px;
+                            y: 8px;
+                            size: 14px;
+                            icon: root.docked ? IconSet.ExternalLink : IconSet.Minimize2;
+                            stroke: root.fg-secondary;
+                            stroke-width: 2.0;
                         }
                     }
 
@@ -521,12 +525,13 @@ export component CompanionChatView inherits Rectangle {
                         active: ChatState.pinned;
                         label: "窗口置顶";
                         clicked => { ChatState.toggle-pin(); }
-                        Path {
-                            x: 8px; y: 8px; width: 14px; height: 14px;
-                            viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                        IconDisplay {
+                            x: 8px;
+                            y: 8px;
+                            size: 14px;
+                            icon: IconSet.Pin;
                             stroke: ChatState.pinned ? root.accent-c : root.fg-secondary;
-                            stroke-width: 2px;
-                            commands: "M 12 17 L 12 22 M 5 17 L 19 17 L 19 15.2 L 15 10.8 L 15 6 L 16 6 L 16 3 L 8 3 L 8 6 L 9 6 L 9 10.8 L 5 15.2 Z";
+                            stroke-width: 2.0;
                         }
                     }
 
@@ -540,7 +545,7 @@ export component CompanionChatView inherits Rectangle {
                         opacity: !ChatState.pending && !ChatState.saving && !root.confirming && ChatState.ready && root.confirm-op == "" ? 1.0 : 0.45;
                         mem-lbl := Text {
                             text: ChatState.managing ? "↙ 返回" : "记忆";
-                            font-size: 11.5px;
+                            font-size: 11.5px; font-family: Theme.font-sans;
                             font-weight: 500;
                             color: root.fg-primary;
                             horizontal-alignment: center;
@@ -560,11 +565,13 @@ export component CompanionChatView inherits Rectangle {
                         y: (header.height - self.height) / 2;
                         label: "收起灵动岛 (Esc)";
                         clicked => { root.fold-chat(); }
-                        Path {
-                            x: 8px; y: 8px; width: 14px; height: 14px;
-                            viewbox-width: 24; viewbox-height: 24;
-                            stroke: root.fg-secondary; stroke-width: 2px;
-                            commands: "M5 15L12 8L19 15";
+                        IconDisplay {
+                            x: 8px;
+                            y: 8px;
+                            size: 14px;
+                            icon: IconSet.ChevronUp;
+                            stroke: root.fg-secondary;
+                            stroke-width: 2.0;
                         }
                     }
                     // Minimize
@@ -587,12 +594,13 @@ export component CompanionChatView inherits Rectangle {
                         danger: true;
                         label: "关闭";
                         clicked => { ChatState.close-window(); }
-                        Path {
-                            x: 10px; y: 10px; width: 10px; height: 10px;
-                            viewbox-x: 0; viewbox-y: 0; viewbox-width: 12; viewbox-height: 12;
+                        IconDisplay {
+                            x: 8px;
+                            y: 8px;
+                            size: 14px;
+                            icon: IconSet.X;
                             stroke: root.fg-secondary;
-                            stroke-width: 1.6px;
-                            commands: "M 2 2 L 10 10 M 10 2 L 2 10";
+                            stroke-width: 2.0;
                         }
                     }
                 }
@@ -615,18 +623,17 @@ export component CompanionChatView inherits Rectangle {
                 padding-left: 14px;
                 padding-right: 10px;
                 spacing: 6px;
-                Path {
+                IconDisplay {
                     y: (parent.height - self.height) / 2;
-                    width: 13px; height: 13px;
-                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                    size: 13px;
+                    icon: IconSet.Search;
                     stroke: root.fg-muted;
-                    stroke-width: 2px;
-                    commands: "M 18 11 A 7 7 0 1 1 4 11 A 7 7 0 1 1 18 11 M 20 20 L 16.5 16.5";
+                    stroke-width: 2.0;
                 }
                 search-input := TextInput {
                     init => { self.focus(); }
                     horizontal-stretch: 1;
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     color: root.fg-primary;
                     single-line: true;
                     vertical-alignment: center;
@@ -635,14 +642,14 @@ export component CompanionChatView inherits Rectangle {
                     accepted => { ChatState.search-step(1); }
                     if self.text == "" && !self.has-focus: Text {
                         text: "搜索与 " + ChatState.persona + " 的聊天记录...";
-                        font-size: 12.5px;
+                        font-size: 12.5px; font-family: Theme.font-sans;
                         color: root.fg-muted;
                         vertical-alignment: center;
                     }
                 }
                 if ChatState.search-count != "": Text {
                     text: ChatState.search-count;
-                    font-size: 11px;
+                    font-size: 11px; font-family: Theme.font-sans;
                     color: root.fg-muted;
                     vertical-alignment: center;
                 }
@@ -651,21 +658,21 @@ export component CompanionChatView inherits Rectangle {
                     width: 24px; height: 24px;
                     label: "上一条";
                     clicked => { ChatState.search-step(-1); }
-                    Text { text: "↑"; font-size: 12px; color: root.fg-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "↑"; font-size: 12px; font-family: Theme.font-sans; color: root.fg-secondary; horizontal-alignment: center; vertical-alignment: center; }
                 }
                 IconButton {
                     y: (parent.height - self.height) / 2;
                     width: 24px; height: 24px;
                     label: "下一条";
                     clicked => { ChatState.search-step(1); }
-                    Text { text: "↓"; font-size: 12px; color: root.fg-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "↓"; font-size: 12px; font-family: Theme.font-sans; color: root.fg-secondary; horizontal-alignment: center; vertical-alignment: center; }
                 }
                 IconButton {
                     y: (parent.height - self.height) / 2;
                     width: 24px; height: 24px;
                     label: "关闭搜索";
                     clicked => { ChatState.search-open = false; }
-                    Text { text: "✕"; font-size: 11px; color: root.fg-secondary; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: "✕"; font-size: 11px; font-family: Theme.font-sans; color: root.fg-secondary; horizontal-alignment: center; vertical-alignment: center; }
                 }
             }
         }
@@ -840,7 +847,7 @@ export component CompanionChatView inherits Rectangle {
                                                 Note { text: item.body; color: root.fg-primary; }
                                                 HorizontalLayout {
                                                     spacing: 4px;
-                                                    Note { text: item.source; font-size: 11px; horizontal-stretch: 1; vertical-alignment: center; }
+                                                    Note { text: item.source; font-size: 11px; font-family: Theme.font-sans; horizontal-stretch: 1; vertical-alignment: center; }
                                                     QuietButton { height: 26px; label: "编辑"; ghost: true; enabled: controls.unlocked; activated => { ChatState.editing = i; ChatState.memory-input = item.body; mem-scroll.content-y = 0px; } }
                                                     QuietButton { height: 26px; label: "忘记"; ghost: true; danger: true; enabled: controls.unlocked; activated => { root.confirm-memory("forget", i); } }
                                                 }
@@ -899,7 +906,7 @@ export component CompanionChatView inherits Rectangle {
                                         alignment: center;
                                         spacing: 2px;
                                         Text { text: "保存聊天记录"; font-size: 13px; font-weight: 500; color: root.fg-primary; }
-                                        Text { text: "本机加密保存"; font-size: 11.5px; color: root.fg-secondary; }
+                                        Text { text: "本机加密保存"; font-size: 11.5px; font-family: Theme.font-sans; color: root.fg-secondary; }
                                     }
                                     if ChatState.history-on && !ChatState.temporary: QuietButton {
                                         y: (parent.height - self.height) / 2;
@@ -949,8 +956,8 @@ export component CompanionChatView inherits Rectangle {
                                             padding-left: 4px;
                                             padding-right: 4px;
                                             spacing: 8px;
-                                            Text { text: "会话归档 · " + ChatState.archives.length + " 份"; font-size: 12.5px; font-weight: 500; color: root.fg-primary; horizontal-stretch: 1; vertical-alignment: center; }
-                                            Text { text: root.archives-open ? "▾" : "▸"; font-size: 12px; color: root.fg-secondary; vertical-alignment: center; }
+                                            Text { text: "会话归档 · " + ChatState.archives.length + " 份"; font-size: 12.5px; font-family: Theme.font-sans; font-weight: 500; color: root.fg-primary; horizontal-stretch: 1; vertical-alignment: center; }
+                                            Text { text: root.archives-open ? "▾" : "▸"; font-size: 12px; font-family: Theme.font-sans; color: root.fg-secondary; vertical-alignment: center; }
                                         }
                                         arch-touch := TouchArea {
                                             mouse-cursor: pointer;
@@ -1002,7 +1009,7 @@ export component CompanionChatView inherits Rectangle {
                                         }
                                         if ChatState.plans-paused: Text {
                                             text: "已暂停回访";
-                                            font-size: 11.5px;
+                                            font-size: 11.5px; font-family: Theme.font-sans;
                                             color: root.fg-secondary;
                                         }
                                     }
@@ -1132,11 +1139,11 @@ export component CompanionChatView inherits Rectangle {
                                         Text { text: "高级设置"; font-size: 13px; font-weight: 500; color: root.fg-primary; horizontal-stretch: 1; vertical-alignment: center; }
                                         Text {
                                             text: (ChatState.voice-sample-count > 0 ? "语感 " + ChatState.voice-sample-count + " 条 · " : "") + ChatState.budget-label;
-                                            font-size: 11.5px;
+                                            font-size: 11.5px; font-family: Theme.font-sans;
                                             color: root.fg-secondary;
                                             vertical-alignment: center;
                                         }
-                                        Text { text: root.advanced-open ? "▾" : "▸"; font-size: 12px; color: root.fg-secondary; vertical-alignment: center; }
+                                        Text { text: root.advanced-open ? "▾" : "▸"; font-size: 12px; font-family: Theme.font-sans; color: root.fg-secondary; vertical-alignment: center; }
                                     }
                                     adv-touch := TouchArea {
                                         mouse-cursor: pointer;
@@ -1167,7 +1174,7 @@ export component CompanionChatView inherits Rectangle {
                                         }
                                         HorizontalLayout {
                                             spacing: 8px;
-                                            Note { text: ChatState.summary-info != "" ? ChatState.summary-info : "暂无摘要"; font-size: 11.5px; horizontal-stretch: 1; vertical-alignment: center; }
+                                            Note { text: ChatState.summary-info != "" ? ChatState.summary-info : "暂无摘要"; font-size: 11.5px; font-family: Theme.font-sans; horizontal-stretch: 1; vertical-alignment: center; }
                                             QuietButton { height: 28px; label: "立即整理"; enabled: controls.unlocked; activated => { ChatState.memory-action("summarize", -1); } }
                                             if ChatState.summary-body != "": QuietButton { height: 28px; label: "清除"; ghost: true; enabled: controls.unlocked; activated => { ChatState.memory-action("summary-clear", -1); } }
                                         }
@@ -1200,7 +1207,7 @@ export component CompanionChatView inherits Rectangle {
                                             Text { text: "语感样本"; font-size: 13px; font-weight: 500; color: root.fg-primary; }
                                             Text {
                                                 text: ChatState.voice-sample-count > 0 ? "已收录 " + ChatState.voice-sample-count + " 条" : "点击回复「像 TA」收录";
-                                                font-size: 11.5px;
+                                                font-size: 11.5px; font-family: Theme.font-sans;
                                                 color: root.fg-secondary;
                                             }
                                         }
@@ -1233,7 +1240,7 @@ export component CompanionChatView inherits Rectangle {
                                             alignment: center;
                                             spacing: 2px;
                                             Text { text: "本次用量"; font-size: 13px; font-weight: 500; color: root.fg-primary; }
-                                            Text { text: ChatState.usage-report != "" ? ChatState.usage-report : "0 Token"; font-size: 11.5px; color: root.fg-secondary; }
+                                            Text { text: ChatState.usage-report != "" ? ChatState.usage-report : "0 Token"; font-size: 11.5px; font-family: Theme.font-sans; color: root.fg-secondary; }
                                         }
                                         QuietButton {
                                             y: (parent.height - self.height) / 2;
@@ -1248,8 +1255,8 @@ export component CompanionChatView inherits Rectangle {
 
                                     HorizontalLayout {
                                         spacing: 8px;
-                                        Text { text: "当前渠道"; font-size: 12.5px; color: root.fg-secondary; vertical-alignment: center; }
-                                        Text { text: ChatState.channel; font-size: 12px; color: root.fg-muted; horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+                                        Text { text: "当前渠道"; font-size: 12.5px; font-family: Theme.font-sans; color: root.fg-secondary; vertical-alignment: center; }
+                                        Text { text: ChatState.channel; font-size: 12px; font-family: Theme.font-sans; color: root.fg-muted; horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
                                     }
                                 }
                             }
@@ -1399,7 +1406,7 @@ export component CompanionChatView inherits Rectangle {
                                 background: root.hover-bg;
                                 time-txt := Text {
                                     text: line.body;
-                                    font-size: 11px;
+                                    font-size: 11px; font-family: Theme.font-sans;
                                     color: root.fg-muted;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
@@ -1416,7 +1423,7 @@ export component CompanionChatView inherits Rectangle {
                                 y: 2px;
                                 Text {
                                     text: line.body;
-                                    font-size: 11.5px;
+                                    font-size: 11.5px; font-family: Theme.font-sans;
                                     color: root.fg-muted;
                                     vertical-alignment: center;
                                 }
@@ -1425,7 +1432,7 @@ export component CompanionChatView inherits Rectangle {
                                     height: 18px;
                                     re-lbl := Text {
                                         text: "重新编辑";
-                                        font-size: 11.5px;
+                                        font-size: 11.5px; font-family: Theme.font-sans;
                                         font-weight: 500;
                                         color: root.accent-c;
                                         vertical-alignment: center;
@@ -1521,14 +1528,14 @@ export component CompanionChatView inherits Rectangle {
                                                 spacing: 1px;
                                                 Text {
                                                     text: line.quote-sender;
-                                                    font-size: 10.5px;
+                                                    font-size: 10.5px; font-family: Theme.font-sans;
                                                     font-weight: 600;
                                                     color: root.accent-c;
                                                     overflow: elide;
                                                 }
                                                 Text {
                                                     text: line.quote-text;
-                                                    font-size: 11.5px;
+                                                    font-size: 11.5px; font-family: Theme.font-sans;
                                                     color: line.mine ? #FFFFFFD0 : root.fg-secondary;
                                                     overflow: elide;
                                                 }
@@ -1572,7 +1579,7 @@ export component CompanionChatView inherits Rectangle {
                                 background: root.surface-bg;
                                 Text {
                                     text: "我";
-                                    font-size: 12px;
+                                    font-size: 12px; font-family: Theme.font-sans;
                                     font-weight: 600;
                                     color: root.fg-secondary;
                                     horizontal-alignment: center;
@@ -1614,7 +1621,7 @@ export component CompanionChatView inherits Rectangle {
                                 spacing: 6px;
                                 Text {
                                     text: ChatState.persona + " 正在输入…";
-                                    font-size: 12.5px;
+                                    font-size: 12.5px; font-family: Theme.font-sans;
                                     color: root.accent-c;
                                     vertical-alignment: center;
                                 }
@@ -1637,7 +1644,7 @@ export component CompanionChatView inherits Rectangle {
                 drop-shadow-offset-y: 4px;
                 unread-lbl := Text {
                     text: "↓ 有新消息";
-                    font-size: 11.5px;
+                    font-size: 11.5px; font-family: Theme.font-sans;
                     font-weight: 500;
                     color: root.accent-c;
                     horizontal-alignment: center;
@@ -1669,7 +1676,7 @@ export component CompanionChatView inherits Rectangle {
             HorizontalLayout {
                 padding-left: 14px; padding-right: 14px; padding-top: 7px; padding-bottom: 7px;
                 spacing: 8px;
-                Text { text: ChatState.problem; font-size: 11.5px; color: #F87171; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                Text { text: ChatState.problem; font-size: 11.5px; font-family: Theme.font-sans; color: #F87171; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
             }
         }
 
@@ -1677,7 +1684,7 @@ export component CompanionChatView inherits Rectangle {
             background: root.surface-bg;
             HorizontalLayout {
                 padding-left: 14px; padding-right: 14px; padding-top: 5px; padding-bottom: 5px;
-                Text { text: ChatState.close-after-save ? "保存完成后将自动关闭…" : "正在加密保存…"; font-size: 11px; color: root.fg-secondary; }
+                Text { text: ChatState.close-after-save ? "保存完成后将自动关闭…" : "正在加密保存…"; font-size: 11px; font-family: Theme.font-sans; color: root.fg-secondary; }
             }
         }
 
@@ -1691,7 +1698,7 @@ export component CompanionChatView inherits Rectangle {
                     x: 14px; y: 8px;
                     width: parent.visible-width - 28px;
                     text: ChatState.preview;
-                    font-size: 11.5px;
+                    font-size: 11.5px; font-family: Theme.font-sans;
                     color: root.accent-c;
                     wrap: word-wrap;
                 }
@@ -1780,19 +1787,20 @@ export component CompanionChatView inherits Rectangle {
                             label: "新会话";
                             enabled: !root.confirming && !ChatState.saving && !ChatState.pending;
                             clicked => { root.confirming = true; }
-                            Path {
-                                x: 7px; y: 6px; width: 14px; height: 14px;
-                                viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                            IconDisplay {
+                                x: 7px;
+                                y: 6px;
+                                size: 14px;
+                                icon: IconSet.SquarePen;
                                 stroke: root.fg-secondary;
-                                stroke-width: 1.9px;
-                                commands: "M 12 5 L 12 19 M 5 12 L 19 12";
+                                stroke-width: 1.9;
                             }
                         }
                     }
 
                     Text {
                         text: ChatState.usage != "" && ChatState.preview == "" ? ChatState.usage : "右键消息可引用 / 撤回";
-                        font-size: 11px;
+                        font-size: 11px; font-family: Theme.font-sans;
                         color: root.fg-muted;
                         vertical-alignment: center;
                         overflow: elide;
@@ -1811,10 +1819,10 @@ export component CompanionChatView inherits Rectangle {
                             padding-left: 10px;
                             padding-right: 8px;
                             spacing: 6px;
-                            Text { text: "引用:"; font-size: 11.5px; font-weight: 500; color: root.accent-c; vertical-alignment: center; }
+                            Text { text: "引用:"; font-size: 11.5px; font-family: Theme.font-sans; font-weight: 500; color: root.accent-c; vertical-alignment: center; }
                             Text {
                                 text: ChatState.quote-sender + ": " + ChatState.quote-text;
-                                font-size: 11.5px;
+                                font-size: 11.5px; font-family: Theme.font-sans;
                                 color: root.fg-secondary;
                                 overflow: elide;
                                 horizontal-stretch: 1;
@@ -1822,7 +1830,7 @@ export component CompanionChatView inherits Rectangle {
                             }
                             Text {
                                 text: "✕";
-                                font-size: 11px;
+                                font-size: 11px; font-family: Theme.font-sans;
                                 color: root.fg-muted;
                                 vertical-alignment: center;
                                 TouchArea {
@@ -1887,7 +1895,7 @@ export component CompanionChatView inherits Rectangle {
 
                     Text {
                         text: "1 对 1 · " + (ChatState.temporary ? "临时聊天" : ChatState.history-on ? "本地加密保存" : "不保存历史") + (!ChatState.temporary && ChatState.share-on ? " · 记忆预览" : "");
-                        font-size: 11px;
+                        font-size: 11px; font-family: Theme.font-sans;
                         color: root.fg-muted;
                         vertical-alignment: center;
                         overflow: elide;
@@ -1901,7 +1909,7 @@ export component CompanionChatView inherits Rectangle {
                         opacity: !ChatState.saving && !root.confirming && ChatState.ready && (ChatState.pending || ChatState.draft != "") ? (send-touch.has-hover ? 0.88 : 1.0) : 0.38;
                         send-lbl := Text {
                             text: ChatState.pending && ChatState.ready ? "停止等待" : ChatState.preview != "" ? "确认发送" : "发送";
-                            font-size: 12.5px;
+                            font-size: 12.5px; font-family: Theme.font-sans;
                             font-weight: 500;
                             color: ChatState.pending ? root.fg-primary : root.send-fg;
                             horizontal-alignment: center;
@@ -1950,7 +1958,7 @@ export component CompanionChatView inherits Rectangle {
                 Text {
                     x: 11px;
                     text: item.label;
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     color: root.fg-primary;
                     vertical-alignment: center;
                 }
@@ -1970,7 +1978,7 @@ export component CompanionChatView inherits Rectangle {
                 Text {
                     x: 11px;
                     text: "像 TA（记入语感）";
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     color: root.fg-primary;
                     vertical-alignment: center;
                 }
@@ -1990,7 +1998,7 @@ export component CompanionChatView inherits Rectangle {
                 Text {
                     x: 11px;
                     text: "撤回";
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     color: #F87171;
                     vertical-alignment: center;
                 }
@@ -2020,7 +2028,7 @@ export component CompanionChatView inherits Rectangle {
         drop-shadow-offset-y: 6px;
         toast-lbl := Text {
             text: ChatState.toast-text;
-            font-size: 12px;
+            font-size: 12px; font-family: Theme.font-sans;
             color: root.fg-primary;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -2036,7 +2044,7 @@ export component CompanionChat inherits Window {
     callback dock-chat(bool);
     callback fold-chat;
     icon: @image-url("../../../../assets/Lumi_Glass_Icons/03_settings_center/lumi_settings_64x64.png");
-    default-font-family: "MiSans";
+    default-font-family: "ChillRoundM";
     no-frame: true;
     min-width: 340px;
     min-height: 460px;

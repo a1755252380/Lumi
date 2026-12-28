@@ -35,12 +35,21 @@ export component SettingsFeedback inherits Rectangle {
     Modal {
         opened: Settings.confirm-command != "";
         enabled: self.opened && !root.inspecting-rules;
-        secondary-label: root.can-inspect ? "查看规则" : "";
-        secondary-activated => { root.inspecting-rules = true; }
+        secondary-label: Settings.confirm-command == "storage-migrate" ? "仅更改位置"
+            : root.can-inspect ? "查看规则" : "";
+        secondary-activated => {
+            if Settings.confirm-command == "storage-migrate" {
+                Settings.confirm-command = "";
+                Settings.action("storage-apply-no-migrate");
+            } else {
+                root.inspecting-rules = true;
+            }
+        }
         heading: Settings.confirm-title;
         message: Settings.confirm-message;
-        danger: true;
-        confirm-label: Settings.confirm-command == "delete-dock" ? "删除容器"
+        danger: Settings.confirm-command != "storage-migrate";
+        confirm-label: Settings.confirm-command == "storage-migrate" ? "迁移并切换"
+            : Settings.confirm-command == "delete-dock" ? "删除容器"
             : Settings.confirm-command == "remove-taskbar-rule" ? "移除"
             : Settings.confirm-command == "ext-uninstall" ? "卸载插件"
             : Settings.confirm-command == "mail-remove" ? "解除关联"

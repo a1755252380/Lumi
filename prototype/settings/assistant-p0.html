@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; connect-src 'none'; img-src 'self' data:"
+  />
+  <title>轻语 · 任务与提醒 | Lumi P0 原型</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="assistant-p0.css" />
+  <body>
+    <div id="lab" hidden>
+      <button id="example">20 分钟后提醒我关火</button>
+      <strong>P0 模拟</strong><time id="clock"></time> <button data-step="1">+1 分钟</button
+      ><button data-step="3">+3 分钟</button> <button data-step="15">+15 分钟</button
+      ><button id="next">下一次到期</button>
+      <select id="scenario" aria-label="模拟场景">
+        <option value="ok">正常保存</option>
+        <option value="busy">保存中停留</option>
+        <option value="fail">下次写入失败</option>
+        <option value="offline">宿主不可达</option>
+        <option value="unknown">提交后断连</option>
+        <option value="conflict">旧版本冲突</option>
+        <option value="many">同名任务</option>
+        <option value="long">长标题</option>
+      </select>
+      <button id="theme">深色</button><button id="reset">重置</button>
+    </div>
+    <div id="stage">
+      <div id="island" aria-live="polite"></div>
+      <div id="shell">
+        <aside id="rail">
+          <div class="brand">
+            <img src="../../assets/icons/lumi-mascot-color.svg" alt="" />
+            <div>Lumi 微光<small>Desktop Companion</small></div>
+          </div>
+          <div id="sections"></div>
+          <div id="base">
+            <button id="appearance" data-icon="sun">浅色</button
+            ><button
+              data-icon="folder"
+              aria-label="模拟工具"
+              title="模拟工具 · 时间与场景"
+              id="preview"
+            ></button>
+          </div>
+        </aside>
+        <div id="workspace">
+          <div id="bar">
+            <button id="menu" data-icon="chat" title="轻语管理" aria-label="轻语管理" popovertarget="manage">
+              轻语
+            </button>
+            <div id="tools"></div>
+            <button id="min" data-icon="minus" aria-label="最小化"></button>
+            <button id="max" data-icon="square" aria-label="最大化"></button>
+            <button id="close" data-icon="close" aria-label="关闭轻语"></button>
+          </div>
+          <div id="manage" popover>
+            <button data-view="chat">轻语</button>
+            <button data-view="tasks">任务与提醒</button>
+            <button data-view="history">操作记录</button>
+            <button data-view="access">允许轻语调整的功能</button>
+            <button id="simulation">模拟工具</button>
+          </div>
+          <div id="pane">
+            <div id="heading">
+              <h1></h1>
+              <div id="chat-tools">
+                <input type="search" id="query" aria-label="搜索消息" placeholder="搜索消息" hidden /><button
+                  id="search"
+                  data-icon="search"
+                  aria-label="搜索"
+                ></button
+                ><button id="memory" disabled>记忆</button>
+              </div>
+            </div>
+            <div id="stream" aria-live="polite"></div>
+            <div id="compose">
+              <div id="compose-top">
+                <button id="wave" title="轻语快捷操作" aria-label="轻语快捷操作" popovertarget="manage">
+                  👋
+                </button>
+                <div id="quick"></div>
+                <span>右键消息可引用 / 撤回</span>
+              </div>
+              <form>
+                <textarea
+                  id="prompt"
+                  rows="2"
+                  autocomplete="off"
+                  maxlength="300"
+                  placeholder="请先在「AI 调度」配置模型后再使用陪伴聊天"
+                  aria-label="给轻语发消息"
+                ></textarea>
+                <div id="send-row">
+                  <span>1 对 1 · 本地加密保存 · 记忆预览</span><button class="primary" id="send">发送</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="message-menu" popover><button id="quote">引用</button><button id="withdraw">撤回</button></div>
+    <dialog>
+      <h2>删除这条提醒？</h2>
+      <p></p>
+      <button id="back">返回</button> <button class="danger" id="remove">确认删除</button>
+    </dialog>
+    <script src="assistant-p0.js"></script>
+  </body>
+</html>

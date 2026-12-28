@@ -36,9 +36,7 @@ pub(crate) struct CachedImportTask {
 }
 
 fn cache_dir() -> PathBuf {
-    lumi_core::config::AppConfig::data_dir()
-        .join("cache")
-        .join("persona_imports")
+    lumi_core::config::AppConfig::cache_dir().join("persona_imports")
 }
 
 fn valid_id(id: &str) -> bool {

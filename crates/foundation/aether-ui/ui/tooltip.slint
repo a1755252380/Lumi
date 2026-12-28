@@ -76,7 +76,7 @@ export component HelpTooltip inherits Rectangle {
         height: parent.height;
         text: "?";
         color: (touch.has-hover || keyboard.has-focus) ? Theme.accent-text : Theme.text-muted;
-        font-size: 10.5px;
+        font-size: 10.5px; font-family: Theme.font-sans;
         font-weight: 650;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -133,7 +133,7 @@ export component TooltipOverlay inherits Rectangle {
         tip-measure := Text {
             visible: false;
             text: TooltipHost.text;
-            font-size: 12px;
+            font-size: 12px; font-family: Theme.font-sans;
         }
 
         tip-label := Text {
@@ -142,7 +142,7 @@ export component TooltipOverlay inherits Rectangle {
             width: parent.width - 22px;
             text: TooltipHost.text;
             color: Theme.text-primary;
-            font-size: 12px;
+            font-size: 12px; font-family: Theme.font-sans;
             wrap: word-wrap;
         }
     }

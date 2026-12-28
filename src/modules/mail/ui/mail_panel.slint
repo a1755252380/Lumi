@@ -1,0 +1,622 @@
+import { ScrollView, TextEdit } from "std-widgets.slint";
+import { Theme, JellySegment, StringSelect } from "@aether-ui";
+export { Theme }
+
+export struct MailItemView {
+    subject: string,
+    sender: string,
+    date: string,
+    unread: bool,
+    has-otp: bool,
+    trashed: bool,
+    entry-index: int,
+}
+
+export struct LinkView {
+    label: string,
+    url: string,
+}
+
+export struct MailImageView {
+    img: image,
+    width-px: length,
+    height-px: length,
+    alt: string,
+}
+
+component PillButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> accent: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <bool> light: false;
+    callback clicked();
+
+    height: 30px;
+    min-width: label-text.preferred-width + 22px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 9px;
+    border-width: root.active && !root.accent ? 1px : 0px;
+    border-color: Theme.accent-primary;
+    background: !root.enabled ? Theme.bg-control
+        : root.accent ? (touch.has-hover ? Theme.accent-hover : Theme.accent-primary)
+        : root.danger ? Theme.danger.transparentize(touch.has-hover ? 0.78 : 0.86)
+        : root.active ? Theme.accent-soft
+        : (touch.has-hover ? Theme.bg-card-hover : Theme.bg-control);
+    drop-shadow-color: !root.enabled || touch.pressed ? transparent
+        : root.accent ? Theme.accent-glow : Theme.card-shadow;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-blur: 6px;
+
+    label-text := Text {
+        text: root.label;
+        font-size: 12px;
+        font-weight: root.active || root.accent ? 600 : 500;
+        color: !root.enabled ? Theme.text-muted
+            : root.accent ? #FFFFFF
+            : root.danger ? Theme.danger
+            : root.active ? Theme.accent-text
+            : Theme.text-primary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MailWindow inherits Window {
+    title: "Lumi 收件箱";
+    default-font-family: "ChillRoundM";
+    preferred-width: 840px;
+    preferred-height: 580px;
+    min-width: 740px;
+    min-height: 460px;
+    background: Theme.bg-canvas;
+
+    in property <bool> light: false;
+    in property <[string]> accounts;
+    in property <int> account-index: -1;
+    in property <int> filter-mode: 0; // 0=全部 1=未读 2=回收站
+    in property <bool> sync-actions: false;
+    in property <bool> loading-list: false;
+    in property <bool> loading-body: false;
+    in property <string> summary-text: "请在设置中心关联邮箱账户";
+    in property <string> toast-text: "";
+
+    in property <[MailItemView]> items;
+    in property <int> selected-entry: -1;
+
+    in property <bool> has-selection: false;
+    in property <string> detail-subject;
+    in property <string> detail-sender;
+    in property <string> detail-date;
+    in property <bool> detail-unread: false;
+    in property <bool> detail-trashed: false;
+    in property <string> detail-body;
+    in property <string> detail-otp-display;
+    in property <bool> detail-has-otp: false;
+    in property <bool> detail-otp-masked: false;
+    in property <[LinkView]> detail-links;
+    in property <[MailImageView]> detail-images;
+    in property <bool> has-webmail: false;
+
+    callback account-selected(int);
+    callback filter-selected(int);
+    callback refresh();
+    callback mark-all-read();
+    callback select-entry(int);
+    callback toggle-read();
+    callback trash-or-restore();
+    callback copy-otp();
+    callback toggle-otp-mask();
+    callback copy-body();
+    callback open-link(string);
+    callback open-webmail();
+    callback open-settings();
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+
+        // Top Toolbar
+        Rectangle {
+            height: 52px;
+            border-radius: Theme.card-radius;
+            background: Theme.bg-card;
+            drop-shadow-color: Theme.card-shadow;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-blur: 13px;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 10px;
+
+                VerticalLayout {
+                    alignment: center;
+                    StringSelect {
+                        width: 210px;
+                        label: "邮箱账户";
+                        placeholder: "暂无关联账户";
+                        model: root.accounts;
+                        current-index: root.account-index;
+                        enabled: self.model.length > 0;
+                        selected(idx, _) => { root.account-selected(idx); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    JellySegment {
+                        inline-control: true;
+                        width: 196px;
+                        selected: root.filter-mode;
+                        options: [
+                            { label: "全部", enabled: true },
+                            { label: "未读", enabled: true },
+                            { label: "回收站", enabled: true }
+                        ];
+                        changed(mode) => { root.filter-selected(mode); }
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 24px;
+                        border-radius: 12px;
+                        background: root.sync-actions
+                            ? Theme.mint.transparentize(0.84)
+                            : Theme.bg-control;
+                        width: mode-label.preferred-width + 16px;
+                        mode-label := Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: root.sync-actions ? "同步到邮箱" : "仅本机整理";
+                            font-size: 11px;
+                            font-weight: 500;
+                            color: root.sync-actions ? Theme.mint : Theme.text-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    PillButton {
+                        label: "全部已读";
+                        enabled: root.account-index >= 0 && !root.loading-list && root.filter-mode != 2;
+                        light: root.light;
+                        clicked => { root.mark-all-read(); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    PillButton {
+                        label: root.loading-list ? "刷新中…" : "刷新";
+                        accent: true;
+                        enabled: root.account-index >= 0 && !root.loading-list;
+                        light: root.light;
+                        clicked => { root.refresh(); }
+                    }
+                }
+            }
+        }
+
+        // Main Split Area
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 14px;
+
+            // Left Mail List
+            Rectangle {
+                width: 300px;
+                border-radius: Theme.card-radius;
+                background: Theme.bg-card;
+                drop-shadow-color: Theme.card-shadow;
+                drop-shadow-offset-y: 4px;
+                drop-shadow-blur: 13px;
+
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        height: 22px;
+                        Text {
+                            text: root.summary-text;
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                    }
+
+                    if root.accounts.length == 0: VerticalLayout {
+                        vertical-stretch: 1;
+                        alignment: center;
+                        spacing: 10px;
+                        Text {
+                            text: "尚未关联邮箱账户";
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: root.light ? #334155 : #A1A1AE;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "支持 QQ、163、126、腾讯企业邮、iCloud、Gmail 与自定义 IMAP";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            PillButton {
+                                label: "前往设置中心添加";
+                                accent: true;
+                                light: root.light;
+                                clicked => { root.open-settings(); }
+                            }
+                        }
+                    }
+
+                    if root.accounts.length > 0 && root.items.length == 0 && !root.loading-list: VerticalLayout {
+                        vertical-stretch: 1;
+                        alignment: center;
+                        Text {
+                            text: root.filter-mode == 1 ? "没有未读邮件"
+                                : root.filter-mode == 2 ? "回收站为空"
+                                : "收件箱暂无邮件";
+                            font-size: 13px;
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    if root.items.length > 0: ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 5px;
+                            padding-right: 4px;
+                            for item in root.items: Rectangle {
+                                height: 62px;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: item.entry-index == root.selected-entry
+                                    ? Theme.accent-primary
+                                    : (row-touch.has-hover ? (root.light ? #A1A1AE : #333b4a) : transparent);
+                                background: item.entry-index == root.selected-entry
+                                    ? (root.light ? #eff6ff : #1b283d)
+                                    : (row-touch.has-hover ? (root.light ? #f8fafc : #1d222c) : (root.light ? #f8fafc : #1a1e27));
+
+                                row-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-entry(item.entry-index); }
+                                }
+
+                                VerticalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    spacing: 4px;
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        height: 18px;
+                                        if item.unread: VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 7px;
+                                                height: 7px;
+                                                border-radius: 3.5px;
+                                                background: Theme.accent-primary;
+                                            }
+                                        }
+                                        Text {
+                                            text: item.sender;
+                                            font-size: 12px;
+                                            font-weight: item.unread ? 700 : 500;
+                                            color: root.light ? #0f172a : #f1f5f9;
+                                            horizontal-stretch: 1;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        if item.has-otp: VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                height: 16px;
+                                                width: 40px;
+                                                border-radius: 4px;
+                                                background: root.light ? #dcfce7 : #143322;
+                                                Text {
+                                                    text: "验证码";
+                                                    font-size: 10px;
+                                                    font-weight: 600;
+                                                    color: root.light ? #15803d : #4ade80;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                        Text {
+                                            text: item.date;
+                                            font-size: 11px;
+                                            color: root.light ? #676D77 : #7c8799;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: item.subject;
+                                        font-size: 12px;
+                                        color: item.unread
+                                            ? (root.light ? #18181B : #E6E9F0)
+                                            : (Theme.text-muted);
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right Reader Area
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Theme.card-radius;
+                background: Theme.bg-card;
+                drop-shadow-color: Theme.card-shadow;
+                drop-shadow-offset-y: 4px;
+                drop-shadow-blur: 13px;
+
+                if !root.has-selection: VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    Text {
+                        text: "选择左侧邮件以阅读正文";
+                        font-size: 14px;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "正文仅保存在内存中，不会写入磁盘";
+                        font-size: 12px;
+                        color: root.light ? #A1A1AE : #676D77;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                if root.has-selection: VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+
+                    // Header & Action Bar
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: root.detail-subject;
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: root.light ? #0f172a : #f8fafc;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text {
+                                text: root.detail-sender;
+                                font-size: 12px;
+                                color: root.light ? #475569 : #A1A1AE;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.detail-date;
+                                font-size: 12px;
+                                color: root.light ? #676D77 : #7c8799;
+                                vertical-alignment: center;
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    label: root.detail-unread ? "标为已读" : "标为未读";
+                                    light: root.light;
+                                    clicked => { root.toggle-read(); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    label: root.detail-trashed ? "从回收站恢复" : "移到回收站";
+                                    danger: !root.detail-trashed;
+                                    light: root.light;
+                                    clicked => { root.trash-or-restore(); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    label: "复制正文";
+                                    light: root.light;
+                                    enabled: !root.loading-body;
+                                    clicked => { root.copy-body(); }
+                                }
+                            }
+                            if root.has-webmail: VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    label: "网页邮箱";
+                                    light: root.light;
+                                    clicked => { root.open-webmail(); }
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+
+                    // OTP Highlight Banner
+                    if root.detail-has-otp: Rectangle {
+                        height: 46px;
+                        border-radius: 8px;
+                        background: root.light ? #ecfdf5 : #112a1d;
+                        border-width: 1px;
+                        border-color: root.light ? rgb(134, 239, 172) : #1f5136;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Text {
+                                text: "验证码";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: root.light ? #15803d : rgb(134, 239, 172);
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.detail-otp-display;
+                                font-size: 20px;
+                                font-weight: 700;
+                                color: root.light ? #16a34a : #4ade80;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    label: root.detail-otp-masked ? "查看 15 秒" : "隐藏验证码";
+                                    light: root.light;
+                                    clicked => { root.toggle-otp-mask(); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    label: "复制验证码";
+                                    accent: true;
+                                    light: root.light;
+                                    clicked => { root.copy-otp(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Selectable Body Area
+                    if root.loading-body: Rectangle {
+                        vertical-stretch: 1;
+                        Text {
+                            text: "正在读取邮件正文…";
+                            font-size: 13px;
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if !root.loading-body: TextEdit {
+                        vertical-stretch: 1;
+                        read-only: true;
+                        wrap: word-wrap;
+                        text: root.detail-body;
+                        font-size: 13px;
+                    }
+
+                    // Auto-loaded Mail Images Gallery
+                    if !root.loading-body && root.detail-images.length > 0 && !root.detail-otp-masked: Rectangle {
+                        height: 154px;
+                        border-radius: 8px;
+                        background: root.light ? #f8fafc : #171b24;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+
+                        ScrollView {
+                            width: parent.width;
+                            height: parent.height;
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 10px;
+                                for pic in root.detail-images: Rectangle {
+                                    width: pic.width-px + 8px;
+                                    height: 136px;
+                                    border-radius: 6px;
+                                    background: root.light ? #ffffff : #1f2430;
+                                    clip: true;
+                                    Image {
+                                        width: pic.width-px;
+                                        height: pic.height-px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        source: pic.img;
+                                        image-fit: contain;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Safe Links Footer
+                    if root.detail-links.length > 0 && !root.detail-otp-masked: HorizontalLayout {
+                        height: 32px;
+                        spacing: 6px;
+                        Text {
+                            text: "链接：";
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
+                        for link in root.detail-links: VerticalLayout {
+                            alignment: center;
+                            PillButton {
+                                label: link.label;
+                                light: root.light;
+                                clicked => { root.open-link(link.url); }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+            }
+        }
+    }
+
+    // Auto-dismissing Toast Overlay (bottom-right)
+    if root.toast-text != "": Rectangle {
+        x: root.width - self.width - 20px;
+        y: root.height - self.height - 20px;
+        width: toast-label.preferred-width + 28px;
+        height: 34px;
+        border-radius: 8px;
+        background: root.light ? #18181B : #A391F7;
+        drop-shadow-blur: 10px;
+        drop-shadow-color: #00000040;
+
+        toast-label := Text {
+            text: root.toast-text;
+            font-size: 12px;
+            font-weight: 500;
+            color: #F8F9FC;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}

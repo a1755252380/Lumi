@@ -13,7 +13,7 @@ export component IslandLookPage inherits VerticalLayout {
         VerticalLayout {
             padding: Theme.row-inset;
             spacing: 12px;
-            Text { text: "停靠位置"; color: Theme.text-secondary; font-size: 12.5px; font-weight: 600; }
+            Text { text: "停靠位置"; color: Theme.text-secondary; font-size: 12.5px; font-family: Theme.font-sans; font-weight: 600; }
             HorizontalLayout {
                 spacing: 12px;
                 for option[index] in Settings.fields[3].options: VisualCard {
@@ -40,7 +40,7 @@ export component IslandLookPage inherits VerticalLayout {
                     Text {
                         text: option.label;
                         color: Settings.fields[3].value == index ? Theme.accent-text : Theme.text-primary;
-                        font-size: 12px;
+                        font-size: 12px; font-family: Theme.font-sans;
                         font-weight: Settings.fields[3].value == index ? 600 : 500;
                         width: parent.width; horizontal-alignment: center; y: 50px;
                     }

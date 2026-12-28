@@ -1,0 +1,89 @@
+// Lumi 译影 · theme.surface.v1 材质适配层
+export global SnapTheme {
+    in-out property <int> material: 0; // 0:liquid_glass 1:acrylic 2:mica 3:metal 4:paper 5:obsidian 6:borderless
+    in-out property <int> tone: 0;     // 0:default 1:cyber 2:studio
+    in-out property <bool> dark: false;
+
+    out property <bool> is-obsidian: material == 5;
+    out property <bool> eff-dark: dark || is-obsidian;
+
+    out property <color> accent: eff-dark ? #60a5fa : #2563eb;
+    out property <color> accent-soft: eff-dark ? #60a5fa29 : #2563eb1c;
+    out property <color> ai-bg: eff-dark ? #818cf82e : #6366f124;
+    out property <color> ai-border: eff-dark ? #818cf859 : #6366f147;
+    out property <color> ai-text: eff-dark ? #a5b4fc : #4f46e5;
+    out property <color> success: #10b981;
+    out property <color> warn: #f59e0b;
+    out property <color> danger: #f43f5e;
+
+    out property <color> text-primary: eff-dark ? #f1f5f9 : #0f172a;
+    out property <color> text-secondary: eff-dark ? #94a3b8 : #64748b;
+    out property <color> text-muted: eff-dark ? #64748b : #94a3b8;
+    out property <color> divider: eff-dark ? #ffffff17 : #0f172a14;
+
+    out property <color> surface-bg:
+        material == 5 ? #0c0f16eb :
+        material == 4 ? (dark ? #1e222bff : #faf9f6ff) :
+        material == 3 ? (dark ? #212632e8 : #e6ecf5e8) :
+        material == 2 ? (dark ? #1c212edc : #f1f5f9d8) :
+        material == 1 ? (dark ? #181e2c99 : #f8fafc9e) :
+        material == 6 ? (dark ? #0f142094 : #ffffff94) :
+                        (dark ? #141a27bf : #ffffffc4);
+
+    out property <color> surface-elevated:
+        material == 5 ? #181d29f5 :
+        material == 4 ? (dark ? #262b36ff : #ffffffff) :
+                        (dark ? #1e2638e0 : #ffffffe6);
+
+    out property <color> surface-border:
+        material == 6 ? transparent :
+        eff-dark ? #ffffff24 : #ffffffe0;
+
+    out property <color> inner-stroke: eff-dark ? #ffffff18 : #0f172a14;
+    out property <color> input-bg: eff-dark ? #0f172a66 : #0f172a0a;
+    out property <color> disabled-bg: eff-dark ? #ffffff0a : #0f172a08;
+    out property <color> pill-bg: eff-dark ? #ffffff18 : #0f172a10;
+}
+
+export component SoftButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> ai: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 10px;
+    background: !enabled ? SnapTheme.disabled-bg :
+                primary ? (touch.has-hover ? SnapTheme.accent.brighter(0.08) : SnapTheme.accent) :
+                ai ? (touch.has-hover ? SnapTheme.ai-bg.brighter(0.1) : SnapTheme.ai-bg) :
+                danger ? (touch.has-hover ? #f43f5e2e : #f43f5e1c) :
+                (touch.has-hover ? SnapTheme.pill-bg.brighter(0.08) : SnapTheme.pill-bg);
+    border-width: ai ? 1px : 0px;
+    border-color: ai ? SnapTheme.ai-border : transparent;
+    opacity: enabled ? 1.0 : 0.55;
+
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        alignment: center;
+        Text {
+            text: root.label;
+            font-size: 12px;
+            font-weight: primary ? 600 : 500;
+            color: !enabled ? SnapTheme.text-muted :
+                   primary ? #ffffff :
+                   ai ? SnapTheme.ai-text :
+                   danger ? SnapTheme.danger :
+                   SnapTheme.text-primary;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}

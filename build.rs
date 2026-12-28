@@ -4,6 +4,12 @@ mod build_rc;
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    println!("cargo:rerun-if-changed=src/modules/mail/ui/mail_panel.slint");
+    let config = slint_build::CompilerConfiguration::new()
+        .with_library_paths(aether_ui::library_paths());
+    slint_build::compile_with_config("src/modules/mail/ui/mail_panel.slint", config)
+        .expect("compile the Lumi mail panel UI");
+
     const APP_RC: &str = "scripts/windows/app.rc";
     for file in [
         APP_RC,

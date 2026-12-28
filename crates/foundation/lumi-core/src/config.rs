@@ -37,6 +37,23 @@ pub struct AppConfig {
     pub aesthetics: DesktopAesthetics,
     #[serde(default)]
     pub widgets: DesktopWidgets,
+    #[serde(default)]
+    pub storage: Storage,
+}
+
+/// 统一存储目录覆盖配置（留空则使用默认路径，保持与旧配置兼容）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Storage {
+    /// 自定义下载目录（留空默认 `<data_dir>/downloads`）。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub download_dir: String,
+    /// 自定义缓存目录（留空默认 `<data_dir>/cache`）。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cache_dir: String,
+    /// 自定义模型目录（留空默认 `<download_dir>/models`）。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub models_dir: String,
 }
 
 /// 自定义主题中单个 Dock 容器的视觉快照。
@@ -478,6 +495,10 @@ pub struct General {
     pub game_mode_suspend: bool,
     pub follow_system_proxy: bool,
     pub hotkey_open_chat: String,
+    /// 插件全局快捷键覆盖表，键格式为 `"<plugin_id>:<hotkey_id>"`。
+    /// 缺失键使用插件 `manifest.json` 的默认值；空字符串表示用户显式解绑。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_hotkeys: BTreeMap<String, String>,
 }
 fn original_material() -> String {
     "original".into()
@@ -510,7 +531,28 @@ impl Default for General {
             game_mode_suspend: true,
             follow_system_proxy: true,
             hotkey_open_chat: "Alt+L".into(),
+            plugin_hotkeys: BTreeMap::new(),
         }
+    }
+}
+
+impl General {
+    pub fn plugin_hotkey_key(plugin_id: &str, hotkey_id: &str) -> String {
+        format!("{plugin_id}:{hotkey_id}")
+    }
+
+    /// 解析插件快捷键当前生效值：显式覆盖优先（含空串表示解绑），否则回退 manifest 默认值。
+    pub fn resolve_plugin_hotkey<'a>(
+        &'a self,
+        plugin_id: &str,
+        hotkey_id: &str,
+        default_binding: &'a str,
+    ) -> &'a str {
+        let key = Self::plugin_hotkey_key(plugin_id, hotkey_id);
+        self.plugin_hotkeys
+            .get(&key)
+            .map(String::as_str)
+            .unwrap_or(default_binding)
     }
 }
 
@@ -3004,6 +3046,22 @@ impl AppConfig {
             return exe_dir.join("config");
         }
         PathBuf::from(".").join("config")
+    }
+
+    pub fn download_dir() -> PathBuf {
+        crate::storage_paths::resolved_current_paths().download
+    }
+
+    pub fn cache_dir() -> PathBuf {
+        crate::storage_paths::resolved_current_paths().cache
+    }
+
+    pub fn models_dir() -> PathBuf {
+        crate::storage_paths::resolved_current_paths().models
+    }
+
+    pub fn resolved_storage_paths(&self) -> crate::storage_paths::ResolvedStoragePaths {
+        crate::storage_paths::resolve_storage_paths(&Self::data_dir(), &self.storage)
     }
 
     fn find_project_root(start: &Path) -> Option<PathBuf> {

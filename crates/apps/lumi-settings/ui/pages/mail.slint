@@ -5,6 +5,7 @@ import {
 import { SettingsDrawerForm } from "../overlays.slint";
 import { FieldList } from "../fields.slint";
 import { Settings } from "../settings.slint";
+import { IconDisplay, IconSet } from "@lucide";
 
 export component MailPage inherits VerticalLayout {
     spacing: Theme.section-gap;
@@ -16,10 +17,19 @@ export component MailPage inherits VerticalLayout {
             padding-left: Theme.row-inset;
             padding-right: Theme.row-inset;
             spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                IconDisplay {
+                    size: 14px;
+                    icon: IconSet.Mail;
+                    stroke: Theme.accent-text;
+                    stroke-width: 1.9;
+                }
+            }
             Text {
                 text: "已关联账户";
                 color: Theme.text-secondary;
-                font-size: 12.5px;
+                font-size: 12.5px; font-family: Theme.font-sans;
                 font-weight: 600;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
@@ -45,7 +55,7 @@ export component MailPage inherits VerticalLayout {
                 Text {
                     text: "暂无关联邮箱，点击右上角「+ 关联邮箱」添加";
                     color: Theme.text-secondary;
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     wrap: word-wrap;
                 }
             }
@@ -76,7 +86,7 @@ export component MailPage inherits VerticalLayout {
                     Text {
                         text: account.provider + (account.enabled ? " · 监控中" : " · 已暂停") + (Settings.follow-system-proxy ? " · 跟随系统" : account.use-proxy ? " · 系统代理" : " · 直连");
                         color: Theme.text-muted;
-                        font-size: 11px;
+                        font-size: 11px; font-family: Theme.font-sans;
                         overflow: elide;
                     }
                 }
@@ -129,7 +139,7 @@ export component MailPage inherits VerticalLayout {
             Text {
                 text: "验证码识别规则与过滤";
                 color: Theme.text-secondary;
-                font-size: 12.5px;
+                font-size: 12.5px; font-family: Theme.font-sans;
                 font-weight: 600;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
@@ -153,7 +163,7 @@ export component MailPage inherits VerticalLayout {
                     Text {
                         text: "有未保存修改";
                         color: Theme.accent-text;
-                        font-size: 11.5px;
+                        font-size: 11.5px; font-family: Theme.font-sans;
                         font-weight: 500;
                         vertical-alignment: center;
                     }
@@ -185,7 +195,7 @@ export component MailPage inherits VerticalLayout {
                 Text {
                     text: "屏蔽发件人（逗号分隔）";
                     color: Theme.text-secondary;
-                    font-size: 12px;
+                    font-size: 12px; font-family: Theme.font-sans;
                 }
                 SettingInput {
                     placeholder-text: "例如：marketing@example.com, 广告通知";
@@ -198,7 +208,7 @@ export component MailPage inherits VerticalLayout {
                 Text {
                     text: "自定义验证码关键词（逗号分隔）";
                     color: Theme.text-secondary;
-                    font-size: 12px;
+                    font-size: 12px; font-family: Theme.font-sans;
                 }
                 SettingInput {
                     placeholder-text: "例如：动态口令, 临时密码, token code";
@@ -276,7 +286,7 @@ export component MailConnectionForm inherits SettingsDrawerForm {
     }
     if root.method == 0: VerticalLayout {
         spacing: 8px;
-        Text { text: "邮箱平台"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+        Text { text: "邮箱平台"; color: Theme.text-secondary; font-size: 12px; font-family: Theme.font-sans; font-weight: 500; }
         SettingSelect {
             label: "邮箱平台";
             placeholder: "QQ 邮箱";
@@ -306,7 +316,7 @@ export component MailConnectionForm inherits SettingsDrawerForm {
             horizontal-stretch: 1;
             text: root.guide-text(root.provider);
             color: Theme.text-secondary;
-            font-size: 12px;
+            font-size: 12px; font-family: Theme.font-sans;
             wrap: word-wrap;
             vertical-alignment: center;
         }
@@ -343,14 +353,14 @@ export component MailConnectionForm inherits SettingsDrawerForm {
         spacing: 8px;
         VerticalLayout {
             spacing: 8px;
-            Text { text: "邮箱地址"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+            Text { text: "邮箱地址"; color: Theme.text-secondary; font-size: 12px; font-family: Theme.font-sans; font-weight: 500; }
             SettingInput {
                 text <=> root.address-value;
                 placeholder-text: "name@example.com";
                 input-label: "邮箱地址";
                 enabled: !Settings.mail-busy;
             }
-            Text { text: "客户端授权码"; color: Theme.text-secondary; font-size: 12px; font-weight: 500; }
+            Text { text: "客户端授权码"; color: Theme.text-secondary; font-size: 12px; font-family: Theme.font-sans; font-weight: 500; }
             SettingInput {
                 text <=> root.secret-value;
                 placeholder-text: "请输入授权码";
@@ -407,7 +417,7 @@ export component MailConnectionForm inherits SettingsDrawerForm {
     if Settings.mail-status != "": Text {
         text: Settings.mail-status;
         color: Theme.text-secondary;
-        font-size: 12px;
+        font-size: 12px; font-family: Theme.font-sans;
         wrap: word-wrap;
     }
 }

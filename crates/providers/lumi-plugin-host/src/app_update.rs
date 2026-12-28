@@ -541,7 +541,7 @@ pub fn download_installer(
         .filter(|s| !s.is_empty() && s.to_ascii_lowercase().ends_with(".exe"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "安装包文件名无效"))?;
 
-    let dir = std::env::temp_dir().join("Lumi-Update");
+    let dir = lumi_core::config::AppConfig::download_dir().join("updates");
     fs::create_dir_all(&dir)?;
     let part_path = dir.join(format!("{safe_name}.part"));
     let final_path = dir.join(safe_name);

@@ -54,6 +54,7 @@ pub enum HostToUi {
     Init {
         config: TarotConfig,
         data_dir: Option<PathBuf>,
+        cache_dir: Option<PathBuf>,
     },
     ApplyConfig(TarotConfig),
     SurfaceChanged(lumi_sdk::surface::Changes),
@@ -119,8 +120,11 @@ pub(super) fn bridge(mut client: Client) -> IpcBridge {
     let (tx_host, rx_host) = mpsc::channel::<UiToHost>();
     thread::spawn(move || {
         let data_dir = client.snapshot.data_dir.clone();
+        let download_dir = client.snapshot.download_dir.clone();
+        let cache_dir = client.snapshot.cache_dir.clone();
+        let models_dir = client.snapshot.models_dir.clone();
         if let Some(dir) = data_dir.clone() {
-            let _ = storage::initialize(dir);
+            let _ = storage::initialize_paths(dir, download_dir, cache_dir.clone(), models_dir);
         }
 
         let mut current_revision = client.snapshot.config.revision;
@@ -130,6 +134,7 @@ pub(super) fn bridge(mut client: Client) -> IpcBridge {
         let _ = tx_ui.send(HostToUi::Init {
             config: initial_cfg,
             data_dir,
+            cache_dir,
         });
 
         // Handshake ready

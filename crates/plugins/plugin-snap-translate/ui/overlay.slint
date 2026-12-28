@@ -1,0 +1,295 @@
+import { TextEdit, ScrollView } from "std-widgets.slint";
+import { SnapTheme, SoftButton } from "surface_tokens.slint";
+
+// 全屏截图选区遮罩、5 图标胶囊操作条、原位覆盖层与下方微光小窗
+export component OverlayWindow inherits Window {
+    title: "译影 · 截图选区";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    public function apply-surface(material: int, tone: int, dark: bool) {
+        SnapTheme.material = material;
+        SnapTheme.tone = tone;
+        SnapTheme.dark = dark;
+    }
+
+    in-out property <image> screen-image;
+
+    in-out property <length> sel-x: 0px;
+    in-out property <length> sel-y: 0px;
+    in-out property <length> sel-w: 0px;
+    in-out property <length> sel-h: 0px;
+    in-out property <bool> has-selection: false;
+    in-out property <bool> show-toolbar: false;
+
+    in-out property <bool> show-popup: false;
+    in-out property <bool> show-inplace: false;
+    in-out property <bool> peeking-original: false;
+    in-out property <bool> show-ocr-editor: false;
+    in-out property <bool> reply-open: false;
+    in-out property <string> lang-badge: "EN → ZH";
+    in-out property <string> status-text: "WinRT OCR · 52ms";
+    in-out property <string> ocr-text: "";
+    in-out property <string> translated-text: "";
+    in-out property <string> reply-input: "";
+    in-out property <string> reply-output: "";
+
+    callback cancel();
+    callback selection-finished(int, int, int, int);
+    callback action-ocr();
+    callback action-translate();
+    callback action-pin();
+    callback action-copy-image();
+    callback switch-display-mode(bool);
+    callback retranslate-edited-ocr(string);
+    callback open-in-standalone();
+    callback trigger-ai-refine();
+    callback reply-edited(string);
+    callback trigger-ai-polish-reply();
+    callback copy-primary();
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.screen-image;
+        image-fit: fill;
+    }
+
+    drag-ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        property <length> anchor-x;
+        property <length> anchor-y;
+        property <bool> dragging: false;
+
+        pointer-event(ev) => {
+            if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up) {
+                root.cancel();
+            } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                self.anchor-x = self.mouse-x;
+                self.anchor-y = self.mouse-y;
+                self.dragging = true;
+                root.has-selection = true;
+                root.show-toolbar = false;
+                root.show-popup = false;
+                root.show-inplace = false;
+                root.sel-x = self.mouse-x;
+                root.sel-y = self.mouse-y;
+                root.sel-w = 0px;
+                root.sel-h = 0px;
+            } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up && self.dragging) {
+                self.dragging = false;
+                if (root.sel-w >= 24px && root.sel-h >= 24px) {
+                    root.show-toolbar = true;
+                    root.selection-finished(
+                        Math.round(root.sel-x / 1px),
+                        Math.round(root.sel-y / 1px),
+                        Math.round(root.sel-w / 1px),
+                        Math.round(root.sel-h / 1px)
+                    );
+                } else {
+                    root.has-selection = false;
+                }
+            }
+        }
+
+        moved => {
+            if (self.dragging) {
+                root.sel-x = Math.min(self.anchor-x, self.mouse-x);
+                root.sel-y = Math.min(self.anchor-y, self.mouse-y);
+                root.sel-w = Math.abs(self.mouse-x - self.anchor-x);
+                root.sel-h = Math.abs(self.mouse-y - self.anchor-y);
+            }
+        }
+    }
+
+    // 四周暗幕（已修复：统一使用 parent.height 匹配 length 类型）
+    Rectangle { x: 0px; y: 0px; width: 100%; height: root.has-selection ? root.sel-y : parent.height; background: #090d1673; }
+    if root.has-selection : Rectangle { x: 0px; y: root.sel-y; width: root.sel-x; height: root.sel-h; background: #090d1673; }
+    if root.has-selection : Rectangle { x: root.sel-x + root.sel-w; y: root.sel-y; width: parent.width - (root.sel-x + root.sel-w); height: root.sel-h; background: #090d1673; }
+    if root.has-selection : Rectangle { x: 0px; y: root.sel-y + root.sel-h; width: 100%; height: parent.height - (root.sel-y + root.sel-h); background: #090d1673; }
+
+    if root.has-selection : Rectangle {
+        x: root.sel-x;
+        y: root.sel-y;
+        width: root.sel-w;
+        height: root.sel-h;
+        border-width: 1.5px;
+        border-color: #60a5fa;
+        border-radius: 6px;
+        clip: true;
+
+        if root.show-inplace : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: SnapTheme.surface-elevated;
+            opacity: root.peeking-original ? 0.06 : 0.96;
+            ScrollView {
+                VerticalLayout {
+                    padding: 10px;
+                    Text {
+                        text: root.translated-text;
+                        font-size: 13.5px;
+                        font-weight: 500;
+                        wrap: word-wrap;
+                        color: SnapTheme.text-primary;
+                    }
+                }
+            }
+        }
+    }
+
+    if root.show-toolbar : Rectangle {
+        x: Math.max(12px, Math.min(root.sel-x + root.sel-w - self.width, parent.width - self.width - 12px));
+        y: (root.sel-y + root.sel-h + 52px > parent.height) ? Math.max(12px, root.sel-y - 48px) : (root.sel-y + root.sel-h + 10px);
+        height: 40px;
+        border-radius: 20px;
+        background: SnapTheme.surface-elevated;
+        border-width: 1px;
+        border-color: SnapTheme.surface-border;
+        HorizontalLayout {
+            padding: 5px;
+            spacing: 4px;
+            SoftButton { label: "提字"; clicked => { root.action-ocr(); } }
+            SoftButton { label: "翻译"; primary: true; clicked => { root.action-translate(); } }
+            SoftButton { label: "钉图"; clicked => { root.action-pin(); } }
+            SoftButton { label: "复制"; clicked => { root.action-copy-image(); } }
+            SoftButton { label: "✕"; clicked => { root.cancel(); } }
+        }
+    }
+
+    if root.show-inplace : Rectangle {
+        x: Math.max(12px, Math.min(root.sel-x + root.sel-w - self.width, parent.width - self.width - 12px));
+        y: (root.sel-y + root.sel-h + 52px > parent.height) ? Math.max(12px, root.sel-y - 48px) : (root.sel-y + root.sel-h + 10px);
+        height: 40px;
+        border-radius: 20px;
+        background: SnapTheme.surface-elevated;
+        border-width: 1px;
+        border-color: SnapTheme.surface-border;
+        HorizontalLayout {
+            padding: 5px;
+            spacing: 5px;
+            Text {
+                text: root.lang-badge;
+                font-size: 11px;
+                font-weight: 600;
+                color: SnapTheme.accent;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                width: 68px;
+                height: 30px;
+                border-radius: 10px;
+                background: SnapTheme.pill-bg;
+                Text {
+                    text: "按住对比";
+                    font-size: 11.5px;
+                    color: SnapTheme.text-primary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down) { root.peeking-original = true; }
+                        else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) { root.peeking-original = false; }
+                    }
+                }
+            }
+            SoftButton { label: "下方小窗"; clicked => { root.switch-display-mode(false); } }
+            SoftButton { label: "✨ AI 精译"; ai: true; clicked => { root.trigger-ai-refine(); } }
+            SoftButton { label: "复制"; primary: true; clicked => { root.copy-primary(); } }
+            SoftButton { label: "✕"; clicked => { root.cancel(); } }
+        }
+    }
+
+    if root.show-popup : Rectangle {
+        width: 440px;
+        x: Math.max(12px, Math.min(root.sel-x, parent.width - self.width - 12px));
+        y: (root.sel-y + root.sel-h + 260px > parent.height) ? Math.max(12px, root.sel-y - 240px) : (root.sel-y + root.sel-h + 12px);
+        border-radius: 18px;
+        background: SnapTheme.surface-bg;
+        border-width: 1px;
+        border-color: SnapTheme.surface-border;
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: "译文"; font-size: 12px; font-weight: 600; color: SnapTheme.text-primary; vertical-alignment: center; }
+                    Text { text: root.lang-badge; font-size: 11px; color: SnapTheme.accent; vertical-alignment: center; }
+                }
+                HorizontalLayout {
+                    spacing: 4px;
+                    SoftButton { label: "✨ AI"; ai: true; clicked => { root.trigger-ai-refine(); } }
+                    SoftButton { label: root.show-ocr-editor ? "收起原文" : "改原文"; clicked => { root.show-ocr-editor = !root.show-ocr-editor; } }
+                    SoftButton { label: "覆盖"; clicked => { root.switch-display-mode(true); } }
+                    SoftButton { label: "独立窗 ↗"; clicked => { root.open-in-standalone(); } }
+                    SoftButton { label: "✕"; clicked => { root.cancel(); } }
+                }
+            }
+
+            if root.show-ocr-editor : VerticalLayout {
+                spacing: 4px;
+                TextEdit {
+                    text <=> root.ocr-text;
+                    min-height: 46px;
+                    font-size: 12px;
+                    edited(val) => { root.retranslate-edited-ocr(val); }
+                }
+            }
+
+            Rectangle {
+                min-height: 54px;
+                border-radius: 12px;
+                background: SnapTheme.input-bg;
+                VerticalLayout {
+                    padding: 10px;
+                    Text {
+                        text: root.translated-text;
+                        font-size: 13.5px;
+                        font-weight: 500;
+                        wrap: word-wrap;
+                        color: SnapTheme.text-primary;
+                    }
+                }
+            }
+
+            if root.reply-open : VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: "对照回复（自动回译）"; font-size: 11px; font-weight: 600; color: SnapTheme.success; vertical-alignment: center; }
+                    SoftButton { label: "✨ AI 润色"; ai: true; clicked => { root.trigger-ai-polish-reply(); } }
+                }
+                TextEdit {
+                    text <=> root.reply-input;
+                    min-height: 44px;
+                    font-size: 12.5px;
+                    edited(val) => { root.reply-edited(val); }
+                }
+                Text {
+                    text: root.reply-output == "" ? "输入回复后自动转换..." : root.reply-output;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                    color: SnapTheme.text-primary;
+                }
+            }
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text { text: root.status-text; font-size: 11px; color: SnapTheme.text-secondary; vertical-alignment: center; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    SoftButton { label: root.reply-open ? "收起" : "回复"; clicked => { root.reply-open = !root.reply-open; } }
+                    SoftButton { label: root.reply-open ? "复制回复" : "复制译文"; primary: true; clicked => { root.copy-primary(); } }
+                }
+            }
+        }
+    }
+}

@@ -89,7 +89,27 @@ thread_local! {
     static EMBED_CTRL: RefCell<EmbedController> = RefCell::new(EmbedController::default());
 }
 
+fn load_bundled_font() {
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cursor = exe.parent();
+        for _ in 0..5 {
+            let Some(dir) = cursor else { break };
+            let candidate = dir.join("assets/fonts/ChillRoundM.otf");
+            if candidate.is_file() {
+                if let Ok(bytes) = std::fs::read(candidate) {
+                    let blob = slint::fontique_012::fontique::Blob::new(std::sync::Arc::new(bytes));
+                    let mut collection = slint::fontique_012::shared_collection();
+                    let _ = collection.register_fonts(blob, None);
+                }
+                break;
+            }
+            cursor = dir.parent();
+        }
+    }
+}
+
 fn main() -> io::Result<()> {
+    load_bundled_font();
     // 若以 UAC 提权助手模式启动，执行对应任务后直接退出
     if let Some(code) = firewall::maybe_run_elevated_helper() {
         std::process::exit(code);

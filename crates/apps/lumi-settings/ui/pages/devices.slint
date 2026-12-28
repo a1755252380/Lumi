@@ -4,7 +4,8 @@ import {
 } from "@aether-ui";
 import { FieldList } from "../fields.slint";
 import { SettingsDrawerForm } from "../overlays.slint";
-import { Settings, WirelessDeviceRow, SupportedDeviceRow } from "../settings.slint";
+import { Settings, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow } from "../settings.slint";
+import { IconDisplay, IconSet } from "@lucide";
 
 component WirelessDeviceCard inherits Rectangle {
     in property <WirelessDeviceRow> device;
@@ -67,6 +68,29 @@ component WirelessDeviceCard inherits Rectangle {
                 }
 
                 VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        border-radius: 9px;
+                        background: Theme.bg-control;
+                        IconDisplay {
+                            x: 8px;
+                            y: 8px;
+                            size: 16px;
+                            stroke: root.device.online ? Theme.text-primary : Theme.text-muted;
+                            stroke-width: 1.9;
+                            icon: root.device.icon == WirelessDeviceIcon.mouse ? IconSet.Mouse
+                                : root.device.icon == WirelessDeviceIcon.keyboard ? IconSet.Keyboard
+                                : root.device.icon == WirelessDeviceIcon.headset ? IconSet.Headphones
+                                : root.device.icon == WirelessDeviceIcon.earbuds ? IconSet.Headset
+                                : root.device.icon == WirelessDeviceIcon.controller ? IconSet.Gamepad2
+                                : IconSet.Bluetooth;
+                        }
+                    }
+                }
+
+                VerticalLayout {
                     horizontal-stretch: 1;
                     alignment: center;
                     spacing: 5px;
@@ -94,7 +118,7 @@ component WirelessDeviceCard inherits Rectangle {
                     Text {
                         color: Theme.text-secondary;
                         text: root.device.subtitle;
-                        font-size: 11.5px;
+                        font-size: 11.5px; font-family: Theme.font-sans;
                         overflow: elide;
                     }
                 }
@@ -194,14 +218,14 @@ component SupportedModelCard inherits Rectangle {
             Text {
                 text: root.item.name;
                 color: Theme.text-primary;
-                font-size: 12.5px;
+                font-size: 12.5px; font-family: Theme.font-sans;
                 font-weight: 600;
                 wrap: word-wrap;
             }
             Text {
                 text: root.item.category + " · " + root.item.protocol;
                 color: Theme.text-muted;
-                font-size: 11px;
+                font-size: 11px; font-family: Theme.font-sans;
                 wrap: word-wrap;
             }
         }
@@ -233,7 +257,7 @@ export component SupportedDevicesDrawerContent inherits SettingsDrawerForm {
     Text {
         text: "共 " + Settings.supported-devices.length + " 类已适配协议";
         color: Theme.text-secondary;
-        font-size: 12px;
+        font-size: 12px; font-family: Theme.font-sans;
         wrap: word-wrap;
     }
     for item in Settings.supported-devices: SupportedModelCard {
@@ -382,7 +406,7 @@ export component DevicesPage inherits VerticalLayout {
                         height: parent.height;
                         text: "共 " + Settings.supported-devices.length + " 项";
                         color: Theme.text-secondary;
-                        font-size: 11px;
+                        font-size: 11px; font-family: Theme.font-sans;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }

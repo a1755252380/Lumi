@@ -210,6 +210,38 @@ impl WidgetWrites {
 mod tests {
     use super::*;
 
+    // D01 基线：几何写入不会提交待办正文。接入任务存储后另验内容写入路径。
+    #[test]
+    fn desktop_widgets_geometry_keeps_main_and_copy_todos_on_disk() {
+        let dir = std::env::temp_dir().join(format!("lumi-todo-baseline-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let mut config = AppConfig::default();
+        config.widgets.todos = vec![lumi_core::desktop_layout::Todo {
+            text: "交稿".into(),
+            done: false,
+        }];
+        let copy = config.widgets.duplicate(7).unwrap();
+        config.save(&path).unwrap();
+        let old = config.widgets;
+        let mut next = old.clone();
+        next.todos[0].done = true;
+        assert!(!next.projected(copy).todos[0].done);
+        save_widget_geometry(&path, &old, &next).unwrap();
+        assert!(!AppConfig::load(&path).unwrap().widgets.todos[0].done);
+
+        let mut both = next.clone();
+        both.instances[copy - lumi_core::desktop_layout::COUNT].todos[0].done = true;
+        assert!(both.projected(copy).todos[0].done);
+        assert!(both.projected(7).todos[0].done);
+        save_widget_geometry(&path, &next, &both).unwrap();
+        let reopened = AppConfig::load(&path).unwrap().widgets;
+        assert_eq!(reopened.todos, old.todos);
+        assert_eq!(reopened.projected(copy).todos, old.todos);
+        // 目录由本用例独占创建，配置保存还会生成 Dock 子目录和锁文件。
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn desktop_widgets_save_merges_panel_changes_and_rejects_stale_moves() {
         let dir = std::env::temp_dir().join(format!("lumi-geometry-{}", std::process::id()));

@@ -64,15 +64,44 @@ crates/plugins/plugin-<id>/
    - **压缩包根目录必须直接平铺** `manifest.json`、`plugin-<id>.exe` 与可选的 `assets/`，**不能多套一层文件夹**。
    - **严禁将 `config.json` 打入压缩包**（解压器也会显式跳过包内 `config.json`，防止覆盖用户配置）。
 
-### 2.3 运行时数据目录
+### 2.3 运行时目录约定
 
-宿主在握手后的 `host.snapshot` 中会下发 `data_dir`：
-- **正式安装插件**：`%APPDATA%\Lumi\plugins\<id>\`（配置位于 `config.json`，缓存/状态文件建议写入 `lumi_sdk::storage` 提供的目录）。
-- **开发覆盖插件**：`%APPDATA%\Lumi\dev-plugin-config\<id>\`（与正式版隔离，互不干扰）。
+宿主在握手后的 `host.snapshot` 中会下发四个按插件隔离的目录字段（除 `data_dir` 外均为可选字段，兼容旧版宿主）：
+- `data_dir`：插件配置与持久化状态目录。
+  - **正式安装插件**：`<data_dir>/plugins/<id>/`（配置位于 `config.json`）。
+  - **开发覆盖插件**：`<data_dir>/dev-plugin-config/<id>/`（与正式版隔离，互不干扰）。
+- `download_dir`：插件下载临时文件或资源包目录，默认 `<宿主 download_dir>/plugins/<id>/`。
+- `cache_dir`：插件可重建缓存目录（图片、元数据、临时结果等），默认 `<宿主 cache_dir>/plugins/<id>/`。
+- `models_dir`：插件按需下载的本地模型目录，默认 `<宿主 models_dir>/plugins/<id>/`。
+
+插件通过 `lumi_sdk::storage::initialize_paths(...)` 初始化后，应使用 `download_dir()`、`cache_dir()`、`models_dir()` 获取对应目录；当旧宿主未下发扩展字段时，SDK 会自动回退到 `<data_dir>/downloads`、`<data_dir>/cache`、`<download_dir>/models`。内嵌在可执行文件中的资源不受影响。
+
+用户在「偏好 → 数据与维护」中切换或迁移下载、缓存、模型目录后，插件下次启动时会自动读取新路径。
 
 ---
 
-### 2.4 插件网络代理
+### 2.4 全局快捷键声明与触发
+
+插件可在 `manifest.json` 的顶层 `hotkeys` 数组声明全局快捷键（最多 16 项），无需自行调用 Win32 `RegisterHotKey`：
+
+```json
+"hotkeys": [
+  {
+    "id": "boss",
+    "label": "摸鱼老板键",
+    "description": "立即静音并切换至工作软件",
+    "default": "Ctrl+Shift+B"
+  }
+]
+```
+
+- 宿主统一在「智脑 → 快捷键」展示、录制、恢复默认、解绑并对核心快捷键与全部插件快捷键做全局冲突检测。
+- 用户覆盖保存在 `config.toml` 的 `[general].plugin_hotkeys`（键为 `<plugin_id>:<hotkey_id>`，空字符串表示显式解绑）。
+- 按下热键时，宿主通过 Named Pipe 向运行中的插件发送 `hotkey.triggered` 通知（参数 `{ "id": "<hotkey_id>" }`）；未运行的插件不会被意外自动拉起。
+
+---
+
+### 2.5 插件网络代理
 
 宿主在启动插件时按「跟随 Windows 系统代理」设置构建独立的进程环境。启用且存在 Windows 手动 HTTP 代理时，宿主写入 `HTTP_PROXY`、`HTTPS_PROXY` 和 `ALL_PROXY`，并通过 `NO_PROXY` 标记本机回环地址。否则清除这四个继承值。代理切换后请重新启动插件。
 
@@ -128,7 +157,7 @@ crates/plugins/plugin-<id>/
     - `accent`：图标容器微光强调色（十六进制 `#RRGGBB`，如 `"#6366F1"`）。
   - `summary`：市场卡片精简摘要（1–2 行，上限 256 字节）。
   - `description`：详情弹窗完整简介（上限 1024 字节）。
-  - `highlights`：详情弹窗核心亮点列表（建议 3 条，上限 8 条，单条 ≤ 160 字节）。
+  - `highlights`：详情弹窗的功能标签。建议 3 条，每条约 4～8 个汉字，较长说明写入 `description`。最多 8 条，单条 ≤ 160 字节。
   - `latest_change`：当前版本最新变更摘要（单行，上限 256 字节）。
 
 ### 3.1.1 双阶段图标渲染与 `PluginIconBox`
@@ -141,6 +170,34 @@ crates/plugins/plugin-<id>/
 ### 3.1.2 `registry.json` 索引与打包
 
 `scripts/pack_plugins.ps1` 自动从各插件 `manifest.json` 读取 `runtime`、`icon`、`summary`、`description`、`highlights`、`latest_change`，计算 `.zip` 体积（`size_bytes`）与 SHA-256；若包内存在 `icon.file`，脚本会将其复制至 `dist/plugins/icons/<id>-<version>.<ext>` 并向 `registry.json` 注入 `icon.url` 与 `icon.sha256`。GitHub 工作流 `.github/workflows/release-plugins.yml` 会一并上传图标资源并同步至 `Lumi-plugins` 仓库。
+
+#### 扩展中心检测源
+
+「插件市场 → 检测源」默认选中「自动」，沿用宿主配置和地区选源逻辑。「国内源」优先使用 Gitee 官方索引，「国外源」优先使用 GitHub 官方索引。「自定义」支持输入索引地址、本地路径或选择插件目录。点击「检测版本」或选定目录后，当前设置窗口内的市场刷新、安装及批量更新会沿用该索引。插件包的下载地址和备用地址由索引提供。
+
+#### 扩展中心封面与头像
+
+任意插件都可在 `manifest.json` 的 `icon` 内声明可选的 `cover`。有独立小图标时继续使用原文件，其余插件可在 `icon.file` 中复用 `assets/cover.svg`。清单顶层会拒绝未知字段。
+
+```json
+{
+  "icon": {
+    "key": "coins",
+    "accent": "#F59E0B",
+    "cover": {
+      "file": "assets/cover.png",
+      "vector": "assets/cover.svg"
+    }
+  }
+}
+```
+
+- 在插件根目录放置两份文件。PNG 建议 1200 × 675，必须为 16:9，最大 4096 × 2304、4 MiB。SVG 上限 256 KiB，保留静态画面，避免脚本、外部引用和动画依赖。主体居中以适应方形头像裁剪。原有小图标仍放在 `icon.file`。
+- **新增插件无需修改设置中心源码。** 已安装列表从宿主确认的包目录读取 `assets/cover.png`。市场从 `icon.cover.file` 读取 HTTPS 地址和 SHA-256，按摘要校验并缓存。本地索引只读取相邻 `icons/<id>-<version>-cover.png` 并核对摘要，也支持本地 ZIP 和解压目录。动态封面在后台解码并缩放到 768 × 432 以内，卡片、头像、详情复用。缺失、解码或校验失败时沿用旧版内嵌素材，再回退到插件图标。运行时不会直接渲染外部 SVG。
+- 执行 `.\scripts\pack_plugins.ps1 -ValidateOnly -PluginId snap-translate` 可单独检查清单字段和封面，无需编译、修改版本或发布。新包按 `crates/plugins/plugin-<id>` 命名，可显式传入 `-PluginId <id>`。进入默认发布名单仍需维护打包清单。原有 JPEG 编码的同名旧素材在打包暂存区转为 1200 × 675 PNG，源文件保留。
+- [打包脚本](../../scripts/pack_plugins.ps1) 将两份资源写入 ZIP，提取到 `dist/plugins/icons/`，并生成市场 `icon.cover.file`、`icon.cover.vector`，各含 `url` 与 `sha256`。GitHub Release 附件按文件名平铺，静态源使用 `icons/`。发布前核对公开资源摘要与 ZIP 内同名文件一致。
+- 两个列表默认按 288 × 242 逻辑像素的封面卡片和 14 像素间距计算列数，余宽均分，最后一行保留列宽。内容宽度 589、590、892 时应分别有 1、2、3 列。
+- 在插件市场切换「封面卡片」「头像卡片」，在已安装页切换「封面卡片」「紧凑卡片」，检查浅色、深色下的裁剪和状态文字，再打开详情检查封面及底部操作。
 
 ### 3.2 插槽声明（`slots`）
 
@@ -181,6 +238,31 @@ crates/plugins/plugin-<id>/
 | `"group"` | `array<object>` | `fields`（子字段数组）、`max_items`（`1..=32`）、`default` | JSON 数组输入 |
 
 > **注意**：滑块控件保存后 JSON 中可能是浮点数（如 `300.0`），插件在反序列化为整数类型（`u32`）前建议做一次浮点取整归一化。
+
+#### 枚举标签、字段按钮与动态状态
+
+下面是一个完整的顶层字段。仅需静态标签时省略 `dynamic_options` 与 `actions`。
+
+```json
+{
+  "key": "model", "label": "离线模型", "type": "enum",
+  "options": ["auto", "small"], "default": "auto",
+  "option_labels": {"auto": "自动选择", "small": "轻量模型"},
+  "dynamic_options": true,
+  "actions": [{"id": "download_small", "label": "下载轻量模型"}]
+}
+```
+
+- `option_labels` 以原始值为键，可部分提供，缺失时显示原值。标签不超过 128 UTF-8 字节，保存仍使用原值。静态枚举无需启动插件。
+- 顶层字段可声明最多 4 个操作，ID 使用 SDK 的 `valid_id`，字段内唯一，按钮文字不超过 64 UTF-8 字节。按钮独立执行，不提交草稿。宿主仅向对应运行中的插件转发已声明的 `settings.action` 通知，例如 `{"key":"model","action":"download_small"}`。收到通知后在后台执行，防止重复下载，校验可信摘要、完整安装后才解锁。转发成功不代表任务成功。
+- 动态枚举在配置表单可见时由宿主通知 `settings.query`，参数为 `{}`。插件通过 `Client::notify("settings.options", ...)` 回传完整快照。所有动态字段和各自的全部选项都须出现一次。下载开始、失败、完成、取消、删除时主动推送更新，无需关闭抽屉。例子如下。
+
+```json
+{"model":[{"value":"auto","disabled":false},{"value":"small","disabled":true,"hint":"未下载"}]}
+```
+
+- `hint` 可省略，最长 128 UTF-8 字节，标签和提示均不含控制字符。未收到有效快照时动态选项暂不可选。禁用项会置灰，鼠标和键盘均无法选中，宿主保存时复核新选择。原有值暂时不可用时可保留并保存其他字段。表单刷新保留未保存编辑，插件停止后宿主清空状态。
+- 旧宿主会拒绝未知的 `SettingField` 字段。先升级宿主和设置中心，再分发使用新字段的插件，市场发布时把最低宿主版本设为实际支持版本。原有清单无需修改。参考[译影清单](../../crates/plugins/plugin-snap-translate/manifest.json)和[通知处理](../../crates/plugins/plugin-snap-translate/src/ipc.rs)。译影默认跟随管理面板，指定模型缺失时仍跟随面板。模型发布需要提供实际包和 SHA-256，离线推理还需启用 `offline-ct2`。
 
 #### 配置容器呈现规范（抽屉 / Modal 弹窗 / 侧边栏）
 

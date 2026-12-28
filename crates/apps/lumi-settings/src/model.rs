@@ -83,6 +83,14 @@ pub enum Change {
     ResetSection(usize, usize),
     MailRules(Vec<String>, Vec<String>),
     AiProfile(String, lumi_core::config::BubbleAiProviderProfile),
+    SetStorageDir {
+        kind: lumi_core::storage_paths::StorageKind,
+        path: String,
+    },
+    SetPluginHotkey {
+        key: String,
+        value: Option<String>,
+    },
     Reset(usize),
     ResetTaskbarSection(usize),
     ResetAll,
@@ -306,6 +314,27 @@ impl Edit {
                 entry.model.clone_from(&profile.model);
                 entry.api_key.clone_from(&profile.api_key);
                 entry.base_url.clone_from(&profile.base_url);
+            }
+            Change::SetStorageDir { kind, ref path } => {
+                use lumi_core::storage_paths::StorageKind;
+                let trimmed = path.trim().to_string();
+                match kind {
+                    StorageKind::Data => {}
+                    StorageKind::Download => config.storage.download_dir = trimmed,
+                    StorageKind::Cache => config.storage.cache_dir = trimmed,
+                    StorageKind::Models => config.storage.models_dir = trimmed,
+                }
+                lumi_core::storage_paths::invalidate_storage_cache();
+            }
+            Change::SetPluginHotkey { ref key, ref value } => {
+                match value {
+                    Some(binding) => {
+                        config.general.plugin_hotkeys.insert(key.clone(), binding.clone());
+                    }
+                    None => {
+                        config.general.plugin_hotkeys.remove(key);
+                    }
+                }
             }
             Change::Reset(tab) => reset_tab(tab, config, dock),
             Change::ResetTaskbarSection(section) => reset_taskbar_section(section, config),

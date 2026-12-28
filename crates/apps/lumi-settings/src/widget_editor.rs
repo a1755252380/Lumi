@@ -117,7 +117,7 @@ fn load_cached_weather() -> Option<WeatherSnapshot> {
     struct DiskCache {
         snapshot: WeatherSnapshot,
     }
-    let path = AppConfig::data_dir().join("cache").join("weather.json");
+    let path = AppConfig::cache_dir().join("weather.json");
     let bytes = std::fs::read(path).ok()?;
     if bytes.len() > 128 * 1024 {
         return None;

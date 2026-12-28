@@ -1,4 +1,4 @@
-import { Theme, SettingInput, StringSelect, JellyToggle, JellySegment, SidebarBrand, SidebarItem, SidebarIndicator, QuietButton, Drawer, Modal, Toast, ScopedLoadingOverlay, LoadingOverlay, PageTransition } from "@aether-ui";
+import { Theme, IconSet, SettingInput, StringSelect, JellyToggle, JellySegment, SidebarBrand, SidebarItem, SidebarIndicator, QuietButton, Drawer, Modal, Toast, ScopedLoadingOverlay, LoadingOverlay, PageTransition } from "@aether-ui";
 
 component Sample inherits Rectangle {
     in property <string> heading;
@@ -40,7 +40,7 @@ export component Gallery inherits Window {
     min-height: 540px;
     preferred-width: 900px;
     preferred-height: 600px;
-    default-font-family: "MiSans";
+    default-font-family: "ChillRoundM";
     background: Theme.bg-canvas;
     in-out property <bool> dark;
     in-out property <bool> plugin;
@@ -122,11 +122,13 @@ export component Gallery inherits Window {
                 vertical-stretch: 1;
                 SidebarIndicator { width: parent.width; selected: root.plugin ? 1 : 0; }
                 for entry[index] in [
-                    {label: "设置中心", icon: "M 4 6 H 20 M 4 12 H 20 M 4 18 H 20 M 8 3 V 9 M 16 9 V 15 M 10 15 V 21"},
-                    {label: "插件面板", icon: "M 4 4 H 10 V 10 H 4 Z M 14 4 H 20 V 10 H 14 Z M 4 14 H 10 V 20 H 4 Z M 14 14 H 20 V 20 H 14 Z"}
+                    {label: "设置中心", icon: IconSet.SlidersHorizontal},
+                    {label: "插件面板", icon: IconSet.LayoutGrid}
                 ]: SidebarItem {
                     width: parent.width; y: index * 42px;
-                    label: entry.label; icon: entry.icon;
+                    label: entry.label;
+                    use-lucide: true;
+                    lucide-icon: entry.icon;
                     enabled: !root.blocked;
                     active: root.plugin == (index == 1);
                     activated => { if !self.active { root.navigate(); } }

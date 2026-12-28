@@ -63,6 +63,8 @@ pub(crate) struct Status {
     #[serde(skip)]
     overlay: Option<(rpc::PanelOverlay, Instant)>,
     #[serde(skip)]
+    pub options: lumi_sdk::OptionStates,
+    #[serde(skip)]
     panel_view: Option<rpc::PanelView>,
     #[serde(skip)]
     standalone_closed_seq: u64,
@@ -76,6 +78,7 @@ fn publish(status: &Mutex<Status>, state: &'static str, detail: impl Into<String
     status.detail = detail.into();
     if state != "running" {
         status.overlay = None;
+        status.options.clear();
         status.panel_view = None;
         status.widgets.clear();
     }
@@ -103,6 +106,7 @@ impl Worker {
             state: "starting",
             detail: String::new(),
             overlay: None,
+            options: Default::default(),
             panel_view: None,
             standalone_closed_seq: 0,
             widgets: BTreeMap::new(),
@@ -397,13 +401,21 @@ fn serve(
         WRITE,
     )?;
     let mut applied_revision = initial.revision;
+    let has_storage = candidate.manifest.id != "weather";
+    let plugin_id = candidate.manifest.id.as_str();
     pipe.send(
         &Message::call(
             None,
             rpc::SNAPSHOT,
             serde_json::to_value(HostSnapshot {
                 config: initial,
-                data_dir: (candidate.manifest.id != "weather").then(|| candidate.data_dir().to_owned()),
+                data_dir: has_storage.then(|| candidate.data_dir().to_owned()),
+                download_dir: has_storage
+                    .then(|| lumi_core::config::AppConfig::download_dir().join("plugins").join(plugin_id)),
+                cache_dir: has_storage
+                    .then(|| lumi_core::config::AppConfig::cache_dir().join("plugins").join(plugin_id)),
+                models_dir: has_storage
+                    .then(|| lumi_core::config::AppConfig::models_dir().join("plugins").join(plugin_id)),
             })?,
         ),
         WRITE,
@@ -599,6 +611,13 @@ fn serve(
                                     state.standalone_closed_seq.saturating_add(1);
                                 Ok(())
                             }
+                            "settings.options" => serde_json::from_value::<lumi_sdk::OptionStates>(call.params)
+                                .map_err(io::Error::from)
+                                .and_then(|states| {
+                                    lumi_sdk::validate_option_states(&candidate.manifest.settings_schema, &states)?;
+                                    status.lock().unwrap().options = states;
+                                    Ok(())
+                                }),
                             rpc::PANEL_RENDER => {
                                 if !candidate
                                     .manifest
@@ -935,6 +954,7 @@ fn overlay_answers_are_scoped_and_consumed_once() {
             state: "running",
             detail: String::new(),
             overlay: Some((overlay.clone(), Instant::now())),
+            options: Default::default(),
             panel_view: None,
             standalone_closed_seq: 0,
             widgets: BTreeMap::new(),
@@ -964,6 +984,7 @@ fn panel_view_skips_unchanged_revision_and_clears_when_stopped() {
         state: "running",
         detail: String::new(),
         overlay: None,
+        options: Default::default(),
         panel_view: Some(view.clone()),
         standalone_closed_seq: 0,
         widgets: BTreeMap::new(),

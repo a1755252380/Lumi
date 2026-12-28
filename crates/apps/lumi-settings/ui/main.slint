@@ -1,7 +1,8 @@
 import { AiGrantDialog } from "pages/ai_permissions.slint";
+import { Icon, IconDisplay, IconSet } from "@lucide";
 import {
     ProgressBar, SidebarIndicator, SidebarItem, Theme,
-    JellySegment, JellyToggle, QuietButton, TitleTabBar, VisualCard,
+    JellySegment, JellyToggle, QuietButton, TitleTabBar, VisualCard, HotkeyRecorder,
     OptionItem, TooltipHost, TooltipOverlay, Card as FieldCard, Drawer as SettingsDrawer
 } from "@aether-ui";
 export { DesktopEditor, WidgetPanelWindow, DesktopTile, EditorTask } from "pages/widget_editor.slint";
@@ -10,10 +11,10 @@ import { CompanionChatView } from "chat.slint";
 import { PersonaCard, PersonaDialog, PersonaDetailDialog } from "pages/persona.slint";
 import { SettingsFeedback } from "feedback.slint";
 import { ScrollView } from "std-widgets.slint";
-import { Settings, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow, ReleaseNoteBlock, DailyDate, DailyCountdownRow, DailyTodoRow } from "settings.slint";
+import { Settings, AiGrantRow, ConfiguredModelRow, Field, DeviceRow, PluginHotkeyRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow, ReleaseNoteBlock, DailyDate, DailyCountdownRow, DailyTodoRow } from "settings.slint";
 import { IslandMotionPage, IslandSlotsSection, IslandSimulation } from "pages/island_motion.slint";
 import { IslandLookPage } from "pages/island_look.slint";
-import { BubbleLanguagePage, AiServicePage } from "pages/bubble_language.slint";
+import { BubbleLanguagePage, AiServicePage, AiModelEditorDialog } from "pages/bubble_language.slint";
 import { SpectrumPage } from "pages/spectrum.slint";
 import { LyricsPage } from "pages/lyrics.slint";
 import { TaskbarSystemPage, TaskbarFocus } from "pages/taskbar_system.slint";
@@ -26,17 +27,17 @@ import { WeatherPage, WeatherJsonDrawer } from "pages/weather.slint";
 import { DailyToolsPage } from "pages/daily_tools.slint";
 import { QuotaPage, QuotaConnectionForm } from "pages/quota.slint";
 import { FieldList, FieldRow } from "fields.slint";
-import { Extensions, SidebarPlugin, ExtensionEntry, ExtensionRow, ExtensionField, StorePluginEntry, StorePluginRow, ExtensionsPage, FeatureForm, BuiltinFeaturePage, PluginDetailModal } from "pages/extensions.slint";
+import { Extensions, SidebarPlugin, ExtensionEntry, ExtensionField, StorePluginEntry, ExtensionsPage, RegistryButton, FeatureForm, BuiltinFeaturePage, PluginDetailModal } from "pages/extensions.slint";
 import { NativePanel, NativePanelAction, NativePanelInput, NativePanelFormRow, NativePanelBadge, NativePanelTextLine, NativePanelToggle, NativePanelTimelineBar, NativePanelListItem, NativePanelSection } from "native_panel.slint";
-export { Extensions, SidebarPlugin, ExtensionEntry, ExtensionRow, ExtensionField, StorePluginEntry, StorePluginRow, NativePanel, NativePanelAction, NativePanelInput, NativePanelFormRow, NativePanelBadge, NativePanelTextLine, NativePanelToggle, NativePanelTimelineBar, NativePanelListItem, NativePanelSection }
+export { Extensions, SidebarPlugin, ExtensionEntry, ExtensionField, StorePluginEntry, NativePanel, NativePanelAction, NativePanelInput, NativePanelFormRow, NativePanelBadge, NativePanelTextLine, NativePanelToggle, NativePanelTimelineBar, NativePanelListItem, NativePanelSection }
 import { SettingsDrawerForm, SettingsConfigModal, SettingsLogWindow, DeviceAuditWindow, ReleaseNotesView, AppUpdateCard, AppUpdateDialog } from "overlays.slint";
 export { Settings, Theme, AiGrantRow, Field, DeviceRow, WirelessDeviceIcon, WirelessDeviceRow, SupportedDeviceRow, MailRow, WeatherCityOption, BubblePoolRow, BubbleProviderItem, DeviceAuditRow, ReleaseNoteBlock, DailyDate, DailyCountdownRow, DailyTodoRow, OptionItem }
 
 
 component WindowButton inherits Rectangle {
-    in property <string> label;
     in property <string> command;
     in property <string> description;
+    in property <Icon> icon;
     callback activated;
     width: 28px;
     height: 24px;
@@ -46,14 +47,13 @@ component WindowButton inherits Rectangle {
     background: touch.has-hover ? (command == "close" ? #EF4444 : Theme.bg-card-hover) : transparent;
     accessible-role: button;
     accessible-label: description;
-    Text {
-        width: parent.width;
-        height: parent.height;
-        text: root.label;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        font-size: 17px;
-        color: touch.has-hover && root.command == "close" ? #FFFFFF : Theme.text-secondary;
+    IconDisplay {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        size: root.command == "maximize" ? 12px : 14px;
+        icon: root.icon;
+        stroke: touch.has-hover && root.command == "close" ? #FFFFFF : Theme.text-secondary;
+        stroke-width: root.command == "maximize" ? 1.8 : 2.0;
     }
     keyboard := FocusScope {
         key-pressed(event) => {
@@ -71,7 +71,7 @@ component WindowButton inherits Rectangle {
 }
 
 struct NavigationTab { label: string, page: int, section: int }
-struct NavigationGroup { label: string, icon: string, tabs: [NavigationTab], options: [OptionItem] }
+struct NavigationGroup { label: string, icon: Icon, icon-color: color, tabs: [NavigationTab], options: [OptionItem] }
 
 component CompareMaterial inherits FocusScope {
     width: 90px; height: 32px;
@@ -104,7 +104,16 @@ component MaterialPicker inherits FieldCard {
     VerticalLayout {
         padding: Theme.row-inset; spacing: Theme.item-gap;
         HorizontalLayout {
-            spacing: Theme.item-gap;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                IconDisplay {
+                    size: 15px;
+                    icon: IconSet.Palette;
+                    stroke: Theme.accent-text;
+                    stroke-width: 1.9;
+                }
+            }
             Text { text: "设置中心材质"; font-size: Theme.heading-size; font-weight: 600; color: Theme.text-primary; vertical-alignment: center; horizontal-stretch: 1; }
             Text { text: "窗口 · " + root.names[Settings.source-index]; color: Theme.text-secondary; font-size: Theme.body-size; vertical-alignment: center; }
         }
@@ -173,23 +182,23 @@ component MaterialPicker inherits FieldCard {
                     border-width: 1px; border-color: Theme.dark-mode ? #ffffff2e : #0f172a1f;
                     current-tag := Text {
                         width: parent.width; height: parent.height;
-                        text: "当前"; font-size: 10px; font-weight: 600;
+                        text: "当前"; font-size: 10px; font-family: Theme.font-sans; font-weight: 600;
                         color: Theme.text-primary;
                         horizontal-alignment: center; vertical-alignment: center;
                     }
                 }
                 if sample.active: Rectangle {
                     width: 20px; height: 20px; x: sample.width - 28px; y: 8px; border-radius: 10px; background: Theme.accent-primary;
-                    Path {
-                        x: 4px; y: 4px; width: 12px; height: 12px;
-                        viewbox-width: 12; viewbox-height: 12;
+                    IconDisplay {
+                        x: 4px;
+                        y: 4px;
+                        size: 12px;
+                        icon: IconSet.Check;
                         stroke: Theme.accent-ink;
-                        stroke-width: 2px;
-                        fill: transparent;
-                        commands: "M 2.2 6.2 L 5.0 9.0 L 10.0 3.2";
+                        stroke-width: 2.4;
                     }
                 }
-                Text { y: parent.height - 26px; width: parent.width; horizontal-alignment: center; font-size: Theme.caption-size; font-weight: parent.active && Theme.seamless ? 650 : 400; color: parent.active ? (Theme.seamless ? Theme.text-primary : Theme.accent-text) : Theme.text-primary; text: root.names[parent.idx]; }
+                Text { y: parent.height - 26px; width: parent.width; horizontal-alignment: center; font-size: Theme.caption-size; font-family: Theme.font-sans; font-weight: parent.active && Theme.seamless ? 650 : 400; color: parent.active ? (Theme.seamless ? Theme.text-primary : Theme.accent-text) : Theme.text-primary; text: root.names[parent.idx]; }
             }
         }
         HorizontalLayout {
@@ -231,7 +240,7 @@ component CustomBackgroundCard inherits FieldCard {
                 width: parent.width;
                 height: parent.height;
                 text: "默认";
-                font-size: 11px;
+                font-size: 11px; font-family: Theme.font-sans;
                 font-weight: 600;
                 color: (Theme.dark-mode || Settings.source-index == 5 || Settings.source-index == 6) ? #FFFFFFE0 : #182334C8;
                 horizontal-alignment: center;
@@ -243,17 +252,30 @@ component CustomBackgroundCard inherits FieldCard {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 3px;
-            Text {
-                text: "自定义窗口背景照片";
-                font-size: Theme.body-size;
-                font-weight: 600;
-                color: Theme.text-primary;
+            HorizontalLayout {
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    IconDisplay {
+                        size: 14px;
+                        icon: IconSet.Image;
+                        stroke: Theme.text-secondary;
+                        stroke-width: 1.9;
+                    }
+                }
+                Text {
+                    text: "自定义窗口背景照片";
+                    font-size: Theme.body-size;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
             }
             Text {
                 text: Settings.custom-bg-busy ? "正在处理照片并适配当前材质..."
                     : Settings.custom-bg-has ? "当前：" + Settings.custom-bg-name + " · 已按材质自动适配磨砂与对比度"
                     : "导入本地照片作为窗口底图（支持 PNG / JPG / WebP / BMP），仅本机保存";
-                font-size: Theme.caption-size;
+                font-size: Theme.caption-size; font-family: Theme.font-sans;
                 color: Theme.text-secondary;
                 wrap: word-wrap;
             }
@@ -479,7 +501,7 @@ export component SettingsCenter inherits Window {
     min-height: 610px;
     preferred-width: 1420px;
     preferred-height: 860px;
-    default-font-family: "MiSans";
+    default-font-family: "ChillRoundM";
     background: Theme.bg-canvas;
 
     out property <length> extension-content-x: content.x;
@@ -491,11 +513,11 @@ export component SettingsCenter inherits Window {
     out property <length> plugin-panel-width: max(0px, content.width - root.plugin-panel-left-inset - 6px);
     out property <length> plugin-panel-height: max(0px, content.height - header.height - 6px);
     out property <bool> panel-covered: root.covered;
-    private property <string> extensions-icon: "M 4 4 H 10 V 10 H 4 Z M 14 4 H 20 V 10 H 14 Z M 4 14 H 10 V 20 H 4 Z M 14 14 H 20 V 20 H 14 Z";
     private property <[NavigationGroup]> nav: [
         {
             label: "灵动岛",
-            icon: "M 3 7 H 15 A 5 5 0 0 1 15 17 H 3 A 5 5 0 0 1 3 7 Z M 6 12 H 7 M 11 12 H 12",
+            icon: IconSet.Sparkles,
+            icon-color: Theme.dark-mode ? #60A5FA : #3B82F6,
             tabs: [
                 { label: "外观与布局", page: 1, section: 0 }, { label: "插槽与内容", page: 1, section: 1 },
                 { label: "交互与避让", page: 0, section: 0 }, { label: "桌面陪伴", page: 1, section: 2 },
@@ -509,7 +531,8 @@ export component SettingsCenter inherits Window {
         },
         {
             label: "轻语",
-            icon: "M 5 4 H 19 Q 21 4 21 6 V 15 Q 21 17 19 17 H 11 L 6 21 V 17 H 5 Q 3 17 3 15 V 6 Q 3 4 5 4 Z M 8 10 H 16",
+            icon: IconSet.MessageCircle,
+            icon-color: Theme.dark-mode ? #22D3EE : #0891B2,
             tabs: [
                 { label: "轻语", page: 18, section: 0 }
             ],
@@ -519,7 +542,8 @@ export component SettingsCenter inherits Window {
         },
         {
             label: "桌面美学",
-            icon: "M 3 4 H 21 V 17 H 3 Z M 8 21 H 16 M 12 17 V 21",
+            icon: IconSet.Monitor,
+            icon-color: Theme.dark-mode ? #A78BFA : #7C3AED,
             tabs: [
                 { label: "主题中心", page: 17, section: 0 }, { label: "Dock 栏", page: 4, section: 0 },
                 { label: "桌面效果", page: 17, section: 1 }, { label: "任务栏", page: 3, section: 0 },
@@ -533,7 +557,8 @@ export component SettingsCenter inherits Window {
         },
         {
             label: "外设声场",
-            icon: "M 4 18 V 12 A 8 8 0 0 1 20 12 V 18 M 4 13 H 8 V 20 H 4 Z M 16 13 H 20 V 20 H 16 Z",
+            icon: IconSet.Headphones,
+            icon-color: Theme.dark-mode ? #F472B6 : #DB2777,
             tabs: [
                 { label: "无线外设", page: 6 }, { label: "音频与快捷键", page: 5 }
             ],
@@ -543,7 +568,8 @@ export component SettingsCenter inherits Window {
         },
         {
             label: "日常管家",
-            icon: "M 3 6 A 9 3 0 1 0 21 6 A 9 3 0 1 0 3 6 M 3 6 V 17 A 9 3 0 0 0 21 17 V 6 M 3 12 A 9 3 0 0 0 21 12",
+            icon: IconSet.CalendarClock,
+            icon-color: Theme.dark-mode ? #FBBF24 : #D97706,
             tabs: [
                 { label: "AI 额度", page: 9 }, { label: "邮箱监控", page: 8, section: 0 }, { label: "天气服务", page: 8, section: 2 }, { label: "日常工具", page: 8, section: 1 }
             ],
@@ -553,7 +579,8 @@ export component SettingsCenter inherits Window {
         },
         {
             label: "智脑",
-            icon: "M 7 7 H 17 V 17 H 7 Z M 10 10 H 14 V 14 H 10 Z M 10 3 V 7 M 14 3 V 7 M 10 17 V 21 M 14 17 V 21 M 3 10 H 7 M 3 14 H 7 M 17 10 H 21 M 17 14 H 21",
+            icon: IconSet.Cpu,
+            icon-color: Theme.dark-mode ? #818CF8 : #4F46E5,
             tabs: [
                 { label: "AI 调度", page: 13 }, { label: "人格管理", page: 14 }, { label: "快捷键", page: 15 }
             ],
@@ -563,7 +590,8 @@ export component SettingsCenter inherits Window {
         },
         {
             label: "偏好",
-            icon: "M 4 6 H 20 M 4 12 H 20 M 4 18 H 20 M 8 3 V 9 M 16 9 V 15 M 10 15 V 21",
+            icon: IconSet.SlidersHorizontal,
+            icon-color: Theme.dark-mode ? #34D399 : #059669,
             tabs: [
                 { label: "界面与主题", page: 10 }, { label: "常规", page: 10, section: 1 },
                 { label: "外部联动", page: 10, section: 2 }, { label: "数据与维护", page: 10, section: 3 }
@@ -635,6 +663,7 @@ export component SettingsCenter inherits Window {
         }
     }
     public function form-finished(ok: bool) {
+        if ok && Settings.ai-model-editor-open { Settings.ai-model-editor-open = false; }
         if ok && root.pending-leave-kind != "" { root.proceed-pending(); }
         else { root.clear-pending(); }
     }
@@ -897,7 +926,7 @@ export component SettingsCenter inherits Window {
                             }
                             Text {
                                 text: "Desktop Companion";
-                                font-size: 9px;
+                                font-size: 9px; font-family: Theme.font-sans;
                                 font-weight: 500;
                                 letter-spacing: 0.2px;
                                 color: Theme.text-muted;
@@ -915,7 +944,7 @@ export component SettingsCenter inherits Window {
                             width: parent.width - 24px;
                             height: parent.height;
                             text: "核心";
-                            font-size: 11px;
+                            font-size: 11px; font-family: Theme.font-sans;
                             font-weight: 600;
                             color: Theme.text-muted;
                             vertical-alignment: center;
@@ -932,7 +961,10 @@ export component SettingsCenter inherits Window {
                             y: index * 42px;
                             width: parent.width;
                             label: section.label;
-                            icon: section.icon;
+                            use-lucide: true;
+                            lucide-icon: section.icon;
+                            has-icon-color: true;
+                            icon-color: section.icon-color;
                             active: index == root.group && root.default-nav-active;
                             enabled: !root.covered;
                             activated => {
@@ -960,7 +992,7 @@ export component SettingsCenter inherits Window {
                             width: parent.width - 24px;
                             height: parent.height;
                             text: "拓展";
-                            font-size: 11px;
+                            font-size: 11px; font-family: Theme.font-sans;
                             font-weight: 600;
                             color: Theme.text-muted;
                             vertical-alignment: center;
@@ -969,7 +1001,10 @@ export component SettingsCenter inherits Window {
                     SidebarItem {
                         width: parent.width;
                         label: "扩展中心";
-                        icon: root.extensions-icon;
+                        use-lucide: true;
+                        lucide-icon: IconSet.LayoutGrid;
+                        has-icon-color: true;
+                        icon-color: Theme.dark-mode ? #38BDF8 : #0284C7;
                         active: root.page == 11;
                         show-active-bg: true;
                         enabled: !root.covered;
@@ -994,10 +1029,18 @@ export component SettingsCenter inherits Window {
                             width: parent.visible-width;
                             height: self.preferred-height;
                             spacing: 4px;
-                            for plugin in Extensions.sidebar-plugins: SidebarItem {
+                            for plugin[index] in Extensions.sidebar-plugins: SidebarItem {
                                 width: parent.width;
                                 label: plugin.title;
-                                icon: plugin.icon != "" ? plugin.icon : root.extensions-icon;
+                                use-lucide: plugin.icon == "";
+                                lucide-icon: IconSet.Puzzle;
+                                icon: plugin.icon;
+                                has-icon-color: true;
+                                icon-color: Math.mod(index, 5) == 0 ? (Theme.dark-mode ? #2DD4BF : #0D9488)
+                                    : Math.mod(index, 5) == 1 ? (Theme.dark-mode ? #FB923C : #EA580C)
+                                    : Math.mod(index, 5) == 2 ? (Theme.dark-mode ? #C084FC : #9333EA)
+                                    : Math.mod(index, 5) == 3 ? (Theme.dark-mode ? #60A5FA : #2563EB)
+                                    : (Theme.dark-mode ? #FB7185 : #E11D48);
                                 active: root.page == 12 && Extensions.feature-id == plugin.id;
                                 show-active-bg: true;
                                 enabled: !Extensions.busy && !root.covered;
@@ -1030,16 +1073,16 @@ export component SettingsCenter inherits Window {
                             spacing: 6px;
                             VerticalLayout {
                                 alignment: center;
-                                Rectangle {
-                                    width: 7px;
-                                    height: 7px;
-                                    border-radius: 3.5px;
-                                    background: Theme.accent-primary;
+                                IconDisplay {
+                                    size: 13px;
+                                    icon: IconSet.CircleArrowUp;
+                                    stroke: Theme.accent-primary;
+                                    stroke-width: 2.1;
                                 }
                             }
                             Text {
                                 text: "发现新版本 v" + Settings.app-update-version;
-                                font-size: 12px;
+                                font-size: 12px; font-family: Theme.font-sans;
                                 font-weight: 600;
                                 color: Theme.accent-text;
                                 overflow: elide;
@@ -1047,7 +1090,7 @@ export component SettingsCenter inherits Window {
                         }
                         Text {
                             text: Settings.app-update-downloading ? "正在自动更新…" : "点击前往自动更新 →";
-                            font-size: 11px;
+                            font-size: 11px; font-family: Theme.font-sans;
                             color: Theme.text-secondary;
                             overflow: elide;
                         }
@@ -1076,25 +1119,19 @@ export component SettingsCenter inherits Window {
                             spacing: 6px;
                             VerticalLayout {
                                 alignment: center;
-                                Path {
-                                    width: 14px;
-                                    height: 14px;
-                                    viewbox-width: 24;
-                                    viewbox-height: 24;
+                                IconDisplay {
+                                    size: 14px;
                                     stroke: Theme.text-secondary;
-                                    stroke-width: 1.9px;
-                                    fill: transparent;
-                                    commands: Settings.theme-mode == 1
-                                        ? "M 12 7 A 5 5 0 1 0 12 17 A 5 5 0 1 0 12 7 M 12 1 V 3 M 12 21 V 23 M 4.2 4.2 L 5.6 5.6 M 18.4 18.4 L 19.8 19.8 M 1 12 H 3 M 21 12 H 23 M 4.2 19.8 L 5.6 18.4 M 18.4 5.6 L 19.8 4.2"
-                                        : Settings.theme-mode == 2
-                                        ? "M 21 12.8 A 9 9 0 1 1 11.2 3 A 7 7 0 0 0 21 12.8 Z"
-                                        : "M 3 4 H 21 V 16 H 3 Z M 8 20 H 16 M 12 16 V 20";
+                                    stroke-width: 1.9;
+                                    icon: Settings.theme-mode == 1 ? IconSet.Sun
+                                        : Settings.theme-mode == 2 ? IconSet.Moon
+                                        : IconSet.Monitor;
                                 }
                             }
                             Text {
                                 text: Settings.theme-mode == 1 ? "浅色" : Settings.theme-mode == 2 ? "深色" : "跟随系统";
                                 color: Theme.text-secondary;
-                                font-size: 12px;
+                                font-size: 12px; font-family: Theme.font-sans;
                                 font-weight: 500;
                                 vertical-alignment: center;
                             }
@@ -1105,10 +1142,13 @@ export component SettingsCenter inherits Window {
                         label: "配置目录"; label-visible: false;
                         ghost: true; width: 32px; height: 32px;
                         activated => { Settings.action("directory"); }
-                        Path {
-                            x: 8px; y: 8px; width: 16px; height: 16px;
-                            viewbox-width: 24; viewbox-height: 24; stroke: Theme.text-secondary; stroke-width: 1.8px;
-                            commands: "M 3 8 Q 3 6 5 6 H 9 L 11 8 H 19 Q 21 8 21 10 V 17 Q 21 19 19 19 H 5 Q 3 19 3 17 Z";
+                        IconDisplay {
+                            x: 8px;
+                            y: 8px;
+                            size: 16px;
+                            icon: IconSet.FolderOpen;
+                            stroke: Theme.text-secondary;
+                            stroke-width: 1.8;
                         }
                     }
                 }
@@ -1144,15 +1184,28 @@ export component SettingsCenter inherits Window {
                     y: 0px;
                     height: header.row-size;
                     spacing: 10px;
-                    Text {
-                        text: root.page == 12 ? Extensions.active-plugin.title : root.page == 11 ? "扩展中心" : root.nav[root.group].label;
-                        max-width: 240px;
-                        overflow: elide;
-                        font-size: 16px;
-                        font-weight: 700;
-                        color: Theme.text-primary;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        spacing: 8px;
                         horizontal-stretch: 0;
+                        VerticalLayout {
+                            alignment: center;
+                            IconDisplay {
+                                size: 16px;
+                                icon: root.page == 12 ? IconSet.Puzzle : root.page == 11 ? IconSet.LayoutGrid : root.nav[root.group].icon;
+                                stroke: Theme.accent-text;
+                                stroke-width: 2.0;
+                            }
+                        }
+                        Text {
+                            text: root.page == 12 ? Extensions.active-plugin.title : root.page == 11 ? "扩展中心" : root.nav[root.group].label;
+                            max-width: 240px;
+                            overflow: elide;
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                            horizontal-stretch: 0;
+                        }
                     }
                     Rectangle { horizontal-stretch: 1; min-width: 16px; }
                     VerticalLayout {
@@ -1163,9 +1216,9 @@ export component SettingsCenter inherits Window {
                         alignment: center;
                         HorizontalLayout {
                             spacing: 4px;
-                            WindowButton { label: "−"; command: "minimize"; description: "最小化"; activated => { Settings.action("minimize"); } }
-                            WindowButton { label: "□"; command: "maximize"; description: "最大化或还原"; activated => { Settings.action("maximize"); } }
-                            WindowButton { label: "×"; command: "close"; description: "关闭"; activated => { root.request-close-window(); } }
+                            WindowButton { icon: IconSet.Minus; command: "minimize"; description: "最小化"; activated => { Settings.action("minimize"); } }
+                            WindowButton { icon: IconSet.Square; command: "maximize"; description: "最大化或还原"; activated => { Settings.action("maximize"); } }
+                            WindowButton { icon: IconSet.X; command: "close"; description: "关闭"; activated => { root.request-close-window(); } }
                         }
                     }
                 }
@@ -1191,15 +1244,15 @@ export component SettingsCenter inherits Window {
                     y: header.row-size + 2px;
                     height: 44px;
                     width: min(self.preferred-width, max(120px, header.width - Theme.body-inset * 2));
-                    selected: Extensions.active-tab;
+                    selected: 1 - Extensions.active-tab;
                     options: [
-                        { label: "已安装", enabled: !Extensions.busy, selected: Extensions.active-tab == 0 },
-                        { label: "插件市场", enabled: !Extensions.busy, selected: Extensions.active-tab == 1 }
+                        { label: "插件市场", enabled: !Extensions.busy, selected: Extensions.active-tab == 1 },
+                        { label: "已安装", enabled: !Extensions.busy, selected: Extensions.active-tab == 0 }
                     ];
                     changed(tab) => {
                         TooltipHost.dismiss();
-                        Extensions.active-tab = tab;
-                        Extensions.request(tab == 0 ? "list" : "store_list", "");
+                        Extensions.active-tab = 1 - tab;
+                        Extensions.request(tab == 1 ? "list" : "store_list", "");
                     }
                 }
                 if root.nav-tabs-visible: TitleTabBar {
@@ -1248,7 +1301,7 @@ export component SettingsCenter inherits Window {
                                 Text {
                                     text: "有未保存修改";
                                     color: Theme.accent-text;
-                                    font-size: 11.5px;
+                                    font-size: 11.5px; font-family: Theme.font-sans;
                                     font-weight: 500;
                                     vertical-alignment: center;
                                 }
@@ -1275,17 +1328,9 @@ export component SettingsCenter inherits Window {
                             }
                         }
                     }
-                    if root.page == 11 && Extensions.active-tab == 1 && (Extensions.updatable-count > 0 || (Extensions.busy && Extensions.busy-operation == "store_update_all")): VerticalLayout {
+                    if root.page == 11 && Extensions.active-tab == 1: VerticalLayout {
                         alignment: center;
-                        QuietButton {
-                            label: Extensions.busy && Extensions.busy-operation == "store_update_all"
-                                ? "更新中 (\{Extensions.batch-update-index}/\{Extensions.batch-update-total})…"
-                                : "全部更新 (\{Extensions.updatable-count})";
-                            emphasized: true;
-                            width: self.min-width; height: 28px;
-                            enabled: !Extensions.busy && Extensions.updatable-count > 0;
-                            activated => { Extensions.request("store_update_all", ""); }
-                        }
+                        RegistryButton { width: self.min-width; height: 28px; }
                     }
                     if root.page == 11: VerticalLayout {
                         alignment: center;
@@ -1449,7 +1494,7 @@ export component SettingsCenter inherits Window {
                     Text {
                         text: "设置未写入，请检查配置文件后重试";
                         color: Theme.danger;
-                        font-size: 12.5px;
+                        font-size: 12.5px; font-family: Theme.font-sans;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                         overflow: elide;
@@ -1548,7 +1593,73 @@ export component SettingsCenter inherits Window {
                     if Settings.page == 8 && root.section == 2: WeatherPage {}
                     if Settings.page == 13: AiServicePage {}
                     if Settings.page == 14: PersonaCard {}
-                    if Settings.page == 15: FieldList {}
+                    if Settings.page == 15: VerticalLayout {
+                        spacing: Theme.section-gap;
+                        FieldList {}
+                        if Settings.plugin-hotkeys.length > 0: VerticalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "插件快捷键";
+                                color: Theme.text-secondary;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+                            FieldCard {
+                                for hk[index] in Settings.plugin-hotkeys: VerticalLayout {
+                                    if index > 0: Rectangle { height: 1px; background: Theme.border-subtle; }
+                                    HorizontalLayout {
+                                        min-height: Theme.row-height;
+                                        padding-left: Theme.row-inset;
+                                        padding-right: Theme.row-inset;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 12px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 2px;
+                                            Text {
+                                                text: hk.plugin-name + " · " + hk.label;
+                                                color: Theme.text-primary;
+                                                font-size: 13px;
+                                                font-weight: 500;
+                                            }
+                                            if hk.description != "": Text {
+                                                text: hk.description;
+                                                color: Theme.text-muted;
+                                                font-size: 11px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            HotkeyRecorder {
+                                                width: 170px;
+                                                value: hk.value;
+                                                recorded(key) => { Settings.record-plugin-hotkey(hk.key, key); }
+                                            }
+                                        }
+                                        if hk.is-custom: VerticalLayout {
+                                            alignment: center;
+                                            QuietButton {
+                                                label: "恢复默认";
+                                                height: 28px;
+                                                activated => { Settings.reset-plugin-hotkey(hk.key); }
+                                            }
+                                        }
+                                        if hk.value != "": VerticalLayout {
+                                            alignment: center;
+                                            QuietButton {
+                                                label: "解绑";
+                                                height: 28px;
+                                                activated => { Settings.clear-plugin-hotkey(hk.key); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if Settings.page == 8 && root.section == 1: DailyToolsPage {}
                     if Settings.page == 9: QuotaPage {}
                     if Settings.page == 10 && root.section == 0: FieldCard {
@@ -1639,7 +1750,7 @@ export component SettingsCenter inherits Window {
                                                     height: parent.height;
                                                     text: "可更新 v" + Settings.app-update-version;
                                                     color: Theme.accent-text;
-                                                    font-size: 10.5px;
+                                                    font-size: 10.5px; font-family: Theme.font-sans;
                                                     font-weight: 600;
                                                     horizontal-alignment: center;
                                                     vertical-alignment: center;
@@ -1651,7 +1762,7 @@ export component SettingsCenter inherits Window {
                                     Text {
                                         text: Settings.app-update-status != "" ? Settings.app-update-status : "从 GitHub 检查并自动更新";
                                         color: Settings.app-update-available ? Theme.accent-text : Theme.text-secondary;
-                                        font-size: 12px;
+                                        font-size: 12px; font-family: Theme.font-sans;
                                         wrap: word-wrap;
                                     }
                                 }
@@ -1695,7 +1806,7 @@ export component SettingsCenter inherits Window {
                                 HorizontalLayout {
                                     Text {
                                         text: Settings.app-update-status != "" ? Settings.app-update-status : "正在下载更新…";
-                                        font-size: 11.5px;
+                                        font-size: 11.5px; font-family: Theme.font-sans;
                                         color: Theme.accent-text;
                                         horizontal-stretch: 1;
                                         overflow: elide;
@@ -1717,7 +1828,7 @@ export component SettingsCenter inherits Window {
                                     spacing: 4px;
                                     Text {
                                         text: "更新说明";
-                                        font-size: 11.5px;
+                                        font-size: 11.5px; font-family: Theme.font-sans;
                                         font-weight: 600;
                                         color: Theme.text-secondary;
                                     }
@@ -1783,13 +1894,13 @@ export component SettingsCenter inherits Window {
             if Settings.bubble-ai-pool-summary != "": Text {
                 text: Settings.bubble-ai-pool-summary;
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 wrap: word-wrap;
             }
             if Settings.bubble-ai-status != "": Text {
                 text: Settings.bubble-ai-status;
                 color: Theme.accent-text;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 wrap: word-wrap;
             }
             if Settings.bubble-ai-pool-rows.length == 0: Rectangle {
@@ -1802,7 +1913,7 @@ export component SettingsCenter inherits Window {
                     x: 12px;
                     text: Settings.refill-model-ready ? "暂无缓存文案，点击「立即补货」生成" : "未配置 AI 模型，请先前往「AI 调度」完成配置后再补货";
                     color: Theme.text-muted;
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     wrap: word-wrap;
@@ -1827,13 +1938,13 @@ export component SettingsCenter inherits Window {
                             Text {
                                 text: item.domain + " · " + item.style;
                                 color: Theme.accent-text;
-                                font-size: 11px;
+                                font-size: 11px; font-family: Theme.font-sans;
                                 font-weight: 600;
                             }
                             Text {
                                 text: item.remaining;
                                 color: Theme.text-muted;
-                                font-size: 11px;
+                                font-size: 11px; font-family: Theme.font-sans;
                             }
                             Rectangle { horizontal-stretch: 1; }
                         }
@@ -1928,6 +2039,7 @@ export component SettingsCenter inherits Window {
     }
 
     if Settings.ai-editor-open: AiGrantDialog { width: root.width; height: root.height; }
+    if Settings.ai-model-editor-open: AiModelEditorDialog { width: root.width; height: root.height; }
     update-modal := AppUpdateDialog {
         width: root.width; height: root.height;
         opened: Settings.app-update-modal-open;
@@ -1979,7 +2091,7 @@ export component SettingsCenter inherits Window {
         drop-shadow-blur: 16px;
         status-label := Text {
             x: 16px; width: parent.width - 32px; height: parent.height;
-            text: root.status-display; color: Theme.island-fg; font-size: 12px;
+            text: root.status-display; color: Theme.island-fg; font-size: 12px; font-family: Theme.font-sans;
             vertical-alignment: center; horizontal-alignment: center; overflow: elide;
         }
     }
@@ -1999,7 +2111,7 @@ export component AppUpdatePromptWindow inherits Window {
     min-height: 440px;
     preferred-width: 700px;
     preferred-height: 640px;
-    default-font-family: "MiSans";
+    default-font-family: "ChillRoundM";
     background: Theme.bg-card;
 
     in property <string> current-version;

@@ -8,16 +8,20 @@
   "runtime": "Data",
   "entry": "plugin-salary.exe",
   "icon": {
+    "cover": {
+      "file": "assets/cover.png",
+      "vector": "assets/cover.svg"
+    },
     "key": "coins",
-    "file": "assets/icon.png",
+    "file": "assets/cover.svg",
     "accent": "#F5C16C"
   },
   "summary": "在灵动岛查看今日、当月和本年收入估算。",
   "description": "在灵动岛的「扩展 → 收入」查看当日、月度和年度估算，点击卡片隐藏收入或记录带薪休息。按当前月薪和排班回算，单日加班可覆盖默认时长。",
   "highlights": [
-    "支持弹性工时与大小周实时收益估算",
-    "灵动岛进度条与下班倒计时联动",
-    "发薪日倒计时、收入里程碑和一键隐藏金额"
+    "弹性工时估算",
+    "下班倒计时",
+    "一键隐藏金额"
   ],
   "latest_change": "新增收入页、带薪休息计时、午休扣除和单日加班记录。",
   "protocol": {

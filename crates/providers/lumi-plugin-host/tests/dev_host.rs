@@ -415,6 +415,17 @@ fn plugin() -> io::Result<()> {
             result => result?,
         };
         let Message::Call(call) = frame else { continue };
+        if matches!(call.method.as_str(), "settings.query" | "settings.action") {
+            let disabled = call.method == "settings.query";
+            if !disabled {
+                assert_eq!(call.params, json!({"key":"model","action":"download"}));
+            }
+            client.notify("settings.options", json!({"model":[
+                {"value":"auto","disabled":false},
+                {"value":"local","disabled":disabled,"hint":if disabled {"未下载"} else {""}}
+            ]}))?;
+            continue;
+        }
         if call.method == rpc::PERSONA_CHANGED {
             assert_eq!(id, "fixture-8");
             let state: rpc::PersonaBinding = serde_json::from_value(call.params)?;
@@ -475,7 +486,11 @@ fn managed_plugins() -> Result<(), Box<dyn std::error::Error>> {
                 "autostart": true,
                 "capabilities": if index==8 {vec![rpc::PERSONA_BINDING]} else if index==1 {vec![lumi_sdk::surface::CAPABILITY]} else {vec![]},
                 "entry": filename, "protocol": {"min": 1, "max": 1},
-                "settings_schema": [{"key": "label", "label": "Label", "type": "text", "default": "first"}],
+                "settings_schema": [
+                    {"key":"label","label":"Label","type":"text","default":"first"},
+                    {"key":"model","label":"Model","type":"enum","options":["auto","local"],
+                     "default":"auto","dynamic_options":true,"actions":[{"id":"download","label":"下载"}]}
+                ],
                 "slots": [
                     {"id": "exclusive", "mode": "exclusive", "group": "sample", "template": "status", "action": "refresh"},
                     {"id": "queued", "mode": "queued", "group": "sample", "template": "status"},
@@ -580,13 +595,17 @@ fn managed_plugins() -> Result<(), Box<dyn std::error::Error>> {
         .arg(std::process::id().to_string())
         .status()?;
     assert!(probe.success());
-    let new = call(
-        &endpoint,
-        "config.write",
-        json!({"id": id, "config": {
-            "schema_version": 1, "revision": 0, "values": {"label": "second"}
-        }}),
-    )?;
+    call(&endpoint, "config.options", json!({"id":id,"refresh":true}))?;
+    let disabled = || call(&endpoint, "config.options", json!({"id":id})).ok()?["model"][1]["disabled"].as_bool();
+    wait_until(|| disabled().filter(|v| *v));
+    let edit = json!({"id": id, "config": {
+        "schema_version": 1, "revision": 0, "values": {"label":"second","model":"local"}
+    }});
+    assert!(call(&endpoint, "config.write", edit.clone()).is_err());
+    assert!(call(&endpoint, "config.action", json!({"id":id,"key":"model","action":"unknown"})).is_err());
+    call(&endpoint, "config.action", json!({"id":id,"key":"model","action":"download"}))?;
+    wait_until(|| disabled().filter(|v| !*v));
+    let new = call(&endpoint, "config.write", edit)?;
     assert_eq!(new["config"]["revision"], 1);
     assert_eq!(new["queued"], true);
     assert_eq!(

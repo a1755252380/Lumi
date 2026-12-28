@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { OptionItem, OptionNavigation } from "navigation.slint";
 import { Theme } from "theme.slint";
+import { IconDisplay, IconSet } from "@lucide";
 
 export struct SettingSelectOption { label: string, value: int }
 
@@ -50,7 +51,7 @@ component SelectOptionRow inherits Rectangle {
         width: parent.width - self.x - (root.selected ? 24px : 10px);
         height: parent.height;
         text: root.label;
-        font-size: 12.5px;
+        font-size: 12.5px; font-family: Theme.font-sans;
         font-weight: root.selected ? 600 : 400;
         color: !root.enabled ? Theme.text-muted : root.selected ? Theme.accent-text : Theme.text-primary;
         vertical-alignment: center;
@@ -58,17 +59,13 @@ component SelectOptionRow inherits Rectangle {
         accessible-role: none;
     }
 
-    if root.selected: Path {
-        x: parent.width - 21px;
+    if root.selected: IconDisplay {
+        x: parent.width - 22px;
         y: (parent.height - self.height) / 2;
-        width: 11px;
-        height: 9px;
-        viewbox-width: 12;
-        viewbox-height: 10;
-        commands: "M 1.5 5.2 L 4.6 8.2 L 10.5 1.8";
+        size: 13px;
+        icon: IconSet.Check;
         stroke: Theme.accent-primary;
-        stroke-width: 1.8px;
-        fill: transparent;
+        stroke-width: 2.2;
     }
 
     option-touch := TouchArea {
@@ -139,22 +136,18 @@ export component SettingSelect inherits Rectangle {
         text: root.current-text;
         vertical-alignment: center;
         overflow: elide;
-        font-size: 12.5px;
+        font-size: 12.5px; font-family: Theme.font-sans;
         color: root.enabled && root.current-index >= 0 ? Theme.text-primary : Theme.text-secondary;
         accessible-role: none;
     }
 
-    Path {
-        x: parent.width - 21px;
+    IconDisplay {
+        x: parent.width - 23px;
         y: (parent.height - self.height) / 2;
-        width: 10px;
-        height: 6px;
-        viewbox-width: 10;
-        viewbox-height: 6;
-        commands: root.popup-has-focus ? "M 1 5 L 5 1 L 9 5" : "M 1 1 L 5 5 L 9 1";
+        size: 14px;
+        icon: root.popup-has-focus ? IconSet.ChevronUp : IconSet.ChevronDown;
         stroke: root.popup-has-focus ? Theme.accent-primary : Theme.text-secondary;
-        stroke-width: 1.6px;
-        fill: transparent;
+        stroke-width: 2.0;
     }
 
     trigger := FocusScope {
@@ -305,22 +298,18 @@ export component StringSelect inherits Rectangle {
         text: root.display-text;
         vertical-alignment: center;
         overflow: elide;
-        font-size: 12.5px;
+        font-size: 12.5px; font-family: Theme.font-sans;
         color: root.enabled && root.display-text != root.placeholder ? Theme.text-primary : Theme.text-secondary;
         accessible-role: none;
     }
 
-    Path {
-        x: parent.width - 20px;
+    IconDisplay {
+        x: parent.width - 22px;
         y: (parent.height - self.height) / 2;
-        width: 10px;
-        height: 6px;
-        viewbox-width: 10;
-        viewbox-height: 6;
-        commands: root.popup-has-focus ? "M 1 5 L 5 1 L 9 5" : "M 1 1 L 5 5 L 9 1";
+        size: 14px;
+        icon: root.popup-has-focus ? IconSet.ChevronUp : IconSet.ChevronDown;
         stroke: root.popup-has-focus ? Theme.accent-primary : Theme.text-secondary;
-        stroke-width: 1.6px;
-        fill: transparent;
+        stroke-width: 2.0;
     }
 
     trigger := FocusScope {
@@ -473,22 +462,18 @@ export component OptionSelect inherits Rectangle {
         text: root.current-text;
         vertical-alignment: center;
         overflow: elide;
-        font-size: 12.5px;
+        font-size: 12.5px; font-family: Theme.font-sans;
         color: root.enabled ? Theme.text-primary : Theme.text-muted;
         accessible-role: none;
     }
 
-    Path {
-        x: parent.width - 20px;
+    IconDisplay {
+        x: parent.width - 22px;
         y: (parent.height - self.height) / 2;
-        width: 10px;
-        height: 6px;
-        viewbox-width: 10;
-        viewbox-height: 6;
-        commands: root.popup-has-focus ? "M 1 5 L 5 1 L 9 5" : "M 1 1 L 5 5 L 9 1";
+        size: 14px;
+        icon: root.popup-has-focus ? IconSet.ChevronUp : IconSet.ChevronDown;
         stroke: root.popup-has-focus ? Theme.accent-primary : Theme.text-secondary;
-        stroke-width: 1.6px;
-        fill: transparent;
+        stroke-width: 2.0;
     }
 
     trigger := FocusScope {

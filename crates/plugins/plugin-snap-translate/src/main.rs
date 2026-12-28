@@ -1,0 +1,1372 @@
+#![windows_subsystem = "windows"]
+
+mod capture;
+mod config;
+mod ipc;
+mod models;
+mod native_view;
+mod ocr;
+mod storage_paths;
+mod translate;
+
+use capture::CapturedFrame;
+use config::{OfflineModelId, OnlineEngine, ScreenshotStyle};
+use ipc::{HostEvent, IpcCommand, SharedHostState, SurfaceStyle};
+use native_view::{DownloadStatus, NativePanelAction, NativePanelSnapshot};
+use slint::{
+    ComponentHandle, Image, ModelRc, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel,
+};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use translate::ai::AiTaskKind;
+use translate::TranslationRouter;
+
+slint::include_modules!();
+
+thread_local! {
+    static UI_RUNTIME: RefCell<Option<Rc<UiRuntime>>> = const { RefCell::new(None) };
+}
+
+fn with_ui_runtime(f: impl FnOnce(&Rc<UiRuntime>)) {
+    UI_RUNTIME.with(|cell| {
+        if let Some(rt) = cell.borrow().as_ref() {
+            f(rt);
+        }
+    });
+}
+
+/// 后台翻译与离线模型工作线程命令
+enum WorkerCommand {
+    Translate {
+        target: String,
+        text: String,
+        src_is_zh: bool,
+        engine: OnlineEngine,
+    },
+    DownloadModel(OfflineModelId),
+    CancelDownload,
+    DeleteModel(OfflineModelId),
+    ToggleModel {
+        id: OfflineModelId,
+        enabled: bool,
+    },
+    UnloadOfflineNow,
+    NativeMount(bool),
+    RefreshNativePanel,
+    Shutdown,
+}
+
+/// 纯 Rust 共享运行态（支持 Headless Phase 1 直接驱动 native-panel，零 Slint/GPU 占用）
+struct NativeCoordinator {
+    mounted: bool,
+    snapshot: NativePanelSnapshot,
+    active_cancel: Option<Arc<AtomicBool>>,
+}
+
+impl NativeCoordinator {
+    fn new(active_offline: OfflineModelId) -> Self {
+        Self {
+            mounted: false,
+            snapshot: NativePanelSnapshot {
+                active_offline,
+                ..Default::default()
+            },
+            active_cancel: None,
+        }
+    }
+
+    fn push_if_mounted(
+        &mut self,
+        shared: &Arc<RwLock<SharedHostState>>,
+        ipc_tx: &Sender<IpcCommand>,
+        toast: Option<&str>,
+    ) {
+        if let Some(msg) = toast {
+            self.snapshot.toast_seq = self.snapshot.toast_seq.saturating_add(1);
+            self.snapshot.toast_message = Some(msg.to_string());
+        }
+        if !self.mounted {
+            return;
+        }
+        self.snapshot.revision = self.snapshot.revision.saturating_add(1);
+        let (cfg, dirs) = shared
+            .read()
+            .map(|g| (g.config.clone(), g.dirs.clone()))
+            .unwrap_or_default();
+        let view = native_view::build_panel_view(&self.snapshot, &cfg, dirs.as_ref());
+        let _ = ipc_tx.send(IpcCommand::RenderNativePanel(view));
+    }
+}
+
+struct UiRuntime {
+    standalone: RefCell<Option<StandaloneWindow>>,
+    overlay: RefCell<Option<OverlayWindow>>,
+    pinned: RefCell<Option<PinnedWindow>>,
+    last_frame: RefCell<Option<CapturedFrame>>,
+    last_crop: RefCell<Option<CapturedFrame>>,
+    active_engine: RefCell<OnlineEngine>,
+    snap_src_is_zh: RefCell<bool>,
+    ai_stream_bufs: RefCell<HashMap<String, String>>,
+    toast_timer: Timer,
+    debounce_timer: Timer,
+    reply_debounce_timer: Timer,
+    shared: Arc<RwLock<SharedHostState>>,
+    ipc_tx: Sender<IpcCommand>,
+    worker_tx: Sender<WorkerCommand>,
+    native_coord: Arc<Mutex<NativeCoordinator>>,
+}
+
+fn main() -> io::Result<()> {
+    let shared = Arc::new(RwLock::new(SharedHostState::default()));
+    let (event_tx, event_rx) = mpsc::channel::<HostEvent>();
+    let (ipc_tx, ipc_handle) = ipc::spawn_ipc_thread(shared.clone(), event_tx)?;
+
+    let (worker_tx, worker_rx) = mpsc::channel::<WorkerCommand>();
+    let initial_offline = shared
+        .read()
+        .map(|g| g.active_offline)
+        .unwrap_or(OfflineModelId::None);
+    let native_coord = Arc::new(Mutex::new(NativeCoordinator::new(initial_offline)));
+    let ui_started = Arc::new(AtomicBool::new(false));
+
+    // 启动纯 Rust 后台工作线程（Headless 状态即可响应 native-panel 模型下载、切换与删除）
+    let worker_shared = shared.clone();
+    let worker_ipc_tx = ipc_tx.clone();
+    let worker_coord = native_coord.clone();
+    let worker_ui_started = ui_started.clone();
+    let worker_handle = std::thread::Builder::new()
+        .name("translate-worker".into())
+        .spawn(move || {
+            run_worker_loop(
+                worker_shared,
+                worker_rx,
+                worker_ipc_tx,
+                worker_coord,
+                worker_ui_started,
+            );
+        })?;
+
+    // =========================================================================
+    // Phase 1: Strict Lazy UI — 静默常驻等待首条独立窗/截图唤起指令
+    // 在此阶段，打开设置中心「译影 → 管理面板」全程保持纯 Headless（零 Slint / 零 GPU）
+    // =========================================================================
+    let first_ui_event = loop {
+        match event_rx.recv() {
+            Ok(HostEvent::Shutdown) | Err(_) => {
+                let _ = worker_tx.send(WorkerCommand::Shutdown);
+                let _ = worker_handle.join();
+                let _ = ipc_handle.join();
+                return Ok(());
+            }
+            Ok(HostEvent::ConfigUpdated(_)) => {
+                let _ = worker_tx.send(WorkerCommand::RefreshNativePanel);
+                continue;
+            }
+            Ok(HostEvent::SurfaceUpdated(_)) => continue,
+            Ok(HostEvent::NativePanelMount(active)) => {
+                let _ = worker_tx.send(WorkerCommand::NativeMount(active));
+                continue;
+            }
+            Ok(HostEvent::NativePanelEvent(act)) => {
+                if act == NativePanelAction::OpenStandalone {
+                    break HostEvent::OpenStandalone;
+                }
+                dispatch_native_action(&worker_tx, act);
+                continue;
+            }
+            Ok(ev @ (HostEvent::OpenStandalone | HostEvent::HotkeySnap | HostEvent::HotkeyQuickTranslate)) => {
+                break ev;
+            }
+            Ok(_) => continue,
+        }
+    };
+
+    // =========================================================================
+    // Phase 2: 首次需要展示独立浮窗或截图选区时，进入 Slint 事件循环
+    // =========================================================================
+    let runtime = Rc::new(UiRuntime {
+        standalone: RefCell::new(None),
+        overlay: RefCell::new(None),
+        pinned: RefCell::new(None),
+        last_frame: RefCell::new(None),
+        last_crop: RefCell::new(None),
+        active_engine: RefCell::new(
+            shared
+                .read()
+                .map(|g| g.config.default_engine)
+                .unwrap_or_default(),
+        ),
+        snap_src_is_zh: RefCell::new(false),
+        ai_stream_bufs: RefCell::new(HashMap::new()),
+        toast_timer: Timer::default(),
+        debounce_timer: Timer::default(),
+        reply_debounce_timer: Timer::default(),
+        shared: shared.clone(),
+        ipc_tx: ipc_tx.clone(),
+        worker_tx: worker_tx.clone(),
+        native_coord: native_coord.clone(),
+    });
+
+    UI_RUNTIME.with(|cell| {
+        *cell.borrow_mut() = Some(runtime.clone());
+    });
+    ui_started.store(true, Ordering::Relaxed);
+
+    let _ipc_pump = std::thread::Builder::new()
+        .name("ui-event-pump".into())
+        .spawn(move || {
+            while let Ok(ev) = event_rx.recv() {
+                let is_shutdown = matches!(ev, HostEvent::Shutdown);
+                let _ = slint::invoke_from_event_loop(move || {
+                    with_ui_runtime(|rt| handle_host_event(rt, ev));
+                });
+                if is_shutdown {
+                    break;
+                }
+            }
+        });
+
+    handle_host_event(&runtime, first_ui_event);
+
+    let _ = slint::run_event_loop_until_quit();
+
+    ui_started.store(false, Ordering::Relaxed);
+    UI_RUNTIME.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+    let _ = worker_tx.send(WorkerCommand::Shutdown);
+    let _ = worker_handle.join();
+    let _ = ipc_handle.join();
+    Ok(())
+}
+
+fn dispatch_native_action(worker_tx: &Sender<WorkerCommand>, act: NativePanelAction) {
+    match act {
+        NativePanelAction::Refresh => {
+            let _ = worker_tx.send(WorkerCommand::RefreshNativePanel);
+        }
+        NativePanelAction::UnloadOfflineMemory => {
+            let _ = worker_tx.send(WorkerCommand::UnloadOfflineNow);
+        }
+        NativePanelAction::DownloadModel(id) => {
+            let _ = worker_tx.send(WorkerCommand::DownloadModel(id));
+        }
+        NativePanelAction::CancelDownload => {
+            let _ = worker_tx.send(WorkerCommand::CancelDownload);
+        }
+        NativePanelAction::DeleteModel(id) => {
+            let _ = worker_tx.send(WorkerCommand::DeleteModel(id));
+        }
+        NativePanelAction::ToggleModel { id, enabled } => {
+            let _ = worker_tx.send(WorkerCommand::ToggleModel { id, enabled });
+        }
+        NativePanelAction::OpenStandalone => {}
+    }
+}
+
+fn notify_ui_models_changed(ui_started: &Arc<AtomicBool>, toast: Option<String>) {
+    if !ui_started.load(Ordering::Relaxed) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        with_ui_runtime(|rt| {
+            refresh_model_list(rt);
+            if let Some(msg) = toast {
+                show_standalone_toast(rt, &msg);
+            }
+        });
+    });
+}
+
+fn run_worker_loop(
+    shared: Arc<RwLock<SharedHostState>>,
+    rx: Receiver<WorkerCommand>,
+    ipc_tx: Sender<IpcCommand>,
+    coord: Arc<Mutex<NativeCoordinator>>,
+    ui_started: Arc<AtomicBool>,
+) {
+    // 等待 IPC 线程完成 dirs 初始化
+    let mut dirs = shared.read().ok().and_then(|g| g.dirs.clone());
+    if dirs.is_none() {
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(50));
+            dirs = shared.read().ok().and_then(|g| g.dirs.clone());
+            if dirs.is_some() {
+                break;
+            }
+        }
+    }
+
+    if let Some(ref d) = dirs {
+        let active = models::load_active_model(d);
+        if let Ok(mut g) = shared.write() {
+            g.active_offline = active;
+        }
+        if let Ok(mut c) = coord.lock() {
+            c.snapshot.active_offline = active;
+        }
+    }
+
+    let mut router = TranslationRouter::new(dirs.as_ref());
+
+    loop {
+        let cmd = match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(c) => c,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let idle_secs = shared
+                    .read()
+                    .map(|g| g.config.offline_idle_secs)
+                    .unwrap_or(90);
+                if router.reap_offline_if_idle(idle_secs) {
+                    if let Ok(mut c) = coord.lock() {
+                        c.snapshot.offline_loaded = false;
+                        c.push_if_mounted(&shared, &ipc_tx, None);
+                    }
+                    notify_ui_models_changed(&ui_started, None);
+                }
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+
+        match cmd {
+            WorkerCommand::Shutdown => {
+                if let Ok(c) = coord.lock() {
+                    if let Some(ref flag) = c.active_cancel {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                }
+                router.unload_offline_now();
+                break;
+            }
+            WorkerCommand::NativeMount(active) => {
+                if let Ok(mut c) = coord.lock() {
+                    c.mounted = active;
+                    c.snapshot.offline_loaded = router.is_offline_loaded();
+                    if active {
+                        c.push_if_mounted(&shared, &ipc_tx, None);
+                    }
+                }
+            }
+            WorkerCommand::RefreshNativePanel => {
+                if let Some(ref d) = dirs {
+                    let active = models::load_active_model(d);
+                    if let Ok(mut g) = shared.write() {
+                        g.active_offline = active;
+                    }
+                    if let Ok(mut c) = coord.lock() {
+                        c.snapshot.active_offline = active;
+                        c.snapshot.offline_loaded = router.is_offline_loaded();
+                        c.push_if_mounted(&shared, &ipc_tx, Some("已刷新模型状态"));
+                    }
+                }
+                notify_ui_models_changed(&ui_started, None);
+            }
+            WorkerCommand::UnloadOfflineNow => {
+                router.unload_offline_now();
+                if let Ok(mut c) = coord.lock() {
+                    c.snapshot.offline_loaded = false;
+                    c.push_if_mounted(&shared, &ipc_tx, Some("已手动释放离线模型内存"));
+                }
+                notify_ui_models_changed(&ui_started, Some("已手动释放离线模型内存".into()));
+            }
+            WorkerCommand::CancelDownload => {
+                if let Ok(c) = coord.lock() {
+                    if let Some(ref flag) = c.active_cancel {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            WorkerCommand::ToggleModel { id, enabled } => {
+                let Some(ref d) = dirs else { continue };
+                let target = if enabled { id } else { OfflineModelId::None };
+                match models::save_active_model(d, target) {
+                    Ok(()) => {
+                        if let Ok(mut g) = shared.write() {
+                            g.active_offline = target;
+                        }
+                        if target == OfflineModelId::None {
+                            router.unload_offline_now();
+                        }
+                        let msg = if target == OfflineModelId::None {
+                            "已关闭离线兜底模型".to_string()
+                        } else {
+                            format!("已启用 {} 作为断网离线兜底", target.display_name())
+                        };
+                        if let Ok(mut c) = coord.lock() {
+                            c.snapshot.active_offline = target;
+                            c.snapshot.offline_loaded = router.is_offline_loaded();
+                            c.push_if_mounted(&shared, &ipc_tx, Some(&msg));
+                        }
+                        notify_ui_models_changed(&ui_started, Some(msg));
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        if let Ok(mut c) = coord.lock() {
+                            c.push_if_mounted(&shared, &ipc_tx, Some(&msg));
+                        }
+                        notify_ui_models_changed(&ui_started, Some(msg));
+                    }
+                }
+            }
+            WorkerCommand::DeleteModel(id) => {
+                router.unload_offline_now();
+                let res = dirs
+                    .as_ref()
+                    .map(|d| models::delete_model(d, id))
+                    .unwrap_or(Ok(()));
+                let next_active = dirs
+                    .as_ref()
+                    .map(models::load_active_model)
+                    .unwrap_or(OfflineModelId::None);
+                if let Ok(mut g) = shared.write() {
+                    g.active_offline = next_active;
+                }
+                let _ = ipc_tx.send(IpcCommand::Options(None, None));
+                let msg = if res.is_ok() {
+                    "已删除本地离线模型".to_string()
+                } else {
+                    "删除模型失败".to_string()
+                };
+                if let Ok(mut c) = coord.lock() {
+                    c.snapshot.active_offline = next_active;
+                    c.snapshot.offline_loaded = false;
+                    c.push_if_mounted(&shared, &ipc_tx, Some(&msg));
+                }
+                notify_ui_models_changed(&ui_started, Some(msg));
+            }
+            WorkerCommand::DownloadModel(id) => {
+                let Some(d) = dirs.clone() else { continue };
+                if models::is_installed(&d, id) {
+                    let _ = ipc_tx.send(IpcCommand::Options(None, None));
+                    continue;
+                }
+                let cancel = Arc::new(AtomicBool::new(false));
+                {
+                    let Ok(mut c) = coord.lock() else { continue };
+                    if c.snapshot.downloading.is_some() {
+                        c.push_if_mounted(&shared, &ipc_tx, Some("已有模型正在下载中"));
+                        continue;
+                    }
+                    c.active_cancel = Some(cancel.clone());
+                    c.snapshot.downloading = Some(DownloadStatus {
+                        model_id: id,
+                        progress: 0.01,
+                    });
+                    c.push_if_mounted(&shared, &ipc_tx, Some("开始下载离线模型..."));
+                }
+                notify_ui_models_changed(&ui_started, None);
+
+                let _ = ipc_tx.send(IpcCommand::Options(Some(id), None));
+                // 在独立线程执行下载，避免阻塞取消指令与翻译请求
+                let dl_shared = shared.clone();
+                let dl_ipc = ipc_tx.clone();
+                let dl_coord = coord.clone();
+                let dl_ui = ui_started.clone();
+                let _ = std::thread::Builder::new()
+                    .name("model-downloader".into())
+                    .spawn(move || {
+                        let mut last_bucket: i32 = -1;
+                        let res = models::download_and_install(&d, id, cancel, |pct| {
+                            let bucket = (pct * 20.0) as i32; // 每 5% 节流推送一次
+                            if bucket != last_bucket {
+                                last_bucket = bucket;
+                                if let Ok(mut c) = dl_coord.lock() {
+                                    c.snapshot.downloading = Some(DownloadStatus {
+                                        model_id: id,
+                                        progress: pct,
+                                    });
+                                    c.push_if_mounted(&dl_shared, &dl_ipc, None);
+                                }
+                                notify_ui_models_changed(&dl_ui, None);
+                            }
+                        });
+
+                        let _ = dl_ipc.send(IpcCommand::Options(None, res.is_err().then_some(id)));
+                        let msg = match res {
+                            Ok(()) => {
+                                // 若当前尚未启用任何离线模型，下载完成后自动启用
+                                let cur = models::load_active_model(&d);
+                                let next = if cur == OfflineModelId::None {
+                                    let _ = models::save_active_model(&d, id);
+                                    id
+                                } else {
+                                    cur
+                                };
+                                if let Ok(mut g) = dl_shared.write() {
+                                    g.active_offline = next;
+                                }
+                                if let Ok(mut c) = dl_coord.lock() {
+                                    c.snapshot.active_offline = next;
+                                }
+                                format!("{} 校验通过并已就绪", id.display_name())
+                            }
+                            Err(e) => format!("模型下载未完成：{e}"),
+                        };
+
+                        if let Ok(mut c) = dl_coord.lock() {
+                            c.snapshot.downloading = None;
+                            c.active_cancel = None;
+                            c.push_if_mounted(&dl_shared, &dl_ipc, Some(&msg));
+                        }
+                        notify_ui_models_changed(&dl_ui, Some(msg));
+                    });
+            }
+            WorkerCommand::Translate {
+                target,
+                text,
+                src_is_zh,
+                engine,
+            } => {
+                let (cfg, active_offline) = shared
+                    .read()
+                    .map(|g| (g.config.clone(), g.active_offline))
+                    .unwrap_or_default();
+                let active_offline = if dirs.as_ref().is_some_and(|d| models::is_installed(d, cfg.preferred_offline)) {
+                    cfg.preferred_offline
+                } else { active_offline };
+                let res = router.translate(
+                    dirs.as_ref(),
+                    &cfg,
+                    active_offline,
+                    engine,
+                    &text,
+                    src_is_zh,
+                );
+                let is_loaded = router.is_offline_loaded();
+                if let Ok(mut c) = coord.lock() {
+                    if c.snapshot.offline_loaded != is_loaded {
+                        c.snapshot.offline_loaded = is_loaded;
+                        c.push_if_mounted(&shared, &ipc_tx, None);
+                    }
+                }
+
+                if res.need_ai_fallback {
+                    let _ = ipc_tx.send(IpcCommand::StartAiStream {
+                        target_tag: target.clone(),
+                        kind: AiTaskKind::RefineTranslation,
+                        source_text: text,
+                        src_is_zh,
+                        context_text: None,
+                    });
+                }
+
+                if ui_started.load(Ordering::Relaxed) {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with_ui_runtime(|rt| {
+                            apply_route_result(rt, &target, res);
+                            refresh_model_list(rt);
+                        });
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn handle_host_event(rt: &Rc<UiRuntime>, ev: HostEvent) {
+    match ev {
+        HostEvent::Shutdown => {
+            release_overlay_resources(rt);
+            let _ = slint::quit_event_loop();
+        }
+        HostEvent::ConfigUpdated(cfg) => {
+            *rt.active_engine.borrow_mut() = cfg.default_engine;
+            if let Some(ref win) = *rt.standalone.borrow() {
+                win.set_engine_chip(cfg.default_engine.display_label().into());
+            }
+            let _ = rt.worker_tx.send(WorkerCommand::RefreshNativePanel);
+        }
+        HostEvent::SurfaceUpdated(style) => {
+            apply_surface_to_all(rt, style);
+        }
+        HostEvent::NativePanelMount(active) => {
+            let _ = rt.worker_tx.send(WorkerCommand::NativeMount(active));
+        }
+        HostEvent::NativePanelEvent(act) => {
+            if act == NativePanelAction::OpenStandalone {
+                open_standalone(rt, false, None);
+            } else {
+                dispatch_native_action(&rt.worker_tx, act);
+            }
+        }
+        HostEvent::OpenStandalone | HostEvent::HotkeyQuickTranslate => {
+            open_standalone(rt, false, None);
+        }
+        HostEvent::HotkeySnap => {
+            open_screenshot_overlay(rt);
+        }
+        HostEvent::AiDelta { target_tag, text } => {
+            let mut bufs = rt.ai_stream_bufs.borrow_mut();
+            let entry = bufs.entry(target_tag.clone()).or_default();
+            entry.push_str(&text);
+            let preview = entry.clone();
+            drop(bufs);
+            apply_ai_text(rt, &target_tag, &preview, false);
+        }
+        HostEvent::AiFinished {
+            target_tag,
+            full_text,
+        } => {
+            rt.ai_stream_bufs.borrow_mut().remove(&target_tag);
+            apply_ai_text(rt, &target_tag, &full_text, true);
+        }
+        HostEvent::AiError {
+            target_tag,
+            unauthorized,
+            message,
+        } => {
+            rt.ai_stream_bufs.borrow_mut().remove(&target_tag);
+            if let Some(ref win) = *rt.standalone.borrow() {
+                if unauthorized {
+                    win.set_ai_unauth_banner(true);
+                }
+                win.set_status_text(message.clone().into());
+                win.set_status_level(1);
+            }
+            if target_tag.starts_with("snap") {
+                if let Some(ref ov) = *rt.overlay.borrow() {
+                    ov.set_status_text(message.into());
+                }
+            }
+        }
+    }
+}
+
+fn apply_surface_to_all(rt: &UiRuntime, style: SurfaceStyle) {
+    if let Some(ref w) = *rt.standalone.borrow() {
+        w.invoke_apply_surface(style.material, style.tone, style.dark);
+    }
+    if let Some(ref w) = *rt.overlay.borrow() {
+        w.invoke_apply_surface(style.material, style.tone, style.dark);
+    }
+    if let Some(ref w) = *rt.pinned.borrow() {
+        w.invoke_apply_surface(style.material, style.tone, style.dark);
+    }
+}
+
+fn ensure_standalone(rt: &Rc<UiRuntime>) -> StandaloneWindow {
+    if let Some(ref existing) = *rt.standalone.borrow() {
+        return existing.clone_strong();
+    }
+    let win = StandaloneWindow::new().expect("create StandaloneWindow");
+    if let Ok(guard) = rt.shared.read() {
+        win.invoke_apply_surface(guard.surface.material, guard.surface.tone, guard.surface.dark);
+        win.set_engine_chip(guard.config.default_engine.display_label().into());
+    }
+
+    let ipc_close = rt.ipc_tx.clone();
+    win.window().on_close_requested(move || {
+        let _ = ipc_close.send(IpcCommand::StandaloneClosed);
+        slint::CloseRequestResponse::HideWindow
+    });
+
+    let win_weak = win.as_weak();
+    let ipc_close2 = rt.ipc_tx.clone();
+    win.on_request_close(move || {
+        if let Some(w) = win_weak.upgrade() {
+            let _ = w.hide();
+        }
+        let _ = ipc_close2.send(IpcCommand::StandaloneClosed);
+    });
+
+    let rt_weak = Rc::downgrade(rt);
+    win.on_source_edited(move |val| {
+        if let Some(rt) = rt_weak.upgrade() {
+            schedule_panel_translate(&rt, val.to_string());
+        }
+    });
+
+    let rt_weak = Rc::downgrade(rt);
+    win.on_swap_languages(move || {
+        if let Some(rt) = rt_weak.upgrade() {
+            if let Some(ref w) = *rt.standalone.borrow() {
+                let next = !w.get_zh_to_en();
+                w.set_zh_to_en(next);
+                let src = w.get_source_text();
+                let dst = w.get_target_text();
+                if !dst.is_empty() {
+                    w.set_source_text(dst);
+                    w.set_target_text(src);
+                }
+            }
+        }
+    });
+
+    let rt_weak = Rc::downgrade(rt);
+    win.on_select_engine(move |id| {
+        if let Some(rt) = rt_weak.upgrade() {
+            let eng = OnlineEngine::from_id(id.as_str());
+            *rt.active_engine.borrow_mut() = eng;
+            if let Some(ref w) = *rt.standalone.borrow() {
+                w.set_engine_chip(eng.display_label().into());
+                let txt = w.get_source_text().to_string();
+                if !txt.trim().is_empty() {
+                    schedule_panel_translate(&rt, txt);
+                }
+            }
+        }
+    });
+
+    let rt_weak = Rc::downgrade(rt);
+    win.on_trigger_ai_refine(move || {
+        if let Some(rt) = rt_weak.upgrade() {
+            if let Some(ref w) = *rt.standalone.borrow() {
+                let src = w.get_source_text().to_string();
+                if src.trim().is_empty() {
+                    return;
+                }
+                w.set_status_text("✨ ai.stream 精译流式输出中...".into());
+                w.set_status_level(2);
+                rt.ai_stream_bufs.borrow_mut().remove("panel");
+                let _ = rt.ipc_tx.send(IpcCommand::StartAiStream {
+                    target_tag: "panel".into(),
+                    kind: AiTaskKind::RefineTranslation,
+                    source_text: src,
+                    src_is_zh: w.get_zh_to_en(),
+                    context_text: None,
+                });
+            }
+        }
+    });
+
+    let rt_weak = Rc::downgrade(rt);
+    win.on_toggle_reply(move || {
+        if let Some(rt) = rt_weak.upgrade() {
+            if let Some(ref w) = *rt.standalone.borrow() {
+                w.set_reply_open(!w.get_reply_open());
+            }
+        }
+    });
+
+    let rt_weak = Rc::downgrade(rt);
+    win.on_reply_edited(move |val| {
+        if let Some(rt) = rt_weak.upgrade() {
+            schedule_reply_translate(&rt, "panel_reply", val.to_string());
+        }
+    });
+
+    let rt_weak = Rc::downgrade(rt);
+    win.on_trigger_ai_polish_reply(move || {
+        if let Some(rt) = rt_weak.upgrade() {
+            if let Some(ref w) = *rt.standalone.borrow() {
+                let draft = w.get_reply_input().to_string();
+                if draft.trim().is_empty() {
+                    show_standalone_toast(&rt, "请先输入你想回复的内容");
+                    return;
+                }
+                w.set_status_text("✨ ai.stream 润色回复中...".into());
+                w.set_status_level(2);
+                rt.ai_stream_bufs.borrow_mut().remove("panel_reply");
+                let _ = rt.ipc_tx.send(IpcCommand::StartAiStream {
+                    target_tag: "panel_reply".into(),
+                    kind: AiTaskKind::PolishReply,
+                    source_text: draft,
+                    src_is_zh: !w.get_zh_to_en(),
+                    context_text: Some(w.get_source_text().to_string()),
+                });
+            }
+        }
+    });
+
+    let rt_weak = Rc::downgrade(rt);
+    win.on_copy_source(move || {
+        if let Some(rt) = rt_weak.upgrade() {
+            if let Some(ref w) = *rt.standalone.borrow() {
+                let _ = capture::copy_text_to_clipboard(w.get_source_text().as_str());
+                show_standalone_toast(&rt, "已复制原文");
+            }
+        }
+    });
+
+    let rt_weak = Rc::downgrade(rt);
+    win.on_copy_primary(move || {
+        if let Some(rt) = rt_weak.upgrade() {
+            if let Some(ref w) = *rt.standalone.borrow() {
+                let (txt, msg) = if w.get_mode_ocr() && !w.get_ocr_expand_trans() {
+                    (w.get_source_text().to_string(), "已复制 OCR 原文")
+                } else if w.get_reply_open() {
+                    (w.get_reply_output().to_string(), "已复制回复译文")
+                } else {
+                    (w.get_target_text().to_string(), "已复制译文")
+                };
+                if !txt.trim().is_empty() {
+                    let _ = capture::copy_text_to_clipboard(&txt);
+                    show_standalone_toast(&rt, msg);
+                }
+            }
+        }
+    });
+
+    let rt_weak = Rc::downgrade(rt);
+    win.on_toggle_offline_model(move |slug| {
+        if let Some(rt) = rt_weak.upgrade() {
+            let Some(id) = OfflineModelId::from_slug(slug.as_str()) else {
+                return;
+            };
+            let current = rt
+                .shared
+                .read()
+                .map(|g| g.active_offline)
+                .unwrap_or(OfflineModelId::None);
+            let enable = current != id;
+            let _ = rt
+                .worker_tx
+                .send(WorkerCommand::ToggleModel { id, enabled: enable });
+        }
+    });
+
+    let rt_weak = Rc::downgrade(rt);
+    win.on_download_model(move |slug| {
+        if let Some(rt) = rt_weak.upgrade() {
+            if let Some(id) = OfflineModelId::from_slug(slug.as_str()) {
+                let _ = rt.worker_tx.send(WorkerCommand::DownloadModel(id));
+            }
+        }
+    });
+
+    let rt_weak = Rc::downgrade(rt);
+    win.on_cancel_download(move || {
+        if let Some(rt) = rt_weak.upgrade() {
+            let _ = rt.worker_tx.send(WorkerCommand::CancelDownload);
+        }
+    });
+
+    let rt_weak = Rc::downgrade(rt);
+    win.on_delete_model(move |slug| {
+        if let Some(rt) = rt_weak.upgrade() {
+            if let Some(id) = OfflineModelId::from_slug(slug.as_str()) {
+                let _ = rt.worker_tx.send(WorkerCommand::DeleteModel(id));
+            }
+        }
+    });
+
+    let rt_weak = Rc::downgrade(rt);
+    win.on_unload_offline_now(move || {
+        if let Some(rt) = rt_weak.upgrade() {
+            let _ = rt.worker_tx.send(WorkerCommand::UnloadOfflineNow);
+        }
+    });
+
+    *rt.standalone.borrow_mut() = Some(win.clone_strong());
+    refresh_model_list(rt);
+    win
+}
+
+fn open_standalone(rt: &Rc<UiRuntime>, mode_ocr: bool, initial_text: Option<String>) {
+    let win = ensure_standalone(rt);
+    win.set_mode_ocr(mode_ocr);
+    win.set_ocr_expand_trans(false);
+    if let Some(txt) = initial_text {
+        let is_zh = ocr::contains_cjk(&txt);
+        win.set_zh_to_en(is_zh);
+        win.set_source_text(txt.clone().into());
+        if !mode_ocr {
+            schedule_panel_translate(rt, txt);
+        } else {
+            win.set_status_text("OCR 提取完成 · 可直接复制或按需翻译".into());
+            win.set_status_level(0);
+        }
+    }
+    refresh_model_list(rt);
+    let _ = win.show();
+}
+
+fn open_screenshot_overlay(rt: &Rc<UiRuntime>) {
+    let Ok(frame) = capture::capture_virtual_screen() else {
+        return;
+    };
+    let mut pixel_buf = SharedPixelBuffer::<slint::Rgba8Pixel>::new(frame.width, frame.height);
+    pixel_buf.make_mut_bytes().copy_from_slice(&frame.rgba);
+    let img = Image::from_rgba8(pixel_buf);
+    *rt.last_frame.borrow_mut() = Some(frame);
+
+    let ov = if let Some(ref existing) = *rt.overlay.borrow() {
+        existing.clone_strong()
+    } else {
+        let created = OverlayWindow::new().expect("create OverlayWindow");
+        if let Ok(guard) = rt.shared.read() {
+            created.invoke_apply_surface(guard.surface.material, guard.surface.tone, guard.surface.dark);
+        }
+
+        let rt_weak = Rc::downgrade(rt);
+        created.on_cancel(move || {
+            if let Some(rt) = rt_weak.upgrade() {
+                release_overlay_resources(&rt);
+            }
+        });
+
+        let rt_weak = Rc::downgrade(rt);
+        created.on_selection_finished(move |x, y, w, h| {
+            if let Some(rt) = rt_weak.upgrade() {
+                let cropped = rt
+                    .last_frame
+                    .borrow()
+                    .as_ref()
+                    .and_then(|f| f.crop(x, y, w.max(1) as u32, h.max(1) as u32));
+                *rt.last_crop.borrow_mut() = cropped;
+            }
+        });
+
+        let rt_weak = Rc::downgrade(rt);
+        created.on_action_ocr(move || {
+            if let Some(rt) = rt_weak.upgrade() {
+                let text = rt
+                    .last_crop
+                    .borrow()
+                    .as_ref()
+                    .and_then(|c| ocr::recognize(c).ok())
+                    .map(|o| o.text)
+                    .unwrap_or_default();
+                release_overlay_resources(&rt);
+                open_standalone(&rt, true, Some(text));
+            }
+        });
+
+        let rt_weak = Rc::downgrade(rt);
+        created.on_action_translate(move || {
+            if let Some(rt) = rt_weak.upgrade() {
+                run_snap_translate(&rt);
+            }
+        });
+
+        let rt_weak = Rc::downgrade(rt);
+        created.on_action_pin(move || {
+            if let Some(rt) = rt_weak.upgrade() {
+                if let Some(crop) = rt.last_crop.borrow().clone() {
+                    open_pinned_window(&rt, crop);
+                }
+                release_overlay_resources(&rt);
+            }
+        });
+
+        let rt_weak = Rc::downgrade(rt);
+        created.on_action_copy_image(move || {
+            if let Some(rt) = rt_weak.upgrade() {
+                if let Some(ref crop) = *rt.last_crop.borrow() {
+                    let _ = capture::copy_image_to_clipboard(crop);
+                }
+                release_overlay_resources(&rt);
+            }
+        });
+
+        let rt_weak = Rc::downgrade(rt);
+        created.on_switch_display_mode(move |inplace| {
+            if let Some(rt) = rt_weak.upgrade() {
+                if let Some(ref w) = *rt.overlay.borrow() {
+                    let too_small = w.get_sel_h() < 48.0_f32;
+                    let use_inplace = inplace && !too_small;
+                    w.set_show_inplace(use_inplace);
+                    w.set_show_popup(!use_inplace);
+                }
+            }
+        });
+
+        let rt_weak = Rc::downgrade(rt);
+        created.on_retranslate_edited_ocr(move |txt| {
+            if let Some(rt) = rt_weak.upgrade() {
+                let src_is_zh = ocr::contains_cjk(txt.as_str());
+                *rt.snap_src_is_zh.borrow_mut() = src_is_zh;
+                let _ = rt.worker_tx.send(WorkerCommand::Translate {
+                    target: "snap".into(),
+                    text: txt.to_string(),
+                    src_is_zh,
+                    engine: *rt.active_engine.borrow(),
+                });
+            }
+        });
+
+        let rt_weak = Rc::downgrade(rt);
+        created.on_open_in_standalone(move || {
+            if let Some(rt) = rt_weak.upgrade() {
+                let text = rt
+                    .overlay
+                    .borrow()
+                    .as_ref()
+                    .map(|w| w.get_ocr_text().to_string())
+                    .unwrap_or_default();
+                release_overlay_resources(&rt);
+                open_standalone(&rt, false, Some(text));
+            }
+        });
+
+        let rt_weak = Rc::downgrade(rt);
+        created.on_trigger_ai_refine(move || {
+            if let Some(rt) = rt_weak.upgrade() {
+                if let Some(ref w) = *rt.overlay.borrow() {
+                    let src = w.get_ocr_text().to_string();
+                    if src.trim().is_empty() {
+                        return;
+                    }
+                    w.set_status_text("✨ ai.stream 精译流式输出中...".into());
+                    rt.ai_stream_bufs.borrow_mut().remove("snap");
+                    let _ = rt.ipc_tx.send(IpcCommand::StartAiStream {
+                        target_tag: "snap".into(),
+                        kind: AiTaskKind::RefineTranslation,
+                        source_text: src,
+                        src_is_zh: *rt.snap_src_is_zh.borrow(),
+                        context_text: None,
+                    });
+                }
+            }
+        });
+
+        let rt_weak = Rc::downgrade(rt);
+        created.on_reply_edited(move |val| {
+            if let Some(rt) = rt_weak.upgrade() {
+                schedule_reply_translate(&rt, "snap_reply", val.to_string());
+            }
+        });
+
+        let rt_weak = Rc::downgrade(rt);
+        created.on_trigger_ai_polish_reply(move || {
+            if let Some(rt) = rt_weak.upgrade() {
+                if let Some(ref w) = *rt.overlay.borrow() {
+                    let draft = w.get_reply_input().to_string();
+                    if draft.trim().is_empty() {
+                        return;
+                    }
+                    w.set_status_text("✨ ai.stream 润色回复中...".into());
+                    rt.ai_stream_bufs.borrow_mut().remove("snap_reply");
+                    let _ = rt.ipc_tx.send(IpcCommand::StartAiStream {
+                        target_tag: "snap_reply".into(),
+                        kind: AiTaskKind::PolishReply,
+                        source_text: draft,
+                        src_is_zh: !*rt.snap_src_is_zh.borrow(),
+                        context_text: Some(w.get_ocr_text().to_string()),
+                    });
+                }
+            }
+        });
+
+        let rt_weak = Rc::downgrade(rt);
+        created.on_copy_primary(move || {
+            if let Some(rt) = rt_weak.upgrade() {
+                if let Some(ref w) = *rt.overlay.borrow() {
+                    let txt = if w.get_reply_open() {
+                        w.get_reply_output().to_string()
+                    } else {
+                        w.get_translated_text().to_string()
+                    };
+                    if !txt.trim().is_empty() {
+                        let _ = capture::copy_text_to_clipboard(&txt);
+                    }
+                }
+                release_overlay_resources(&rt);
+            }
+        });
+
+        *rt.overlay.borrow_mut() = Some(created.clone_strong());
+        created
+    };
+
+    ov.set_screen_image(img);
+    ov.set_has_selection(false);
+    ov.set_show_toolbar(false);
+    ov.set_show_popup(false);
+    ov.set_show_inplace(false);
+    ov.set_reply_open(false);
+    let _ = ov.show();
+}
+
+fn release_overlay_resources(rt: &UiRuntime) {
+    if let Some(ref ov) = *rt.overlay.borrow() {
+        ov.set_screen_image(Image::default());
+        let _ = ov.hide();
+    }
+    *rt.last_frame.borrow_mut() = None;
+    *rt.last_crop.borrow_mut() = None;
+    let _ = rt.ipc_tx.send(IpcCommand::CancelAiStreams);
+}
+
+fn run_snap_translate(rt: &UiRuntime) {
+    let Some(crop) = rt.last_crop.borrow().clone() else {
+        return;
+    };
+    let outcome = match ocr::recognize(&crop) {
+        Ok(o) => o,
+        Err(_) => return,
+    };
+    let src_is_zh = ocr::contains_cjk(&outcome.text);
+    *rt.snap_src_is_zh.borrow_mut() = src_is_zh;
+
+    if let Some(ref ov) = *rt.overlay.borrow() {
+        ov.set_show_toolbar(false);
+        ov.set_ocr_text(outcome.text.clone().into());
+        ov.set_translated_text("翻译中...".into());
+        ov.set_lang_badge(if src_is_zh { "ZH → EN" } else { "EN → ZH" }.into());
+        ov.set_status_text(format!("WinRT OCR · {}ms · 翻译中...", outcome.latency_ms).into());
+
+        let prefer_inplace = rt
+            .shared
+            .read()
+            .map(|g| g.config.screenshot_style == ScreenshotStyle::Inplace)
+            .unwrap_or(false);
+        let use_inplace = prefer_inplace && ov.get_sel_h() >= 48.0_f32;
+        ov.set_show_inplace(use_inplace);
+        ov.set_show_popup(!use_inplace);
+    }
+
+    let _ = rt.worker_tx.send(WorkerCommand::Translate {
+        target: "snap".into(),
+        text: outcome.text,
+        src_is_zh,
+        engine: *rt.active_engine.borrow(),
+    });
+}
+
+fn open_pinned_window(rt: &Rc<UiRuntime>, crop: CapturedFrame) {
+    let mut buf = SharedPixelBuffer::<slint::Rgba8Pixel>::new(crop.width, crop.height);
+    buf.make_mut_bytes().copy_from_slice(&crop.rgba);
+    let img = Image::from_rgba8(buf);
+
+    let win = if let Some(ref existing) = *rt.pinned.borrow() {
+        existing.clone_strong()
+    } else {
+        let created = PinnedWindow::new().expect("create PinnedWindow");
+        let w_weak = created.as_weak();
+        created.on_request_close(move || {
+            if let Some(w) = w_weak.upgrade() {
+                w.set_pinned_image(Image::default());
+                let _ = w.hide();
+            }
+        });
+        *rt.pinned.borrow_mut() = Some(created.clone_strong());
+        created
+    };
+    win.set_size_label(format!("{} × {}", crop.width, crop.height).into());
+    win.set_pinned_image(img);
+    let _ = win.show();
+}
+
+fn schedule_panel_translate(rt: &Rc<UiRuntime>, text: String) {
+    let delay = rt
+        .shared
+        .read()
+        .map(|g| g.config.debounce_ms)
+        .unwrap_or(350);
+    if let Some(ref w) = *rt.standalone.borrow() {
+        if text.trim().is_empty() {
+            w.set_target_text("".into());
+            w.set_status_text("等待输入...".into());
+            return;
+        }
+        let is_zh = ocr::contains_cjk(&text);
+        w.set_zh_to_en(is_zh);
+        w.set_translating(true);
+        w.set_status_text(format!("输入防抖 ({delay}ms)...").into());
+    }
+
+    let worker_tx = rt.worker_tx.clone();
+    let engine = *rt.active_engine.borrow();
+    let is_zh = ocr::contains_cjk(&text);
+    rt.debounce_timer
+        .start(TimerMode::SingleShot, Duration::from_millis(delay), move || {
+            let _ = worker_tx.send(WorkerCommand::Translate {
+                target: "panel".into(),
+                text: text.clone(),
+                src_is_zh: is_zh,
+                engine,
+            });
+        });
+}
+
+fn schedule_reply_translate(rt: &Rc<UiRuntime>, target: &'static str, text: String) {
+    let delay = rt
+        .shared
+        .read()
+        .map(|g| g.config.debounce_ms)
+        .unwrap_or(350);
+    let incoming_is_zh = if target == "snap_reply" {
+        *rt.snap_src_is_zh.borrow()
+    } else {
+        rt.standalone
+            .borrow()
+            .as_ref()
+            .map(|w| w.get_zh_to_en())
+            .unwrap_or(false)
+    };
+    let reply_src_is_zh = !incoming_is_zh;
+    let worker_tx = rt.worker_tx.clone();
+    let engine = *rt.active_engine.borrow();
+
+    rt.reply_debounce_timer
+        .start(TimerMode::SingleShot, Duration::from_millis(delay), move || {
+            let _ = worker_tx.send(WorkerCommand::Translate {
+                target: target.into(),
+                text: text.clone(),
+                src_is_zh: reply_src_is_zh,
+                engine,
+            });
+        });
+}
+
+fn apply_route_result(rt: &UiRuntime, target: &str, res: translate::RouteResult) {
+    match target {
+        "panel" => {
+            if let Some(ref w) = *rt.standalone.borrow() {
+                w.set_translating(false);
+                if !res.text.is_empty() {
+                    w.set_target_text(res.text.into());
+                }
+                w.set_status_text(res.status_line.into());
+                w.set_status_level(res.status_level);
+            }
+        }
+        "panel_reply" => {
+            if let Some(ref w) = *rt.standalone.borrow() {
+                w.set_reply_output(res.text.into());
+                w.set_status_text(res.status_line.into());
+                w.set_status_level(res.status_level);
+            }
+        }
+        "snap" => {
+            let auto_copy = rt
+                .shared
+                .read()
+                .map(|g| g.config.auto_copy)
+                .unwrap_or(false);
+            if auto_copy && !res.text.is_empty() {
+                let _ = capture::copy_text_to_clipboard(&res.text);
+            }
+            if let Some(ref w) = *rt.overlay.borrow() {
+                w.set_translated_text(res.text.into());
+                w.set_status_text(res.status_line.into());
+            }
+        }
+        "snap_reply" => {
+            if let Some(ref w) = *rt.overlay.borrow() {
+                w.set_reply_output(res.text.into());
+                w.set_status_text(res.status_line.into());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_ai_text(rt: &UiRuntime, target: &str, text: &str, finished: bool) {
+    let status = if finished {
+        "✨ 宿主 AI (ai.stream) · 完成"
+    } else {
+        "✨ ai.stream 流式输出中..."
+    };
+    match target {
+        "panel" => {
+            if let Some(ref w) = *rt.standalone.borrow() {
+                w.set_translating(false);
+                w.set_target_text(text.into());
+                w.set_status_text(status.into());
+                w.set_status_level(if finished { 0 } else { 2 });
+            }
+        }
+        "panel_reply" => {
+            if let Some(ref w) = *rt.standalone.borrow() {
+                w.set_reply_output(text.into());
+                w.set_status_text(status.into());
+                w.set_status_level(if finished { 0 } else { 2 });
+            }
+        }
+        "snap" => {
+            if let Some(ref w) = *rt.overlay.borrow() {
+                w.set_translated_text(text.into());
+                w.set_status_text(status.into());
+            }
+        }
+        "snap_reply" => {
+            if let Some(ref w) = *rt.overlay.borrow() {
+                w.set_reply_output(text.into());
+                w.set_status_text(status.into());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn show_standalone_toast(rt: &UiRuntime, msg: &str) {
+    let Some(ref w) = *rt.standalone.borrow() else {
+        return;
+    };
+    w.set_toast_text(msg.into());
+    w.set_toast_visible(true);
+    let weak = w.as_weak();
+    rt.toast_timer
+        .start(TimerMode::SingleShot, Duration::from_millis(2200), move || {
+            if let Some(win) = weak.upgrade() {
+                win.set_toast_visible(false);
+            }
+        });
+}
+
+fn refresh_model_list(rt: &UiRuntime) {
+    let Some(ref w) = *rt.standalone.borrow() else {
+        return;
+    };
+    let (dirs, active_offline) = rt
+        .shared
+        .read()
+        .map(|g| (g.dirs.clone(), g.active_offline))
+        .unwrap_or((None, OfflineModelId::None));
+    let (loaded, downloading) = rt
+        .native_coord
+        .lock()
+        .map(|c| (c.snapshot.offline_loaded, c.snapshot.downloading.clone()))
+        .unwrap_or((false, None));
+
+    let items: Vec<OfflineModelItem> = models::MODEL_SPECS
+        .iter()
+        .map(|spec| {
+            let installed = dirs
+                .as_ref()
+                .map(|d| models::is_installed(d, spec.id))
+                .unwrap_or(false);
+            let dl_pct = downloading
+                .as_ref()
+                .filter(|d| d.model_id == spec.id)
+                .map(|d| d.progress);
+            OfflineModelItem {
+                id: SharedString::from(spec.slug),
+                title: SharedString::from(spec.title),
+                size_label: SharedString::from(spec.size_label),
+                tier_label: SharedString::from(spec.tier_label),
+                installed,
+                active: installed && active_offline == spec.id,
+                downloading: dl_pct.is_some(),
+                progress: dl_pct.unwrap_or(0.0),
+                loaded: loaded && active_offline == spec.id,
+            }
+        })
+        .collect();
+    w.set_offline_models(ModelRc::new(VecModel::from(items)));
+    w.set_offline_idle_hint(
+        if loaded {
+            "离线模型运行中（闲置自动释放）"
+        } else {
+            "离线模型未加载 (0 MB)"
+        }
+        .into(),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_is_valid_and_parses_default_config() {
+        let manifest: lumi_sdk::Manifest =
+            serde_json::from_str(include_str!("../manifest.json")).unwrap();
+        manifest.validate().unwrap();
+        assert_eq!(manifest.version, "0.2.0");
+        let values = manifest.config_values(Default::default()).unwrap();
+        let cfg = config::SnapTranslateConfig::from_config_map(values).unwrap();
+        assert_eq!(cfg.default_engine, OnlineEngine::Google);
+        assert_eq!(cfg.debounce_ms, 350);
+        assert!(!cfg.ai_fallback_enabled);
+    }
+}

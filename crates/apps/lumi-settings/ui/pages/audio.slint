@@ -23,7 +23,7 @@ component EndpointList inherits FieldCard {
         Rectangle { height: 1px; background: Theme.border-subtle; }
         HorizontalLayout {
             height: Theme.row-height; padding-left: Theme.row-inset; padding-right: Theme.row-inset;
-            Text { text: device.name; color: Theme.text-primary; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Text { text: device.name; color: Theme.text-primary; font-size: 12.5px; font-family: Theme.font-sans; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             JellyToggle { checked: device.shown; label: device.name; changed(shown) => { Settings.change-device(root.output, index, shown); } }
         }
     }

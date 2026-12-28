@@ -769,16 +769,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 延迟创建 Slint 窗口：在宿主模式下收到显式打开/嵌入指令前，保持纯 Headless 等待，
     // 绝不初始化 Slint 图形上下文，避免后台静置占用 30+ MB 内存。
     let mut initial_cfg: Option<TarotConfig> = None;
-    let mut initial_data_dir: Option<PathBuf> = None;
+    let mut initial_cache_dir: Option<PathBuf> = None;
     let mut initial_light: Option<bool> = None;
     let mut first_show_cmd: Option<HostToUi> = None;
 
     if host_connected {
         while let Ok(msg) = ipc.rx_from_host.recv() {
             match msg {
-                HostToUi::Init { config, data_dir } => {
+                HostToUi::Init { config, data_dir, cache_dir } => {
                     initial_cfg = Some(config);
-                    initial_data_dir = data_dir;
+                    initial_cache_dir = cache_dir
+                        .map(|d| d.join("card-cache"))
+                        .or_else(|| data_dir.map(|d| d.join("card-cache")));
                 }
                 HostToUi::ApplyConfig(config) => {
                     initial_cfg = Some(config);
@@ -818,7 +820,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(config) = initial_cfg {
         let mut s = state.borrow_mut();
-        s.cache_dir = initial_data_dir.map(|d| d.join("card-cache"));
+        s.cache_dir = initial_cache_dir;
         s.spread = SpreadKind::from_key(&config.default_spread);
         win.set_enable_dust(config.enable_dust);
         s.config = config;
@@ -1147,10 +1149,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // 1. Drain IPC messages from Lumi host
             while let Ok(msg) = rx_host.borrow().try_recv() {
                 match msg {
-                    HostToUi::Init { config, data_dir } => {
+                    HostToUi::Init { config, data_dir, cache_dir } => {
                         let mut s = st.borrow_mut();
                         w.set_ai_available(s.host_connected && config.use_host_ai);
-                        s.cache_dir = data_dir.map(|d| d.join("card-cache"));
+                        s.cache_dir = cache_dir
+                            .map(|d| d.join("card-cache"))
+                            .or_else(|| data_dir.map(|d| d.join("card-cache")));
                         s.spread = SpreadKind::from_key(&config.default_spread);
                         w.set_enable_dust(config.enable_dust);
                         sync_rec_chips(&w, s.spread);

@@ -126,7 +126,7 @@ component PersonaBadge inherits Rectangle {
     txt := Text {
         text: root.label;
         color: root.fg;
-        font-size: Theme.badge-size;
+        font-size: Theme.badge-size; font-family: Theme.font-sans;
         font-weight: 500;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -179,7 +179,7 @@ component PersonaGridCard inherits Rectangle {
                     Text {
                         text: root.item.avatar;
                         color: root.item.accent;
-                        font-size: Theme.caption-size;
+                        font-size: Theme.caption-size; font-family: Theme.font-sans;
                         font-weight: 600;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -221,14 +221,14 @@ component PersonaGridCard inherits Rectangle {
                 Text {
                     text: "保持系统默认";
                     color: Theme.text-secondary;
-                    font-size: Theme.caption-size;
+                    font-size: Theme.caption-size; font-family: Theme.font-sans;
                     font-weight: 600;
                     horizontal-alignment: center;
                 }
                 Text {
                     text: "不叠加人格数值与台词覆写";
                     color: Theme.text-muted;
-                    font-size: Theme.hint-size;
+                    font-size: Theme.hint-size; font-family: Theme.font-sans;
                     horizontal-alignment: center;
                 }
             }
@@ -247,7 +247,7 @@ component PersonaGridCard inherits Rectangle {
                 Text {
                     text: root.item.stage-text;
                     color: Theme.text-primary;
-                    font-size: Theme.caption-size;
+                    font-size: Theme.caption-size; font-family: Theme.font-sans;
                     font-weight: 600;
                     horizontal-alignment: center;
                     overflow: elide;
@@ -267,7 +267,7 @@ component PersonaGridCard inherits Rectangle {
                 Text {
                     text: root.item.error-short != "" ? root.item.error-short : "已暂存，点击继续";
                     color: root.item.error-short != "" ? Theme.danger-text : Theme.text-secondary;
-                    font-size: Theme.hint-size;
+                    font-size: Theme.hint-size; font-family: Theme.font-sans;
                     horizontal-alignment: center;
                     overflow: elide;
                 }
@@ -277,7 +277,7 @@ component PersonaGridCard inherits Rectangle {
         Text {
             text: root.item.identity;
             color: Theme.text-secondary;
-            font-size: Theme.hint-size;
+            font-size: Theme.hint-size; font-family: Theme.font-sans;
             overflow: elide;
         }
 
@@ -290,7 +290,7 @@ component PersonaGridCard inherits Rectangle {
                     : root.item.kind == 0 ? "原生风格"
                     : root.item.source-label + " · " + root.item.events-count + "/32";
                 color: Theme.text-muted;
-                font-size: Theme.hint-size;
+                font-size: Theme.hint-size; font-family: Theme.font-sans;
                 vertical-alignment: center;
             }
             if !root.incomplete: detail-touch := TouchArea {
@@ -304,7 +304,7 @@ component PersonaGridCard inherits Rectangle {
                     detail-label := Text {
                         text: "详情";
                         color: Theme.accent-text;
-                        font-size: Theme.hint-size;
+                        font-size: Theme.hint-size; font-family: Theme.font-sans;
                         font-weight: 500;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -322,7 +322,7 @@ component PersonaGridCard inherits Rectangle {
                     del-label := Text {
                         text: "删除";
                         color: Theme.danger-text;
-                        font-size: Theme.hint-size;
+                        font-size: Theme.hint-size; font-family: Theme.font-sans;
                         font-weight: 500;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -335,7 +335,7 @@ component PersonaGridCard inherits Rectangle {
             Text {
                 text: "删除进度？";
                 color: Theme.danger-text;
-                font-size: Theme.hint-size;
+                font-size: Theme.hint-size; font-family: Theme.font-sans;
                 vertical-alignment: center;
             }
             HorizontalLayout {
@@ -348,7 +348,7 @@ component PersonaGridCard inherits Rectangle {
                     Rectangle {
                         border-radius: Theme.chip-radius;
                         background: yes-touch.has-hover ? Theme.danger-text.transparentize(0.88) : transparent;
-                        yes-label := Text { text: "确认"; color: Theme.danger-text; font-size: Theme.hint-size; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                        yes-label := Text { text: "确认"; color: Theme.danger-text; font-size: Theme.hint-size; font-family: Theme.font-sans; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                     }
                 }
                 no-touch := TouchArea {
@@ -359,7 +359,7 @@ component PersonaGridCard inherits Rectangle {
                     Rectangle {
                         border-radius: Theme.chip-radius;
                         background: no-touch.has-hover ? Theme.bg-card-hover : transparent;
-                        no-label := Text { text: "取消"; color: Theme.text-secondary; font-size: Theme.hint-size; horizontal-alignment: center; vertical-alignment: center; }
+                        no-label := Text { text: "取消"; color: Theme.text-secondary; font-size: Theme.hint-size; font-family: Theme.font-sans; horizontal-alignment: center; vertical-alignment: center; }
                     }
                 }
             }
@@ -386,12 +386,12 @@ export component PersonaCard inherits VerticalLayout {
                 HorizontalLayout {
                     spacing: 10px;
                     alignment: start;
-                    Text { text: "当前启用"; color: Theme.text-muted; font-size: Theme.caption-size; vertical-alignment: center; }
+                    Text { text: "当前启用"; color: Theme.text-muted; font-size: Theme.caption-size; font-family: Theme.font-sans; vertical-alignment: center; }
                     Text { text: root.current-item.name; color: Theme.text-primary; font-size: Theme.heading-size; font-weight: 600; vertical-alignment: center; }
                     Text {
                         text: root.current-item.kind == 0 ? "系统默认 · 不覆写原有风格" : root.current-item.source-label + " · 已定制 " + root.current-item.events-count + "/32 场景";
                         color: Theme.text-secondary;
-                        font-size: Theme.caption-size;
+                        font-size: Theme.caption-size; font-family: Theme.font-sans;
                         vertical-alignment: center;
                     }
                 }
@@ -497,14 +497,14 @@ component DetailMetricBar inherits VerticalLayout {
         HorizontalLayout {
             spacing: 5px;
             alignment: start;
-            Text { text: root.label; color: Theme.text-secondary; font-size: Theme.caption-size; vertical-alignment: center; }
+            Text { text: root.label; color: Theme.text-secondary; font-size: Theme.caption-size; font-family: Theme.font-sans; vertical-alignment: center; }
             if root.derived: Rectangle {
                 width: dtxt.preferred-width + 8px; height: 15px; border-radius: 4px;
                 background: Theme.bg-control;
-                dtxt := Text { text: "推导"; color: Theme.text-muted; font-size: Theme.micro-size; horizontal-alignment: center; vertical-alignment: center; }
+                dtxt := Text { text: "推导"; color: Theme.text-muted; font-size: Theme.micro-size; font-family: Theme.font-sans; horizontal-alignment: center; vertical-alignment: center; }
             }
         }
-        Text { text: root.value + "%"; color: Theme.text-primary; font-size: Theme.caption-size; font-weight: 600; vertical-alignment: center; }
+        Text { text: root.value + "%"; color: Theme.text-primary; font-size: Theme.caption-size; font-family: Theme.font-sans; font-weight: 600; vertical-alignment: center; }
     }
     Rectangle {
         height: 5px;
@@ -530,7 +530,7 @@ component InfoBox inherits Rectangle {
     VerticalLayout {
         padding: 12px;
         spacing: 4px;
-        Text { text: root.caption; color: Theme.text-muted; font-size: Theme.hint-size; }
+        Text { text: root.caption; color: Theme.text-muted; font-size: Theme.hint-size; font-family: Theme.font-sans; }
         Text { text: root.body; color: Theme.text-primary; font-size: Theme.field-size; wrap: word-wrap; }
     }
 }
@@ -608,7 +608,7 @@ export component PersonaDetailDialog inherits Rectangle {
                             Text {
                                 text: "「共情」「幽默」为依据当前人设推导的展示维度，不改动已有配置文件格式。";
                                 color: Theme.text-muted;
-                                font-size: Theme.hint-size;
+                                font-size: Theme.hint-size; font-family: Theme.font-sans;
                                 wrap: word-wrap;
                             }
                         }
@@ -654,7 +654,7 @@ export component PersonaDetailDialog inherits Rectangle {
                     Text {
                         text: root.item.kind == 0 ? "跟随系统默认，没有覆写场景台词。" : "已定制 " + root.item.events-count + " / 32 个互动场景（以下展示代表条目）：";
                         color: Theme.text-secondary;
-                        font-size: Theme.caption-size;
+                        font-size: Theme.caption-size; font-family: Theme.font-sans;
                     }
                     for ev in root.item.events: Rectangle {
                         background: Theme.bg-card;
@@ -664,7 +664,7 @@ export component PersonaDetailDialog inherits Rectangle {
                         HorizontalLayout {
                             padding: 10px;
                             spacing: 12px;
-                            Text { width: 108px; text: ev.label; color: Theme.text-secondary; font-size: Theme.caption-size; font-weight: 600; vertical-alignment: center; }
+                            Text { width: 108px; text: ev.label; color: Theme.text-secondary; font-size: Theme.caption-size; font-family: Theme.font-sans; font-weight: 600; vertical-alignment: center; }
                             Text { horizontal-stretch: 1; text: ev.line; color: Theme.text-primary; font-size: Theme.field-size; wrap: word-wrap; vertical-alignment: center; }
                         }
                     }

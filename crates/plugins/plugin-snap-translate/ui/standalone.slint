@@ -1,0 +1,515 @@
+import { TextEdit, ScrollView } from "std-widgets.slint";
+import { SnapTheme, SoftButton } from "surface_tokens.slint";
+
+export struct OfflineModelItem {
+    id: string,
+    title: string,
+    size-label: string,
+    tier-label: string,
+    installed: bool,
+    active: bool,
+    downloading: bool,
+    progress: float, // 0.0..1.0
+    loaded: bool,
+}
+
+export component StandaloneWindow inherits Window {
+    title: "译影 · 快译";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    preferred-width: 560px;
+    preferred-height: root.engine-menu-open ? 548px : (root.reply-open ? 520px : (root.mode-ocr ? 340px : 356px));
+
+    public function apply-surface(material: int, tone: int, dark: bool) {
+        SnapTheme.material = material;
+        SnapTheme.tone = tone;
+        SnapTheme.dark = dark;
+    }
+
+    in-out property <bool> mode-ocr: false;
+    in-out property <bool> ocr-expand-trans: false;
+    in-out property <bool> zh-to-en: false;
+    in-out property <string> engine-chip: "Google 网页 ▾";
+    in-out property <bool> engine-menu-open: false;
+    in-out property <string> source-text: "";
+    in-out property <string> target-text: "";
+    in-out property <bool> translating: false;
+    in-out property <string> status-text: "就绪 · 0 Token";
+    in-out property <int> status-level: 0;
+    in-out property <bool> ai-unauth-banner: false;
+    in-out property <bool> reply-open: false;
+    in-out property <string> reply-input: "";
+    in-out property <string> reply-output: "";
+    in-out property <string> toast-text: "";
+    in-out property <bool> toast-visible: false;
+    in-out property <string> offline-idle-hint: "离线模型未加载 (0 MB)";
+    in-out property <[OfflineModelItem]> offline-models: [];
+
+    callback request-close();
+    callback request-drag();
+    callback switch-mode(bool);
+    callback source-edited(string);
+    callback swap-languages();
+    callback select-engine(string);
+    callback trigger-ai-refine();
+    callback toggle-reply();
+    callback reply-edited(string);
+    callback trigger-ai-polish-reply();
+    callback copy-source();
+    callback copy-primary();
+    callback toggle-offline-model(string);
+    callback download-model(string);
+    callback cancel-download();
+    callback delete-model(string);
+    callback unload-offline-now();
+    callback open-ai-settings-hint();
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 22px;
+        background: SnapTheme.surface-bg;
+        border-width: 1px;
+        border-color: SnapTheme.surface-border;
+        clip: true;
+
+        VerticalLayout {
+            padding: 0px;
+            spacing: 0px;
+
+            // 顶栏（可拖拽）
+            Rectangle {
+                height: 48px;
+                TouchArea {
+                    moved => { root.request-drag(); }
+                }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    alignment: space-between;
+
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 12px;
+                        background: SnapTheme.pill-bg;
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 2px;
+                            Rectangle {
+                                width: 76px;
+                                border-radius: 9px;
+                                background: !root.mode-ocr ? SnapTheme.surface-elevated : transparent;
+                                Text {
+                                    text: "输入快译";
+                                    font-size: 12px;
+                                    font-weight: !root.mode-ocr ? 600 : 500;
+                                    color: !root.mode-ocr ? SnapTheme.text-primary : SnapTheme.text-secondary;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.mode-ocr = false; root.switch-mode(false); }
+                                }
+                            }
+                            Rectangle {
+                                width: 76px;
+                                border-radius: 9px;
+                                background: root.mode-ocr ? SnapTheme.surface-elevated : transparent;
+                                Text {
+                                    text: "截图提字";
+                                    font-size: 12px;
+                                    font-weight: root.mode-ocr ? 600 : 500;
+                                    color: root.mode-ocr ? SnapTheme.text-primary : SnapTheme.text-secondary;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.mode-ocr = true; root.switch-mode(true); }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+                        SoftButton {
+                            label: root.engine-chip;
+                            clicked => { root.engine-menu-open = !root.engine-menu-open; }
+                        }
+                        Rectangle {
+                            width: 28px;
+                            height: 28px;
+                            border-radius: 10px;
+                            background: close-ta.has-hover ? #f43f5e26 : transparent;
+                            Text {
+                                text: "✕";
+                                font-size: 12px;
+                                color: close-ta.has-hover ? SnapTheme.danger : SnapTheme.text-secondary;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            close-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.request-close(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: SnapTheme.divider; }
+
+            if root.ai-unauth-banner : Rectangle {
+                height: 36px;
+                background: #f59e0b1f;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    alignment: space-between;
+                    Text {
+                        text: "AI 精译 / 润色需先在宿主「配置中心 → AI 调度」授权 ai-generate";
+                        font-size: 11px;
+                        color: SnapTheme.text-primary;
+                        vertical-alignment: center;
+                    }
+                    SoftButton {
+                        label: "我知道了";
+                        clicked => {
+                            root.ai-unauth-banner = false;
+                            root.open-ai-settings-hint();
+                        }
+                    }
+                }
+            }
+
+            // 引擎与离线兜底模型管理浮层（未下载项置灰禁选，下方直接提供下载按钮）
+            if root.engine-menu-open : Rectangle {
+                background: SnapTheme.surface-elevated;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "主力引擎与离线兜底模型（未下载不可启用）";
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            color: SnapTheme.text-primary;
+                        }
+                        Text {
+                            text: root.offline-idle-hint;
+                            font-size: 11px;
+                            color: SnapTheme.text-secondary;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        SoftButton { label: "Google 网页"; clicked => { root.select-engine("google"); root.engine-menu-open = false; } }
+                        SoftButton { label: "Edge 免费"; clicked => { root.select-engine("edge"); root.engine-menu-open = false; } }
+                        SoftButton { label: "MyMemory"; clicked => { root.select-engine("mymemory"); root.engine-menu-open = false; } }
+                        SoftButton { label: "释放离线内存"; clicked => { root.unload-offline-now(); } }
+                    }
+
+                    for model in root.offline-models : Rectangle {
+                        border-radius: 12px;
+                        background: model.installed ? SnapTheme.input-bg : SnapTheme.disabled-bg;
+                        border-width: 1px;
+                        border-color: model.active ? SnapTheme.accent : SnapTheme.inner-stroke;
+
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    opacity: model.installed ? 1.0 : 0.55;
+                                    Text {
+                                        text: model.title + " · " + model.size-label;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        color: model.installed ? SnapTheme.text-primary : SnapTheme.text-muted;
+                                    }
+                                    Text {
+                                        text: model.downloading
+                                            ? "下载校验中 " + Math.round(model.progress * 100) + "%"
+                                            : (model.installed
+                                                ? (model.active
+                                                    ? (model.loaded ? "当前离线兜底 · 运行中" : "当前离线兜底 · 闲置 0 MB")
+                                                    : "已下载 · 可启用为离线兜底")
+                                                : "未下载（不可选）· " + model.tier-label);
+                                        font-size: 10.5px;
+                                        color: model.installed ? SnapTheme.text-secondary : SnapTheme.text-muted;
+                                    }
+                                }
+
+                                // 顶部右侧状态/启用按钮（未下载置灰禁用）
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: end;
+                                    if !model.installed && !model.downloading : SoftButton {
+                                        label: "未下载";
+                                        enabled: false;
+                                    }
+                                    if model.installed : SoftButton {
+                                        label: model.active ? "已启用 ✓" : "设为兜底";
+                                        primary: model.active;
+                                        clicked => { root.toggle-offline-model(model.id); }
+                                    }
+                                    if model.installed : SoftButton {
+                                        label: "删除";
+                                        danger: true;
+                                        clicked => { root.delete-model(model.id); }
+                                    }
+                                }
+                            }
+
+                            // 未下载时：在模型行下方直接提供下载按钮
+                            if !model.installed && !model.downloading : HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 8px;
+                                Text {
+                                    text: "下载至宿主 models_dir · 支持 SHA-256 校验与目录迁移";
+                                    font-size: 10.5px;
+                                    color: SnapTheme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                                SoftButton {
+                                    label: "↓ 下载模型";
+                                    primary: true;
+                                    clicked => { root.download-model(model.id); }
+                                }
+                            }
+
+                            // 下载中：进度条 + 取消按钮
+                            if model.downloading : HorizontalLayout {
+                                spacing: 8px;
+                                alignment: space-between;
+                                Rectangle {
+                                    height: 6px;
+                                    y: 12px;
+                                    horizontal-stretch: 1;
+                                    border-radius: 3px;
+                                    background: SnapTheme.pill-bg;
+                                    clip: true;
+                                    Rectangle {
+                                        x: 0px;
+                                        width: parent.width * Math.max(0.04, Math.min(1.0, model.progress));
+                                        height: 100%;
+                                        border-radius: 3px;
+                                        background: SnapTheme.accent;
+                                    }
+                                }
+                                SoftButton {
+                                    label: "取消下载";
+                                    danger: true;
+                                    clicked => { root.cancel-download(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 主内容区
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 12px;
+                padding-bottom: 10px;
+                spacing: 8px;
+                vertical-stretch: 1;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: root.mode-ocr ? "OCR 提取原文（可直接编辑修正）" : (root.zh-to-en ? "中文 (自动检测)" : "英文 (自动检测)");
+                        font-size: 11.5px;
+                        font-weight: 500;
+                        color: SnapTheme.text-secondary;
+                    }
+                    if root.mode-ocr : SoftButton {
+                        label: root.ocr-expand-trans ? "收起译文" : "翻译此文本";
+                        clicked => {
+                            root.ocr-expand-trans = !root.ocr-expand-trans;
+                            if (root.ocr-expand-trans) {
+                                root.source-edited(root.source-text);
+                            }
+                        }
+                    }
+                }
+
+                TextEdit {
+                    text <=> root.source-text;
+                    font-size: 13.5px;
+                    min-height: root.mode-ocr && !root.ocr-expand-trans ? 160px : 68px;
+                    edited(val) => { root.source-edited(val); }
+                }
+
+                if !root.mode-ocr || root.ocr-expand-trans : VerticalLayout {
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.zh-to-en ? "英文 (ZH → EN)" : "中文 (EN → ZH)";
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: SnapTheme.accent;
+                                vertical-alignment: center;
+                            }
+                            SoftButton {
+                                label: "⇅ 互换";
+                                clicked => { root.swap-languages(); }
+                            }
+                        }
+                        SoftButton {
+                            label: "✨ AI 精译";
+                            ai: true;
+                            clicked => { root.trigger-ai-refine(); }
+                        }
+                    }
+
+                    Rectangle {
+                        min-height: 74px;
+                        border-radius: 12px;
+                        background: SnapTheme.input-bg;
+                        border-width: 1px;
+                        border-color: SnapTheme.inner-stroke;
+                        ScrollView {
+                            VerticalLayout {
+                                padding: 10px;
+                                Text {
+                                    text: root.translating ? "翻译中..." : (root.target-text == "" ? "等待译文输出..." : root.target-text);
+                                    font-size: 14px;
+                                    font-weight: 500;
+                                    wrap: word-wrap;
+                                    color: root.target-text == "" ? SnapTheme.text-muted : SnapTheme.text-primary;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.reply-open && (!root.mode-ocr || root.ocr-expand-trans) : Rectangle {
+                    border-radius: 14px;
+                    background: SnapTheme.input-bg;
+                    border-width: 1px;
+                    border-color: SnapTheme.inner-stroke;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: root.zh-to-en ? "对照回复 · 自动回译 EN → ZH" : "对照回复 · 自动回译 ZH → EN";
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: SnapTheme.success;
+                                vertical-alignment: center;
+                            }
+                            SoftButton {
+                                label: "✨ AI 润色";
+                                ai: true;
+                                clicked => { root.trigger-ai-polish-reply(); }
+                            }
+                        }
+                        TextEdit {
+                            text <=> root.reply-input;
+                            min-height: 46px;
+                            font-size: 13px;
+                            edited(val) => { root.reply-edited(val); }
+                        }
+                        Text {
+                            text: root.reply-output == "" ? "输入回复后自动转换成对方语种..." : root.reply-output;
+                            font-size: 13px;
+                            font-weight: 500;
+                            wrap: word-wrap;
+                            color: root.reply-output == "" ? SnapTheme.text-muted : SnapTheme.text-primary;
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: SnapTheme.divider; }
+
+            Rectangle {
+                height: 48px;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 14px;
+                    alignment: space-between;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            width: 7px;
+                            height: 7px;
+                            y: 12px;
+                            border-radius: 4px;
+                            background: root.status-level == 0 ? SnapTheme.success :
+                                        root.status-level == 1 ? SnapTheme.warn :
+                                        root.status-level == 2 ? SnapTheme.ai-text : SnapTheme.accent;
+                        }
+                        Text {
+                            text: root.status-text;
+                            font-size: 11.5px;
+                            color: SnapTheme.text-secondary;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        if !root.mode-ocr : SoftButton {
+                            label: root.reply-open ? "收起回复" : "回复";
+                            clicked => { root.toggle-reply(); }
+                        }
+                        SoftButton {
+                            label: "复制原文";
+                            clicked => { root.copy-source(); }
+                        }
+                        SoftButton {
+                            label: root.mode-ocr && !root.ocr-expand-trans ? "复制文字" : (root.reply-open ? "复制回复" : "复制译文");
+                            primary: true;
+                            clicked => { root.copy-primary(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.toast-visible : Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - 62px;
+            height: 30px;
+            border-radius: 15px;
+            background: #0f172ae6;
+            border-width: 1px;
+            border-color: #ffffff26;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                Text {
+                    text: root.toast-text;
+                    font-size: 11.5px;
+                    color: #ffffff;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

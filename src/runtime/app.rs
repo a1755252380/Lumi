@@ -199,7 +199,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     services.reload_packs(&config, &path, events.thread);
     scene.set_light_mode(services.light_mode(&config), false);
     let mut hotkeys = Hotkeys::new(host.0);
-    hotkeys.register(&config);
+    let plugin_hotkey_decls =
+        lumi_plugin_host::discover_declared_hotkeys(&lumi_core::config::AppConfig::data_dir());
+    hotkeys.register_with_plugins(&config, &plugin_hotkey_decls);
     let mut lyrics = Lyrics::default();
     if config.island.enabled {
         scene.refresh_endpoints(&config.audio);
@@ -1104,6 +1106,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                             "--chat",
                         );
                     }
+                    Some(crate::host::hotkeys::HotkeyAction::Plugin {
+                        plugin_id,
+                        hotkey_id,
+                    }) => {
+                        services.dispatch_plugin_hotkey(&plugin_id, &hotkey_id);
+                    }
                     None => {}
                 }
                 None
@@ -1869,8 +1877,19 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 if config.audio.hotkey_cycle_output != updated.audio.hotkey_cycle_output
                     || config.audio.hotkey_cycle_input != updated.audio.hotkey_cycle_input
                     || config.general.hotkey_open_chat != updated.general.hotkey_open_chat
+                    || config.general.plugin_hotkeys != updated.general.plugin_hotkeys
                 {
-                    hotkeys.register(&updated);
+                    let decls = {
+                        let live = services.declared_plugin_hotkeys();
+                        if live.is_empty() {
+                            lumi_plugin_host::discover_declared_hotkeys(
+                                &lumi_core::config::AppConfig::data_dir(),
+                            )
+                        } else {
+                            live
+                        }
+                    };
+                    hotkeys.register_with_plugins(&updated, &decls);
                 }
                 if config.general.autostart != updated.general.autostart
                     || config.general.autostart_high_priority

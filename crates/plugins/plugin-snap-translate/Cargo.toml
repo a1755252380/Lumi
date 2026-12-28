@@ -1,0 +1,49 @@
+[package]
+name = "plugin-snap-translate"
+version = "0.2.1"
+metadata.lumi.package-source = "d7e1d677b96e99d4ff7b4eecdf9a577e0309a3865d542e06ee8d96bf66f195ba"
+edition = "2021"
+description = "Lumi 译影：快捷截图提字、原位覆盖译文、中英快译与对照回复 Sidecar 插件"
+
+[[bin]]
+name = "plugin-snap-translate"
+path = "src/main.rs"
+
+[features]
+default = []
+# 开启后启用基于 CTranslate2 (ruy + sentencepiece) 的本地离线翻译推理（Opus-MT / NLLB-200）
+# Windows MSVC 构建若遇 CRT 冲突，可设置 RUSTFLAGS="-C target-feature=+crt-static"
+offline-ct2 = ["dep:ct2rs"]
+
+[dependencies]
+lumi-sdk = { path = "../../foundation/lumi-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+slint = "1.9"
+ureq = { version = "2", features = ["json"] }
+urlencoding = "2"
+sha2 = "0.10"
+hex = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+ct2rs = { version = "0.9", optional = true, default-features = false, features = ["ruy", "sentencepiece"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+slint-build = "1.9"

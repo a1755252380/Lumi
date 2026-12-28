@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 400 225" preserveAspectRatio="xMidYMid slice">
+    <style>
+      @keyframes lumiFloat {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-4px); }
+      }
+      @keyframes lumiFloatSlow {
+        0%, 100% { transform: translateY(0px) rotate(0deg); }
+        50% { transform: translateY(3px) rotate(2deg); }
+      }
+      @keyframes lumiTwinkle {
+        0%, 100% { opacity: 0.45; transform: scale(0.92); }
+        50% { opacity: 1; transform: scale(1.12); }
+      }
+      .lumi-float {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: lumiFloat 5.2s ease-in-out infinite;
+      }
+      .lumi-float-slow {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: lumiFloatSlow 6.8s ease-in-out infinite;
+      }
+      .lumi-twinkle {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: lumiTwinkle 3.4s ease-in-out infinite;
+      }
+    </style>
+  <defs>
+    <linearGradient id="suiyin-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFBEB"/><stop offset="46%" stop-color="#FDE68A"/><stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <radialGradient id="suiyin-glow" cx="50%" cy="48%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/><stop offset="52%" stop-color="#FCD34D" stop-opacity="0.45"/><stop offset="100%" stop-color="#D97706" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="suiyin-glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.88"/><stop offset="55%" stop-color="#FEF3C7" stop-opacity="0.42"/><stop offset="100%" stop-color="#F59E0B" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="suiyin-gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FEF08A"/><stop offset="55%" stop-color="#F59E0B"/><stop offset="100%" stop-color="#B45309"/>
+    </linearGradient>
+  </defs>
+  <rect width="400" height="225" fill="url(#suiyin-bg)"/>
+  <circle cx="200" cy="112" r="126" fill="url(#suiyin-glow)"/>
+  <ellipse cx="200" cy="116" rx="146" ry="44" transform="rotate(-14 200 116)" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-opacity="0.55"/>
+  <ellipse cx="200" cy="116" rx="116" ry="34" transform="rotate(16 200 116)" fill="none" stroke="#FEF3C7" stroke-width="1.2" stroke-dasharray="6 8" stroke-opacity="0.65"/>
+  <g transform="translate(96 78) rotate(-18)">
+    <g class="lumi-float-slow">
+      <ellipse cx="0" cy="0" rx="22" ry="16" fill="url(#suiyin-gold)" fill-opacity="0.88" stroke="#FFFBEB" stroke-width="1.8"/>
+      <ellipse cx="0" cy="0" rx="14" ry="10" fill="none" stroke="#FFFBEB" stroke-width="1" stroke-opacity="0.7"/>
+      <rect x="-4" y="-4" width="8" height="8" rx="1.5" fill="#FFFBEB" fill-opacity="0.9"/>
+    </g>
+  </g>
+  <g transform="translate(306 72) rotate(22)">
+    <g class="lumi-float-slow">
+      <ellipse cx="0" cy="0" rx="17" ry="13" fill="url(#suiyin-gold)" fill-opacity="0.82" stroke="#FFFBEB" stroke-width="1.5"/>
+      <rect x="-3" y="-3" width="6" height="6" rx="1" fill="#FFFBEB" fill-opacity="0.9"/>
+    </g>
+  </g>
+  <g class="lumi-float">
+    <circle cx="200" cy="112" r="56" fill="#FFFBEB" fill-opacity="0.45"/>
+    <rect x="160" y="42" width="80" height="9" rx="4.5" fill="#FFFBEB" fill-opacity="0.92" stroke="#F59E0B" stroke-width="1.2" stroke-opacity="0.5"/>
+    <rect x="160" y="172" width="80" height="9" rx="4.5" fill="#FFFBEB" fill-opacity="0.92" stroke="#F59E0B" stroke-width="1.2" stroke-opacity="0.5"/>
+    <path d="M168 51 C168 88 192 104 196 112 C192 120 168 136 168 172 L232 172 C232 136 208 120 204 112 C208 104 232 88 232 51 Z" fill="url(#suiyin-glass)" stroke="#FFFFFF" stroke-width="2"/>
+    <path d="M178 72 Q200 84 222 72 C218 94 205 104 200 109 C195 104 182 94 178 72 Z" fill="url(#suiyin-gold)" fill-opacity="0.88"/>
+    <path d="M176 170 C180 150 192 138 200 135 C208 138 220 150 224 170 Z" fill="url(#suiyin-gold)" fill-opacity="0.92"/>
+    <line x1="200" y1="109" x2="200" y2="140" stroke="#FEF08A" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="3 4"/>
+    <path d="M176 58 C176 80 186 94 192 102" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.8"/>
+  </g>
+  <path class="lumi-twinkle" d="M132 140 L135 130 L138 140 L148 143 L138 146 L135 156 L132 146 L122 143 Z" fill="#FFFFFF"/>
+  <path class="lumi-twinkle" d="M268 52 L270 45 L272 52 L279 54 L272 56 L270 63 L268 56 L261 54 Z" fill="#FFFBEB"/>
+  <circle class="lumi-twinkle" cx="286" cy="144" r="3.2" fill="#FFFBEB"/>
+  <circle cx="118" cy="48" r="2.2" fill="#FFFFFF" fill-opacity="0.85"/>
+</svg>

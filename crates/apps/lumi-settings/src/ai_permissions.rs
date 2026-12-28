@@ -14,7 +14,8 @@ fn limits(day: &str, rpm: &str) -> Option<(u64, u32)> {
     ((1..=10_000_000).contains(&day) && (1..=60).contains(&rpm)).then_some((day, rpm))
 }
 
-fn totals(data: &DailyUsage) -> (String, String) {
+/// 汇总今日用量分项 Token 数（总计、陪伴聊天、气泡、插件、其他）。
+fn usage_metrics(data: &DailyUsage) -> (u64, u64, u64, u64, u64) {
     let (mut total, mut plugins, mut bubbles) = (0u64, 0u64, 0u64);
     for (key, c) in &data.sources {
         total = total.saturating_add(c.tokens);
@@ -33,6 +34,19 @@ fn totals(data: &DailyUsage) -> (String, String) {
         .saturating_sub(chat)
         .saturating_sub(bubbles)
         .saturating_sub(plugins);
+    (total, chat, bubbles, plugins, other)
+}
+
+fn format_quota_short(value: u64) -> String {
+    if value >= 1000 && value.is_multiple_of(1000) {
+        format!("{}k", value / 1000)
+    } else {
+        value.to_string()
+    }
+}
+
+fn totals(data: &DailyUsage) -> (String, String) {
+    let (total, chat, bubbles, plugins, other) = usage_metrics(data);
     (
         format!("今日用量 · 约 {total} Token"),
         format!("陪伴聊天 {chat}　气泡 {bubbles}　插件 {plugins}　其他 {other}"),
@@ -42,6 +56,8 @@ fn totals(data: &DailyUsage) -> (String, String) {
 fn row(v: &Value, data: Option<&DailyUsage>) -> AiGrantRow {
     let text = |k: &str| v[k].as_str().unwrap_or_default();
     let id = text("id");
+    let name = text("name");
+    let version = text("version");
     let g = &v["grant"];
     let day = g["day"].as_u64().unwrap_or(2000);
     let rpm = g["rpm"].as_u64().unwrap_or(6);
@@ -54,6 +70,9 @@ fn row(v: &Value, data: Option<&DailyUsage>) -> AiGrantRow {
     } else {
         ""
     };
+    let used_tokens = data
+        .and_then(|d| d.sources.get(&format!("plugin:{id}")))
+        .map_or(0, |c| c.tokens);
     let used = match data {
         None => "用量未知".to_owned(),
         Some(d) => match d.sources.get(&format!("plugin:{id}")) {
@@ -61,6 +80,16 @@ fn row(v: &Value, data: Option<&DailyUsage>) -> AiGrantRow {
             Some(c) => c.tokens.to_string(),
             None => "0".into(),
         },
+    };
+    let used_text = if data.is_none() {
+        "未知".to_owned()
+    } else {
+        format_quota_short(used_tokens)
+    };
+    let quota_ratio = if day == 0 || used_tokens == 0 {
+        0.0
+    } else {
+        (used_tokens as f32 / day as f32).clamp(0.04, 1.0)
     };
     let route = g["route"].as_str().unwrap_or("");
     let route = BUBBLE_AI_PRESETS
@@ -94,16 +123,25 @@ fn row(v: &Value, data: Option<&DailyUsage>) -> AiGrantRow {
             }
         });
     let pending = v["probe"]["pending"] == true;
-    let probe = v["probe"]["message"]
-        .as_str()
-        .map(|m| format!("\n{m}"))
-        .unwrap_or_default();
+    let probe_text = v["probe"]["message"].as_str().unwrap_or_default().to_owned();
+    let probe = if probe_text.is_empty() {
+        String::new()
+    } else {
+        format!("\n{probe_text}")
+    };
     AiGrantRow {
         route,
         pending,
         plugin_id: id.into(),
         fingerprint: text("identity").into(),
-        label: format!("{} {}", text("name"), text("version")).into(),
+        label: format!("{name} {version}").into(),
+        name: name.into(),
+        version: version.into(),
+        used_text: used_text.into(),
+        day_text: format_quota_short(day).into(),
+        quota_ratio,
+        stats_text: stats.clone().into(),
+        probe_text: probe_text.into(),
         detail: format!("{state}{used} / {day} Token · {rpm} 次/分钟\n{stats}{probe}").into(),
         day: day.to_string().into(),
         rpm: rpm.to_string().into(),
@@ -122,8 +160,40 @@ pub(super) fn bind(ui: &SettingsCenter) {
             if s.get_ai_policy_busy() {
                 return;
             }
-            let mut args = json!({"op":op.as_str(),"id":id.as_str(),"identity":identity.as_str()});
-            if op == "save" {
+            let mut effective_op = op.to_string();
+            let mut args = json!({"op": effective_op.as_str(), "id": id.as_str(), "identity": identity.as_str()});
+            // 开即授权：把统一的开关操作映射到宿主现有 IPC 协议，保持协议兼容。
+            if op == "toggle" {
+                use slint::Model;
+                let grants = s.get_ai_grants();
+                let current = (0..grants.row_count())
+                    .filter_map(|i| grants.row_data(i))
+                    .find(|r| r.plugin_id == id);
+                let Some(row) = current else {
+                    return;
+                };
+                if row.active && row.allowed {
+                    effective_op = "revoke".into();
+                    args["op"] = json!("revoke");
+                } else if !row.active {
+                    effective_op = "start".into();
+                    args["op"] = json!("start");
+                } else {
+                    let (day, rpm) = limits(&row.day, &row.rpm).unwrap_or((2000, 6));
+                    let route = if row.route == 0 {
+                        ""
+                    } else {
+                        BUBBLE_AI_PRESETS
+                            .get((row.route - 1) as usize)
+                            .map_or("", |p| p.id)
+                    };
+                    effective_op = "save".into();
+                    args["op"] = json!("save");
+                    args["route"] = json!(route);
+                    args["day"] = json!(day);
+                    args["rpm"] = json!(rpm);
+                }
+            } else if op == "save" {
                 let Some((day, rpm)) = limits(&s.get_ai_day(), &s.get_ai_rpm()) else {
                     s.invoke_notify_status("请输入有效的每日额度和每分钟调用次数".into());
                     return;
@@ -139,7 +209,7 @@ pub(super) fn bind(ui: &SettingsCenter) {
                 args["day"] = json!(day);
                 args["rpm"] = json!(rpm);
             }
-            let op = op.to_string();
+            let op = effective_op;
             s.set_ai_policy_busy(true);
             let weak = ui.as_weak();
             if std::thread::Builder::new()
@@ -156,6 +226,31 @@ pub(super) fn bind(ui: &SettingsCenter) {
                         });
                         s.set_ai_today(title.into());
                         s.set_ai_breakdown(detail.into());
+                        if let Ok(data) = usage.as_ref() {
+                            let (total, chat, bubbles, plugins, other) = usage_metrics(data);
+                            let ratio = |v: u64| {
+                                if total == 0 { 0.0 } else { v as f32 / total as f32 }
+                            };
+                            s.set_ai_total_text(total.to_string().into());
+                            s.set_ai_chat_text(chat.to_string().into());
+                            s.set_ai_bubble_text(bubbles.to_string().into());
+                            s.set_ai_plugin_text(plugins.to_string().into());
+                            s.set_ai_other_text(other.to_string().into());
+                            s.set_ai_chat_ratio(ratio(chat));
+                            s.set_ai_bubble_ratio(ratio(bubbles));
+                            s.set_ai_plugin_ratio(ratio(plugins));
+                            s.set_ai_other_ratio(ratio(other));
+                        } else {
+                            s.set_ai_total_text("--".into());
+                            s.set_ai_chat_text("--".into());
+                            s.set_ai_bubble_text("--".into());
+                            s.set_ai_plugin_text("--".into());
+                            s.set_ai_other_text("--".into());
+                            s.set_ai_chat_ratio(0.0);
+                            s.set_ai_bubble_ratio(0.0);
+                            s.set_ai_plugin_ratio(0.0);
+                            s.set_ai_other_ratio(0.0);
+                        }
                         let Some(rows) = result.as_ref().ok().and_then(|v| v["rows"].as_array())
                         else {
                             s.set_ai_policy_note(
@@ -186,9 +281,14 @@ pub(super) fn bind(ui: &SettingsCenter) {
                                 },
                             );
                         }
-                        s.set_ai_grants(model(
-                            rows.iter().map(|v| row(v, usage.as_ref().ok())).collect(),
-                        ));
+                        let built_rows: Vec<AiGrantRow> =
+                            rows.iter().map(|v| row(v, usage.as_ref().ok())).collect();
+                        let auth_count = built_rows
+                            .iter()
+                            .filter(|r| r.active && r.allowed)
+                            .count() as i32;
+                        s.set_ai_auth_count(auth_count);
+                        s.set_ai_grants(model(built_rows));
                         s.set_ai_policy_note(
                             if rows.is_empty() {
                                 "暂无声明 AI 调用能力的已安装插件"
@@ -301,6 +401,13 @@ mod tests {
             plugin_id: "demo-translator".into(),
             fingerprint: "abc123".into(),
             label: "翻译助手 1.0.0".into(),
+            name: "翻译助手".into(),
+            version: "1.0.0".into(),
+            used_text: "200".into(),
+            day_text: "2k".into(),
+            quota_ratio: 0.1,
+            stats_text: "成功 3 · 失败 1 · 成功率 75% · 最近失败：模型繁忙".into(),
+            probe_text: "".into(),
             detail:
                 "200 / 2000 Token · 6 次/分钟\n成功 3 · 失败 1 · 成功率 75% · 最近失败：模型繁忙"
                     .into(),

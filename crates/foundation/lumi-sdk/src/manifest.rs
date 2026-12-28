@@ -26,6 +26,9 @@ pub struct PluginIconSpec {
     /// 可选：图标容器微光强调色（如 "#6366F1"）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent: Option<String>,
+    /// 清单使用包内路径，市场使用带摘要的远程对象。消费时按来源分别验证。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<Value>,
 }
 
 /// 同步解析当前可直接用于渲染的图标路径（无阻塞）。
@@ -129,8 +132,23 @@ pub struct Manifest {
     pub slots: Vec<SlotSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub desktop_widgets: Vec<crate::desktop_widget::DesktopWidgetSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hotkeys: Vec<HotkeySpec>,
     #[serde(default)]
     pub settings_schema: Vec<SettingField>,
+}
+
+/// 插件在 `manifest.json` 中声明的全局快捷键，由宿主统一注册、查重与派发。
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HotkeySpec {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// 默认组合键（如 "Ctrl+Shift+B"），留空表示默认不绑定。
+    #[serde(default)]
+    pub default: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -227,6 +245,12 @@ pub struct SettingField {
     pub step: Option<f64>,
     #[serde(default)]
     pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub option_labels: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<SlotActionSpec>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic_options: bool,
     #[serde(default)]
     pub fields: Vec<SettingField>,
     pub max_items: Option<usize>,
@@ -245,6 +269,34 @@ pub enum SettingKind {
     SecretRef,
     Rgb,
     Group,
+}
+
+/// 插件只可上报自己已声明的选项，完整快照防止旧状态残留。
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OptionState {
+    pub value: String,
+    pub disabled: bool,
+    #[serde(default)]
+    pub hint: String,
+}
+
+pub type OptionStates = std::collections::BTreeMap<String, Vec<OptionState>>;
+
+pub fn validate_option_states(schema: &[SettingField], states: &OptionStates) -> io::Result<()> {
+    let mut count = 0;
+    for field in schema.iter().filter(|f| f.dynamic_options) {
+        count += 1;
+        let rows = states.get(&field.key).ok_or_else(|| invalid("missing option states"))?;
+        if rows.len() != field.options.len() || rows.iter().any(|r| r.hint.len() > 128
+            || r.hint.chars().any(char::is_control))
+            || rows.iter().map(|r| &r.value).collect::<BTreeSet<_>>() != field.options.iter().collect()
+        {
+            return Err(invalid("invalid option states"));
+        }
+    }
+    if count != states.len() { return Err(invalid("unknown option field")); }
+    Ok(())
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -435,12 +487,45 @@ impl Manifest {
                 return Err(invalid("invalid or duplicate slot"));
             }
         }
+        if self.hotkeys.len() > 16 {
+            return Err(invalid("too many hotkey declarations"));
+        }
+        let mut hotkey_ids = std::collections::BTreeSet::new();
+        for hk in &self.hotkeys {
+            if !valid_id(&hk.id) {
+                return Err(invalid("invalid hotkey id"));
+            }
+            if hk.label.trim().is_empty() || hk.label.chars().count() > 32 {
+                return Err(invalid("invalid hotkey label"));
+            }
+            if hk.description.chars().count() > 120 {
+                return Err(invalid("hotkey description too long"));
+            }
+            if !hotkey_ids.insert(hk.id.as_str()) {
+                return Err(invalid("duplicate hotkey id"));
+            }
+        }
         validate_fields(&self.settings_schema, 0)
     }
 
     pub fn config_values(&self, values: Map<String, Value>) -> io::Result<Map<String, Value>> {
         normalize_fields(&self.settings_schema, values)
     }
+}
+
+#[test]
+fn option_schema_rejects_unknown_labels_duplicate_actions_and_incomplete_pushes() {
+    let mut field: SettingField = serde_json::from_str(r#"{"key":"model","type":"enum","label":"Model",
+        "options":["a","b"],"option_labels":{"a":"A"},"dynamic_options":true,
+        "actions":[{"id":"get","label":"Get"}]}"#).unwrap();
+    assert!(validate_fields(std::slice::from_ref(&field),0).is_ok());
+    let states = serde_json::from_str(r#"{"model":[{"value":"a","disabled":false}]}"#).unwrap();
+    assert!(validate_option_states(std::slice::from_ref(&field), &states).is_err());
+    field.actions.push(field.actions[0].clone());
+    assert!(validate_fields(std::slice::from_ref(&field),0).is_err());
+    field.actions.clear();
+    field.option_labels.insert("bad".into(),"B".into());
+    assert!(validate_fields(&[field],0).is_err());
 }
 
 fn validate_fields(fields: &[SettingField], depth: usize) -> io::Result<()> {
@@ -455,6 +540,15 @@ fn validate_fields(fields: &[SettingField], depth: usize) -> io::Result<()> {
             || field.label.len() > 128
             || field.min.zip(field.max).is_some_and(|(min, max)| min > max)
             || field.max_items.is_some_and(|max| !(1..=32).contains(&max))
+            || (depth > 0 && (!field.actions.is_empty() || field.dynamic_options || !field.option_labels.is_empty()))
+            || ((field.dynamic_options || !field.option_labels.is_empty())
+                && (field.kind != SettingKind::Enum || field.options.is_empty()))
+            || field.option_labels.iter().any(|(k,v)| !field.options.contains(k)
+                || v.trim().is_empty() || v.len() > 128 || v.chars().any(char::is_control))
+            || field.actions.len() > 4
+            || field.actions.iter().map(|a| &a.id).collect::<BTreeSet<_>>().len() != field.actions.len()
+            || field.actions.iter().any(|a| !valid_id(&a.id) || a.label.trim().is_empty()
+                || a.label.len() > 64 || a.label.chars().any(char::is_control))
             || field.options.len() > 32
             || field
                 .options

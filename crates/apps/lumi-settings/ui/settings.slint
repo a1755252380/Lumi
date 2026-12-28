@@ -29,6 +29,15 @@ export struct Field {
 }
 
 export struct DeviceRow { name: string, subtitle: string, shown: bool }
+export struct PluginHotkeyRow {
+    key: string,
+    plugin-name: string,
+    label: string,
+    description: string,
+    value: string,
+    default-value: string,
+    is-custom: bool,
+}
 export struct DockDisplayRow { name: string, device-id: string, selected: bool }
 export struct DockCanvasScreen {
     label: string,
@@ -159,7 +168,18 @@ export struct BubblePoolRow {
 }
 export struct AiGrantRow {
     plugin-id: string, fingerprint: string, label: string, detail: string,
+    name: string, version: string, used-text: string, day-text: string,
+    quota-ratio: float, stats-text: string, probe-text: string,
     route: int, pending: bool, day: string, rpm: string, active: bool, ready: bool, allowed: bool,
+}
+export struct ConfiguredModelRow {
+    provider-id: string,
+    short-name: string,
+    provider-name: string,
+    model-name: string,
+    base-url: string,
+    is-default: bool,
+    latency-text: string,
 }
 export struct BubbleProviderItem {
     id: string,
@@ -302,6 +322,7 @@ export global Settings {
     in property <bool> dock-global-enabled: true;
     in property <[DeviceRow]> outputs;
     in property <[DeviceRow]> inputs;
+    in-out property <[PluginHotkeyRow]> plugin-hotkeys;
     in property <bool> devices-enabled;
     in property <int> devices-filter;
     in property <string> devices-summary;
@@ -412,6 +433,9 @@ export global Settings {
     callback move-island-slot(int, int, int);
     callback edit(int, int);
     callback record-hotkey(int, string);
+    callback record-plugin-hotkey(string, string);
+    callback reset-plugin-hotkey(string);
+    callback clear-plugin-hotkey(string);
     callback taskbar-status(bool) -> string;
     callback taskbar-text(int, string);
     in-out property <[TaskbarRule]> taskbar-rules;
@@ -567,6 +591,16 @@ export global Settings {
     in property <[AiGrantRow]> ai-grants;
     in property <string> ai-today: "正在读取今日用量…";
     in property <string> ai-breakdown;
+    in property <string> ai-total-text: "0";
+    in property <string> ai-chat-text: "0";
+    in property <string> ai-bubble-text: "0";
+    in property <string> ai-plugin-text: "0";
+    in property <string> ai-other-text: "0";
+    in property <float> ai-chat-ratio: 0.0;
+    in property <float> ai-bubble-ratio: 0.0;
+    in property <float> ai-plugin-ratio: 0.0;
+    in property <float> ai-other-ratio: 0.0;
+    in property <int> ai-auth-count: 0;
     in property <string> ai-policy-note;
     in property <bool> ai-policy-busy;
     in-out property <bool> ai-editor-open;
@@ -575,6 +609,12 @@ export global Settings {
     in property <[string]> ai-route-names;
     in-out property <string> ai-day;
     in-out property <string> ai-rpm;
+    in property <[ConfiguredModelRow]> configured-models;
+    in-out property <bool> ai-model-editor-open: false;
+    in-out property <bool> ai-model-editor-adding: false;
+    callback ai-model-test(string);
+    callback ai-model-remove(string);
+    callback ai-model-latency(string, string);
     callback ai-policy(string, string, string);
     callback service-route(int, int);
     in property <bool> lively;

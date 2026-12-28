@@ -1,0 +1,123 @@
+{
+  "manifest_version": 1,
+  "id": "snap-translate",
+  "name": "译影",
+  "version": "0.2.1",
+  "kind": "sidecar",
+  "autostart": true,
+  "runtime": "Sidecar",
+  "entry": "plugin-snap-translate.exe",
+  "icon": {
+    "key": "zap",
+    "file": "assets/icon.png",
+    "accent": "#2563EB",
+    "cover": {
+      "file": "assets/cover.png",
+      "vector": "assets/cover.svg"
+    }
+  },
+  "sidebar_icon": "M 4 7 V 5 H 7 M 17 5 H 20 V 7 M 4 17 V 19 H 7 M 17 19 H 20 V 17 M 7 9 H 14 M 10.5 7 V 9 M 8 15 L 12 9 M 10 12 L 13 15 M 13.5 17 L 16 11 L 18.5 17 M 14.3 15.2 H 17.7",
+  "summary": "快捷截图提字、原位覆盖译文、中英快译与对照回复，支持零占用离线兜底。",
+  "description": "面向 Lumi 的轻量独立 Sidecar 截图提字与快译插件。默认采用 Windows 原生 OCR 与免 Key 在线主力引擎（Google / Edge / MyMemory），在设置中心原生管理面板支持按需下载 CTranslate2 (INT8) 离线模型并自动置灰未下载项，可手动触发宿主受管 AI 精译与回复润色，日常零 Token 消耗。",
+  "highlights": [
+    "截图提字即译",
+    "对照译文回复",
+    "原生面板管模型"
+  ],
+  "latest_change": "v0.2.0：接入设置中心侧边栏与 native-panel 原生管理面板，未下载离线模型自动置灰并提供下载按钮，合并编译与零警告修复",
+  "protocol": {
+    "min": 1,
+    "max": 1
+  },
+  "capabilities": [
+    "settings-sidebar",
+    "native-panel",
+    "standalone-window",
+    "theme-surface-v1",
+    "ai-generate"
+  ],
+  "hotkeys": [
+    {
+      "id": "snap",
+      "label": "截图提字与翻译",
+      "description": "唤起全屏选区进行截图提字、翻译或桌面钉图",
+      "default": "Alt+S"
+    },
+    {
+      "id": "quick_translate",
+      "label": "输入快译浮窗",
+      "description": "打开独立快译浮窗进行中英互译与对照回复",
+      "default": "Alt+T"
+    }
+  ],
+  "slots": [],
+  "settings_schema": [
+    {
+      "key": "default_engine",
+      "label": "默认在线主力引擎",
+      "type": "enum",
+      "options": [
+        "google",
+        "edge",
+        "mymemory"
+      ],
+      "option_labels": {"google": "Google 翻译", "edge": "Microsoft Edge 翻译", "mymemory": "MyMemory"},
+      "default": "google"
+    },
+    {
+      "key": "screenshot_style",
+      "label": "截图翻译默认形态",
+      "type": "enum",
+      "options": [
+        "popup",
+        "inplace"
+      ],
+      "option_labels": {"popup": "弹窗显示", "inplace": "原位覆盖"},
+      "default": "popup"
+    },
+    {
+      "key": "preferred_offline",
+      "type": "enum",
+      "label": "离线翻译优先模型",
+      "options": ["none", "opus_mt_int8", "nllb200600m_int8"],
+      "option_labels": {"none": "跟随管理面板", "opus_mt_int8": "Opus-MT", "nllb200600m_int8": "NLLB-200"},
+      "default": "none",
+      "dynamic_options": true,
+      "actions": [
+        {"id": "download_opus_mt", "label": "下载 Opus-MT（约 142 MB）"},
+        {"id": "download_nllb_200", "label": "下载 NLLB-200（约 600 MB）"},
+        {"id": "cancel_download", "label": "取消下载"}
+      ]
+    },
+    {
+      "key": "offline_idle_secs",
+      "label": "离线模型闲置释放(秒)",
+      "type": "slider",
+      "min": 60,
+      "max": 300,
+      "step": 30,
+      "default": 90
+    },
+    {
+      "key": "debounce_ms",
+      "label": "输入防抖延迟(毫秒)",
+      "type": "slider",
+      "min": 200,
+      "max": 800,
+      "step": 50,
+      "default": 350
+    },
+    {
+      "key": "auto_copy",
+      "label": "截图翻译后自动复制译文",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "key": "ai_fallback_enabled",
+      "label": "免费与离线全失败时启用宿主 AI 兜底",
+      "type": "boolean",
+      "default": false
+    }
+  ]
+}

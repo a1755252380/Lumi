@@ -13,6 +13,7 @@ param(
     [string]$FallbackBaseUrl = "https://github.com/a1755252380/Lumi-plugins/releases/latest/download",
     [string]$MinHostVersion = "0.1.0",
     [string]$OutDir = "dist/plugins",
+    [switch]$ValidateOnly,
     [switch]$SkipBuild,
     [switch]$DebugBuild,
     [switch]$SalaryBundle,
@@ -73,8 +74,105 @@ $Plugins = @(
         Dir = "crates/plugins/plugin-tarot"
         DisplayName = "星语"
         Description = "星语是专为 Lumi 打造的沉浸式塔罗占卜插件。严格遵循传统物理法则：洗牌即锁死全套 78 张牌序与 50/50 正逆位，支持手动切牌、3×26 全牌展开选牌与单牌/圣三角/二选一牌阵，内置完整离线牌库并接入宿主统一 AI 调度与人格风格共享。"
+    },
+    @{
+        Package = "plugin-snap-translate"
+        Dir = "crates/plugins/plugin-snap-translate"
+        DisplayName = "译影"
+        Description = "面向 Lumi 的轻量独立 Sidecar 截图提字与快译插件。默认采用 Windows 原生 OCR 与免 Key 在线主力引擎（Google / Edge / MyMemory），支持按需下载 CTranslate2 (INT8) 离线模型兜底，并可手动触发宿主受管 AI 精译与回复润色，日常零 Token 消耗。"
     }
 )
+
+# 允许点名打包新插件，保持默认发布清单不变，避免意外发布开发中的插件。
+foreach ($id in $PluginId) {
+    if ($id -cmatch '^[a-z0-9][a-z0-9_-]{0,63}$' -and "plugin-$id" -notin $Plugins.Package) {
+        $dir = "crates/plugins/plugin-$id"
+        if (Test-Path -LiteralPath (Join-Path $RootDir "$dir/manifest.json")) {
+            $Plugins += @{ Package = "plugin-$id"; Dir = $dir; DisplayName = $id }
+        }
+    }
+}
+
+function Assert-PluginAssets($Directory, $ExpectedId) {
+    $manifest = Get-Content -LiteralPath (Join-Path $Directory 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($manifest.id -cne $ExpectedId) { throw "插件 ID 与目录不匹配: $ExpectedId" }
+    foreach ($field in $manifest.settings_schema) {
+        if ($null -ne $field.dynamic_options -and $field.dynamic_options -isnot [bool]) {
+            throw "$ExpectedId 的 dynamic_options 必须是布尔值"
+        }
+        if ($null -ne $field.actions -and $field.actions -isnot [array]) {
+            throw "$ExpectedId 的 actions 必须是数组"
+        }
+        if ($null -ne $field.option_labels -and $field.option_labels -isnot [PSCustomObject]) {
+            throw "$ExpectedId 的 option_labels 必须是对象"
+        }
+        if ($field.option_labels -or $field.dynamic_options) {
+            if ($field.type -cne 'enum' -or !$field.options.Count -or $field.options.Count -gt 32) {
+                throw "$ExpectedId 的 $($field.key) 需要枚举选项"
+            }
+            foreach ($prop in $field.option_labels.PSObject.Properties) {
+                if ($prop.Name -cnotin $field.options -or $prop.Value -isnot [string] -or
+                    !$prop.Value.Trim() -or [Text.Encoding]::UTF8.GetByteCount($prop.Value) -gt 128 -or $prop.Value -match '\p{Cc}') {
+                    throw "$ExpectedId 的 option_labels 不合法: $($prop.Name)"
+                }
+            }
+        }
+        $seen = @{}
+        foreach ($action in $field.actions) {
+            if ($action.id -isnot [string] -or $action.id -cmatch '^(con|prn|aux|nul|com[0-9]|lpt[0-9])$' -or
+                $action.id -cnotmatch '^[a-z0-9][a-z0-9_-]{0,63}$' -or $seen.ContainsKey($action.id) -or
+                $seen.Count -ge 4 -or $action.label -isnot [string] -or !$action.label.Trim() -or
+                [Text.Encoding]::UTF8.GetByteCount($action.label) -gt 64 -or $action.label -match '\p{Cc}') {
+                throw "$ExpectedId 的字段动作不合法: $($field.key)"
+            }
+            $seen[$action.id] = $true
+        }
+    }
+    if (!$manifest.icon.cover) { return }
+    $cover = $manifest.icon.cover
+    if ($cover.file -cne 'assets/cover.png' -or $cover.vector -cne 'assets/cover.svg') {
+        throw "$ExpectedId 必须使用 assets/cover.png 和 assets/cover.svg"
+    }
+    $png = Get-Item -LiteralPath (Join-Path $Directory $cover.file)
+    $svg = Get-Item -LiteralPath (Join-Path $Directory $cover.vector)
+    foreach ($file in @($png.Directory, $png, $svg)) {
+        if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$ExpectedId 的封面不允许链接" }
+    }
+    if ($png.Length -gt 4MB -or $svg.Length -gt 256KB) { throw "$ExpectedId 封面超过大小限制" }
+    Add-Type -AssemblyName System.Drawing
+    $image = [Drawing.Image]::FromFile($png.FullName)
+    try {
+        if ($image.RawFormat.Guid -notin @([Drawing.Imaging.ImageFormat]::Png.Guid, [Drawing.Imaging.ImageFormat]::Jpeg.Guid) -or
+            $image.Width -gt 4096 -or $image.Height -gt 2304 -or $image.Width * 9 -ne $image.Height * 16) {
+            throw "$ExpectedId 的封面需为 16:9 PNG，最大 4096×2304"
+        }
+    } finally { $image.Dispose() }
+    $xml = [xml]::new()
+    $xml.XmlResolver = $null
+    if ((Get-PluginCoverBytes $png.FullName).Length -gt 4MB) { throw "$ExpectedId 的 PNG 超过 4 MiB" }
+    $text = [IO.File]::ReadAllText($svg.FullName)
+    if ($text -match '<!DOCTYPE|<script\b|<foreignObject\b|\son\w+\s*=|(?:href\s*=\s*["'']|url\()\s*(?!#)|@import') {
+        throw "$ExpectedId 的 SVG 包含脚本或外部资源"
+    }
+    $xml.LoadXml($text)
+    if ($xml.DocumentElement.LocalName -cne 'svg') { throw "$ExpectedId 的 SVG 根节点不合法" }
+}
+
+function Get-PluginCoverBytes($Path) {
+    $image = [Drawing.Image]::FromFile($Path)
+    try {
+        if ($image.RawFormat.Guid -eq [Drawing.Imaging.ImageFormat]::Png.Guid) {
+            return ,([IO.File]::ReadAllBytes($Path))
+        }
+        # 兼容旧包的 JPEG 源图。仅转换暂存副本，确保 ZIP 与市场索引使用同一份字节。
+        $bitmap = [Drawing.Bitmap]::new($image, 1200, 675)
+        $stream = [IO.MemoryStream]::new()
+        try {
+            $bitmap.Save($stream, [Drawing.Imaging.ImageFormat]::Png)
+            return ,($stream.ToArray())
+        } finally { $stream.Dispose(); $bitmap.Dispose() }
+    } finally { $image.Dispose() }
+}
 
 $AllPluginIds = @($Plugins | ForEach-Object { $_.Package.Substring(7) })
 if ($PluginId.Count -gt 0) {
@@ -120,6 +218,13 @@ if ($SalaryBundle) {
 }
 if ($PluginId.Count -gt 0) {
     $Plugins = @($Plugins | Where-Object { $_.Package.Substring(7) -in $PluginId })
+}
+foreach ($plugin in $Plugins) {
+    Assert-PluginAssets (Join-Path $RootDir $plugin.Dir) $plugin.Package.Substring(7)
+}
+if ($ValidateOnly) {
+    Write-Host "插件资源与字段校验通过: $($Plugins.Count)"
+    return
 }
 if ($AutoVersion -and $SkipBuild) {
     throw "自动更新版本后需要编译插件，不能与 -SkipBuild 一起使用。"
@@ -211,6 +316,10 @@ try {
     New-Item -ItemType Directory -Force -Path $OutAbs | Out-Null
 
     $PrimaryTrim = $PrimaryBaseUrl.TrimEnd("/")
+    # GitHub Release 的附件是平铺的，普通静态源则保留 icons 子目录。
+    $AssetBase = if ($PrimaryTrim -match '^https://github\.com/[^/]+/[^/]+/releases/(latest/download|download/[^/]+)$') {
+        $PrimaryTrim
+    } else { "$PrimaryTrim/icons" }
     $FallbackTrim = $FallbackBaseUrl.TrimEnd("/")
     $RegistryPath = Join-Path $OutAbs "registry.json"
     $RegistryEntries = New-Object System.Collections.Generic.List[object]
@@ -274,6 +383,11 @@ try {
                 Copy-Item -Recurse -Force $AssetsDir (Join-Path $StageDir "assets")
             }
 
+            if ($Manifest.icon.cover) {
+                $coverPath = Join-Path $StageDir 'assets/cover.png'
+                $coverBytes = Get-PluginCoverBytes $coverPath
+                [IO.File]::WriteAllBytes($coverPath, $coverBytes)
+            }
             [System.IO.Compression.ZipFile]::CreateFromDirectory(
                 $StageDir,
                 $PendingZip,
@@ -332,13 +446,40 @@ try {
                 $IconDst = Join-Path $IconsOutDir $IconOutName
                 Copy-Item -LiteralPath $IconSrc -Destination $IconDst -Force
                 $IconSha = (Get-FileHash -LiteralPath $IconDst -Algorithm SHA256).Hash.ToLowerInvariant()
-                $IconUrl = if ($LocalUrls) { ([uri]$IconDst).AbsoluteUri } else { "$PrimaryTrim/icons/$IconOutName" }
+                $IconUrl = if ($LocalUrls) { ([uri]$IconDst).AbsoluteUri } else { "$AssetBase/$IconOutName" }
                 $IconObj["url"] = $IconUrl
                 $IconObj["sha256"] = $IconSha
                 Write-Host "    🖼️ 图标已提取：$IconOutName" -ForegroundColor DarkCyan
             } else {
                 Write-Host "    ⚠️ 未找到图标文件 $IconRel，运行时将使用内置矢量图标 key='$($IconObj.key)' 兜底" -ForegroundColor Yellow
             }
+        }
+
+        # 封面与小图标分开发布。只允许约定的包内文件，避免把任意路径复制到公开目录。
+        if ($Manifest.icon -and $Manifest.icon.cover) {
+            $Cover = [ordered]@{}
+            $IconsOutDir = Join-Path $OutAbs "icons"
+            New-Item -ItemType Directory -Force -Path $IconsOutDir | Out-Null
+            foreach ($KindName in "file", "vector") {
+                $Ext = if ($KindName -eq "file") { "png" } else { "svg" }
+                $Relative = [string]$Manifest.icon.cover.$KindName
+                if ($Relative -cne "assets/cover.$Ext") {
+                    throw "$Id 的 icon.cover.$KindName 必须为 assets/cover.$Ext"
+                }
+                $Source = Join-Path $PluginDir $Relative
+                $AssetName = "$Id-$Version-cover.$Ext"
+                $Destination = Join-Path $IconsOutDir $AssetName
+                if ($KindName -eq 'file') {
+                    [IO.File]::WriteAllBytes($Destination, $coverBytes)
+                } else {
+                    Copy-Item -LiteralPath $Source -Destination $Destination -Force -ErrorAction Stop
+                }
+                $Cover[$KindName] = [ordered]@{
+                    url = if ($LocalUrls) { ([uri]$Destination).AbsoluteUri } else { "$AssetBase/$AssetName" }
+                    sha256 = (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash.ToLowerInvariant()
+                }
+            }
+            $IconObj["cover"] = $Cover
         }
 
         $RegistryEntries.Add([ordered]@{

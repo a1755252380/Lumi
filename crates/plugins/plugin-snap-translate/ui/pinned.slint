@@ -1,0 +1,72 @@
+import { SnapTheme } from "surface_tokens.slint";
+
+export component PinnedWindow inherits Window {
+    title: "译影 · 钉图";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    public function apply-surface(material: int, tone: int, dark: bool) {
+        SnapTheme.material = material;
+        SnapTheme.tone = tone;
+        SnapTheme.dark = dark;
+    }
+
+    in-out property <image> pinned-image;
+    in-out property <string> size-label: "0 × 0";
+    callback request-close();
+    callback request-drag();
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 14px;
+        background: SnapTheme.surface-bg;
+        border-width: 1.5px;
+        border-color: SnapTheme.accent;
+        clip: true;
+
+        VerticalLayout {
+            padding: 0px;
+            Rectangle {
+                height: 28px;
+                background: SnapTheme.surface-elevated;
+                TouchArea { moved => { root.request-drag(); } }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 8px;
+                    alignment: space-between;
+                    Text {
+                        text: "📌 " + root.size-label;
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: SnapTheme.accent;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 22px;
+                        height: 22px;
+                        border-radius: 11px;
+                        background: close-ta.has-hover ? #f43f5e26 : transparent;
+                        Text {
+                            text: "✕";
+                            font-size: 11px;
+                            color: close-ta.has-hover ? SnapTheme.danger : SnapTheme.text-secondary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        close-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.request-close(); }
+                        }
+                    }
+                }
+            }
+            Image {
+                source: root.pinned-image;
+                image-fit: contain;
+                vertical-stretch: 1;
+            }
+        }
+    }
+}

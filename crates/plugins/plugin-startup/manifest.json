@@ -8,16 +8,20 @@
   "runtime": "Sidecar",
   "entry": "plugin-startup.exe",
   "icon": {
+    "cover": {
+      "file": "assets/cover.png",
+      "vector": "assets/cover.svg"
+    },
     "key": "zap",
-    "file": "assets/icon.png",
+    "file": "assets/cover.svg",
     "accent": "#818CF8"
   },
   "summary": "开机启动顺序调度、备份恢复与 3D 机甲开屏动画。",
   "description": "将并发自启项编排为错峰调度队列以缓解开机卡顿，并提供 60fps 全屏 3D 机甲开屏动画与启动项快照备份。",
   "highlights": [
-    "可视化开机启动顺序编排与延迟控制",
-    "全屏 60fps 3D 机甲开屏过场动画",
-    "一键备份与恢复本机启动项快照"
+    "错峰启动",
+    "3D 开屏动画",
+    "启动项快照"
   ],
   "latest_change": "优化启动项快照格式，提升冷启动稳定性",
   "protocol": {

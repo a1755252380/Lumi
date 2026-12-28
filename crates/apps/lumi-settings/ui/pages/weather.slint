@@ -1,4 +1,5 @@
 import { JellySegment, JellyToggle, QuietButton, SettingInput, TactileSlider, Card as FieldCard, Theme } from "@aether-ui";
+import { IconDisplay, IconSet } from "@lucide";
 import { ScrollView } from "std-widgets.slint";
 import { SettingsDrawerForm } from "../overlays.slint";
 import { Settings, WeatherCityOption } from "../settings.slint";
@@ -23,7 +24,7 @@ component CityOptionRow inherits Rectangle {
             Text {
                 text: item.name;
                 color: item.selected ? Theme.accent-text : Theme.text-primary;
-                font-size: 12.5px;
+                font-size: 12.5px; font-family: Theme.font-sans;
                 font-weight: item.selected ? 600 : 500;
                 vertical-alignment: center;
                 overflow: elide;
@@ -31,7 +32,7 @@ component CityOptionRow inherits Rectangle {
             if item.region != "": Text {
                 text: item.region;
                 color: Theme.text-secondary;
-                font-size: 11.5px;
+                font-size: 11.5px; font-family: Theme.font-sans;
                 vertical-alignment: center;
                 overflow: elide;
             }
@@ -39,14 +40,14 @@ component CityOptionRow inherits Rectangle {
         Text {
             text: item.coords;
             color: Theme.text-muted;
-            font-size: 10.5px;
+            font-size: 10.5px; font-family: Theme.font-sans;
             vertical-alignment: center;
         }
         Text {
             width: 14px;
             text: item.selected ? "✓" : "";
             color: Theme.accent-primary;
-            font-size: 12px;
+            font-size: 12px; font-family: Theme.font-sans;
             font-weight: 700;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -159,7 +160,7 @@ export component WeatherPage inherits VerticalLayout {
                             Text {
                                 text: "Open-Meteo · 已连接";
                                 color: Theme.accent-text;
-                                font-size: 11px;
+                                font-size: 11px; font-family: Theme.font-sans;
                                 font-weight: 600;
                                 vertical-alignment: center;
                             }
@@ -170,7 +171,7 @@ export component WeatherPage inherits VerticalLayout {
                     horizontal-stretch: 1;
                     text: Settings.weather-status-text;
                     color: Theme.text-secondary;
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     vertical-alignment: center;
                     overflow: elide;
                 }
@@ -264,19 +265,17 @@ export component WeatherPage inherits VerticalLayout {
                             spacing: 7px;
                             VerticalLayout {
                                 alignment: center;
-                                Path {
-                                    width: 14px;
-                                    height: 14px;
-                                    viewbox-width: 24;
-                                    viewbox-height: 24;
-                                    fill: Theme.accent-primary;
-                                    commands: "M 12 2 C 8.13 2 5 5.13 5 9 c 0 5.25 7 13 7 13 s 7 -7.75 7 -13 c 0 -3.87 -3.13 -7 -7 -7 Z M 12 11.5 A 2.5 2.5 0 1 1 12 6.5 A 2.5 2.5 0 1 1 12 11.5 Z";
+                                IconDisplay {
+                                    size: 14px;
+                                    icon: IconSet.MapPin;
+                                    stroke: Theme.accent-primary;
+                                    stroke-width: 2.0;
                                 }
                             }
                             Text {
                                 text: Settings.weather-city-name;
                                 color: Theme.text-primary;
-                                font-size: 12.5px;
+                                font-size: 12.5px; font-family: Theme.font-sans;
                                 font-weight: 600;
                                 vertical-alignment: center;
                             }
@@ -284,15 +283,18 @@ export component WeatherPage inherits VerticalLayout {
                                 horizontal-stretch: 1;
                                 text: Settings.weather-city-region;
                                 color: Theme.text-secondary;
-                                font-size: 11.5px;
+                                font-size: 11.5px; font-family: Theme.font-sans;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
-                            Text {
-                                text: root.dropdown-open ? "▴" : "▾";
-                                color: Theme.text-muted;
-                                font-size: 12px;
-                                vertical-alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                IconDisplay {
+                                    size: 14px;
+                                    icon: root.dropdown-open ? IconSet.ChevronUp : IconSet.ChevronDown;
+                                    stroke: Theme.text-muted;
+                                    stroke-width: 2.0;
+                                }
                             }
                         }
 
@@ -373,7 +375,7 @@ export component WeatherPage inherits VerticalLayout {
                                         Text {
                                             text: root.search-query == "" ? "热门城市" : "本地匹配";
                                             color: Theme.text-muted;
-                                            font-size: 11px;
+                                            font-size: 11px; font-family: Theme.font-sans;
                                             font-weight: 600;
                                         }
                                     }
@@ -401,7 +403,7 @@ export component WeatherPage inherits VerticalLayout {
                                                 ? "在线搜索结果 (Open-Meteo) · 搜索中…"
                                                 : "在线搜索结果 (Open-Meteo)";
                                             color: Theme.text-muted;
-                                            font-size: 11px;
+                                            font-size: 11px; font-family: Theme.font-sans;
                                             font-weight: 600;
                                         }
                                     }
@@ -412,7 +414,7 @@ export component WeatherPage inherits VerticalLayout {
                                             horizontal-alignment: center;
                                             text: "正在搜索全球城市…";
                                             color: Theme.text-muted;
-                                            font-size: 11.5px;
+                                            font-size: 11.5px; font-family: Theme.font-sans;
                                         }
                                     }
                                     if !Settings.weather-city-searching && Settings.weather-online-cities.length == 0: HorizontalLayout {
@@ -422,7 +424,7 @@ export component WeatherPage inherits VerticalLayout {
                                             horizontal-alignment: center;
                                             text: "未找到匹配城市";
                                             color: Theme.text-muted;
-                                            font-size: 11.5px;
+                                            font-size: 11.5px; font-family: Theme.font-sans;
                                         }
                                     }
                                     for city in Settings.weather-online-cities: CityOptionRow {
@@ -453,14 +455,14 @@ export component WeatherPage inherits VerticalLayout {
                     horizontal-stretch: 1;
                     text: Settings.weather-coords-label;
                     color: Theme.text-muted;
-                    font-size: 11.5px;
+                    font-size: 11.5px; font-family: Theme.font-sans;
                     vertical-alignment: center;
                     overflow: elide;
                 }
                 Text {
                     text: "坐标已缓存";
                     color: Theme.text-muted;
-                    font-size: 11.5px;
+                    font-size: 11.5px; font-family: Theme.font-sans;
                     vertical-alignment: center;
                 }
             }
@@ -507,7 +509,7 @@ export component WeatherPage inherits VerticalLayout {
                 Text {
                     text: "开启代理可能导致定位偏移，建议使用手动指定";
                     color: #F59E0B;
-                    font-size: 11.5px;
+                    font-size: 11.5px; font-family: Theme.font-sans;
                     wrap: word-wrap;
                 }
             }
@@ -556,7 +558,7 @@ export component WeatherPage inherits VerticalLayout {
                     width: 54px;
                     text: Settings.weather-refresh-mins + " 分钟";
                     color: Theme.text-secondary;
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     font-weight: 500;
                     horizontal-alignment: right;
                     vertical-alignment: center;
@@ -685,7 +687,7 @@ export component WeatherJsonDrawer inherits SettingsDrawerForm {
     Text {
         text: "与本地配置实时同步";
         color: Theme.text-secondary;
-        font-size: 12px;
+        font-size: 12px; font-family: Theme.font-sans;
         wrap: word-wrap;
     }
     Rectangle {
@@ -703,7 +705,7 @@ export component WeatherJsonDrawer inherits SettingsDrawerForm {
                 width: max(0px, parent.width - 24px);
                 text: Settings.weather-config-json;
                 color: Theme.text-primary;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 wrap: word-wrap;
             }
         }

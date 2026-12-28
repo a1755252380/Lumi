@@ -119,6 +119,19 @@ impl Services {
         }
     }
 
+    pub(crate) fn declared_plugin_hotkeys(&self) -> Vec<lumi_plugin_host::PluginHotkeyDecl> {
+        self.dev_plugins
+            .as_ref()
+            .map(DevHost::declared_hotkeys)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn dispatch_plugin_hotkey(&self, plugin_id: &str, hotkey_id: &str) {
+        if let Some(host) = &self.dev_plugins {
+            host.send_hotkey(plugin_id, hotkey_id);
+        }
+    }
+
     pub(crate) fn reload_packs(&mut self, config: &AppConfig, path: &Path, thread: u32) {
         self.pack_watcher = None;
         if !config.plugins.enabled {

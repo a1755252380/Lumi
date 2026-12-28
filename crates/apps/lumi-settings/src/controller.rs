@@ -17,6 +17,7 @@ use lumi_core::{
     hot_reload,
     hotkey::parse_hotkey,
     settings_ipc::{PREVIEW_END, PREVIEW_ON, PREVIEW_TOGGLE, PREVIEW_UNAVAILABLE},
+    storage_paths::{self, StorageKind},
     theme,
 };
 use lumi_core::config::{IslandPanelSlot, StandbyIcon};
@@ -25,7 +26,7 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 use crate::model::materials;
 use crate::{
-    DeviceRow, DockDisplayRow, FacePreview, Field, IslandSlotPosition, OptionItem, Settings, SettingsCenter, SupportedDeviceRow, Theme,
+    DeviceRow, DockDisplayRow, FacePreview, Field, IslandSlotPosition, OptionItem, PluginHotkeyRow, Settings, SettingsCenter, SupportedDeviceRow, Theme,
     WirelessDeviceIcon, WirelessDeviceRow,
     dock_canvas,
     lyrics_canvas::LyricsCanvas,
@@ -274,6 +275,37 @@ impl State {
                 field.kind = 4;
                 field.description = AppConfig::data_dir().display().to_string().into();
             }
+            Control::StorageDirectory(kind) => {
+                let paths = config.resolved_storage_paths();
+                let (resolved, is_custom, note) = match kind {
+                    StorageKind::Data => (
+                        paths.data,
+                        false,
+                        format!("{}（固定路径，可通过 LUMI_DATA_DIR 覆盖）", row.description),
+                    ),
+                    StorageKind::Download => {
+                        let custom = !config.storage.download_dir.trim().is_empty();
+                        let tag = if custom { "自定义路径" } else { "默认路径" };
+                        (paths.download, custom, format!("{tag} · {}", row.description))
+                    }
+                    StorageKind::Cache => {
+                        let custom = !config.storage.cache_dir.trim().is_empty();
+                        let tag = if custom { "自定义路径" } else { "默认路径" };
+                        (paths.cache, custom, format!("{tag} · {}", row.description))
+                    }
+                    StorageKind::Models => {
+                        let custom = !config.storage.models_dir.trim().is_empty();
+                        let tag = if custom { "自定义路径" } else { "默认跟随下载目录" };
+                        (paths.models, custom, format!("{tag} · {}", row.description))
+                    }
+                };
+                field.kind = 13;
+                field.key = resolved.display().to_string().into();
+                field.placeholder = storage_id(*kind).into();
+                field.description = note.into();
+                field.on = *kind != StorageKind::Data;
+                field.value = i32::from(is_custom);
+            }
             Control::ResetAll => field.kind = 5,
             Control::Info => field.kind = 6,
             Control::Section => field.kind = 8,
@@ -308,6 +340,7 @@ pub struct Controller {
     frame_timer: Timer,
     status_timer: Timer,
     pool_context: RefCell<String>,
+    ai_model_latencies: RefCell<std::collections::HashMap<String, String>>,
     audio_generation: Arc<AtomicU64>,
     audio_results: AudioDeviceResults,
     device_monitor: RefCell<Option<DeviceMonitor>>,
@@ -321,7 +354,81 @@ pub struct Controller {
     bg_timer: Rc<Timer>,
     bg_loaded_path: Rc<RefCell<String>>,
     bg_generation: Arc<AtomicU64>,
+    pending_storage: RefCell<Option<PendingStorageChange>>,
+    storage_result: Arc<std::sync::Mutex<Option<StorageWorkerResult>>>,
     closed: Cell<bool>,
+}
+
+struct PendingStorageChange {
+    kind: StorageKind,
+    old_path: PathBuf,
+    new_path: PathBuf,
+    config_value: String,
+}
+
+enum StorageWorkerResult {
+    Ready {
+        kind: StorageKind,
+        old_path: PathBuf,
+        new_path: PathBuf,
+        config_value: String,
+        writable: Result<(), String>,
+        stats: storage_paths::DirStats,
+    },
+    Migrated {
+        kind: StorageKind,
+        config_value: String,
+        result: Result<storage_paths::MigrateReport, String>,
+    },
+}
+
+fn storage_id(kind: StorageKind) -> &'static str {
+    match kind {
+        StorageKind::Data => "data",
+        StorageKind::Download => "download",
+        StorageKind::Cache => "cache",
+        StorageKind::Models => "models",
+    }
+}
+
+fn parse_storage_kind(id: &str) -> Option<StorageKind> {
+    match id {
+        "data" => Some(StorageKind::Data),
+        "download" => Some(StorageKind::Download),
+        "cache" => Some(StorageKind::Cache),
+        "models" => Some(StorageKind::Models),
+        _ => None,
+    }
+}
+
+fn storage_label(kind: StorageKind) -> &'static str {
+    match kind {
+        StorageKind::Data => "数据目录",
+        StorageKind::Download => "下载目录",
+        StorageKind::Cache => "缓存目录",
+        StorageKind::Models => "模型目录",
+    }
+}
+
+fn storage_path_for(config: &AppConfig, kind: StorageKind) -> PathBuf {
+    let paths = config.resolved_storage_paths();
+    match kind {
+        StorageKind::Data => paths.data,
+        StorageKind::Download => paths.download,
+        StorageKind::Cache => paths.cache,
+        StorageKind::Models => paths.models,
+    }
+}
+
+fn storage_default_path_for(config: &AppConfig, kind: StorageKind) -> PathBuf {
+    let data = AppConfig::data_dir();
+    let paths = config.resolved_storage_paths();
+    match kind {
+        StorageKind::Data => data,
+        StorageKind::Download => storage_paths::default_download_dir(&data),
+        StorageKind::Cache => storage_paths::default_cache_dir(&data),
+        StorageKind::Models => storage_paths::default_models_dir(&paths.download),
+    }
 }
 
 const RULE_MODES: [&str; 7] = lumi_core::config::TASKBAR_MATERIAL_MODES;
@@ -374,6 +481,7 @@ impl Controller {
             display_timer: Timer::default(),
             status_timer: Timer::default(),
             pool_context: RefCell::default(),
+            ai_model_latencies: RefCell::default(),
             audio_generation: Arc::new(AtomicU64::new(0)),
             audio_results: Arc::new(std::sync::Mutex::new(None)),
             device_monitor: RefCell::default(),
@@ -387,8 +495,46 @@ impl Controller {
             bg_timer: Rc::new(Timer::default()),
             bg_loaded_path: Rc::new(RefCell::default()),
             bg_generation: Arc::new(AtomicU64::new(0)),
+            pending_storage: RefCell::new(None),
+            storage_result: Arc::new(std::sync::Mutex::new(None)),
             closed: Cell::new(false),
         })
+    }
+
+    fn begin_storage_change(
+        self: &Rc<Self>,
+        ui: &SettingsCenter,
+        kind: StorageKind,
+        old_path: PathBuf,
+        new_path: PathBuf,
+        config_value: String,
+    ) {
+        let label = storage_label(kind);
+        if storage_paths::same_directory(&old_path, &new_path) {
+            self.status(ui, &format!("{label}未变更。"));
+            return;
+        }
+        let weak_ui = ui.as_weak();
+        let slot = Arc::clone(&self.storage_result);
+        std::thread::spawn(move || {
+            let writable = storage_paths::probe_writable(&new_path).map_err(|e| e.to_string());
+            let stats = storage_paths::dir_stats(&old_path);
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(StorageWorkerResult::Ready {
+                    kind,
+                    old_path,
+                    new_path,
+                    config_value,
+                    writable,
+                    stats,
+                });
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak_ui.upgrade() {
+                    ui.global::<Settings>().invoke_action("storage-worker-done".into());
+                }
+            });
+        });
     }
 
     pub fn bind(self: &Rc<Self>, ui: &SettingsCenter) {
@@ -457,7 +603,8 @@ impl Controller {
                     ui.global::<Settings>().invoke_refresh_mail();
                 } else if page == crate::pages::EXTENSIONS_TAB {
                     extensions.invoke_request("close".into(), "".into());
-                    extensions.invoke_request("list".into(), "".into());
+                    let operation = if extensions.get_active_tab() == 1 { "store_list" } else { "list" };
+                    extensions.invoke_request(operation.into(), "".into());
                 } else if page == crate::pages::CHAT_TAB {
                     ui.global::<crate::ChatState>().invoke_action("reload".into());
                 }
@@ -559,6 +706,30 @@ impl Controller {
                 && let Ok(row) = usize::try_from(row)
             {
                 ctl.record_hotkey(&ui, row, value.as_str());
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_record_plugin_hotkey(move |key, value| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.record_plugin_hotkey(&ui, key.as_str(), value.as_str());
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_reset_plugin_hotkey(move |key| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.reset_plugin_hotkey(&ui, key.as_str());
+            }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_clear_plugin_hotkey(move |key| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.clear_plugin_hotkey(&ui, key.as_str());
             }
         });
 
@@ -1008,6 +1179,71 @@ impl Controller {
         self.apply(ui, change);
     }
 
+    fn plugin_hotkey_decls(&self) -> Vec<lumi_plugin_host::PluginHotkeyDecl> {
+        lumi_plugin_host::discover_declared_hotkeys(&AppConfig::data_dir())
+    }
+
+    fn hotkey_conflict(
+        &self,
+        modifiers: windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS,
+        key: u32,
+        exclude_builtin_label: Option<&str>,
+        exclude_plugin_key: Option<&str>,
+    ) -> bool {
+        let state = self.state.borrow();
+        let cfg = &state.file.config;
+        let builtins = [
+            ("唤起陪伴聊天", cfg.general.hotkey_open_chat.as_str()),
+            ("切换播放设备", cfg.audio.hotkey_cycle_output.as_str()),
+            ("切换录制设备", cfg.audio.hotkey_cycle_input.as_str()),
+        ];
+        if builtins.iter().any(|(label, other)| {
+            exclude_builtin_label != Some(*label) && parse_hotkey(other) == Some((modifiers, key))
+        }) {
+            return true;
+        }
+        let decls = self.plugin_hotkey_decls();
+        decls.iter().any(|decl| {
+            let full_key = lumi_core::config::General::plugin_hotkey_key(&decl.plugin_id, &decl.hotkey_id);
+            if exclude_plugin_key == Some(full_key.as_str()) {
+                return false;
+            }
+            let effective = cfg.general.resolve_plugin_hotkey(&decl.plugin_id, &decl.hotkey_id, &decl.default);
+            parse_hotkey(effective) == Some((modifiers, key))
+        })
+    }
+
+    fn sync_plugin_hotkeys_with_config(&self, settings: &Settings, cfg: &AppConfig) {
+        let decls = self.plugin_hotkey_decls();
+        let rows: Vec<PluginHotkeyRow> = decls
+            .into_iter()
+            .map(|decl| {
+                let full_key = lumi_core::config::General::plugin_hotkey_key(&decl.plugin_id, &decl.hotkey_id);
+                let is_custom = cfg.general.plugin_hotkeys.contains_key(&full_key);
+                let value = cfg
+                    .general
+                    .resolve_plugin_hotkey(&decl.plugin_id, &decl.hotkey_id, &decl.default)
+                    .to_string();
+                PluginHotkeyRow {
+                    key: full_key.into(),
+                    plugin_name: decl.plugin_name.into(),
+                    label: decl.label.into(),
+                    description: decl.description.into(),
+                    value: value.into(),
+                    default_value: decl.default.into(),
+                    is_custom,
+                }
+            })
+            .collect();
+        settings.set_plugin_hotkeys(model(rows));
+    }
+
+    fn sync_plugin_hotkeys(&self, ui: &SettingsCenter) {
+        let state = self.state.borrow();
+        let settings = ui.global::<Settings>();
+        self.sync_plugin_hotkeys_with_config(&settings, &state.file.config);
+    }
+
     fn record_hotkey(self: &Rc<Self>, ui: &SettingsCenter, row: usize, value: &str) {
         let tab = self.state.borrow().page;
         let Some(title) = TABS[tab]
@@ -1022,25 +1258,58 @@ impl Controller {
             self.status(ui, "请选择带 Alt、Ctrl、Shift 或 Win 的字母、数字或 F1–F12 组合键。");
             return;
         };
-        let duplicate = {
-            let state = self.state.borrow();
-            let cfg = &state.file.config;
-            let entries = [
-                ("唤起陪伴聊天", cfg.general.hotkey_open_chat.as_str()),
-                ("切换播放设备", cfg.audio.hotkey_cycle_output.as_str()),
-                ("切换录制设备", cfg.audio.hotkey_cycle_input.as_str()),
-            ];
-            entries.iter().any(|(label, other)| {
-                *label != title && parse_hotkey(other) == Some((modifiers, key))
-            })
-        };
-        if duplicate {
-            self.status(ui, "该组合键已被其他功能占用，请换一个快捷键。");
+        if self.hotkey_conflict(modifiers, key, Some(title), None) {
+            self.status(ui, "该组合键已被其他功能或插件占用，请换一个快捷键。");
             return;
         }
         let (prefix, key) = value.rsplit_once('+').expect("validated shortcut");
         let value = format!("{prefix}+{}", key.to_ascii_uppercase());
         self.apply(ui, Change::Hotkey { tab, row, value });
+    }
+
+    fn record_plugin_hotkey(self: &Rc<Self>, ui: &SettingsCenter, full_key: &str, value: &str) {
+        let Some((modifiers, key)) = parse_hotkey(value) else {
+            self.status(ui, "请选择带 Alt、Ctrl、Shift 或 Win 的字母、数字或 F1–F12 组合键。");
+            return;
+        };
+        if self.hotkey_conflict(modifiers, key, None, Some(full_key)) {
+            self.status(ui, "该组合键已被其他功能或插件占用，请换一个快捷键。");
+            return;
+        }
+        let (prefix, key) = value.rsplit_once('+').expect("validated shortcut");
+        let normalized = format!("{prefix}+{}", key.to_ascii_uppercase());
+        self.apply(
+            ui,
+            Change::SetPluginHotkey {
+                key: full_key.to_string(),
+                value: Some(normalized),
+            },
+        );
+        self.sync_plugin_hotkeys(ui);
+    }
+
+    fn reset_plugin_hotkey(self: &Rc<Self>, ui: &SettingsCenter, full_key: &str) {
+        self.apply(
+            ui,
+            Change::SetPluginHotkey {
+                key: full_key.to_string(),
+                value: None,
+            },
+        );
+        self.sync_plugin_hotkeys(ui);
+        self.status(ui, "已恢复插件快捷键默认设置。");
+    }
+
+    fn clear_plugin_hotkey(self: &Rc<Self>, ui: &SettingsCenter, full_key: &str) {
+        self.apply(
+            ui,
+            Change::SetPluginHotkey {
+                key: full_key.to_string(),
+                value: Some(String::new()),
+            },
+        );
+        self.sync_plugin_hotkeys(ui);
+        self.status(ui, "已解绑该插件快捷键。");
     }
 
     fn apply(self: &Rc<Self>, ui: &SettingsCenter, change: Change) {
@@ -1442,6 +1711,155 @@ impl Controller {
                     self.status(ui, "无法打开配置目录。");
                 }
             }
+            action if action.starts_with("storage-open:") => {
+                if let Some(kind) = parse_storage_kind(&action["storage-open:".len()..]) {
+                    let target = storage_path_for(&self.state.borrow().file.config, kind);
+                    if std::fs::create_dir_all(&target).is_ok() && native::open_path(&target) {
+                        self.status(ui, &format!("已打开{}。", storage_label(kind)));
+                    } else {
+                        self.status(ui, &format!("无法打开{}：{}", storage_label(kind), target.display()));
+                    }
+                }
+            }
+            action if action.starts_with("storage-pick:") => {
+                if let Some(kind) = parse_storage_kind(&action["storage-pick:".len()..])
+                    && kind != StorageKind::Data
+                {
+                    let current = storage_path_for(&self.state.borrow().file.config, kind);
+                    let title = format!("选择{}", storage_label(kind));
+                    if let Some(selected) = native::choose_directory(ui.window(), &title, Some(&current)) {
+                        let config_value = selected.to_string_lossy().into_owned();
+                        self.begin_storage_change(ui, kind, current, selected, config_value);
+                    }
+                }
+            }
+            action if action.starts_with("storage-reset:") => {
+                if let Some(kind) = parse_storage_kind(&action["storage-reset:".len()..])
+                    && kind != StorageKind::Data
+                {
+                    let cfg = &self.state.borrow().file.config;
+                    let current = storage_path_for(cfg, kind);
+                    let default_path = storage_default_path_for(cfg, kind);
+                    self.begin_storage_change(ui, kind, current, default_path, String::new());
+                }
+            }
+            "storage-apply-no-migrate" => {
+                if let Some(pending) = self.pending_storage.borrow_mut().take() {
+                    self.apply(
+                        ui,
+                        Change::SetStorageDir {
+                            kind: pending.kind,
+                            path: pending.config_value,
+                        },
+                    );
+                    self.status(
+                        ui,
+                        &format!("已切换{}至 {}", storage_label(pending.kind), pending.new_path.display()),
+                    );
+                }
+            }
+            "storage-migrate" => {
+                if let Some(pending) = self.pending_storage.borrow_mut().take() {
+                    let weak_ui = ui.as_weak();
+                    let slot = Arc::clone(&self.storage_result);
+                    let label = storage_label(pending.kind);
+                    let old_path = pending.old_path;
+                    let new_path = pending.new_path;
+                    let config_value = pending.config_value;
+                    let kind = pending.kind;
+                    self.status(ui, &format!("正在迁移{label}…"));
+                    std::thread::spawn(move || {
+                        let result = storage_paths::migrate_directory(&old_path, &new_path)
+                            .map_err(|e| e.to_string());
+                        if let Ok(mut guard) = slot.lock() {
+                            *guard = Some(StorageWorkerResult::Migrated {
+                                kind,
+                                config_value,
+                                result,
+                            });
+                        }
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak_ui.upgrade() {
+                                ui.global::<Settings>().invoke_action("storage-worker-done".into());
+                            }
+                        });
+                    });
+                }
+            }
+            "storage-worker-done" => {
+                let done = self.storage_result.lock().ok().and_then(|mut g| g.take());
+                let Some(done) = done else {
+                    return;
+                };
+                match done {
+                    StorageWorkerResult::Ready {
+                        kind,
+                        old_path,
+                        new_path,
+                        config_value,
+                        writable,
+                        stats,
+                    } => {
+                        let label = storage_label(kind);
+                        if let Err(err) = writable {
+                            self.status(ui, &format!("目标{label}不可写入：{err}"));
+                            return;
+                        }
+                        if stats.files == 0 {
+                            self.apply(ui, Change::SetStorageDir { kind, path: config_value });
+                            self.status(ui, &format!("已切换{label}至 {}", new_path.display()));
+                        } else {
+                            let message = format!(
+                                "原目录中共有 {} 个文件（{}）。\n是否将其迁移至新目录？\n\n原：{}\n新：{}",
+                                stats.files,
+                                storage_paths::format_bytes(stats.bytes),
+                                old_path.display(),
+                                new_path.display()
+                            );
+                            *self.pending_storage.borrow_mut() = Some(PendingStorageChange {
+                                kind,
+                                old_path,
+                                new_path,
+                                config_value,
+                            });
+                            let settings = ui.global::<Settings>();
+                            settings.set_confirm_title(format!("迁移{label}").into());
+                            settings.set_confirm_message(message.into());
+                            settings.set_confirm_command("storage-migrate".into());
+                        }
+                    }
+                    StorageWorkerResult::Migrated {
+                        kind,
+                        config_value,
+                        result,
+                    } => {
+                        let label = storage_label(kind);
+                        match result {
+                            Ok(report) => {
+                                self.apply(ui, Change::SetStorageDir { kind, path: config_value });
+                                let msg = if report.failed_files > 0 {
+                                    format!(
+                                        "{label}已切换：迁移 {} 个文件（{}），{} 个文件失败或被占用。",
+                                        report.copied_files,
+                                        storage_paths::format_bytes(report.copied_bytes),
+                                        report.failed_files
+                                    )
+                                } else {
+                                    format!(
+                                        "{label}已迁移：{} 个文件（{}）。",
+                                        report.copied_files,
+                                        storage_paths::format_bytes(report.copied_bytes)
+                                    )
+                                };
+                                self.status(ui, &msg);
+                            }
+                            Err(err) => {
+                                self.status(ui, &format!("{label}迁移失败：{err}"));
+                            }
+                        }
+                    }
+                }
+            }
             "diagnostics" => crate::diagnostics::open(ui),
             "diagnostics-refresh" => crate::diagnostics::refresh(ui),
             action if action.starts_with("diagnostics-tab:") => {
@@ -1497,9 +1915,7 @@ impl Controller {
                 if !ext.get_busy()
                     && let Some(path) = native::choose_plugin_directory(ui.window())
                 {
-                    ext.set_registry_url(path.to_string_lossy().as_ref().into());
-                    ext.set_active_tab(1);
-                    ext.invoke_request("store_list".into(), "".into());
+                    ext.invoke_apply_source(3, path.to_string_lossy().as_ref().into());
                 }
             }
             "open-inbox" => {
@@ -1640,6 +2056,9 @@ impl Controller {
             settings.set_section_offsets(model(section_offsets.collect()));
             settings.set_fields(model(tab.rows.iter().map(|row| state.field(row)).collect()));
         }
+        if state.page == 15 {
+            self.sync_plugin_hotkeys_with_config(&settings, config);
+        }
         settings.set_dock(dock as i32);
         if state.page == DOCK_TAB {
             sync_dock_display_controls(&settings, config, dock);
@@ -1691,6 +2110,14 @@ impl Controller {
             settings.get_bubble_ai_providers(),
             crate::bubble_ai_tools::provider_rows(bubble_ai),
             |next| settings.set_bubble_ai_providers(next),
+        );
+        sync_vec_model(
+            settings.get_configured_models(),
+            crate::bubble_ai_tools::configured_model_rows(
+                bubble_ai,
+                &self.ai_model_latencies.borrow(),
+            ),
+            |next| settings.set_configured_models(next),
         );
 
         if !settings.get_channel_dirty() {
@@ -1875,6 +2302,7 @@ impl Controller {
                 return;
             }
             let bubble_ai = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            let active_id = bubble_ai.preset().id.to_owned();
             settings.set_bubble_ai_testing(true);
             settings.set_bubble_ai_status("正在检查渠道配置…".into());
             let weak_cb = weak.clone();
@@ -1895,6 +2323,17 @@ impl Controller {
                     if let Some(ui) = weak_cb.upgrade() {
                         let settings = ui.global::<Settings>();
                         settings.set_bubble_ai_testing(false);
+                        if let Ok(ok_msg) = &result {
+                            if let Some(ms) = ok_msg.rsplit('·').next() {
+                                let ms = ms.trim();
+                                if ms.ends_with("ms") {
+                                    settings.invoke_ai_model_latency(
+                                        active_id.as_str().into(),
+                                        ms.into(),
+                                    );
+                                }
+                            }
+                        }
                         if !settings.get_bubble_ai_status().is_empty() {
                             settings.set_bubble_ai_status(result.unwrap_or_else(|err| err).into());
                         }
@@ -1905,6 +2344,80 @@ impl Controller {
                 settings.set_bubble_ai_testing(false);
                 settings.set_bubble_ai_status("无法启动测试，请稍后重试".into());
             }
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_ai_model_latency(move |provider_id, latency| {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else {
+                return;
+            };
+            ctl.ai_model_latencies
+                .borrow_mut()
+                .insert(provider_id.to_string(), latency.to_string());
+            ctl.sync_bubble_ai(&ui);
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_ai_model_test(move |provider_id| {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else {
+                return;
+            };
+            let id = provider_id.as_str().trim().to_owned();
+            if id.is_empty() {
+                return;
+            }
+            let mut bubble_ai = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            bubble_ai.ensure_migrated();
+            bubble_ai.provider = id.clone();
+            ctl.status(&ui, "正在测试模型连接…");
+            let weak_cb = weak.clone();
+            let _ = std::thread::Builder::new().spawn(move || {
+                let result = crate::bubble_ai_tools::test_connection(&bubble_ai, || {});
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = weak_cb.upgrade() else {
+                        return;
+                    };
+                    let settings = ui.global::<Settings>();
+                    match result {
+                        Ok(ok_msg) => {
+                            let ms = ok_msg.rsplit('·').next().unwrap_or("已连通").trim();
+                            settings.invoke_ai_model_latency(id.as_str().into(), ms.into());
+                            settings.invoke_notify_status(format!("连接正常 · {ms}").into());
+                        }
+                        Err(err) => {
+                            settings.invoke_notify_status(format!("测试失败：{err}").into());
+                        }
+                    }
+                });
+            });
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_ai_model_remove(move |provider_id| {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else {
+                return;
+            };
+            let id = provider_id.as_str().trim().to_owned();
+            if id.is_empty() {
+                return;
+            }
+            let mut next = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            next.ensure_migrated();
+            next.profiles.remove(&id);
+            ctl.ai_model_latencies.borrow_mut().remove(&id);
+            if next.provider == id {
+                if let Some(preset) = lumi_core::config::BUBBLE_AI_PRESETS
+                    .iter()
+                    .find(|p| next.has_configured_key(p.id))
+                {
+                    next.provider = preset.id.to_owned();
+                }
+            }
+            ctl.apply(&ui, Change::BubbleAi(next));
+            ctl.status(&ui, "已移除渠道配置");
         });
 
         let ctl = Rc::downgrade(self);

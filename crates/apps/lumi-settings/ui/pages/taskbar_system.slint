@@ -1,4 +1,5 @@
 import { Card as FieldCard, VisualCard, SettingInput, QuietButton, SectionTabs, OptionSelect, Theme } from "@aether-ui";
+import { IconDisplay, IconSet } from "@lucide";
 import { FieldList, FieldRow } from "../fields.slint";
 import { Settings } from "../settings.slint";
 
@@ -19,7 +20,7 @@ component TaskbarMaterialCard inherits FieldCard {
     VerticalLayout {
         padding: Theme.row-inset;
         spacing: 12px;
-        Text { text: root.heading; color: Theme.text-secondary; font-size: 12.5px; font-weight: 600; }
+        Text { text: root.heading; color: Theme.text-secondary; font-size: 12.5px; font-family: Theme.font-sans; font-weight: 600; }
         for row in 2: HorizontalLayout {
             spacing: 10px;
             for column in 2: VisualCard {
@@ -41,7 +42,7 @@ component TaskbarMaterialCard inherits FieldCard {
                     x: 0px; y: 44px; width: parent.width;
                     text: parent.label;
                     color: Settings.fields[root.index].value == parent.option ? Theme.accent-text : Theme.text-primary;
-                    font-size: 12px;
+                    font-size: 12px; font-family: Theme.font-sans;
                     font-weight: Settings.fields[root.index].value == parent.option ? 600 : 500;
                     horizontal-alignment: center;
                 }
@@ -61,7 +62,7 @@ component TaskbarMaterialCard inherits FieldCard {
                     height: parent.height;
                     text: parent.label;
                     color: Settings.fields[root.index].value == parent.option ? Theme.accent-text : Theme.text-primary;
-                    font-size: 12px;
+                    font-size: 12px; font-family: Theme.font-sans;
                     font-weight: Settings.fields[root.index].value == parent.option ? 600 : 500;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -163,7 +164,7 @@ component TaskbarLivePreview inherits FieldCard {
             Text {
                 text: "实时效果预览";
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 font-weight: 600;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
@@ -174,7 +175,7 @@ component TaskbarLivePreview inherits FieldCard {
                     + " · " + Settings.fields[12].options[Settings.fields[12].value].label
                     + (Settings.fields[39].on ? " · 信息组件" : "");
                 color: Theme.text-secondary;
-                font-size: 11.5px;
+                font-size: 11.5px; font-family: Theme.font-sans;
                 vertical-alignment: center;
             }
             QuietButton {
@@ -234,7 +235,7 @@ component TaskbarLivePreview inherits FieldCard {
                     Text {
                         text: "模拟最大化窗口";
                         color: Theme.text-muted;
-                        font-size: 10.5px;
+                        font-size: 10.5px; font-family: Theme.font-sans;
                         vertical-alignment: center;
                     }
                 }
@@ -288,7 +289,7 @@ component TaskbarLivePreview inherits FieldCard {
                         Text {
                             text: "☀ 23°";
                             color: #FFFFFFE6;
-                            font-size: 10px;
+                            font-size: 10px; font-family: Theme.font-sans;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
@@ -304,7 +305,7 @@ component TaskbarLivePreview inherits FieldCard {
                         left-info-text := Text {
                             text: root.info-sample;
                             color: #FFFFFFF0;
-                            font-size: 10px;
+                            font-size: 10px; font-family: Theme.font-sans;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
@@ -336,7 +337,7 @@ component TaskbarLivePreview inherits FieldCard {
                         Text {
                             text: "搜索";
                             color: #FFFFFFD9;
-                            font-size: 9.5px;
+                            font-size: 9.5px; font-family: Theme.font-sans;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
@@ -377,7 +378,7 @@ component TaskbarLivePreview inherits FieldCard {
                         right-info-text := Text {
                             text: root.info-sample;
                             color: #FFFFFFF0;
-                            font-size: 10px;
+                            font-size: 10px; font-family: Theme.font-sans;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
@@ -385,7 +386,7 @@ component TaskbarLivePreview inherits FieldCard {
                     Text {
                         text: "12:30";
                         color: #FFFFFFE6;
-                        font-size: 10.5px;
+                        font-size: 10.5px; font-family: Theme.font-sans;
                         vertical-alignment: center;
                     }
                 }
@@ -454,14 +455,11 @@ export component TaskbarSystemPage inherits VerticalLayout {
                     spacing: Theme.item-gap / 2;
                     VerticalLayout {
                         alignment: center;
-                        Path {
-                            width: Theme.heading-size;
-                            height: Theme.heading-size;
-                            viewbox-width: 24;
-                            viewbox-height: 24;
+                        IconDisplay {
+                            size: Theme.heading-size;
+                            icon: IconSet.RotateCcw;
                             stroke: Theme.text-secondary;
-                            stroke-width: 2px;
-                            commands: "M 3 5 V 11 H 9 M 3 11 A 9 9 0 1 1 5 18";
+                            stroke-width: 2.0;
                         }
                     }
                     Text {

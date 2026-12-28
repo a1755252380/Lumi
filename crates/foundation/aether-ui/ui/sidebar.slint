@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { Icon, IconDisplay, IconSet } from "@lucide";
 
 export component SidebarBrand inherits HorizontalLayout {
     in property <string> subtitle;
@@ -28,7 +29,7 @@ export component SidebarBrand inherits HorizontalLayout {
         Text { text: "Lumi"; font-size: 14px; font-weight: 650; color: Theme.text-primary; }
         Text {
             text: root.subtitle;
-            font-size: 11px;
+            font-size: 11px; font-family: Theme.font-sans;
             color: Theme.text-muted;
         }
     }
@@ -60,9 +61,13 @@ export component SidebarIndicator inherits Rectangle {
 export component SidebarItem inherits Rectangle {
     in property <string> label;
     in property <string> icon;
+    in property <bool> use-lucide: false;
+    in property <Icon> lucide-icon: IconSet.LayoutGrid;
     in property <bool> active;
     in property <bool> show-active-bg: false;
     in property <bool> enabled: true;
+    in property <bool> has-icon-color: false;
+    in property <color> icon-color: Theme.accent-primary;
     callback activated;
     height: 38px;
     border-radius: 11px;
@@ -77,6 +82,7 @@ export component SidebarItem inherits Rectangle {
     accessible-label: root.active ? root.label + "，当前页" : root.label;
     accessible-enabled: root.enabled;
     property <color> ink: root.active ? Theme.nav-active-ink : Theme.text-muted;
+    property <color> icon-ink: root.has-icon-color ? (root.active ? root.icon-color : root.icon-color.transparentize(0.18)) : root.ink;
     if root.show-active-bg && root.active && Theme.acrylic: Rectangle {
         x: 3px;
         y: 9px;
@@ -85,10 +91,18 @@ export component SidebarItem inherits Rectangle {
         border-radius: 1.5px;
         background: Theme.accent-primary;
     }
-    Path {
+    if root.use-lucide || root.icon == "": IconDisplay {
+        x: 12px;
+        y: 11px;
+        size: 16px;
+        stroke: parent.icon-ink;
+        stroke-width: 1.9;
+        icon: root.use-lucide ? root.lucide-icon : IconSet.LayoutGrid;
+    }
+    if !root.use-lucide && root.icon != "": Path {
         x: 12px; y: 11px; width: 16px; height: 16px;
         viewbox-width: 24; viewbox-height: 24;
-        stroke-width: 1.8px; stroke: parent.ink; commands: root.icon;
+        stroke-width: 1.8px; stroke: parent.icon-ink; commands: root.icon;
     }
     Text {
         x: 36px; width: parent.width - 46px; height: parent.height;

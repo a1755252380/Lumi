@@ -169,8 +169,14 @@ pub fn fetch_registry(sources: &[String]) -> io::Result<RegistryIndex> {
         }
         match fetch_bytes(source, MAX_REGISTRY_BYTES, REGISTRY_TIMEOUT) {
             Ok(bytes) => match serde_json::from_slice::<RegistryIndex>(&bytes) {
-                Ok(index) => {
+                Ok(mut index) => {
                     validate_registry(&index)?;
+                    if let Some(path) = local_path_from_source(source)
+                        && let Some(dir) = path.parent() {
+                        for plugin in &mut index.plugins {
+                            cache_registry_cover(dir, plugin);
+                        }
+                    }
                     return Ok(index);
                 }
                 Err(err) => {
@@ -290,6 +296,7 @@ fn scan_local_directory(dir: &Path) -> io::Result<RegistryIndex> {
             && validate_registry(&index).is_ok()
         {
             for mut plugin in index.plugins {
+                cache_registry_cover(dir, &mut plugin);
                 resolve_sibling_package(dir, &mut plugin);
                 merge_detected_plugin(&mut plugins, plugin);
             }
@@ -364,8 +371,12 @@ fn inspect_zip_package(zip_path: &Path) -> io::Result<RegistryPlugin> {
     if bytes.len() > MAX_PACKAGE_BYTES {
         return Err(invalid("plugin package exceeds size limit"));
     }
-    let manifest = read_zip_manifest(&bytes)?;
+    let mut manifest = read_zip_manifest(&bytes)?;
     manifest.validate()?;
+    if let Some(cover) = declared_cover(&mut manifest)
+        && let Ok(data) = read_zip_member(&bytes, "assets/cover.png", COVER_LIMIT) {
+        cache_local_cover(cover, &data);
+    }
     let file_name = zip_path
         .file_name()
         .and_then(OsStr::to_str)
@@ -399,8 +410,12 @@ fn inspect_manifest_dir(root: &Path, plugin_dir: &Path) -> io::Result<RegistryPl
     if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(invalid("manifest exceeds size limit"));
     }
-    let manifest: Manifest = serde_json::from_slice(&bytes)?;
+    let mut manifest: Manifest = serde_json::from_slice(&bytes)?;
     manifest.validate()?;
+    if let Some(cover) = declared_cover(&mut manifest)
+        && let Some(data) = local_cover_bytes(plugin_dir, Path::new("assets/cover.png")) {
+        cache_local_cover(cover, &data);
+    }
     let label = plugin_dir
         .strip_prefix(root)
         .ok()
@@ -436,6 +451,10 @@ fn inspect_manifest_dir(root: &Path, plugin_dir: &Path) -> io::Result<RegistryPl
 
 /// 仅从 ZIP 中央目录读取根目录的 `manifest.json`，无需解压到磁盘。
 fn read_zip_manifest(data: &[u8]) -> io::Result<Manifest> {
+    serde_json::from_slice(&read_zip_member(data, "manifest.json", MAX_MANIFEST_BYTES)?).map_err(io::Error::from)
+}
+
+fn read_zip_member(data: &[u8], name: &str, limit: usize) -> io::Result<Vec<u8>> {
     let eocd_pos = find_eocd(data).ok_or_else(|| invalid("invalid zip archive (missing EOCD)"))?;
     if eocd_pos + 22 > data.len() {
         return Err(invalid("truncated zip EOCD"));
@@ -475,7 +494,7 @@ fn read_zip_manifest(data: &[u8]) -> io::Result<Manifest> {
         if raw_name.ends_with('/') || raw_name.ends_with('\\') {
             continue;
         }
-        if sanitize_zip_path(raw_name)? != Path::new("manifest.json") {
+        if sanitize_zip_path(raw_name)? != Path::new(name) {
             continue;
         }
         if local_offset + 30 > data.len() || &data[local_offset..local_offset + 4] != b"PK\x03\x04" {
@@ -491,29 +510,29 @@ fn read_zip_manifest(data: &[u8]) -> io::Result<Manifest> {
             return Err(invalid("zip entry data out of bounds"));
         }
         let compressed = &data[data_start..data_end];
-        let mut manifest_bytes = Vec::new();
+        let mut member = Vec::new();
         match method {
             0 => {
-                if compressed.len() > MAX_MANIFEST_BYTES {
-                    return Err(invalid("manifest exceeds size limit"));
+                if compressed.len() > limit {
+                    return Err(invalid("zip member exceeds size limit"));
                 }
-                manifest_bytes.extend_from_slice(compressed);
+                member.extend_from_slice(compressed);
             }
             8 => {
                 let mut decoder = DeflateDecoder::new(compressed);
                 decoder
                     .by_ref()
-                    .take((MAX_MANIFEST_BYTES + 1) as u64)
-                    .read_to_end(&mut manifest_bytes)?;
-                if manifest_bytes.len() > MAX_MANIFEST_BYTES {
-                    return Err(invalid("manifest exceeds size limit"));
+                    .take((limit + 1) as u64)
+                    .read_to_end(&mut member)?;
+                if member.len() > limit {
+                    return Err(invalid("zip member exceeds size limit"));
                 }
             }
             _ => return Err(invalid(format!("unsupported zip compression method {method}"))),
         }
-        return serde_json::from_slice(&manifest_bytes).map_err(io::Error::from);
+        return Ok(member);
     }
-    Err(invalid("plugin package is missing manifest.json at archive root"))
+    Err(invalid(format!("plugin package is missing {name}")))
 }
 
 pub(crate) use lumi_core::proxy::http_proxy_url as system_http_proxy;
@@ -540,12 +559,21 @@ pub struct InstallProgress {
     pub total: u64,
 }
 
+fn temp_download_dir(root: &Path) -> PathBuf {
+    let data_dir = lumi_core::config::AppConfig::data_dir();
+    if lumi_core::storage_paths::same_directory(root, &data_dir) {
+        lumi_core::config::AppConfig::download_dir().join("plugins-temp")
+    } else {
+        root.join("temp")
+    }
+}
+
 pub fn install_progress_path(root: &Path) -> PathBuf {
-    root.join("temp").join("install-progress.json")
+    temp_download_dir(root).join("install-progress.json")
 }
 
 pub fn write_install_progress(root: &Path, progress: &InstallProgress) {
-    let temp_dir = root.join("temp");
+    let temp_dir = temp_download_dir(root);
     let _ = fs::create_dir_all(&temp_dir);
     if let Ok(bytes) = serde_json::to_vec(progress) {
         let _ = fs::write(install_progress_path(root), bytes);
@@ -554,6 +582,69 @@ pub fn write_install_progress(root: &Path, progress: &InstallProgress) {
 
 pub fn clear_install_progress(root: &Path) {
     let _ = fs::remove_file(install_progress_path(root));
+}
+
+const COVER_LIMIT: usize = 4 * 1024 * 1024;
+
+fn declared_cover(manifest: &mut Manifest) -> Option<&mut serde_json::Value> {
+    manifest.icon.as_mut()?.cover.as_mut().filter(|v| v["file"] == "assets/cover.png")
+}
+
+fn local_cover_bytes(dir: &Path, relative: &Path) -> Option<Vec<u8>> {
+    let root = dir.canonicalize().ok()?;
+    let file = root.join(relative).canonicalize().ok()?;
+    if !file.starts_with(root) || !file.is_file() { return None; }
+    let mut data = Vec::new();
+    File::open(file).ok()?.take((COVER_LIMIT+1) as u64).read_to_end(&mut data).ok()?;
+    (data.len() <= COVER_LIMIT).then_some(data)
+}
+
+// 本地索引只从同目录下的 icons 取固定文件名，拒绝按索引提供的绝对路径读盘。
+fn cache_registry_cover(dir: &Path, plugin: &mut RegistryPlugin) {
+    let Some(cover) = plugin.icon.cover.as_mut() else { return };
+    let Some(hash) = cover["file"]["sha256"].as_str() else { return };
+    if !plugin.version.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b)) { return; }
+    let name = format!("icons/{}-{}-cover.png",plugin.id,plugin.version);
+    if let Some(bytes) = local_cover_bytes(dir, Path::new(&name))
+        && sha256_hex(&bytes).eq_ignore_ascii_case(hash) {
+        cache_local_cover(cover, &bytes);
+    }
+}
+
+fn cache_local_cover(cover: &mut serde_json::Value, data: &[u8]) {
+    let hash = sha256_hex(data);
+    let cache = lumi_core::config::AppConfig::cache_dir().join("plugin-covers");
+    if fs::create_dir_all(&cache).is_ok() && fs::write(cache.join(format!("{hash}.png")),data).is_ok() {
+        cover["file"] = serde_json::json!({"url":"cache","sha256":hash});
+    }
+}
+
+/// 市场封面仅允许 HTTPS，并按内容摘要缓存。索引中的路径不能触发任意本地文件读取。
+pub fn fetch_cover(url: &str, digest: &str) -> io::Result<Vec<u8>> {
+    const LIMIT: usize = COVER_LIMIT;
+    if !is_valid_sha256(digest) {
+        return Err(invalid("invalid cover digest"));
+    }
+    let cache = lumi_core::config::AppConfig::cache_dir().join("plugin-covers");
+    let path = cache.join(format!("{digest}.png"));
+    if let Ok(file) = std::fs::File::open(&path) {
+        let mut bytes = Vec::new();
+        if file.take((LIMIT + 1) as u64).read_to_end(&mut bytes).is_ok()
+            && bytes.len() <= LIMIT && sha256_hex(&bytes).eq_ignore_ascii_case(digest) {
+            return Ok(bytes);
+        }
+    }
+    if !url.starts_with("https://") || url.len() > 2048 {
+        return Err(invalid("invalid cover URL"));
+    }
+    let bytes = fetch_bytes(url, LIMIT, Duration::from_secs(8))?;
+    if !sha256_hex(&bytes).eq_ignore_ascii_case(digest) {
+        return Err(invalid("cover checksum mismatch"));
+    }
+    if std::fs::create_dir_all(&cache).is_ok() {
+        let _ = std::fs::write(path, &bytes);
+    }
+    Ok(bytes)
 }
 
 fn fetch_bytes(source: &str, max_bytes: usize, timeout: Duration) -> io::Result<Vec<u8>> {
@@ -667,7 +758,7 @@ pub fn download_and_verify_with_progress(
             "该本地目录仅检测到插件版本信息（manifest.json），未包含可安装的 .zip 插件包",
         ));
     }
-    let temp_dir = root.join("temp");
+    let temp_dir = temp_download_dir(root);
     fs::create_dir_all(&temp_dir)?;
     let zip_path = temp_dir.join(format!("{}-{}.zip", plugin.id, random_suffix()?));
 
@@ -1138,6 +1229,15 @@ mod tests {
         assert_eq!(installed()["weather"].manifest.version, "0.1.0");
 
         assert_eq!(installed()["weather"].config().unwrap().values["city"], "Shanghai");
+    }
+
+    #[test]
+    fn cover_member_has_a_separate_size_limit() {
+        let zip = build_stored_zip(&[("manifest.json", b"{}"),("assets/cover.png", b"sample")]);
+        assert_eq!(read_zip_member(&zip, "assets/cover.png", 6).unwrap(), b"sample");
+        assert!(read_zip_member(&zip, "assets/cover.png", 5).is_err());
+        assert!(read_zip_member(&zip, "assets/absent.png", 10).is_err());
+        assert!(fetch_cover("file:///C:/other.png", "../bad").is_err());
     }
 
     #[test]

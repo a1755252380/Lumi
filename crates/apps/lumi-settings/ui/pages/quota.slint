@@ -255,7 +255,7 @@ component QuotaGroupCard inherits Rectangle {
                 if ring.reset != "": Text {
                     text: ring.reset;
                     color: Theme.text-muted;
-                    font-size: 11px;
+                    font-size: 11px; font-family: Theme.font-sans;
                     overflow: elide;
                 }
             }
@@ -265,7 +265,7 @@ component QuotaGroupCard inherits Rectangle {
                 if extra.label != "": Text {
                     text: extra.label;
                     color: Theme.text-secondary;
-                    font-size: 12px;
+                    font-size: 12px; font-family: Theme.font-sans;
                     font-weight: 500;
                     vertical-alignment: center;
                 }
@@ -340,7 +340,7 @@ export component QuotaPage inherits VerticalLayout {
             }
         }
         if Settings.quota-message != "": Text {
-            text: Settings.quota-message; color: Theme.text-secondary; font-size: 12px; wrap: word-wrap;
+            text: Settings.quota-message; color: Theme.text-secondary; font-size: 12px; font-family: Theme.font-sans; wrap: word-wrap;
         }
 
         for row-idx in ceil(Settings.quota-groups.length / root.card-columns): HorizontalLayout {
@@ -391,7 +391,7 @@ export component QuotaPage inherits VerticalLayout {
                         if account.detail != "": Text {
                             text: account.detail;
                             color: Theme.text-secondary;
-                            font-size: 11.5px;
+                            font-size: 11.5px; font-family: Theme.font-sans;
                             wrap: word-wrap;
                         }
                     }
@@ -556,7 +556,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
 
         VerticalLayout {
             spacing: 6px;
-            Text { text: "选择平台"; color: Theme.text-secondary; font-size: 12px; }
+            Text { text: "选择平台"; color: Theme.text-secondary; font-size: 12px; font-family: Theme.font-sans; }
             platform-picker := SettingSelect {
                 model: Settings.quota-providers;
                 initial-index: Settings.quota-default-index;
@@ -577,7 +577,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
             Text {
                 text: "通过官方 Antigravity CLI 读取，无需 Google Cloud";
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
                 wrap: word-wrap;
@@ -593,7 +593,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
             VerticalLayout {
                 horizontal-stretch: 1;
                 spacing: 4px;
-                Text { text: "账号别名（可选）"; color: Theme.text-primary; font-size: 12px; }
+                Text { text: "账号别名（可选）"; color: Theme.text-primary; font-size: 12px; font-family: Theme.font-sans; }
                 alias-input := SettingInput {
                     placeholder-text: "例如：主力账号";
                     input-label: "账号别名";
@@ -606,7 +606,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
                 && (root.needs-endpoint(root.selected-provider) || root.show-guide): VerticalLayout {
                 horizontal-stretch: 2;
                 spacing: 4px;
-                Text { text: root.selected-provider == 20 || root.selected-provider == 21 ? "Google Cloud 项目 ID" : root.selected-provider == 1 || root.selected-provider == 18 ? "CLI 路径（可选）" : root.selected-provider >= 22 && root.selected-provider <= 25 ? "缓存路径（可选）" : "接口地址 / 地区 / 路径"; color: Theme.text-primary; font-size: 12px; }
+                Text { text: root.selected-provider == 20 || root.selected-provider == 21 ? "Google Cloud 项目 ID" : root.selected-provider == 1 || root.selected-provider == 18 ? "CLI 路径（可选）" : root.selected-provider >= 22 && root.selected-provider <= 25 ? "缓存路径（可选）" : "接口地址 / 地区 / 路径"; color: Theme.text-primary; font-size: 12px; font-family: Theme.font-sans; }
                 SettingInput {
                     text <=> root.endpoint-text;
                     placeholder-text: root.endpoint-placeholder(root.selected-provider);
@@ -620,7 +620,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
 
         if root.needs-secret(root.selected-provider): VerticalLayout {
             spacing: 4px;
-            Text { text: root.selected-provider == 20 || root.selected-provider == 21 ? "Google OAuth 凭据" : root.selected-provider == 3 ? "登录 Cookie" : "API Key / 凭据"; color: Theme.text-primary; font-size: 12px; }
+            Text { text: root.selected-provider == 20 || root.selected-provider == 21 ? "Google OAuth 凭据" : root.selected-provider == 3 ? "登录 Cookie" : "API Key / 凭据"; color: Theme.text-primary; font-size: 12px; font-family: Theme.font-sans; }
             SettingInput {
                 text <=> root.secret-text;
                 placeholder-text: root.secret-placeholder(root.selected-provider);
@@ -654,7 +654,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
                     Text {
                         text: "获取步骤";
                         color: Theme.text-primary;
-                        font-size: 12px;
+                        font-size: 12px; font-family: Theme.font-sans;
                         font-weight: 600;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
@@ -669,13 +669,13 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
                 Text {
                     text: root.guide-steps(root.selected-provider);
                     color: Theme.text-secondary;
-                    font-size: 12px;
+                    font-size: 12px; font-family: Theme.font-sans;
                     wrap: word-wrap;
                 }
                 Text {
                     text: "密钥与 Cookie 仅加密存于 Windows 凭据管理器";
                     color: Theme.text-muted;
-                    font-size: 11px;
+                    font-size: 11px; font-family: Theme.font-sans;
                     wrap: word-wrap;
                 }
             }
@@ -684,7 +684,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
         if root.show-connect-status && !Settings.quota-connecting && Settings.quota-connect-status != "": Text {
             text: Settings.quota-connect-status;
             color: Theme.text-secondary;
-            font-size: 12px;
+            font-size: 12px; font-family: Theme.font-sans;
             wrap: word-wrap;
         }
     }

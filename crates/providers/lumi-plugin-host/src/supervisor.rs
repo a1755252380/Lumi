@@ -53,11 +53,63 @@ pub enum HostPluginEvent {
     },
 }
 
+/// 插件在 `manifest.json` 中声明的全局快捷键信息（供宿主注册与设置中心统一展示）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginHotkeyDecl {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub hotkey_id: String,
+    pub label: String,
+    pub description: String,
+    pub default: String,
+}
+
+/// 扫描插件根目录的 `manifest.json`，提取全部声明的全局快捷键。
+pub fn discover_declared_hotkeys(root: &Path) -> Vec<PluginHotkeyDecl> {
+    let mut out = Vec::new();
+    let plugins_dir = root.join("plugins");
+    let Ok(entries) = std::fs::read_dir(&plugins_dir) else {
+        return out;
+    };
+    let mut manifests = Vec::new();
+    for entry in entries.flatten() {
+        let manifest_path = entry.path().join("manifest.json");
+        if !manifest_path.is_file() {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&manifest_path) else {
+            continue;
+        };
+        if let Ok(manifest) = serde_json::from_slice::<lumi_sdk::Manifest>(&bytes)
+            && manifest.validate().is_ok()
+            && !manifest.hotkeys.is_empty()
+        {
+            manifests.push(manifest);
+        }
+    }
+    manifests.sort_by(|a, b| a.id.cmp(&b.id));
+    for manifest in manifests {
+        for hk in manifest.hotkeys {
+            out.push(PluginHotkeyDecl {
+                plugin_id: manifest.id.clone(),
+                plugin_name: manifest.name.clone(),
+                hotkey_id: hk.id,
+                label: hk.label,
+                description: hk.description,
+                default: hk.default,
+            });
+        }
+    }
+    out
+}
+
 pub struct DevHost {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     slots: Arc<SlotHub>,
     broadcasts: Arc<Mutex<VecDeque<(String, Value)>>>,
+    hotkey_queue: Arc<Mutex<VecDeque<(String, String)>>>,
+    declared_hotkeys: Arc<Mutex<Vec<PluginHotkeyDecl>>>,
     host_events: Arc<Mutex<VecDeque<HostPluginEvent>>>,
 }
 
@@ -101,6 +153,10 @@ impl DevHost {
         let manager_slots = Arc::clone(&slots);
         let broadcasts = Arc::new(Mutex::new(VecDeque::new()));
         let manager_broadcasts = Arc::clone(&broadcasts);
+        let hotkey_queue = Arc::new(Mutex::new(VecDeque::new()));
+        let manager_hotkeys = Arc::clone(&hotkey_queue);
+        let declared_hotkeys = Arc::new(Mutex::new(Vec::new()));
+        let manager_declared_hotkeys = Arc::clone(&declared_hotkeys);
         let host_events = Arc::new(Mutex::new(VecDeque::new()));
         let manager_events = Arc::clone(&host_events);
         let pipe = Pipe::listen(endpoint)?;
@@ -109,14 +165,23 @@ impl DevHost {
         let thread = thread::Builder::new()
             .name("extension-management".into())
             .spawn(move || {
-                Manager::new(root, manager_slots, manager_broadcasts, manager_events)
-                    .run(pipe, &cancelled)
+                Manager::new(
+                    root,
+                    manager_slots,
+                    manager_broadcasts,
+                    manager_hotkeys,
+                    manager_declared_hotkeys,
+                    manager_events,
+                )
+                .run(pipe, &cancelled)
             })?;
         Ok(Self {
             stop,
             thread: Some(thread),
             slots,
             broadcasts,
+            hotkey_queue,
+            declared_hotkeys,
             host_events,
         })
     }
@@ -166,6 +231,20 @@ impl DevHost {
         }
     }
 
+    /// 返回当前已发现插件声明的全部全局快捷键。
+    pub fn declared_hotkeys(&self) -> Vec<PluginHotkeyDecl> {
+        self.declared_hotkeys.lock().unwrap().clone()
+    }
+
+    /// 向指定运行中插件派发全局快捷键触发通知。
+    pub fn send_hotkey(&self, plugin_id: &str, hotkey_id: &str) {
+        let mut queue = self.hotkey_queue.lock().unwrap();
+        if queue.len() >= 32 {
+            queue.pop_front();
+        }
+        queue.push_back((plugin_id.to_string(), hotkey_id.to_string()));
+    }
+
     pub fn take_host_events(&self) -> Vec<HostPluginEvent> {
         self.host_events.lock().unwrap().drain(..).collect()
     }
@@ -194,6 +273,8 @@ struct Manager {
     slots: Arc<SlotHub>,
     order: SlotOrder,
     broadcasts: Arc<Mutex<VecDeque<(String, Value)>>>,
+    hotkey_queue: Arc<Mutex<VecDeque<(String, String)>>>,
+    declared_hotkeys: Arc<Mutex<Vec<PluginHotkeyDecl>>>,
     host_events: Arc<Mutex<VecDeque<HostPluginEvent>>>,
     pending_scan: Arc<Mutex<Option<Instant>>>,
     _watcher: Option<RecommendedWatcher>,
@@ -284,6 +365,8 @@ impl Manager {
         root: PathBuf,
         slots: Arc<SlotHub>,
         broadcasts: Arc<Mutex<VecDeque<(String, Value)>>>,
+        hotkey_queue: Arc<Mutex<VecDeque<(String, String)>>>,
+        declared_hotkeys: Arc<Mutex<Vec<PluginHotkeyDecl>>>,
         host_events: Arc<Mutex<VecDeque<HostPluginEvent>>>,
     ) -> Self {
         let order = read_json::<SlotOrder>(&root.join("slot-order.json"), 32 * 1024)
@@ -302,6 +385,8 @@ impl Manager {
             slots,
             order,
             broadcasts,
+            hotkey_queue,
+            declared_hotkeys,
             host_events,
             pending_scan,
             _watcher: watcher,
@@ -407,11 +492,42 @@ impl Manager {
         }
     }
 
+    fn flush_hotkeys(&self) {
+        let pending: Vec<_> = self.hotkey_queue.lock().unwrap().drain(..).collect();
+        for (plugin_id, hotkey_id) in pending {
+            if let Some(entry) = self.entries.get(&plugin_id)
+                && let Some(worker) = &entry.worker
+                && let Ok(params) = serde_json::to_value(rpc::HotkeyTriggered { id: hotkey_id })
+            {
+                worker.notify(rpc::HOTKEY_TRIGGERED, params);
+            }
+        }
+    }
+
+    fn sync_declared_hotkeys(&self) {
+        let mut decls = Vec::new();
+        for entry in self.entries.values() {
+            let manifest = &entry.candidate.manifest;
+            for hk in &manifest.hotkeys {
+                decls.push(PluginHotkeyDecl {
+                    plugin_id: manifest.id.clone(),
+                    plugin_name: manifest.name.clone(),
+                    hotkey_id: hk.id.clone(),
+                    label: hk.label.clone(),
+                    description: hk.description.clone(),
+                    default: hk.default.clone(),
+                });
+            }
+        }
+        *self.declared_hotkeys.lock().unwrap() = decls;
+    }
+
     fn run(mut self, mut pipe: Pipe, cancelled: &AtomicBool) {
         while !cancelled.load(Relaxed) {
             self.flush_auto_reload();
             self.flush_idle_shutdowns();
             self.flush_broadcasts();
+            self.flush_hotkeys();
             match pipe.accept(Duration::from_millis(100)) {
                 Ok(pid) => {
                     if verify_management_peer(pid).is_ok()
@@ -763,6 +879,24 @@ impl Manager {
                     });
                 Ok(json!({"ok": ok}))
             }
+            "config.options" | "config.action" => {
+                let entry = self.entries.get(request_id(&params)?).ok_or_else(|| invalid("unknown plugin"))?;
+                let worker = entry.worker.as_ref().filter(|w| w.status().state == "running")
+                    .ok_or_else(|| invalid("请先启动插件"))?;
+                if method == "config.options" {
+                    if params["refresh"] == true {
+                        worker.notify("settings.query", json!({}));
+                    }
+                    return Ok(json!(worker.status().options));
+                }
+                // 仅转发当前清单声明的字段与动作，不透传任意方法、路径或参数。
+                let field = entry.candidate.manifest.settings_schema.iter()
+                    .find(|f| params["key"] == f.key).ok_or_else(|| invalid("unknown field"))?;
+                let action = field.actions.iter().find(|a| params["action"] == a.id)
+                    .ok_or_else(|| invalid("unknown field action"))?;
+                worker.notify("settings.action", json!({"key":field.key,"action":action.id}));
+                Ok(json!({"ok":true}))
+            }
             "config.read" => {
                 let entry = self
                     .entries
@@ -779,6 +913,16 @@ impl Manager {
                     .ok_or_else(|| invalid("unknown plugin"))?;
                 if args.id == "startup" && args.config.values.get("enabled").and_then(Value::as_bool) == Some(false) {
                     self.check_startup_release(&args.id)?;
+                }
+                // 原有选项暂不可用时仍允许保存其他字段，拒绝新选中未就绪值。
+                let current = entry.candidate.config()?;
+                for field in entry.candidate.manifest.settings_schema.iter().filter(|f| f.dynamic_options) {
+                    if let Some(next) = args.config.values.get(&field.key)
+                        && Some(next) != current.values.get(&field.key).or(field.default.as_ref())
+                        && !entry.worker.as_ref().is_some_and(|w| w.status().options.get(&field.key)
+                            .is_some_and(|rows| rows.iter().any(|r| !r.disabled && next == &r.value))) {
+                        return Err(invalid("选项暂不可用，请刷新后重试"));
+                    }
                 }
                 let config = entry.candidate.save(args.config)?;
                 let queued = entry.worker.as_ref().is_some_and(|worker| {
@@ -850,6 +994,7 @@ impl Manager {
                     "autostart": entry.candidate.manifest.autostart,
                     "runtime": entry.candidate.manifest.runtime,
                     "icon": entry.candidate.manifest.icon,
+                    "package_dir": entry.candidate.package_dir,
                     "summary": entry.candidate.manifest.summary,
                     "description": entry.candidate.manifest.description,
                     "highlights": entry.candidate.manifest.highlights,
@@ -922,6 +1067,7 @@ impl Manager {
                 return Err(invalid("unknown plugin"));
             }
             self.replace(id, candidates.remove(id), true)?;
+            self.sync_declared_hotkeys();
             return Ok(1);
         }
         let mut reloaded = 0usize;
@@ -990,6 +1136,7 @@ impl Manager {
                 reloaded += 1;
             }
         }
+        self.sync_declared_hotkeys();
         Ok(reloaded)
     }
 

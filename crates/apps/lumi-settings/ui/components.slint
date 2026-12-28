@@ -75,7 +75,7 @@ export component MascotHeader inherits Rectangle {
         animate opacity { duration: 170ms; }
     }
     Text { x: 66px; y: 21px; text: "Lumi"; color: Theme.text-primary; font-weight: 700; font-size: 16px; }
-    Text { x: 66px; y: 43px; text: "微光 · 设置中心"; color: Theme.text-secondary; font-size: 11.5px; }
+    Text { x: 66px; y: 43px; text: "微光 · 设置中心"; color: Theme.text-secondary; font-size: 11.5px; font-family: Theme.font-sans; }
 }
 
 export component LiveStage inherits Rectangle {
@@ -111,7 +111,7 @@ export component MockDesktopWindow inherits Rectangle {
             width: parent.width - 48px;
             height: parent.height;
             text: root.label;
-            font-size: 11px;
+            font-size: 11px; font-family: Theme.font-sans;
             vertical-alignment: center;
             color: Theme.text-secondary;
             overflow: elide;

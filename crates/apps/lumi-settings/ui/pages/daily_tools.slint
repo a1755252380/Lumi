@@ -1,4 +1,5 @@
 import { DatePicker, JellySegment, JellyToggle, QuietButton, SettingInput, Card as FieldCard, Theme } from "@aether-ui";
+import { IconDisplay, IconSet } from "@lucide";
 import { Settings, DailyDate, DailyCountdownRow, DailyTodoRow } from "../settings.slint";
 
 component DividerLine inherits Rectangle {
@@ -9,19 +10,27 @@ component DividerLine inherits Rectangle {
 component TagPill inherits Rectangle {
     in property <string> label;
     in property <int> kind: 0; // 0=accent, 1=ok, 2=muted
-    height: 20px;
+    in property <bool> large: false;
+    min-width: root.large ? 36px : 22px;
+    height: root.large ? 24px : 20px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: 10px;
-    background: kind == 1 ? rgba(16, 185, 129, 0.16)
+    border-radius: root.large ? 12px : 10px;
+    border-width: 1px;
+    border-color: kind == 1
+        ? (Theme.dark-mode ? rgba(110, 231, 183, 0.28) : rgba(4, 120, 87, 0.22))
+        : kind == 2 ? Theme.border-subtle
+        : Theme.accent-primary.transparentize(0.72);
+    background: kind == 1
+        ? (Theme.dark-mode ? rgba(16, 185, 129, 0.20) : rgba(16, 185, 129, 0.14))
         : kind == 2 ? Theme.bg-control
         : Theme.accent-soft;
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: root.large ? 10px : 8px;
+        padding-right: root.large ? 10px : 8px;
         Text {
             text: root.label;
-            font-size: 11px;
+            font-size: root.large ? 11.5px : 11px;
             font-weight: 600;
             color: kind == 1 ? (Theme.dark-mode ? #6ee7b7 : #047857)
                 : kind == 2 ? Theme.text-muted
@@ -29,6 +38,66 @@ component TagPill inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
+    }
+}
+
+component QuickDateChip inherits Rectangle {
+    in property <string> label;
+    callback activated;
+    height: 28px;
+    border-radius: Theme.chip-radius;
+    border-width: 1px;
+    border-color: chip-area.has-hover ? Theme.border-strong : Theme.border-subtle;
+    background: chip-area.pressed ? Theme.accent-soft
+        : chip-area.has-hover ? Theme.bg-card-hover
+        : Theme.bg-control;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    animate background, border-color { duration: Theme.anim-duration == 0ms ? 0ms : 140ms; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.label;
+            color: chip-area.has-hover ? Theme.text-primary : Theme.text-secondary;
+            font-size: 11.5px; font-family: Theme.font-sans;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    chip-area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activated(); }
+    }
+}
+
+component DangerGhostButton inherits Rectangle {
+    in property <string> label;
+    callback activated;
+    height: 26px;
+    border-radius: Theme.chip-radius;
+    background: btn-area.pressed ? Theme.danger.transparentize(0.76)
+        : btn-area.has-hover ? Theme.danger.transparentize(0.86)
+        : transparent;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    animate background { duration: Theme.anim-duration == 0ms ? 0ms : 140ms; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.label;
+            color: btn-area.has-hover ? Theme.danger-text : Theme.text-secondary;
+            font-size: 12.5px; font-family: Theme.font-sans;
+            font-weight: 400;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    btn-area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activated(); }
     }
 }
 
@@ -58,6 +127,15 @@ export component DailyToolsPage inherits VerticalLayout {
             padding-left: Theme.row-inset;
             padding-right: Theme.row-inset;
             spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                IconDisplay {
+                    size: 15px;
+                    icon: IconSet.Info;
+                    stroke: Theme.accent-text;
+                    stroke-width: 1.9;
+                }
+            }
             Text {
                 text: "桌面组件未开启";
                 color: Theme.text-primary;
@@ -89,6 +167,15 @@ export component DailyToolsPage inherits VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: start;
                 spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    IconDisplay {
+                        size: 15px;
+                        icon: IconSet.CalendarClock;
+                        stroke: Theme.accent-text;
+                        stroke-width: 1.9;
+                    }
+                }
                 Text {
                     text: "倒数日";
                     color: Theme.text-primary;
@@ -108,7 +195,7 @@ export component DailyToolsPage inherits VerticalLayout {
             Text {
                 text: "桌面显示";
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 vertical-alignment: center;
             }
             VerticalLayout {
@@ -137,8 +224,8 @@ export component DailyToolsPage inherits VerticalLayout {
         HorizontalLayout {
             padding-left: Theme.row-inset;
             padding-right: Theme.row-inset;
-            padding-top: 10px;
-            padding-bottom: 10px;
+            padding-top: 12px;
+            padding-bottom: 12px;
             spacing: 8px;
             SettingInput {
                 horizontal-stretch: 1;
@@ -175,11 +262,8 @@ export component DailyToolsPage inherits VerticalLayout {
             }
             VerticalLayout {
                 alignment: center;
-                QuietButton {
+                QuickDateChip {
                     label: "+7天";
-                    height: 30px;
-                    width: self.min-width;
-                    ghost: true;
                     activated => {
                         let d = Settings.daily-countdown-quick-date("7");
                         root.new-countdown-year = d.year;
@@ -191,11 +275,8 @@ export component DailyToolsPage inherits VerticalLayout {
             }
             VerticalLayout {
                 alignment: center;
-                QuietButton {
+                QuickDateChip {
                     label: "+30天";
-                    height: 30px;
-                    width: self.min-width;
-                    ghost: true;
                     activated => {
                         let d = Settings.daily-countdown-quick-date("30");
                         root.new-countdown-year = d.year;
@@ -207,11 +288,8 @@ export component DailyToolsPage inherits VerticalLayout {
             }
             VerticalLayout {
                 alignment: center;
-                QuietButton {
+                QuickDateChip {
                     label: "年底";
-                    height: 30px;
-                    width: self.min-width;
-                    ghost: true;
                     activated => {
                         let d = Settings.daily-countdown-quick-date("year-end");
                         root.new-countdown-year = d.year;
@@ -225,6 +303,7 @@ export component DailyToolsPage inherits VerticalLayout {
                 alignment: center;
                 QuietButton {
                     label: "添加";
+                    emphasized: true;
                     height: 30px;
                     width: self.min-width;
                     activated => {
@@ -251,7 +330,7 @@ export component DailyToolsPage inherits VerticalLayout {
                 Text {
                     text: Settings.daily-countdown-error;
                     color: Theme.dark-mode ? #fca5a5 : #b91c1c;
-                    font-size: 12px;
+                    font-size: 12px; font-family: Theme.font-sans;
                 }
             }
         }
@@ -263,21 +342,38 @@ export component DailyToolsPage inherits VerticalLayout {
             Text {
                 text: "暂无倒数日";
                 color: Theme.text-muted;
-                font-size: 12.5px;
+                font-size: 12.5px; font-family: Theme.font-sans;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
         }
 
-        for item[i] in Settings.daily-countdowns: VerticalLayout {
-            Rectangle {
-                background: item.active ? Theme.accent-soft : transparent;
+        if Settings.daily-countdowns.length > 0: VerticalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 6px;
+
+            for item[i] in Settings.daily-countdowns: Rectangle {
+                border-radius: Theme.field-radius;
+                border-width: 1px;
+                border-color: root.editing-countdown == i
+                    ? Theme.accent-primary.transparentize(0.55)
+                    : item.active ? Theme.accent-primary.transparentize(0.62)
+                    : (row-area.has-hover ? Theme.border-subtle : transparent);
+                background: root.editing-countdown == i
+                    ? Theme.visual-card-bg
+                    : item.active
+                        ? (Theme.glass ? (Theme.dark-mode ? #ffffff12 : #ffffff88) : Theme.visual-card-bg)
+                        : (row-area.has-hover ? Theme.bg-card-hover : transparent);
+                animate background, border-color { duration: Theme.anim-duration == 0ms ? 0ms : 150ms; }
+
+                row-area := TouchArea {}
+
                 VerticalLayout {
                     if root.editing-countdown == i: HorizontalLayout {
-                        padding-left: Theme.row-inset;
-                        padding-right: Theme.row-inset;
-                        padding-top: 8px;
-                        padding-bottom: 8px;
+                        padding: 10px;
                         spacing: 8px;
                         SettingInput {
                             horizontal-stretch: 1;
@@ -312,6 +408,7 @@ export component DailyToolsPage inherits VerticalLayout {
                             alignment: center;
                             QuietButton {
                                 label: "保存";
+                                emphasized: true;
                                 height: 28px;
                                 width: self.min-width;
                                 activated => {
@@ -336,23 +433,35 @@ export component DailyToolsPage inherits VerticalLayout {
                         }
                     }
                     if root.editing-countdown != i: HorizontalLayout {
-                        min-height: 46px;
-                        padding-left: Theme.row-inset;
-                        padding-right: Theme.row-inset;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        spacing: 10px;
+                        min-height: 54px;
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            Rectangle {
+                                width: 3px;
+                                height: 28px;
+                                border-radius: 2px;
+                                background: item.active ? Theme.accent-primary : transparent;
+                            }
+                        }
+
                         VerticalLayout {
                             horizontal-stretch: 1;
                             alignment: center;
-                            spacing: 2px;
+                            spacing: 3px;
                             HorizontalLayout {
                                 spacing: 8px;
                                 Text {
                                     text: item.title;
                                     color: Theme.text-primary;
-                                    font-size: 13px;
-                                    font-weight: item.active ? 600 : 500;
+                                    font-size: 13.5px;
+                                    font-weight: 600;
                                     horizontal-stretch: 0;
                                     overflow: elide;
                                     vertical-alignment: center;
@@ -370,26 +479,25 @@ export component DailyToolsPage inherits VerticalLayout {
                                     min-width: 0px;
                                 }
                             }
-                            HorizontalLayout {
-                                alignment: start;
-                                spacing: 8px;
-                                Text {
-                                    text: item.target-date;
-                                    color: Theme.text-muted;
-                                    font-size: 11.5px;
-                                    font-family: "Cascadia Mono";
-                                    vertical-alignment: center;
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    horizontal-stretch: 0;
-                                    TagPill {
-                                        label: item.badge;
-                                        kind: item.badge-kind;
-                                    }
-                                }
+                            Text {
+                                text: item.target-date;
+                                color: Theme.text-muted;
+                                font-size: 11.5px;
+                                font-family: "Cascadia Mono";
+                                vertical-alignment: center;
                             }
                         }
+
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            TagPill {
+                                label: item.badge;
+                                kind: item.badge-kind;
+                                large: true;
+                            }
+                        }
+
                         VerticalLayout {
                             alignment: center;
                             HorizontalLayout {
@@ -415,11 +523,8 @@ export component DailyToolsPage inherits VerticalLayout {
                                         root.edit-countdown-day = item.target-day;
                                     }
                                 }
-                                QuietButton {
+                                DangerGhostButton {
                                     label: "删除";
-                                    height: 26px;
-                                    width: self.min-width;
-                                    ghost: true;
                                     activated => {
                                         if root.editing-countdown == i {
                                             root.editing-countdown = -1;
@@ -432,7 +537,6 @@ export component DailyToolsPage inherits VerticalLayout {
                     }
                 }
             }
-            if i + 1 < Settings.daily-countdowns.length: DividerLine {}
         }
     }
 
@@ -447,6 +551,15 @@ export component DailyToolsPage inherits VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: start;
                 spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    IconDisplay {
+                        size: 15px;
+                        icon: IconSet.ListTodo;
+                        stroke: Theme.accent-text;
+                        stroke-width: 1.9;
+                    }
+                }
                 Text {
                     text: "待办事项";
                     color: Theme.text-primary;
@@ -466,7 +579,7 @@ export component DailyToolsPage inherits VerticalLayout {
             Text {
                 text: "桌面显示";
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 vertical-alignment: center;
             }
             VerticalLayout {
@@ -512,6 +625,7 @@ export component DailyToolsPage inherits VerticalLayout {
             }
             QuietButton {
                 label: "添加";
+                emphasized: true;
                 height: 30px;
                 width: self.min-width;
                 activated => {
@@ -533,7 +647,7 @@ export component DailyToolsPage inherits VerticalLayout {
                 Text {
                     text: Settings.daily-todo-error;
                     color: Theme.dark-mode ? #fca5a5 : #b91c1c;
-                    font-size: 12px;
+                    font-size: 12px; font-family: Theme.font-sans;
                 }
             }
         }
@@ -567,7 +681,7 @@ export component DailyToolsPage inherits VerticalLayout {
             Text {
                 text: "隐藏已完成";
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 vertical-alignment: center;
             }
             VerticalLayout {
@@ -601,7 +715,7 @@ export component DailyToolsPage inherits VerticalLayout {
             Text {
                 text: "暂无待办";
                 color: Theme.text-muted;
-                font-size: 12.5px;
+                font-size: 12.5px; font-family: Theme.font-sans;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -665,7 +779,7 @@ export component DailyToolsPage inherits VerticalLayout {
                         Text {
                             text: item.done ? "✓" : "";
                             color: #ffffff;
-                            font-size: 12px;
+                            font-size: 12px; font-family: Theme.font-sans;
                             font-weight: 700;
                             horizontal-alignment: center;
                             vertical-alignment: center;

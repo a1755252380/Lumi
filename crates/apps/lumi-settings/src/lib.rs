@@ -60,7 +60,24 @@ impl Drop for UiComApartment {
     }
 }
 
+/// 在创建首个 Slint 窗口前，将内置 `ChillRoundM.otf` 注册到 Slint 共享字体集合。
+pub(crate) fn ensure_bundled_font_loaded() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let Some(path) = lumi_core::fonts::bundled_font_path() else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let blob = slint::fontique_012::fontique::Blob::new(std::sync::Arc::new(bytes));
+        let mut collection = slint::fontique_012::shared_collection();
+        let _ = collection.register_fonts(blob, None);
+    });
+}
+
 fn run(open_salary: bool, open_update: bool) -> Result<(), Box<dyn Error>> {
+    ensure_bundled_font_loaded();
     let _com = UiComApartment::enter();
     let path = AppConfig::path()?;
     let config = AppConfig::initialize(&path).unwrap_or_else(|error| {
@@ -118,6 +135,7 @@ fn run(open_salary: bool, open_update: bool) -> Result<(), Box<dyn Error>> {
 }
 
 pub fn run_update_dialog() {
+    ensure_bundled_font_loaded();
     let _com = UiComApartment::enter();
     if let Err(error) = updater::run_standalone_dialog() {
         eprintln!("lumi-update-dialog: {error}");
@@ -126,6 +144,7 @@ pub fn run_update_dialog() {
 
 /// 以单实例模式启动陪伴聊天窗口；若已有实例运行则轮询等待其窗口就绪并置前。
 pub fn run_chat_singleton() {
+    ensure_bundled_font_loaded();
     use lumi_core::settings_ipc::CHAT_TITLE;
     use windows::Win32::{
         Foundation::{
@@ -186,9 +205,9 @@ pub fn run_settings() {
 }
 
 fn open_salary_page(ui: &SettingsCenter) {
-    ui.global::<Settings>().invoke_navigate(pages::EXTENSIONS_TAB as i32);
     let extensions = ui.global::<Extensions>();
     extensions.set_active_tab(0);
+    ui.global::<Settings>().invoke_navigate(pages::EXTENSIONS_TAB as i32);
     extensions.invoke_request("open".into(), "salary".into());
 }
 

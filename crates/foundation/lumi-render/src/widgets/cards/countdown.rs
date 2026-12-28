@@ -1,9 +1,12 @@
-//! 3 号组件：倒数日与专注便签。
+//! 3 号组件：倒数日。
 //!
 //! 杂志化大数字焦点 + 精密进度细条 + 5 种尺寸规格自适应布局。
-//! `Medium` / `Square` / `Wide` 承接「本周备忘」清单，全程使用矢量图标，无 Emoji。
+//! `Medium` / `Square` / `Wide` 主区域优先展示最近的倒数日，副区域展示其他所有倒数日。
 
-use lumi_core::{config::DesktopWidgets, desktop_layout::WidgetSizeClass};
+use lumi_core::{
+    config::DesktopWidgets,
+    desktop_layout::{CountdownItem, WidgetSizeClass},
+};
 use windows::{
     Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F},
     core::Result,
@@ -61,14 +64,51 @@ fn build_summary(target_date: &str) -> CountdownSummary {
     }
 }
 
+/// 计算倒数日排序键：今天最优先，其次未来由近到远，再其次已过由近到远，最后无日期/无效日期。
+fn proximity_key(target_date: &str, orig_idx: usize) -> (u8, u64, usize) {
+    match days_until(target_date.trim()) {
+        Some(d) if d >= 0 => (0, d as u64, orig_idx),
+        Some(d) => (1, d.unsigned_abs(), orig_idx),
+        None => (2, u64::MAX, orig_idx),
+    }
+}
+
+/// 按距今天数稳定排序倒数日列表。
+fn sort_countdown_items(items: &[CountdownItem]) -> Vec<CountdownItem> {
+    let mut indexed: Vec<(usize, &CountdownItem)> = items.iter().enumerate().collect();
+    indexed.sort_by_key(|(idx, item)| proximity_key(&item.target_date, *idx));
+    indexed.into_iter().map(|(_, item)| item.clone()).collect()
+}
+
+fn item_display_fields(item: Option<&CountdownItem>) -> (&str, &str) {
+    match item {
+        Some(it) => {
+            let title = if it.title.trim().is_empty() {
+                "专注当下"
+            } else {
+                it.title.trim()
+            };
+            (title, it.target_date.trim())
+        }
+        None => ("专注当下", ""),
+    }
+}
+
 pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, _data: &Data) -> Result<()> {
     let content = ctx.layout.content;
-    let title = if cfg.countdown_title.trim().is_empty() {
-        "专注当下"
-    } else {
-        cfg.countdown_title.trim()
+    let sorted = sort_countdown_items(&cfg.normalized_countdown_items());
+
+    let primary_item = match ctx.size_class {
+        WidgetSizeClass::Small | WidgetSizeClass::Banner => {
+            if sorted.is_empty() {
+                None
+            } else {
+                sorted.get(cfg.countdown_active_index.min(sorted.len() - 1))
+            }
+        }
+        WidgetSizeClass::Medium | WidgetSizeClass::Wide | WidgetSizeClass::Square => sorted.first(),
     };
-    let target_date = cfg.countdown_target_date.trim();
+    let (title, target_date) = item_display_fields(primary_item);
     let summary = build_summary(target_date);
 
     let accent_rgb = if ctx.is_monochrome() {
@@ -79,18 +119,38 @@ pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, _data: &Data) -> Result<(
         ctx.theme.accent.primary
     };
 
+    let others: &[CountdownItem] = if sorted.len() > 1 {
+        &sorted[1..]
+    } else {
+        &[]
+    };
+
     match ctx.size_class {
-        WidgetSizeClass::Small => {
-            draw_small(ctx, content, cfg, title, target_date, &summary, accent_rgb)
-        }
-        WidgetSizeClass::Banner => {
-            draw_banner(ctx, content, cfg, title, target_date, &summary, accent_rgb)
-        }
+        WidgetSizeClass::Small => draw_small(
+            ctx,
+            content,
+            cfg,
+            sorted.len(),
+            title,
+            target_date,
+            &summary,
+            accent_rgb,
+        ),
+        WidgetSizeClass::Banner => draw_banner(
+            ctx,
+            content,
+            cfg,
+            sorted.len(),
+            title,
+            target_date,
+            &summary,
+            accent_rgb,
+        ),
         WidgetSizeClass::Medium | WidgetSizeClass::Wide => {
-            draw_horizontal(ctx, content, cfg, title, target_date, &summary, accent_rgb)
+            draw_horizontal(ctx, content, title, target_date, &summary, accent_rgb, others)
         }
         WidgetSizeClass::Square => {
-            draw_square(ctx, content, cfg, title, target_date, &summary, accent_rgb)
+            draw_square(ctx, content, title, target_date, &summary, accent_rgb, others)
         }
     }
 }
@@ -99,11 +159,11 @@ pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, _data: &Data) -> Result<(
 fn draw_countdown_switcher(
     ctx: &WidgetDrawCtx,
     cfg: &DesktopWidgets,
+    total: usize,
     right: f32,
     top: f32,
     height: f32,
 ) -> Result<f32> {
-    let total = cfg.countdown_items.len();
     if total <= 1 {
         return Ok(0.0);
     }
@@ -183,6 +243,7 @@ fn draw_small(
     ctx: &WidgetDrawCtx,
     content: D2D_RECT_F,
     cfg: &DesktopWidgets,
+    total_items: usize,
     title: &str,
     target_date: &str,
     summary: &CountdownSummary,
@@ -190,7 +251,7 @@ fn draw_small(
 ) -> Result<()> {
     let h = (content.bottom - content.top).max(1.0);
     let header_h = (h * 0.22).clamp(16.0, 24.0);
-    let sw_w = draw_countdown_switcher(ctx, cfg, content.right, content.top, header_h)?;
+    let sw_w = draw_countdown_switcher(ctx, cfg, total_items, content.right, content.top, header_h)?;
     draw_smart_text(
         ctx,
         &format!("{} · {title}", summary.prefix),
@@ -250,6 +311,7 @@ fn draw_banner(
     ctx: &WidgetDrawCtx,
     content: D2D_RECT_F,
     cfg: &DesktopWidgets,
+    total_items: usize,
     title: &str,
     target_date: &str,
     summary: &CountdownSummary,
@@ -259,7 +321,7 @@ fn draw_banner(
     let (left_r, right_r) = (cols[0], cols[1]);
 
     let title_h = 20.0;
-    let sw_w = draw_countdown_switcher(ctx, cfg, left_r.right, left_r.top + 2.0, title_h)?;
+    let sw_w = draw_countdown_switcher(ctx, cfg, total_items, left_r.right, left_r.top + 2.0, title_h)?;
     draw_smart_text(
         ctx,
         &format!("{} · {title}", summary.prefix),
@@ -310,11 +372,11 @@ fn draw_banner(
 fn draw_horizontal(
     ctx: &WidgetDrawCtx,
     content: D2D_RECT_F,
-    cfg: &DesktopWidgets,
     title: &str,
     target_date: &str,
     summary: &CountdownSummary,
     accent_rgb: [u8; 3],
+    others: &[CountdownItem],
 ) -> Result<()> {
     let left_ratio = if ctx.size_class == WidgetSizeClass::Wide {
         0.42
@@ -324,14 +386,13 @@ fn draw_horizontal(
     let cols = split_horizontal(content, &[left_ratio, 1.0 - left_ratio], ctx.layout.gap);
     let (left_r, right_r) = (cols[0], cols[1]);
 
-    let sw_w = draw_countdown_switcher(ctx, cfg, left_r.right, left_r.top, 22.0)?;
     draw_smart_text(
         ctx,
         &format!("{} · {title}", summary.prefix),
         D2D_RECT_F {
             left: left_r.left,
             top: left_r.top,
-            right: (left_r.right - sw_w).max(left_r.left + 40.0),
+            right: left_r.right,
             bottom: left_r.top + 22.0,
         },
         12.5,
@@ -382,27 +443,21 @@ fn draw_horizontal(
         accent_rgb,
     )?;
 
-    let max_items = if ctx.size_class == WidgetSizeClass::Wide {
-        3
-    } else {
-        2
-    };
-    draw_memo_panel(ctx, right_r, cfg, max_items)
+    draw_other_countdowns_panel(ctx, right_r, others)
 }
 
 fn draw_square(
     ctx: &WidgetDrawCtx,
     content: D2D_RECT_F,
-    cfg: &DesktopWidgets,
     title: &str,
     target_date: &str,
     summary: &CountdownSummary,
     accent_rgb: [u8; 3],
+    others: &[CountdownItem],
 ) -> Result<()> {
     let rows = split_vertical(content, &[0.44, 0.56], ctx.layout.gap);
     let (top_r, bottom_r) = (rows[0], rows[1]);
 
-    let sw_w = draw_countdown_switcher(ctx, cfg, top_r.right, top_r.top, 22.0)?;
     let date_reserve = if target_date.is_empty() { 0.0 } else { 88.0 };
     draw_smart_text(
         ctx,
@@ -410,7 +465,7 @@ fn draw_square(
         D2D_RECT_F {
             left: top_r.left,
             top: top_r.top,
-            right: (top_r.right - sw_w - date_reserve).max(top_r.left + 40.0),
+            right: (top_r.right - date_reserve).max(top_r.left + 40.0),
             bottom: top_r.top + 22.0,
         },
         13.5,
@@ -420,13 +475,12 @@ fn draw_square(
     )?;
 
     if !target_date.is_empty() {
-        let date_right = (top_r.right - sw_w).max(top_r.left + 96.0);
         ctx.canvas.label_right(
             target_date,
             D2D_RECT_F {
-                left: (date_right - 92.0).max(top_r.left),
+                left: (top_r.right - 92.0).max(top_r.left),
                 top: top_r.top,
-                right: date_right,
+                right: top_r.right,
                 bottom: top_r.top + 22.0,
             },
             11.0,
@@ -454,7 +508,7 @@ fn draw_square(
         accent_rgb,
     )?;
 
-    draw_memo_panel(ctx, bottom_r, cfg, 4)
+    draw_other_countdowns_panel(ctx, bottom_r, others)
 }
 
 fn draw_hero_number(
@@ -546,11 +600,10 @@ fn draw_hero_number_right(
     Ok(())
 }
 
-fn draw_memo_panel(
+fn draw_other_countdowns_panel(
     ctx: &WidgetDrawCtx,
     rect: D2D_RECT_F,
-    cfg: &DesktopWidgets,
-    max_items: usize,
+    others: &[CountdownItem],
 ) -> Result<()> {
     if rect.right - rect.left < 40.0 || rect.bottom - rect.top < 36.0 {
         return Ok(());
@@ -562,9 +615,25 @@ fn draw_memo_panel(
     let head_h = 18.0;
     let icon_sz = 12.0;
 
+    let list_top = rect.top + pad_y + head_h + 4.0;
+    let list_bot = rect.bottom - pad_y;
+    let list_h = (list_bot - list_top).max(0.0);
+
+    let min_row_h = if ctx.size_class == WidgetSizeClass::Square {
+        22.0
+    } else {
+        20.0
+    };
+    let max_fit = if list_h >= 14.0 {
+        ((list_h / min_row_h).floor() as usize).max(1)
+    } else {
+        0
+    };
+    let visible_count = others.len().min(max_fit);
+
     draw_vector_icon(
         ctx.canvas,
-        VectorIcon::Pin,
+        VectorIcon::Calendar,
         D2D_RECT_F {
             left: rect.left + pad_x,
             top: rect.top + pad_y + (head_h - icon_sz) * 0.5,
@@ -580,13 +649,58 @@ fn draw_memo_panel(
         1.45,
     )?;
 
+    let mut head_right_reserve = 0.0;
+    if others.len() > visible_count && max_fit > 0 {
+        let extra = format!("+{}", others.len() - visible_count);
+        let extra_w = ctx
+            .canvas
+            .with_font_family(Some("mono_num"), || ctx.canvas.label_width_semibold(&extra, 10.0))
+            .unwrap_or(24.0);
+        head_right_reserve = extra_w + 6.0;
+        ctx.canvas.with_font_family(Some("mono_num"), || {
+            ctx.canvas.label_right(
+                &extra,
+                D2D_RECT_F {
+                    left: (rect.right - pad_x - extra_w - 4.0).max(rect.left + pad_x),
+                    top: rect.top + pad_y,
+                    right: rect.right - pad_x,
+                    bottom: rect.top + pad_y + head_h,
+                },
+                10.0,
+                if ctx.is_monochrome() {
+                    ctx.ink(0.82)
+                } else {
+                    ctx.accent_primary(0.92)
+                },
+            )
+        })?;
+    } else if !others.is_empty() {
+        let count_label = format!("{}项", others.len());
+        let count_w = ctx
+            .canvas
+            .label_width(&count_label, 10.0)
+            .unwrap_or(24.0);
+        head_right_reserve = count_w + 6.0;
+        ctx.canvas.label_right(
+            &count_label,
+            D2D_RECT_F {
+                left: (rect.right - pad_x - count_w - 4.0).max(rect.left + pad_x),
+                top: rect.top + pad_y,
+                right: rect.right - pad_x,
+                bottom: rect.top + pad_y + head_h,
+            },
+            10.0,
+            ctx.muted(),
+        )?;
+    }
+
     draw_smart_text(
         ctx,
-        "本周备忘",
+        "其他倒数日",
         D2D_RECT_F {
             left: rect.left + pad_x + icon_sz + 5.0,
             top: rect.top + pad_y,
-            right: rect.right - pad_x,
+            right: (rect.right - pad_x - head_right_reserve).max(rect.left + pad_x + icon_sz + 24.0),
             bottom: rect.top + pad_y + head_h,
         },
         11.5,
@@ -595,45 +709,31 @@ fn draw_memo_panel(
         ctx.muted(),
     )?;
 
-    let list_top = rect.top + pad_y + head_h + 4.0;
-    let list_bot = rect.bottom - pad_y;
-    let list_h = (list_bot - list_top).max(0.0);
     if list_h < 14.0 {
         return Ok(());
     }
 
-    let pending: Vec<(usize, &str)> = cfg
-        .todos
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| !t.done && !t.text.trim().is_empty())
-        .map(|(idx, t)| (idx, t.text.trim()))
-        .take(max_items)
-        .collect();
-
-    if pending.is_empty() {
+    if others.is_empty() {
         draw_smart_text(
             ctx,
-            "暂无待办",
+            "暂无其他倒数日",
             D2D_RECT_F {
                 left: rect.left + pad_x,
                 top: list_top + 2.0,
                 right: rect.right - pad_x,
                 bottom: list_bot,
             },
-            12.0,
+            11.5,
             false,
             2,
-            ctx.ink(0.75),
+            ctx.ink(0.62),
         )?;
         return Ok(());
     }
 
-    let count = pending.len().max(1);
-    let row_h = (list_h / count as f32).max(16.0);
-    let max_lines = if row_h >= 34.0 { 2 } else { 1 };
+    let row_h = (list_h / visible_count.max(1) as f32).min(30.0);
 
-    for (idx, (orig_idx, text)) in pending.iter().enumerate() {
+    for (idx, item) in others.iter().take(visible_count).enumerate() {
         let row_top = list_top + idx as f32 * row_h;
         let row_bot = (row_top + row_h).min(list_bot);
         if idx > 0 {
@@ -651,15 +751,32 @@ fn draw_memo_panel(
             )?;
         }
 
-        let row_r = D2D_RECT_F {
-            left: rect.left + pad_x - 4.0,
-            top: row_top + 1.0,
-            right: rect.right - pad_x + 4.0,
-            bottom: row_bot - 1.0,
+        let (dot_color, badge, badge_color, title_color) = match days_until(item.target_date.trim()) {
+            Some(0) => (
+                if ctx.is_monochrome() { ctx.ink(0.55) } else { ctx.accent_ok(0.92) },
+                "今天".to_string(),
+                if ctx.is_monochrome() { ctx.ink(0.86) } else { ctx.accent_ok(0.95) },
+                ctx.ink(0.90),
+            ),
+            Some(d) if d > 0 => (
+                if ctx.is_monochrome() { ctx.ink(0.55) } else { ctx.accent_primary(0.85) },
+                format!("{d}天"),
+                if ctx.is_monochrome() { ctx.ink(0.86) } else { ctx.accent_primary(0.95) },
+                ctx.ink(0.90),
+            ),
+            Some(d) => (
+                if ctx.is_monochrome() { ctx.ink(0.55) } else { ctx.ink(0.40) },
+                format!("已过{}天", d.unsigned_abs()),
+                ctx.muted(),
+                ctx.ink(0.65),
+            ),
+            None => (
+                if ctx.is_monochrome() { ctx.ink(0.55) } else { ctx.ink(0.40) },
+                "—".to_string(),
+                ctx.muted(),
+                ctx.ink(0.65),
+            ),
         };
-        if ctx.is_hovered_rect(row_r) {
-            draw_sub_card_alpha(ctx, row_r, 6.0, 0.72)?;
-        }
 
         let dot_cy = row_top + (row_bot - row_top) * 0.5;
         ctx.canvas.fill_circle(
@@ -668,29 +785,122 @@ fn draw_memo_panel(
                 y: dot_cy,
             },
             2.2,
-            if ctx.is_monochrome() {
-                ctx.ink(0.55)
-            } else {
-                ctx.accent_primary(0.82)
-            },
+            dot_color,
         )?;
 
+        let badge_w = ctx
+            .canvas
+            .with_font_family(Some("mono_num"), || ctx.canvas.label_width_semibold(&badge, 10.5))
+            .unwrap_or(28.0);
+        let badge_left = (rect.right - pad_x - badge_w - 2.0).max(rect.left + pad_x + 24.0);
+        ctx.canvas.with_font_family(Some("mono_num"), || {
+            ctx.canvas.label_right(
+                &badge,
+                D2D_RECT_F {
+                    left: badge_left,
+                    top: row_top + 1.0,
+                    right: rect.right - pad_x,
+                    bottom: row_bot - 1.0,
+                },
+                10.5,
+                badge_color,
+            )
+        })?;
+
+        let label = if item.title.trim().is_empty() {
+            "未命名"
+        } else {
+            item.title.trim()
+        };
         draw_smart_text(
             ctx,
-            text,
+            label,
             D2D_RECT_F {
                 left: rect.left + pad_x + 11.0,
-                top: row_top + 2.0,
-                right: rect.right - pad_x,
+                top: row_top + 1.0,
+                right: (badge_left - 6.0).max(rect.left + pad_x + 18.0),
                 bottom: row_bot - 1.0,
             },
             11.5,
             false,
-            max_lines,
-            ctx.ink(0.90),
+            1,
+            title_color,
         )?;
-        ctx.push_action(format!("todo.toggle:{orig_idx}"), row_r);
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sort_countdown_items;
+    use lumi_core::desktop_layout::CountdownItem;
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+
+    fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+        let y = y - i64::from(m <= 2);
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let mp = i64::from(if m > 2 { m - 3 } else { m + 9 });
+        let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146_097 + doe - 719_468
+    }
+
+    fn civil_from_days(z: i64) -> (i64, u32, u32) {
+        let z = z + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        (y + i64::from(m <= 2), m as u32, d as u32)
+    }
+
+    fn fmt(offset_days: i64) -> String {
+        let now = unsafe { GetLocalTime() };
+        let base = days_from_civil(now.wYear as i64, now.wMonth as u32, now.wDay as u32);
+        let (y, m, d) = civil_from_days(base + offset_days);
+        format!("{y:04}-{m:02}-{d:02}")
+    }
+
+    fn item(title: &str, target_date: String) -> CountdownItem {
+        CountdownItem {
+            title: title.into(),
+            target_date,
+        }
+    }
+
+    #[test]
+    fn sort_countdown_items_orders_by_proximity_and_keeps_tie_order() {
+        let input = vec![
+            item("无日期", String::new()),
+            item("过去很久", fmt(-10)),
+            item("未来十天", fmt(10)),
+            item("刚过去", fmt(-2)),
+            item("未来三天-A", fmt(3)),
+            item("未来三天-B", fmt(3)),
+            item("今天", fmt(0)),
+            item("无效日期", "not-a-date".into()),
+        ];
+
+        let sorted = sort_countdown_items(&input);
+        let titles: Vec<&str> = sorted.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "今天",
+                "未来三天-A",
+                "未来三天-B",
+                "未来十天",
+                "刚过去",
+                "过去很久",
+                "无日期",
+                "无效日期",
+            ]
+        );
+    }
 }

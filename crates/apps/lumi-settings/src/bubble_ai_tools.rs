@@ -14,7 +14,7 @@ use lumi_core::persona::pool_key as bucket_key;
 const POOL_TTL_SECS: u64 = 7 * 24 * 3600;
 
 fn pool_cache_path() -> PathBuf {
-    AppConfig::data_dir().join("cache").join("bubble-pool.json")
+    AppConfig::cache_dir().join("bubble-pool.json")
 }
 const TEST_TIMEOUT_MS: i32 = 15_000;
 // 推理/思考模型的内部思考 token 会计入 max_tokens，过小（如 16）会直接触发 finish_reason=length 截断；
@@ -47,6 +47,67 @@ fn default_pool_version() -> u32 {
 pub enum ModelSelection {
     Value(String),
     Custom,
+}
+
+fn provider_short_name(id: &str) -> &'static str {
+    match id {
+        "gemini" => "G",
+        "zhipu" => "智",
+        "siliconflow" => "硅",
+        "groq" => "Gq",
+        "openrouter" => "OR",
+        "deepseek" => "DS",
+        "qwen" => "通",
+        "doubao" => "豆",
+        "moonshot" => "K",
+        "openai" => "OA",
+        "claude" | "anthropic" => "C",
+        _ => "自",
+    }
+}
+
+/// 生成「已配置模型」网格卡片展示数据（仅包含已保存 API Key 的渠道）。
+pub fn configured_model_rows(
+    config: &BubbleAi,
+    latencies: &HashMap<String, String>,
+) -> Vec<crate::ConfiguredModelRow> {
+    let active_id = config.preset().id;
+    BUBBLE_AI_PRESETS
+        .iter()
+        .filter(|preset| config.has_configured_key(preset.id))
+        .map(|preset| {
+            let profile = config.profile_for(preset.id);
+            let model_name = if profile.model.trim().is_empty() {
+                preset.default_model
+            } else {
+                profile.model.trim()
+            };
+            let base_url = if profile.base_url.trim().is_empty() {
+                preset.base_url
+            } else {
+                profile.base_url.trim()
+            };
+            let provider_name = preset
+                .label
+                .split('（')
+                .next()
+                .unwrap_or(preset.label)
+                .trim();
+            crate::ConfiguredModelRow {
+                provider_id: preset.id.into(),
+                short_name: provider_short_name(preset.id).into(),
+                provider_name: provider_name.into(),
+                model_name: model_name.into(),
+                base_url: base_url.into(),
+                is_default: preset.id == active_id,
+                latency_text: latencies
+                    .get(preset.id)
+                    .map(String::as_str)
+                    .unwrap_or_default()
+                    .into(),
+            }
+        })
+        .collect()
 }
 
 /// 生成渠道网格展示数据（标注当前选中状态及各渠道是否已独立配置 API Key）。
@@ -413,5 +474,43 @@ mod tests {
         assert!(ok.contains("接口已响应 · 推理成功"));
         assert!(ok.contains("reasoning-model"));
         assert!(!ok.contains("OK"));
+    }
+
+    #[test]
+    fn configured_model_rows_filters_and_marks_default() {
+        let mut config = BubbleAi {
+            provider: "deepseek".into(),
+            ..Default::default()
+        };
+        config.profiles.insert(
+            "deepseek".into(),
+            BubbleAiProviderProfile {
+                api_key: "sk-ds".into(),
+                model: "deepseek-chat".into(),
+                ..Default::default()
+            },
+        );
+        config.profiles.insert(
+            "zhipu".into(),
+            BubbleAiProviderProfile {
+                api_key: "sk-zp".into(),
+                ..Default::default()
+            },
+        );
+        let mut latencies = HashMap::new();
+        latencies.insert("deepseek".to_owned(), "142 ms".to_owned());
+
+        let rows = configured_model_rows(&config, &latencies);
+        assert_eq!(rows.len(), 2);
+        let ds = rows.iter().find(|r| r.provider_id == "deepseek").unwrap();
+        assert!(ds.is_default);
+        assert_eq!(ds.short_name, "DS");
+        assert_eq!(ds.model_name, "deepseek-chat");
+        assert_eq!(ds.latency_text, "142 ms");
+        let zp = rows.iter().find(|r| r.provider_id == "zhipu").unwrap();
+        assert!(!zp.is_default);
+        assert_eq!(zp.short_name, "智");
+        assert_eq!(zp.model_name, "glm-4-flash");
+        assert!(zp.latency_text.is_empty());
     }
 }

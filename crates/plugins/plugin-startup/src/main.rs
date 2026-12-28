@@ -74,7 +74,27 @@ enum HostCommand {
     RemoveSlot(SlotAddress),
 }
 
+fn load_bundled_font() {
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cursor = exe.parent();
+        for _ in 0..5 {
+            let Some(dir) = cursor else { break };
+            let candidate = dir.join("assets/fonts/ChillRoundM.otf");
+            if candidate.is_file() {
+                if let Ok(bytes) = std::fs::read(candidate) {
+                    let blob = slint::fontique_012::fontique::Blob::new(std::sync::Arc::new(bytes));
+                    let mut collection = slint::fontique_012::shared_collection();
+                    let _ = collection.register_fonts(blob, None);
+                }
+                break;
+            }
+            cursor = dir.parent();
+        }
+    }
+}
+
 fn main() -> io::Result<()> {
+    load_bundled_font();
     let boot_splash_mode = std::env::args().any(|a| a == "--boot-splash");
     let settings = Arc::new(Mutex::new(StartupSettings::default()));
     let queue = Arc::new(Mutex::new(StartupQueueFile::default()));

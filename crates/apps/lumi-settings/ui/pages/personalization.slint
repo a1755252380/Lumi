@@ -1,4 +1,5 @@
 import { Card as FieldCard, JellySegment, JellyToggle, OptionItem, QuietButton, Theme } from "@aether-ui";
+import { IconDisplay, IconSet } from "@lucide";
 import { FieldRow } from "../fields.slint";
 import { Settings } from "../settings.slint";
 
@@ -87,7 +88,7 @@ component StatusPill inherits Rectangle {
         color: root.warm ? Theme.text-primary
             : root.neutral ? Theme.text-secondary
             : Theme.accent-text;
-        font-size: Theme.hint-size;
+        font-size: Theme.hint-size; font-family: Theme.font-sans;
         font-weight: root.neutral ? 500 : 600;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -171,26 +172,22 @@ component WidgetTile inherits Rectangle {
                 height: 26px;
                 border-radius: Theme.badge-radius;
                 background: root.checked ? Theme.accent-soft : Theme.bg-control;
-                Path {
+                IconDisplay {
                     x: 5px;
                     y: 5px;
-                    width: 16px;
-                    height: 16px;
-                    viewbox-width: 16;
-                    viewbox-height: 16;
-                    fill: transparent;
+                    size: 16px;
                     stroke: root.checked ? Theme.accent-text : Theme.text-muted;
-                    stroke-width: 1.5px;
-                    commands: root.idx == 0 ? "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0 -11z M8 4.8V8L10.2 9.4"
-                        : root.idx == 1 ? "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0 -11z M8 6.3a1.7 1.7 0 1 0 0 3.4a1.7 1.7 0 1 0 0 -3.4z"
-                        : root.idx == 2 ? "M3.2 3.2h9.6v9.6H3.2z M6 6h4v4H6z"
-                        : root.idx == 3 ? "M4.5 2.5h7 M4.5 13.5h7 M5.5 2.5C5.5 5.5 10.5 5.5 10.5 8S5.5 10.5 5.5 13.5 M10.5 2.5C10.5 5.5 5.5 5.5 5.5 8S10.5 10.5 10.5 13.5"
-                        : root.idx == 4 ? "M2.5 3.5h11v10h-11z M2.5 6.8h11 M5.5 2v2.4 M10.5 2v2.4"
-                        : root.idx == 5 ? "M5 11.5h6.2a2.5 2.5 0 0 0 .3-5a3.6 3.6 0 0 0-6.8-1A2.8 2.8 0 0 0 5 11.5z"
-                        : root.idx == 6 ? "M2.2 4.8h10.4v6.4H2.2z M13.8 6.8v2.4 M4.8 7h3.8v2H4.8z"
-                        : root.idx == 7 ? "M2.8 2.8h10.4v10.4H2.8z M5.2 8.2L7 10L10.8 6"
-                        : root.idx == 8 ? "M3 4.2h10v6.2H7.2L4 12.6v-2.2H3z"
-                        : "M3 4.5h10 M3 8h7.5 M3 11.5h5.5 M12.2 7.2v4.6a1.1 1.1 0 1 1-1.1-1.1";
+                    stroke-width: 1.9;
+                    icon: root.idx == 0 ? IconSet.Clock
+                        : root.idx == 1 ? IconSet.Disc3
+                        : root.idx == 2 ? IconSet.Cpu
+                        : root.idx == 3 ? IconSet.Hourglass
+                        : root.idx == 4 ? IconSet.Calendar
+                        : root.idx == 5 ? IconSet.CloudSun
+                        : root.idx == 6 ? IconSet.BatteryMedium
+                        : root.idx == 7 ? IconSet.SquareCheck
+                        : root.idx == 8 ? IconSet.MessageSquare
+                        : IconSet.ListMusic;
                 }
             }
         }
@@ -433,7 +430,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                 Text {
                     text: Settings.material-dirty ? "应用后生效，不影响未勾选范围" : "选择下方主题卡片即时预览";
                     color: Theme.text-muted;
-                    font-size: Theme.caption-size;
+                    font-size: Theme.caption-size; font-family: Theme.font-sans;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                     overflow: elide;
@@ -615,7 +612,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                                 height: parent.height;
                                 text: "• ᴗ •";
                                 color: (root.scope-island ? root.current.light-island : !Theme.dark-mode) ? #252532 : #FFFFFF;
-                                font-size: 11px;
+                                font-size: 11px; font-family: Theme.font-sans;
                                 font-weight: 600;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
@@ -639,7 +636,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                             Text {
                                 text: "星期日  12 月 20 日";
                                 color: (root.scope-widget ? root.current.clock-color : #FFFFFF).transparentize(0.15);
-                                font-size: 11.5px;
+                                font-size: 11.5px; font-family: Theme.font-sans;
                                 horizontal-alignment: center;
                             }
                         }
@@ -659,8 +656,8 @@ export component ThemeCenterPage inherits HorizontalLayout {
                                 HorizontalLayout {
                                     padding-left: 9px;
                                     padding-right: 9px;
-                                    Text { text: "天气"; color: #FFFFFF; font-size: 10.5px; vertical-alignment: center; horizontal-stretch: 1; }
-                                    Text { text: "21°"; color: #FFFFFF; font-size: 10.5px; font-weight: 600; vertical-alignment: center; }
+                                    Text { text: "天气"; color: #FFFFFF; font-size: 10.5px; font-family: Theme.font-sans; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Text { text: "21°"; color: #FFFFFF; font-size: 10.5px; font-family: Theme.font-sans; font-weight: 600; vertical-alignment: center; }
                                 }
                             }
                             Rectangle {
@@ -672,8 +669,8 @@ export component ThemeCenterPage inherits HorizontalLayout {
                                 HorizontalLayout {
                                     padding-left: 9px;
                                     padding-right: 9px;
-                                    Text { text: "待办"; color: #FFFFFF; font-size: 10.5px; vertical-alignment: center; horizontal-stretch: 1; }
-                                    Text { text: "3 项"; color: #FFFFFF; font-size: 10.5px; font-weight: 600; vertical-alignment: center; }
+                                    Text { text: "待办"; color: #FFFFFF; font-size: 10.5px; font-family: Theme.font-sans; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Text { text: "3 项"; color: #FFFFFF; font-size: 10.5px; font-family: Theme.font-sans; font-weight: 600; vertical-alignment: center; }
                                 }
                             }
                         }
@@ -738,7 +735,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                 Text {
                     text: "应用范围";
                     color: Theme.text-secondary;
-                    font-size: Theme.caption-size;
+                    font-size: Theme.caption-size; font-family: Theme.font-sans;
                     font-weight: 600;
                     vertical-alignment: center;
                 }
@@ -824,7 +821,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                     Text {
                         text: "应用范围";
                         color: Theme.text-secondary;
-                        font-size: Theme.caption-size;
+                        font-size: Theme.caption-size; font-family: Theme.font-sans;
                         font-weight: 600;
                         vertical-alignment: center;
                     }
@@ -905,7 +902,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                     Text {
                         text: "外观与材质同步";
                         color: Theme.text-secondary;
-                        font-size: Theme.caption-size;
+                        font-size: Theme.caption-size; font-family: Theme.font-sans;
                         font-weight: 600;
                         vertical-alignment: center;
                     }
@@ -982,7 +979,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                     Text {
                         text: "桌面布局与图标";
                         color: Theme.text-secondary;
-                        font-size: Theme.caption-size;
+                        font-size: Theme.caption-size; font-family: Theme.font-sans;
                         font-weight: 600;
                         vertical-alignment: center;
                     }
@@ -1006,7 +1003,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                 Text {
                     text: "一键套用会重置卡片单项材质为跟随新主题；始终保留私人待办、账户与 Dock 固定应用，并支持单步撤销。";
                     color: Theme.text-muted;
-                    font-size: Theme.detail-size;
+                    font-size: Theme.detail-size; font-family: Theme.font-sans;
                     wrap: word-wrap;
                 }
             }
@@ -1027,7 +1024,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                 Text {
                     text: "8 套官方预设";
                     color: Theme.text-muted;
-                    font-size: Theme.caption-size;
+                    font-size: Theme.caption-size; font-family: Theme.font-sans;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
@@ -1078,7 +1075,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                                     height: parent.height;
                                     text: "✓";
                                     color: Theme.accent-ink;
-                                    font-size: 10px;
+                                    font-size: 10px; font-family: Theme.font-sans;
                                     font-weight: 700;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
@@ -1154,7 +1151,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                                         ? tile.preset.label + " · 自定义"
                                         : tile.preset.label;
                                     color: root.selected-look == tile.index ? Theme.accent-text : Theme.text-primary;
-                                    font-size: Theme.caption-size;
+                                    font-size: Theme.caption-size; font-family: Theme.font-sans;
                                     font-weight: root.selected-look == tile.index ? 600 : 500;
                                     vertical-alignment: center;
                                     horizontal-stretch: 1;
@@ -1172,7 +1169,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                                             height: parent.height;
                                             text: "✓";
                                             color: Theme.accent-ink;
-                                            font-size: 10px;
+                                            font-size: 10px; font-family: Theme.font-sans;
                                             font-weight: 700;
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
@@ -1389,7 +1386,7 @@ export component DesktopEffectsPage inherits VerticalLayout {
             Text {
                 text: "环境联动";
                 color: Theme.text-secondary;
-                font-size: 12.5px;
+                font-size: 12.5px; font-family: Theme.font-sans;
                 font-weight: 600;
                 vertical-alignment: center;
             }
@@ -1406,7 +1403,7 @@ export component DesktopEffectsPage inherits VerticalLayout {
             Text {
                 text: "桌面背景";
                 color: Theme.text-secondary;
-                font-size: 12.5px;
+                font-size: 12.5px; font-family: Theme.font-sans;
                 font-weight: 600;
                 vertical-alignment: center;
             }

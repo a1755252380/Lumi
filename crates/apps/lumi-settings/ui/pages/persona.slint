@@ -42,7 +42,7 @@ component HistoryCount inherits Rectangle {
                 background: root.tint;
                 y: (parent.height - self.height) / 2;
             }
-            Hint { text: root.caption; color: Theme.text-secondary; font-size: Theme.caption-size; }
+            Hint { text: root.caption; color: Theme.text-secondary; font-size: Theme.caption-size; font-family: Theme.font-sans; }
         }
     }
 }
@@ -85,7 +85,7 @@ component HistoryMetrics inherits VerticalLayout {
     }
     Hint {
         color: Theme.text-secondary;
-        font-size: Theme.caption-size;
+        font-size: Theme.caption-size; font-family: Theme.font-sans;
         text: root.section == 0 ? "重试另计 · 分析时点「取消」可暂停"
             : root.section == 1 ? "统计包含学习对话和仅统计的发言" : "仅供本地对照，不发送、不参与统计";
     }
@@ -203,7 +203,7 @@ component HistoryForm inherits VerticalLayout {
                         VerticalLayout {
                             padding: Theme.item-gap;
                             spacing: Theme.item-gap / 2;
-                            Hint { text: row.title; color: Theme.accent-text; font-size: Theme.caption-size; font-weight: 650; }
+                            Hint { text: row.title; color: Theme.accent-text; font-size: Theme.caption-size; font-family: Theme.font-sans; font-weight: 650; }
                             Hint { text: row.body; }
                         }
                     }
@@ -568,7 +568,7 @@ export component PersonaDialog inherits Rectangle {
                             Text {
                                 text: floor(Settings.history-done-steps * 100 / max(1, Settings.history-total-steps)) + "%";
                                 color: Theme.text-muted;
-                                font-size: Theme.caption-size;
+                                font-size: Theme.caption-size; font-family: Theme.font-sans;
                             }
                         }
                         Rectangle {
@@ -611,7 +611,7 @@ export component PersonaDialog inherits Rectangle {
             }
         }
         if root.confirming: Hint {
-            font-size: Theme.caption-size;
+            font-size: Theme.caption-size; font-family: Theme.font-sans;
             color: Theme.text-secondary;
             text: "AI 将收到学习对话、验证问题、统计及所填资料。生成台词另需 4 次请求，可能计费。\n请确认有权使用记录，并检查隐私遮盖是否遗漏。";
         }

@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 400 225" preserveAspectRatio="xMidYMid slice">
+    <style>
+      @keyframes lumiFloat {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-4px); }
+      }
+      @keyframes lumiFloatSlow {
+        0%, 100% { transform: translateY(0px) rotate(0deg); }
+        50% { transform: translateY(3px) rotate(2deg); }
+      }
+      @keyframes lumiTwinkle {
+        0%, 100% { opacity: 0.45; transform: scale(0.92); }
+        50% { opacity: 1; transform: scale(1.12); }
+      }
+      .lumi-float {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: lumiFloat 5.2s ease-in-out infinite;
+      }
+      .lumi-float-slow {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: lumiFloatSlow 6.8s ease-in-out infinite;
+      }
+      .lumi-twinkle {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: lumiTwinkle 3.4s ease-in-out infinite;
+      }
+    </style>
+  <defs>
+    <linearGradient id="xingyu-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F172A"/><stop offset="52%" stop-color="#312E81"/><stop offset="100%" stop-color="#92400E"/>
+    </linearGradient>
+    <radialGradient id="xingyu-moon" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FEF3C7" stop-opacity="0.85"/><stop offset="48%" stop-color="#F59E0B" stop-opacity="0.28"/><stop offset="100%" stop-color="#312E81" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="xingyu-card" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#312E81" stop-opacity="0.92"/><stop offset="100%" stop-color="#1E1B4B" stop-opacity="0.96"/>
+    </linearGradient>
+  </defs>
+  <rect width="400" height="225" fill="url(#xingyu-bg)"/>
+  <circle cx="200" cy="112" r="118" fill="url(#xingyu-moon)"/>
+  <circle cx="200" cy="112" r="82" fill="none" stroke="#FCD34D" stroke-width="1.4" stroke-opacity="0.65"/>
+  <circle cx="200" cy="112" r="66" fill="none" stroke="#FDE68A" stroke-width="1.1" stroke-dasharray="4 7" stroke-opacity="0.6"/>
+  <ellipse cx="200" cy="112" rx="134" ry="38" transform="rotate(-15 200 112)" fill="none" stroke="#FDE68A" stroke-width="1.1" stroke-opacity="0.4"/>
+  <g transform="translate(88 70) rotate(-14)">
+    <g class="lumi-float-slow">
+      <rect width="46" height="72" rx="7" fill="url(#xingyu-card)" stroke="#FCD34D" stroke-width="1.6"/>
+      <rect x="4" y="4" width="38" height="64" rx="4" fill="none" stroke="#FDE68A" stroke-width="0.8" stroke-opacity="0.5"/>
+      <circle cx="23" cy="36" r="10" fill="none" stroke="#FDE68A" stroke-width="1.4"/>
+      <path d="M23 20v32M13 36h20" stroke="#FDE68A" stroke-width="1"/>
+    </g>
+  </g>
+  <g transform="translate(268 72) rotate(15)">
+    <g class="lumi-float-slow">
+      <rect width="46" height="72" rx="7" fill="url(#xingyu-card)" stroke="#FCD34D" stroke-width="1.6"/>
+      <rect x="4" y="4" width="38" height="64" rx="4" fill="none" stroke="#FDE68A" stroke-width="0.8" stroke-opacity="0.5"/>
+      <polygon points="23,18 33,36 23,54 13,36" fill="#F59E0B" fill-opacity="0.35" stroke="#FDE68A" stroke-width="1.3"/>
+    </g>
+  </g>
+  <g class="lumi-float">
+    <path d="M210 56 A46 46 0 1 0 250 132 A36 36 0 1 1 210 56 Z" fill="#FDE68A" stroke="#FFFBEB" stroke-width="1.4"/>
+    <path class="lumi-twinkle" d="M214 96 L218 82 L222 96 L236 100 L222 104 L218 118 L214 104 L200 100 Z" fill="#FFFBEB"/>
+    <circle cx="192" cy="146" r="4" fill="#FCD34D"/>
+  </g>
+  <path class="lumi-twinkle" d="M138 42 L140 34 L142 42 L150 44 L142 46 L140 54 L138 46 L130 44 Z" fill="#FEF3C7"/>
+  <path class="lumi-twinkle" d="M260 166 L262 160 L264 166 L270 168 L264 170 L262 176 L260 170 L254 168 Z" fill="#FEF3C7"/>
+  <circle cx="64" cy="154" r="2.2" fill="#FDE68A"/>
+  <circle cx="336" cy="48" r="2.2" fill="#FEF3C7"/>
+</svg>

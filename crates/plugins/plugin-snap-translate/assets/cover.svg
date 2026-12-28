@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 675" width="1200" height="675">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#172554"/>
+      <stop offset="55%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="42%">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#93C5FD" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cardFront" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#DBEAFE"/>
+      <stop offset="100%" stop-color="#BFDBFE"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="675" fill="url(#bg)"/>
+  <circle cx="600" cy="337" r="300" fill="url(#glow)"/>
+  <g fill="none" stroke="#E0F2FE" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" opacity="0.92">
+    <path d="M415 206 V152 H469"/>
+    <path d="M731 152 H785 V206"/>
+    <path d="M415 469 V523 H469"/>
+    <path d="M731 523 H785 V469"/>
+  </g>
+  <rect x="470" y="222" width="172" height="132" rx="28" fill="#FFFFFF" opacity="0.94"/>
+  <rect x="498" y="258" width="110" height="16" rx="8" fill="#2563EB"/>
+  <rect x="498" y="288" width="76" height="16" rx="8" fill="#6366F1" opacity="0.78"/>
+  <rect x="558" y="322" width="172" height="132" rx="28" fill="url(#cardFront)" stroke="#FFFFFF" stroke-width="4"/>
+  <rect x="588" y="362" width="110" height="16" rx="8" fill="#1E3A8A"/>
+  <rect x="588" y="392" width="78" height="16" rx="8" fill="#2563EB" opacity="0.82"/>
+  <path d="M715 216 L723 234 L741 242 L723 250 L715 268 L707 250 L689 242 L707 234 Z" fill="#FEF08A"/>
+</svg>

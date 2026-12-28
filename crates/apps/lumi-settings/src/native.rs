@@ -228,8 +228,12 @@ pub fn choose_plugin_package(window: &slint::Window) -> Option<std::path::PathBu
     })
 }
 
-/// 打开 Windows 原生文件夹选择对话框，用于选择本地插件目录以检测插件版本。
-pub fn choose_plugin_directory(window: &slint::Window) -> Option<std::path::PathBuf> {
+/// 打开 Windows 原生文件夹选择对话框。
+pub fn choose_directory(
+    window: &slint::Window,
+    title: &str,
+    initial: Option<&Path>,
+) -> Option<std::path::PathBuf> {
     use windows::{
         Win32::{
             System::Com::{
@@ -238,10 +242,10 @@ pub fn choose_plugin_directory(window: &slint::Window) -> Option<std::path::Path
             },
             UI::Shell::{
                 FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
-                IFileOpenDialog, SIGDN_FILESYSPATH,
+                IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
             },
         },
-        core::w,
+        core::HSTRING,
     };
     let owner = hwnd(window)?;
     unsafe {
@@ -251,7 +255,14 @@ pub fn choose_plugin_directory(window: &slint::Window) -> Option<std::path::Path
                 CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
             let options = dialog.GetOptions()?;
             dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM)?;
-            dialog.SetTitle(w!("选择本地插件目录"))?;
+            dialog.SetTitle(&HSTRING::from(title))?;
+            if let Some(dir) = initial.filter(|p| p.is_dir()) {
+                let item: windows::core::Result<IShellItem> =
+                    SHCreateItemFromParsingName(&HSTRING::from(dir.as_os_str()), None, );
+                if let Ok(folder) = item {
+                    let _ = dialog.SetFolder(&folder);
+                }
+            }
             dialog.Show(owner)?;
             let item = dialog.GetResult()?;
             let raw_path = item.GetDisplayName(SIGDN_FILESYSPATH)?;
@@ -265,6 +276,11 @@ pub fn choose_plugin_directory(window: &slint::Window) -> Option<std::path::Path
         }
         selected
     }
+}
+
+/// 打开 Windows 原生文件夹选择对话框，用于选择本地插件目录以检测插件版本。
+pub fn choose_plugin_directory(window: &slint::Window) -> Option<std::path::PathBuf> {
+    choose_directory(window, "选择本地插件目录", None)
 }
 
 pub fn drag_window(window: &slint::Window) -> bool {

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 400 225" preserveAspectRatio="xMidYMid slice">
+    <style>
+      @keyframes lumiFloat {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-4px); }
+      }
+      @keyframes lumiFloatSlow {
+        0%, 100% { transform: translateY(0px) rotate(0deg); }
+        50% { transform: translateY(3px) rotate(2deg); }
+      }
+      @keyframes lumiTwinkle {
+        0%, 100% { opacity: 0.45; transform: scale(0.92); }
+        50% { opacity: 1; transform: scale(1.12); }
+      }
+      .lumi-float {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: lumiFloat 5.2s ease-in-out infinite;
+      }
+      .lumi-float-slow {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: lumiFloatSlow 6.8s ease-in-out infinite;
+      }
+      .lumi-twinkle {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: lumiTwinkle 3.4s ease-in-out infinite;
+      }
+    </style>
+  <defs>
+    <linearGradient id="jingjie-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ECFDF5"/><stop offset="48%" stop-color="#34D399"/><stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <radialGradient id="jingjie-aura" cx="50%" cy="48%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/><stop offset="50%" stop-color="#A7F3D0" stop-opacity="0.4"/><stop offset="100%" stop-color="#059669" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="400" height="225" fill="url(#jingjie-bg)"/>
+  <circle cx="200" cy="108" r="118" fill="url(#jingjie-aura)"/>
+  <ellipse cx="200" cy="176" rx="126" ry="18" fill="none" stroke="#ECFDF5" stroke-width="1.4" stroke-opacity="0.45"/>
+  <ellipse cx="200" cy="176" rx="82" ry="11" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-opacity="0.65"/>
+  <polygon points="200,26 274,69 274,155 200,198 126,155 126,69" fill="#ECFDF5" fill-opacity="0.16" stroke="#FFFFFF" stroke-width="1.8" stroke-opacity="0.72"/>
+  <polygon points="200,44 258,78 258,146 200,180 142,146 142,78" fill="#A7F3D0" fill-opacity="0.14" stroke="#ECFDF5" stroke-width="1.2" stroke-dasharray="8 6"/>
+  <polygon points="82,82 114,100 114,136 82,154 50,136 50,100" fill="#FFFFFF" fill-opacity="0.1" stroke="#ECFDF5" stroke-width="1.1" stroke-opacity="0.5"/>
+  <polygon points="318,82 350,100 350,136 318,154 286,136 286,100" fill="#FFFFFF" fill-opacity="0.1" stroke="#ECFDF5" stroke-width="1.1" stroke-opacity="0.5"/>
+  <g class="lumi-float">
+    <path d="M200 58 L242 78 L242 118 C242 145 222 162 200 170 C178 162 158 145 158 118 L158 78 Z" fill="#FFFFFF" fill-opacity="0.34" stroke="#FFFFFF" stroke-width="2.2" stroke-linejoin="round"/>
+    <path d="M200 58 L242 78 L200 114 L158 78 Z" fill="#FFFFFF" fill-opacity="0.35"/>
+    <circle cx="200" cy="114" r="14" fill="#10B981" fill-opacity="0.55" stroke="#FFFFFF" stroke-width="2"/>
+    <path d="M194 114 L198.5 118.5 L207 109.5" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <circle class="lumi-twinkle" cx="122" cy="54" r="3" fill="#FFFFFF"/>
+  <circle class="lumi-twinkle" cx="286" cy="56" r="2.6" fill="#ECFDF5"/>
+  <circle class="lumi-twinkle" cx="292" cy="166" r="2.8" fill="#FFFFFF"/>
+</svg>

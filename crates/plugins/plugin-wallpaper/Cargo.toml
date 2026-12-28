@@ -13,7 +13,7 @@ lumi-sdk = { path = "../../foundation/lumi-sdk" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-slint = "1.8"
+slint = { version = "1.8", features = ["unstable-fontique-012"] }
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

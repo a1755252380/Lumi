@@ -809,6 +809,7 @@ fn parse_args() -> (usize, Option<(i32, i32)>) {
 }
 
 pub fn run_widget_panel_singleton() {
+    crate::ensure_bundled_font_loaded();
     let (index, anchor) = parse_args();
     unsafe {
         SetLastError(ERROR_SUCCESS);

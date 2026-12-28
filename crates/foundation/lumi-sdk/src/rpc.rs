@@ -269,6 +269,14 @@ pub const THEME_CHANGED: &str = "theme.changed";
 pub const MEDIA_STATE: &str = "media.state";
 pub const WALLPAPER_THEME_HINT: &str = "wallpaper.theme_hint";
 pub const WALLPAPER_APPLIED: &str = "wallpaper.applied";
+/// 宿主向插件派发的全局快捷键触发通知。
+pub const HOTKEY_TRIGGERED: &str = "hotkey.triggered";
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HotkeyTriggered {
+    pub id: String,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -316,6 +324,12 @@ pub struct HostSnapshot {
     pub config: crate::PluginConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_dir: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_dir: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models_dir: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

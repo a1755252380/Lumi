@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     io,
     rc::Rc,
-    sync::{Mutex, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::{
-    ExtensionEntry, ExtensionField, ExtensionRow, Extensions, Settings, SettingsCenter,
-    StorePluginEntry, StorePluginRow, SidebarPlugin, Theme,
+    ExtensionEntry, ExtensionField, Extensions, Settings, SettingsCenter,
+    StorePluginEntry, SidebarPlugin, Theme,
     pages::{EXTENSIONS_TAB, PLUGIN_SETTINGS_TAB},
 };
 
@@ -74,7 +74,7 @@ struct List {
     reloaded: usize,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 struct Entry {
     id: String,
     name: String,
@@ -92,6 +92,8 @@ struct Entry {
     #[serde(default)]
     icon: Option<PluginIconSpec>,
     #[serde(default)]
+    package_dir: std::path::PathBuf,
+    #[serde(default)]
     summary: Option<String>,
     #[serde(default)]
     description: Option<String>,
@@ -107,7 +109,7 @@ struct Entry {
     settings_sidebar: Option<SidebarSpec>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 struct SidebarSpec {
     panel_slot: Option<String>,
     #[serde(default)]
@@ -211,10 +213,12 @@ fn plugin_tag_label(id: &str, kind: &str) -> &'static str {
     }
 }
 
+mod covers;
+
 fn load_store_icon(plugin_id: &str, version: &str, spec: &PluginIconSpec) -> (Image, bool) {
     let root = lumi_core::config::AppConfig::data_dir();
     let installed_dir = root.join("plugins").join(plugin_id);
-    let cache_dir = root.join("cache").join("plugin-icons");
+    let cache_dir = lumi_core::config::AppConfig::cache_dir().join("plugin-icons");
     let local_path = resolve_local_icon_path(
         plugin_id,
         version,
@@ -230,26 +234,19 @@ fn load_store_icon(plugin_id: &str, version: &str, spec: &PluginIconSpec) -> (Im
     (Image::default(), false)
 }
 
-fn chunk_store_rows(entries: &[StorePluginEntry]) -> Vec<StorePluginRow> {
-    entries
-        .chunks(2)
-        .map(|pair| StorePluginRow {
-            left: pair[0].clone(),
-            has_right: pair.len() > 1,
-            right: pair.get(1).cloned().unwrap_or_default(),
-        })
-        .collect()
+// 只筛选展示行。全量模型继续用于批量更新、详情和安装状态同步。
+fn visible_store_rows(entries: &[StorePluginEntry], filter: i32) -> Vec<StorePluginEntry> {
+    let category = match filter {
+        1 => "灵动岛",
+        2 => "桌面组件",
+        3 => "Sidecar",
+        _ => return entries.to_vec(),
+    };
+    entries.iter().filter(|entry| entry.tag_label == category).cloned().collect()
 }
 
-fn chunk_extension_rows(entries: &[ExtensionEntry]) -> Vec<ExtensionRow> {
-    entries
-        .chunks(2)
-        .map(|pair| ExtensionRow {
-            left: pair[0].clone(),
-            has_right: pair.len() > 1,
-            right: pair.get(1).cloned().unwrap_or_default(),
-        })
-        .collect()
+fn visible_installed_rows(entries: &[ExtensionEntry], filter: i32) -> Vec<ExtensionEntry> {
+    entries.iter().filter(|entry| filter == 0 || entry.running == (filter == 1)).cloned().collect()
 }
 
 #[derive(Deserialize)]
@@ -263,6 +260,8 @@ struct InstalledMeta {
 struct ConfigForm {
     config: PluginConfig,
     schema: Vec<SettingField>,
+    #[serde(skip)]
+    states: lumi_sdk::OptionStates,
 }
 
 struct Draft {
@@ -406,6 +405,20 @@ impl Draft {
                         .get(&field.key)
                         .map_or(initial.as_str(), String::as_str)
                         .into(),
+                    choice_index: field.options.iter().position(|v| v == self.edits.get(&field.key).unwrap_or(&initial)).map_or(-1, |i| i as i32),
+                    choices: model(field.options.iter().map(|v| {
+                        let state = self.form.states.get(&field.key).and_then(|rows| rows.iter().find(|r| &r.value == v));
+                        let mut label = field.option_labels.get(v).unwrap_or(v).clone();
+                        let hint = state.map(|r| r.hint.as_str()).unwrap_or(if field.dynamic_options { "等待插件响应" } else { "" });
+                        if !hint.is_empty() { label.push_str(" · "); label.push_str(hint); }
+                        crate::OptionItem {
+                            label: label.into(),
+                            enabled: !field.dynamic_options || state.is_some_and(|r| !r.disabled),
+                            selected: false,
+                        }
+                    }).collect()),
+                    action_labels: model(field.actions.iter().map(|a| a.label.as_str().into()).collect()),
+                    action_ids: model(field.actions.iter().map(|a| a.id.as_str().into()).collect()),
                     options: model(
                         field
                             .options
@@ -595,6 +608,7 @@ fn sync_edited_field(
             .position(|field| field.key == key && matches!(field.kind, 0 | 1 | 8))
         && let Some(mut field) = fields.row_data(index)
     {
+        field.choice_index = field.options.iter().position(|v| v == value).map_or(-1, |i| i as i32);
         field.value = value;
         fields.set_row_data(index, field);
     }
@@ -695,6 +709,7 @@ fn build_installed_entries(entries: Vec<Entry>) -> Vec<ExtensionEntry> {
                 summary: summary.into(),
                 description: description.into(),
                 version: entry.version.into(),
+                available_version: Default::default(),
                 kind: entry.kind.into(),
                 runtime_label: runtime_label.into(),
                 tag_label: tag_label.into(),
@@ -709,6 +724,7 @@ fn build_installed_entries(entries: Vec<Entry>) -> Vec<ExtensionEntry> {
                 in_sidebar,
                 standalone_window: entry.standalone_window,
                 icon_key: icon_key.into(),
+                cover_image: Image::default(),
                 icon_image,
                 has_custom_icon,
                 icon_accent,
@@ -722,7 +738,7 @@ fn sync_store_entries_with_installed(ui: &SettingsCenter, installed_entries: &[E
     let global = ui.global::<Extensions>();
     let current = global.get_store_entries();
     if current.row_count() == 0 {
-        global.set_updatable_count(0);
+        global.set_upgrades(model(Vec::new()));
         return;
     }
     let updated_entries: Vec<StorePluginEntry> = current
@@ -760,11 +776,11 @@ fn sync_store_entries_with_installed(ui: &SettingsCenter, installed_entries: &[E
             entry
         })
         .collect();
-    let updatable_count = updated_entries
+    let upgrades = updated_entries
         .iter()
         .filter(|entry| entry.installed && entry.updatable)
-        .count() as i32;
-    let rows = chunk_store_rows(&updated_entries);
+        .cloned().collect();
+    let rows = visible_store_rows(&updated_entries, global.get_market_filter());
     if global.get_detail_open() {
         let open_id = global.get_detail_plugin().id;
         if let Some(updated) = updated_entries.iter().find(|entry| entry.id == open_id) {
@@ -773,7 +789,7 @@ fn sync_store_entries_with_installed(ui: &SettingsCenter, installed_entries: &[E
     }
     global.set_store_entries(model(updated_entries));
     global.set_store_rows(model(rows));
-    global.set_updatable_count(updatable_count);
+    global.set_upgrades(model(upgrades));
 }
 
 fn format_batch_update_summary(succeeded: usize, failed: &[(String, String)]) -> String {
@@ -808,6 +824,9 @@ fn bind_sidebar(ui: &SettingsCenter) {
                 .find(|item| item.id == id)
             {
                 if let Some(inst) = global.get_entries().iter().find(|item| item.id == id) {
+                    if global.get_active_tab() == 0 && inst.cover_image.size().width > 0 {
+                        entry.cover_image = inst.cover_image.clone();
+                    }
                     entry.running = inst.running;
                     entry.standalone_window = inst.standalone_window;
                     entry.in_sidebar = inst.in_sidebar;
@@ -839,6 +858,7 @@ fn bind_sidebar(ui: &SettingsCenter) {
                     in_sidebar: entry.in_sidebar,
                     standalone_window: entry.standalone_window,
                     icon_key: entry.icon_key,
+                    cover_image: entry.cover_image,
                     icon_image: entry.icon_image,
                     has_custom_icon: entry.has_custom_icon,
                     icon_accent: entry.icon_accent,
@@ -911,28 +931,149 @@ fn sync_sidebar(ui: &SettingsCenter, entries: &[Entry]) {
     }
 }
 
-// 独立读取导航，不占用扩展中心的 busy 状态，也不覆盖表单草稿。
-fn refresh_sidebar(ui: &SettingsCenter, pending: &std::sync::Arc<std::sync::atomic::AtomicBool>) {
-    use std::sync::atomic::Ordering;
+#[derive(Default)]
+struct ExtensionPoll {
+    pending: bool,
+    installed: Option<Vec<Entry>>,
+}
+
+fn installed_page_active(ui: &SettingsCenter) -> bool {
     let global = ui.global::<Extensions>();
-    if global.get_busy() || pending.swap(true, Ordering::AcqRel) {
+    ui.global::<Settings>().get_page() == EXTENSIONS_TAB as i32
+        && global.get_selected().is_empty()
+        && global.get_active_tab() == 0
+        && !global.get_web_active()
+}
+
+fn update_installed(ui: &SettingsCenter, entries: Vec<Entry>, diagnostic: String, rebuild: bool) {
+    let global = ui.global::<Extensions>();
+    let diagnostic = if diagnostic.is_empty() && entries.iter().all(|entry| builtin_id(&entry.id)) {
+        "暂无已安装插件。可前往插件市场安装。".into()
+    } else {
+        diagnostic
+    };
+    if global.get_diagnostic() != diagnostic.as_str() {
+        global.set_diagnostic(diagnostic.into());
+    }
+    if !rebuild {
+        return;
+    }
+    covers::installed(ui, &entries);
+    let mut installed = build_installed_entries(entries);
+    sync_store_entries_with_installed(ui, &installed);
+    for update in global.get_upgrades().iter() {
+        if let Some(entry) = installed.iter_mut().find(|entry| entry.id == update.id) {
+            entry.available_version = update.latest_version;
+        }
+    }
+    global.set_running_count(installed.iter().filter(|entry| entry.running).count() as i32);
+    let rows = visible_installed_rows(&installed, global.get_installed_filter());
+    global.set_entries(model(installed));
+    global.set_entry_rows(model(rows));
+}
+
+fn apply_poll(
+    ui: &SettingsCenter,
+    poll: &Mutex<ExtensionPoll>,
+    revision: i32,
+    list: List,
+    installed: bool,
+) {
+    let global = ui.global::<Extensions>();
+    // 前台操作可能在查询期间已经完成，此时 busy 已恢复，仍须核对请求版本。
+    if global.get_busy() || global.get_request_revision() != revision
+        || (installed && !installed_page_active(ui))
+    {
+        return;
+    }
+    sync_sidebar(ui, &list.entries);
+    if installed {
+        let changed = poll.lock().unwrap().installed.as_ref() != Some(&list.entries);
+        if changed {
+            poll.lock().unwrap().installed = Some(list.entries.clone());
+        }
+        update_installed(ui, list.entries, list.diagnostic, changed);
+    }
+}
+
+// 导航与已安装页共用一次只读查询。仅在 UI 线程访问快照，跨线程回调只传递句柄。
+fn poll_extensions(ui: &SettingsCenter, poll: &Arc<Mutex<ExtensionPoll>>, installed: bool) {
+    let global = ui.global::<Extensions>();
+    if global.get_busy() || std::mem::replace(&mut poll.lock().unwrap().pending, true) {
         return;
     }
     let revision = global.get_request_revision();
     let weak = ui.as_weak();
-    let pending = pending.clone();
+    let poll = Arc::clone(poll);
     thread::spawn(move || {
         let list = request("list", json!({})).ok()
             .and_then(|value| serde_json::from_value::<List>(value).ok());
         let _ = weak.upgrade_in_event_loop(move |ui| {
-            pending.store(false, Ordering::Release);
-            let global = ui.global::<Extensions>();
-            if let Some(list) = list
-                && !global.get_busy() && global.get_request_revision() == revision
-            {
-                sync_sidebar(&ui, &list.entries);
+            poll.lock().unwrap().pending = false;
+            if let Some(list) = list && (!installed || ui.window().is_visible()) {
+                apply_poll(&ui, &poll, revision, list, installed);
             }
         });
+    });
+}
+
+// 自动模式交给宿主按地区和本地配置选源。只有提交后才替换当前索引，
+// 避免取消编辑后仍用草稿地址安装当前列表中的插件。
+fn registry_selection(mode: i32, custom: &str) -> Option<&str> {
+    use lumi_plugin_host::store::{DEFAULT_GITEE_PRIMARY_REGISTRY, DEFAULT_PRIMARY_REGISTRY};
+    match mode {
+        0 => Some(""),
+        1 => Some(DEFAULT_GITEE_PRIMARY_REGISTRY),
+        2 => Some(DEFAULT_PRIMARY_REGISTRY),
+        3 if !custom.trim().is_empty() => Some(custom.trim()),
+        _ => None,
+    }
+}
+
+// 插件主动推送至宿主。仅在配置打开且可见时读取缓存，保留未保存的编辑。
+fn watch_options(ui: &SettingsCenter, timer: &Timer, draft: Rc<RefCell<Option<Draft>>>, id: String) {
+    let weak = ui.as_weak();
+    let (query, queries) = mpsc::channel::<bool>();
+    let (reply, replies) = mpsc::channel();
+    let target = id.clone();
+    thread::spawn(move || {
+        for refresh in queries {
+            let result = request("options", json!({"id":target,"refresh":refresh}));
+            if reply.send(result).is_err() { break; }
+        }
+    });
+    let mut pending = false;
+    let mut refresh = true;
+    timer.start(TimerMode::Repeated, Duration::from_millis(350), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let ext = ui.global::<Extensions>();
+        let page = ui.global::<Settings>().get_page();
+        if !ui.window().is_visible() || ext.get_selected() != id.as_str()
+            || (page != PLUGIN_SETTINGS_TAB as i32 && page != EXTENSIONS_TAB as i32) { return; }
+        if page == PLUGIN_SETTINGS_TAB as i32 && ext.get_plugin_tab() == 0 {
+            let plugin = ext.get_active_plugin();
+            if plugin.native_panel || !plugin.panel_slot.is_empty() { return; }
+        }
+        if pending {
+            let result = match replies.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(_) => return,
+            };
+            let mut guard = draft.borrow_mut();
+            let Some(draft) = guard.as_mut().filter(|d| d.plugin_id == id) else { return };
+            let states = result.ok().and_then(|v| serde_json::from_value::<lumi_sdk::OptionStates>(v).ok())
+                .filter(|v| lumi_sdk::validate_option_states(&draft.form.schema, v).is_ok()).unwrap_or_default();
+            refresh = states.is_empty() && !refresh;
+            if draft.form.states != states {
+                draft.form.states = states;
+                let fields = ext.get_fields();
+                for (i,row) in draft.rows().into_iter().enumerate().filter(|(_,r)| r.kind == 1) {
+                    fields.set_row_data(i, row);
+                }
+            }
+        }
+        pending = query.send(refresh).is_ok();
     });
 }
 
@@ -944,6 +1085,62 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
     let native_status: crate::native_panel::StatusCallback = status.clone();
     let native_panel_timer = crate::native_panel::bind(ui, native_status);
     let global = ui.global::<Extensions>();
+    let action_ui = ui.as_weak();
+    let action_status = status.clone();
+    global.on_field_action(move |key, action| {
+        let Some(ui) = action_ui.upgrade() else { return };
+        let ext = ui.global::<Extensions>();
+        let id = ext.get_selected().to_string();
+        if id.is_empty() || ext.get_busy() { return; }
+        let weak = ui.as_weak();
+        thread::spawn(move || {
+            let result = request("action", json!({"id":id,"key":key.as_str(),"action":action.as_str()}));
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                let ext = ui.global::<Extensions>();
+                if ext.get_selected() == id.as_str() {
+                    ext.invoke_action_result(match result {
+                        Ok(_) => "已转交插件处理".into(),
+                        Err(err) => err.to_string().into(),
+                    });
+                }
+            });
+        });
+    });
+    let feedback_ui = ui.as_weak();
+    global.on_action_result(move |msg| {
+        if let Some(ui) = feedback_ui.upgrade() { action_status(&ui, msg.as_str()); }
+    });
+    let source_ui = ui.as_weak();
+    let source_status = Rc::clone(&status);
+    global.on_apply_source(move |mode, custom| {
+        let Some(ui) = source_ui.upgrade() else { return };
+        let ext = ui.global::<Extensions>();
+        if ext.get_busy() {
+            return;
+        }
+        let Some(url) = registry_selection(mode, custom.as_str()) else {
+            source_status(&ui, "请输入插件索引地址或本地目录");
+            return;
+        };
+        ext.set_registry_mode(mode);
+        ext.set_registry_url(url.into());
+        ext.set_active_tab(1);
+        ext.invoke_request("store_list".into(), "".into());
+    });
+    let filter_ui = ui.as_weak();
+    global.on_filter_changed(move |index| {
+        let Some(ui) = filter_ui.upgrade() else { return };
+        let ext = ui.global::<Extensions>();
+        if ext.get_active_tab() == 1 {
+            ext.set_market_filter(index);
+            let entries: Vec<_> = ext.get_store_entries().iter().collect();
+            ext.set_store_rows(model(visible_store_rows(&entries, index)));
+        } else {
+            ext.set_installed_filter(index);
+            let entries: Vec<_> = ext.get_entries().iter().collect();
+            ext.set_entry_rows(model(visible_installed_rows(&entries, index)));
+        }
+    });
     global.set_clock_hours(model((0..24).map(|hour| format!("{hour:02}").into()).collect()));
     global.set_clock_minutes(model((0..60).map(|minute| format!("{minute:02}").into()).collect()));
     let weak = ui.as_weak();
@@ -1003,6 +1200,8 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
         }
     });
     let weak = ui.as_weak();
+    let options_timer = Rc::new(Timer::default());
+    let close_timer = options_timer.clone();
     let request_draft = Rc::clone(&draft);
     let request_detached = Rc::clone(&detached_plugins);
     let request_status = Rc::clone(&status);
@@ -1043,6 +1242,7 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
             return;
         }
         if operation == "close" {
+            close_timer.stop();
             *request_draft.borrow_mut() = None;
             global.set_dirty(false);
             global.set_selected("".into());
@@ -1134,20 +1334,8 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                             succeeded += 1;
                             if let Ok(list) = serde_json::from_value::<List>(value) {
                                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                                    let ext = ui.global::<Extensions>();
                                     sync_sidebar(&ui, &list.entries);
-                                    let empty = list.entries.iter().all(|entry| builtin_id(&entry.id));
-                                    let installed_entries = build_installed_entries(list.entries);
-                                    let entry_rows = chunk_extension_rows(&installed_entries);
-                                    sync_store_entries_with_installed(&ui, &installed_entries);
-                                    ext.set_entries(model(installed_entries));
-                                    ext.set_entry_rows(model(entry_rows));
-                                    let diagnostic = if empty && list.diagnostic.is_empty() {
-                                        "暂无已安装插件。可前往插件市场安装。".into()
-                                    } else {
-                                        list.diagnostic
-                                    };
-                                    ext.set_diagnostic(diagnostic.into());
+                                    update_installed(&ui, list.entries, list.diagnostic, true);
                                 });
                             }
                         }
@@ -1283,6 +1471,8 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
     });
     let weak = ui.as_weak();
     let completed_detached = Rc::clone(&detached_plugins);
+    let poll = Arc::new(Mutex::new(ExtensionPoll::default()));
+    let completed_poll = Arc::clone(&poll);
     global.on_completed(move |operation, id, payload| {
         let Some(ui) = weak.upgrade() else { return };
         let global = ui.global::<Extensions>();
@@ -1294,18 +1484,22 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
         global.set_batch_update_index(0);
         global.set_batch_update_total(0);
         global.set_request_revision(global.get_request_revision().wrapping_add(1));
+        if operation == "store_update_all" || operation == "list" {
+            completed_poll.lock().unwrap().installed = None;
+        }
         let result = serde_json::from_str::<Value>(payload.as_str()).and_then(|result| {
             if let Some(error) = result["error"].as_str() {
                 if operation == "read" && !id.is_empty() && id == global.get_feature_id() {
                     global.set_feature_error(error.into());
                 } else if operation == "list" {
+                    global.set_running_count(0);
                     global.set_entries(model(Vec::new()));
                     global.set_entry_rows(model(Vec::new()));
                     global.set_diagnostic(format!("扩展宿主不可用 · {error}").into());
                 } else if operation == "store_list" {
                     global.set_store_entries(model(Vec::new()));
                     global.set_store_rows(model(Vec::new()));
-                    global.set_updatable_count(0);
+                    global.set_upgrades(model(Vec::new()));
                     global.set_store_diagnostic(format!("无法获取插件市场索引 · {error}").into());
                 } else {
                     status(&ui, error);
@@ -1327,6 +1521,10 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                         form,
                         edits: BTreeMap::new(),
                     };
+                    options_timer.stop();
+                    if next.form.schema.iter().any(|f| f.dynamic_options) {
+                        watch_options(&ui, &options_timer, draft.clone(), id.to_string());
+                    }
                     let rows = next.rows();
                     *draft.borrow_mut() = Some(next);
                     let title = global.get_entries().iter()
@@ -1366,6 +1564,7 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                 }
                 "store_list" => {
                     let store: StoreList = serde_json::from_value(result)?;
+                    covers::market(&ui, &store.plugins);
                     let empty = store.plugins.iter().all(|plugin| builtin_id(&plugin.id));
                     let entries: Vec<StorePluginEntry> = store
                         .plugins
@@ -1426,9 +1625,9 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                             let verify_label = if item.sha256.len() == 64 && item.sha256.bytes().all(|b| b == b'0') {
                                 "本地目录"
                             } else if item.sha256.len() == 64 {
-                                "SHA-256 已通过"
+                                "安装时校验 SHA-256"
                             } else {
-                                "官方索引"
+                                "未提供摘要"
                             };
                             let highlights = model(
                                 item.highlights
@@ -1463,6 +1662,7 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                                 in_sidebar,
                                 standalone_window: false,
                                 icon_key: icon_key.into(),
+                                cover_image: Image::default(),
                                 icon_image,
                                 has_custom_icon,
                                 icon_accent,
@@ -1470,8 +1670,9 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                         })
                         .collect();
                     let detected_count = entries.len();
-                    let updatable_count = entries.iter().filter(|entry| entry.updatable).count();
-                    let rows = chunk_store_rows(&entries);
+                    let upgrades: Vec<_> = entries.iter().filter(|entry| entry.updatable).cloned().collect();
+                    let updatable_count = upgrades.len();
+                    let rows = visible_store_rows(&entries, global.get_market_filter());
                     if global.get_detail_open() {
                         let open_id = global.get_detail_plugin().id;
                         if let Some(updated) = entries.iter().find(|entry| entry.id == open_id) {
@@ -1480,7 +1681,7 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                     }
                     global.set_store_entries(model(entries));
                     global.set_store_rows(model(rows));
-                    global.set_updatable_count(updatable_count as i32);
+                    global.set_upgrades(model(upgrades));
                     global.set_store_diagnostic(
                         if empty {
                             "当前索引源或目录中暂无可用插件。".into()
@@ -1555,8 +1756,6 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                         global.set_schema("".into());
                         global.set_fields(model(Vec::new()));
                     }
-                    let empty = list.entries.iter().all(|entry| builtin_id(&entry.id));
-                    let installed_entries = build_installed_entries(list.entries);
                     let target_id = if installed_id.is_empty() {
                         id.as_str()
                     } else {
@@ -1567,16 +1766,8 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
                         .iter()
                         .find(|entry| entry.id == target_id)
                         .map(|entry| entry.installed);
-                    let entry_rows = chunk_extension_rows(&installed_entries);
-                    sync_store_entries_with_installed(&ui, &installed_entries);
-                    global.set_entries(model(installed_entries));
-                    global.set_entry_rows(model(entry_rows));
-                    let diagnostic = if empty && list.diagnostic.is_empty() {
-                        "暂无已安装插件。可前往插件市场安装。".into()
-                    } else {
-                        list.diagnostic
-                    };
-                    global.set_diagnostic(diagnostic.into());
+                    completed_poll.lock().unwrap().installed = Some(list.entries.clone());
+                    update_installed(&ui, list.entries, list.diagnostic, true);
                     match operation.as_str() {
                         "scan" => {
                             if reloaded > 0 {
@@ -1642,31 +1833,24 @@ pub(super) fn bind(ui: &SettingsCenter, status: impl Fn(&SettingsCenter, &str) +
 
     let timer = Timer::default();
     let weak = ui.as_weak();
-    let pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    refresh_sidebar(ui, &pending);
+    poll_extensions(ui, &poll, false);
     let mut ticks = 0;
     timer.start(TimerMode::Repeated, Duration::from_secs(2), move || {
         ticks = (ticks + 1) % 3;
         if ticks == 0 && let Some(ui) = weak.upgrade()
             && ui.window().is_visible() && ui.global::<Settings>().get_page() != EXTENSIONS_TAB as i32
         {
-            refresh_sidebar(&ui, &pending);
+            poll_extensions(&ui, &poll, false);
         } else if let Some(ui) = weak.upgrade()
             && ui.window().is_visible()
             && ui.global::<Settings>().get_page() == PLUGIN_SETTINGS_TAB as i32
             && !ui.global::<Extensions>().get_active_plugin().running
         {
             // 插件刚请求启动时加快同步运行态，以便管理面板及时嵌入。
-            refresh_sidebar(&ui, &pending);
+            poll_extensions(&ui, &poll, false);
         }
-        if let Some(ui) = weak.upgrade()
-            && ui.global::<Settings>().get_page() == EXTENSIONS_TAB as i32
-            && ui.global::<Extensions>().get_selected().is_empty()
-            && ui.global::<Extensions>().get_active_tab() == 0
-            && !ui.global::<Extensions>().get_web_active()
-        {
-            ui.global::<Extensions>()
-                .invoke_request("list".into(), "".into());
+        if let Some(ui) = weak.upgrade() && ui.window().is_visible() && installed_page_active(&ui) {
+            poll_extensions(&ui, &poll, true);
         }
     });
 
@@ -1861,6 +2045,8 @@ pub(crate) fn request(operation: &str, params: Value) -> io::Result<Value> {
         "panel_mount" => ("extensions.panel_mount", Duration::from_secs(2)),
         "panel_view" => ("extensions.panel_view", Duration::from_secs(2)),
         "panel_event" => ("extensions.panel_event", Duration::from_secs(2)),
+        "options" => ("config.options", Duration::from_secs(2)),
+        "action" => ("config.action", Duration::from_secs(2)),
         "read" => ("config.read", Duration::from_secs(6)),
         "save" | "reset_settings" => ("config.write", Duration::from_secs(6)),
         "store_list" => ("store.list", Duration::from_secs(20)),
@@ -1899,6 +2085,296 @@ pub(crate) fn request(operation: &str, params: Value) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn responsive_cards_render_in_one_two_and_three_columns() {
+        let window = crate::controller::tests::test_settings_window();
+        let ui = SettingsCenter::new().unwrap();
+        ui.global::<Theme>().set_anim_duration(0);
+        ui.global::<Settings>().set_page(EXTENSIONS_TAB as i32);
+        let ext = ui.global::<Extensions>();
+        ext.set_active_tab(0);
+        let installed: Vec<_> = ["netguard", "snap-translate", "salary", "tarot"].into_iter().map(|id| {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../plugins/plugin-{id}/manifest.json"));
+            let manifest: lumi_sdk::Manifest = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            ExtensionEntry {
+                id: id.into(), title: manifest.name.into(), cover_image: covers::preview(id),
+                version: manifest.version.into(), summary: manifest.summary.unwrap_or_default().into(),
+                status_label: "按需待命".into(), tag_label: "Sidecar".into(),
+                standalone_window: true, ..Default::default()
+            }
+        }).collect();
+        ext.set_entries(model(installed.clone()));
+        ext.set_entry_rows(model(installed));
+        ui.show().unwrap();
+        for w in [800usize, 860, 1200] {
+            window.set_size(slint::PhysicalSize::new(w as u32, 800));
+            slint::platform::update_timers_and_animations();
+            let mut buffer = vec![slint::Rgb8Pixel::default(); w * 800];
+            ui.window().request_redraw();
+            window.draw_if_needed(|r| { r.render(&mut buffer, w); });
+            if let Some(dir) = std::env::var_os("LUMI_EXT_PREVIEW_DIR") {
+                let rgb: Vec<u8> = buffer.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+                image::save_buffer(std::path::PathBuf::from(dir).join(format!("grid-{w}.png")),
+                    &rgb, w as u32, 800, image::ColorType::Rgb8).unwrap();
+            }
+            // 点击同一高度的第二列。宽窗口第三列必须可以直接打开第三项。
+            let clicks = Rc::new(RefCell::new(Vec::new()));
+            let found = clicks.clone();
+            ext.on_open_detail(move |id| found.borrow_mut().push(id.to_string()));
+            for x in if w < 1200 { vec![680.] } else { vec![710.,1020.] } {
+                use slint::platform::{PointerEventButton, WindowEvent};
+                let position = slint::LogicalPosition::new(x, 236.);
+                let button = PointerEventButton::Left;
+                ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+                ui.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+                ui.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+            }
+            assert_eq!(*clicks.borrow(), match w {
+                800 => vec!["netguard"],
+                860 => vec!["snap-translate"],
+                _ => vec!["snap-translate", "salary"],
+            });
+        }
+        // 市场更新横幅使用六条数据，检查最多五个头像的裁剪和文字空间。
+        let market: Vec<_> = ["salary", "wallpaper", "notify", "startup", "netguard", "snap-translate"]
+            .into_iter().map(|id| {
+                let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../plugins/plugin-{id}"));
+                let manifest: lumi_sdk::Manifest = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+                StorePluginEntry {
+                    id: id.into(), title: manifest.name.into(), version: manifest.version.into(),
+                    summary: manifest.summary.unwrap_or_default().into(), cover_image: covers::preview(id),
+                    tag_label: plugin_tag_label(id, "sidecar").into(), installed: true, updatable: true,
+                    runtime_label: "Sidecar".into(), size_label: "2 MB".into(), ..Default::default()
+                }
+            }).collect();
+        ext.set_upgrades(model(market.clone()));
+        ext.set_store_rows(model(market.clone()));
+        ext.set_store_entries(model(market));
+        ext.set_active_tab(1);
+        window.set_size(slint::PhysicalSize::new(860, 1056));
+        for dark in [false, true] {
+            ui.global::<Theme>().set_dark_mode(dark);
+            slint::platform::update_timers_and_animations();
+            let mut buffer = vec![slint::Rgb8Pixel::default(); 860 * 1056];
+            ui.window().request_redraw();
+            window.draw_if_needed(|r| { r.render(&mut buffer, 860); });
+            if let Some(dir) = std::env::var_os("LUMI_EXT_PREVIEW_DIR") {
+                let rgb: Vec<u8> = buffer.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+                let name = if dark { "market-dark.png" } else { "market-light.png" };
+                image::save_buffer(std::path::PathBuf::from(dir).join(name), &rgb, 860, 1056, image::ColorType::Rgb8).unwrap();
+            }
+        }
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn source_popup_commits_only_on_detection() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let window = crate::controller::tests::test_settings_window();
+        let ui = SettingsCenter::new().unwrap();
+        ui.global::<Theme>().set_anim_duration(0);
+        ui.global::<Settings>().set_page(EXTENSIONS_TAB as i32);
+        let ext = ui.global::<Extensions>();
+        let selected = Rc::new(RefCell::new(Vec::new()));
+        let log = selected.clone();
+        ext.on_apply_source(move |mode, _| log.borrow_mut().push(mode));
+        ui.show().unwrap();
+        window.set_size(slint::PhysicalSize::new(1100, 760));
+        let frame = |name: &str| {
+            slint::platform::update_timers_and_animations();
+            let mut buffer = vec![slint::Rgb8Pixel::default(); 1100 * 760];
+            ui.window().request_redraw();
+            window.draw_if_needed(|r| { r.render(&mut buffer, 1100); });
+            if let Some(dir) = std::env::var_os("LUMI_EXT_PREVIEW_DIR") {
+                let rgb: Vec<u8> = buffer.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+                image::save_buffer(std::path::PathBuf::from(dir).join(name), &rgb,
+                    1100, 760, image::ColorType::Rgb8).unwrap();
+            }
+        };
+        let click = |x, y| {
+            let position = slint::LogicalPosition::new(x, y);
+            let button = PointerEventButton::Left;
+            ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+            ui.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+            ui.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        frame("market-empty.png");
+        click(695., 24.);
+        frame("sources.png");
+        click(760., 104.);
+        frame("custom.png");
+        click(300., 260.);
+        frame("dismissed.png");
+        assert!(selected.borrow().is_empty());
+        click(695., 24.);
+        frame("reopen.png");
+        click(590., 104.);
+        frame("domestic.png");
+        click(760., 174.);
+        assert_eq!(*selected.borrow(), vec![1]);
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn registry_presets_use_host_addresses_and_trim_custom_input() {
+        assert_eq!(registry_selection(0, "old"), Some(""));
+        assert_eq!(registry_selection(1, ""), Some(lumi_plugin_host::store::DEFAULT_GITEE_PRIMARY_REGISTRY));
+        assert_eq!(registry_selection(2, ""), Some(lumi_plugin_host::store::DEFAULT_PRIMARY_REGISTRY));
+        assert_eq!(registry_selection(3, "  D:/Lumi 插件  "), Some("D:/Lumi 插件"));
+        assert_eq!(registry_selection(3, "   "), None);
+        assert_eq!(registry_selection(4, ""), None);
+    }
+
+    #[test]
+    fn option_labels_preserve_values_and_refresh_without_losing_edits() {
+        let mut form: ConfigForm = serde_json::from_value(json!({
+            "config":{"schema_version":1,"revision":0,"values":{}},
+            "schema":[{"key":"model","type":"enum","label":"模型","options":["a","b"],
+                "option_labels":{"b":"模型乙"},"default":"a","dynamic_options":true,
+                "actions":[{"id":"download","label":"下载"}]}]
+        })).unwrap();
+        form.states = serde_json::from_value(json!({"model":[{"value":"a","disabled":false},
+            {"value":"b","disabled":true,"hint":"未下载"}]})).unwrap();
+        let mut draft = Draft {plugin_id:"test".into(), form, edits:Default::default()};
+        let row = draft.rows().remove(0);
+        assert_eq!(row.options.row_data(1).unwrap(),"b");
+        assert_eq!(row.action_ids.row_data(0).unwrap(),"download");
+        let choice = row.choices.row_data(1).unwrap();
+        assert_eq!(choice.label,"模型乙 · 未下载");
+        assert!(!choice.enabled);
+        draft.form.states.get_mut("model").unwrap()[1].disabled = false;
+        draft.edits.insert("model".into(),"b".into());
+        assert!(draft.rows()[0].choices.row_data(1).unwrap().enabled);
+        assert_eq!(draft.config().unwrap().values["model"], "b");
+    }
+
+    #[test]
+    fn official_covers_match_valid_manifests() {
+        let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        for entry in std::fs::read_dir(plugins).unwrap() {
+            let dir = entry.unwrap().path();
+            if !dir.join("manifest.json").is_file() { continue; }
+            let name = dir.file_name().unwrap().to_str().unwrap();
+            let Some(id) = name.strip_prefix("plugin-") else { continue };
+            let bytes = std::fs::read(dir.join("manifest.json")).unwrap();
+            let manifest: lumi_sdk::Manifest = serde_json::from_slice(&bytes).unwrap();
+            manifest.validate().unwrap();
+            assert_eq!(manifest.id, id);
+            let json: Value = serde_json::from_slice(&bytes).unwrap();
+            if json["icon"]["cover"].is_null() { continue; }
+            assert_eq!(manifest.icon.unwrap().cover.as_ref(), Some(&json["icon"]["cover"]));
+            for (key, file) in [("file", "assets/cover.png"), ("vector", "assets/cover.svg")] {
+                assert_eq!(json["icon"]["cover"][key], file);
+                assert!(dir.join(file).is_file());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "需要 Windows 图形会话和 LUMI_EXT_PREVIEW_DIR，使用本地清单渲染验收截图"]
+    fn capture_extension_cards() {
+        let path = std::path::PathBuf::from(std::env::var_os("LUMI_EXT_PREVIEW_DIR").unwrap());
+        let ui = SettingsCenter::new().unwrap();
+        ui.global::<Settings>().set_page(EXTENSIONS_TAB as i32);
+        let ext = ui.global::<Extensions>();
+        let mut entries = Vec::new();
+        for id in ["salary", "snap-translate", "notify", "startup", "netguard", "moyu-buddy", "tarot", "wallpaper"] {
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../plugins/plugin-{id}/manifest.json"));
+            let data: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            entries.push(StorePluginEntry {
+                id: id.into(),
+                title: data["name"].as_str().unwrap().into(),
+                cover_image: covers::preview(id),
+                version: data["version"].as_str().unwrap().into(),
+                summary: data["summary"].as_str().unwrap().into(),
+                tag_label: plugin_tag_label(id, "sidecar").into(),
+                runtime_label: data["runtime"].as_str().unwrap().into(),
+                size_label: "2 MB".into(),
+                verify_label: "安装时校验 SHA-256".into(),
+                icon_accent: parse_accent_color(data["icon"]["accent"].as_str(), id),
+                description: data["description"].as_str().unwrap().into(),
+                highlights: model(data["highlights"].as_array().unwrap().iter()
+                    .map(|text| text.as_str().unwrap().into()).collect()),
+                latest_change: data["latest_change"].as_str().unwrap().into(),
+                installed: id == "salary",
+                updatable: id == "salary",
+                ..Default::default()
+            });
+        }
+        ext.set_upgrades(model(vec![entries[0].clone()]));
+        ext.set_store_rows(model(entries.clone()));
+        let installed: Vec<_> = entries.iter().take(4).map(|item| ExtensionEntry {
+            id: item.id.clone(),
+            cover_image: item.cover_image.clone(),
+            title: item.title.clone(),
+            summary: item.summary.clone(),
+            version: item.version.clone(),
+            tag_label: item.tag_label.clone(),
+            icon_accent: item.icon_accent,
+            running: item.id == "salary",
+            status_label: if item.id == "salary" { "运行中" } else { "按需待命" }.into(),
+            ..Default::default()
+        }).collect();
+        ext.set_running_count(1);
+        ext.set_entry_rows(model(installed.clone()));
+        ext.set_entries(model(installed));
+        let mut detail = entries[1].clone();
+        detail.installed = true;
+        detail.updatable = true;
+        detail.latest_version = "3.1.0".into();
+        ext.set_detail_plugin(detail);
+        ext.set_store_entries(model(entries));
+        ui.window().set_size(slint::LogicalSize::new(1100., 760.));
+        ui.show().unwrap();
+        let snapshot = |file: &str| {
+            // 先提交布局，再推进切页动画，避免截到前一个选中项。
+            let _ = ui.window().take_snapshot().unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            slint::platform::update_timers_and_animations();
+            let pixels = ui.window().take_snapshot().unwrap();
+            image::save_buffer(path.join(file), pixels.as_bytes(), pixels.width(),
+                pixels.height(), image::ColorType::Rgba8).unwrap();
+        };
+        snapshot("cover.png");
+        ext.set_market_compact(true);
+        snapshot("avatar.png");
+        ext.set_detail_open(true);
+        snapshot("detail.png");
+        ui.global::<Theme>().set_dark_mode(true);
+        snapshot("detail-dark.png");
+        ui.window().set_size(slint::LogicalSize::new(860., 610.));
+        snapshot("detail-small.png");
+        ui.window().set_size(slint::LogicalSize::new(1100., 760.));
+        ext.set_detail_open(false);
+        ext.set_active_tab(0);
+        ui.global::<Theme>().set_dark_mode(true);
+        snapshot("installed-native.png");
+        ext.set_installed_compact(true);
+        snapshot("compact.png");
+        ui.hide().unwrap();
+    }
+
+    #[test]
+    fn filters_pack_visible_cards_without_changing_the_catalog() {
+        let catalog: Vec<_> = ["灵动岛", "Sidecar", "桌面组件", "Sidecar", "Sidecar"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, category)| StorePluginEntry {
+                id: i.to_string().into(),
+                tag_label: category.into(),
+                ..Default::default()
+            }).collect();
+        let rows = visible_store_rows(&catalog, 3);
+        assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["1","3","4"]);
+        assert_eq!(visible_store_rows(&catalog, 0).len(), 5);
+        let entries = [ExtensionEntry { running: true, ..Default::default() }, ExtensionEntry::default()];
+        assert!(visible_installed_rows(&entries, 1)[0].running);
+        assert!(!visible_installed_rows(&entries, 2)[0].running);
+        assert_eq!(visible_installed_rows(&entries, 0).len(), 2);
+    }
 
     #[test]
     fn panel_delivery_retries_and_cancels_stale_show() {
@@ -1950,6 +2426,7 @@ mod tests {
                     schema_version: 1, revision: 7, values: Default::default(),
                 },
                 schema: manifest.settings_schema,
+                states: Default::default(),
             },
             edits: BTreeMap::from([
                 ("parallelism".into(), "3".into()),
@@ -1987,6 +2464,42 @@ mod tests {
         assert!(draft.is_dirty());
         draft.edits.insert("mode".into(), "auto".into());
         assert!(!draft.is_dirty());
+    }
+
+    #[test]
+    #[ignore = "需要 Windows 图形会话，在隐藏窗口验证静默刷新"]
+    fn installed_poll_is_silent_and_rejects_stale_results() {
+        let ui = SettingsCenter::new().unwrap();
+        ui.global::<Settings>().set_page(EXTENSIONS_TAB as i32);
+        let ext = ui.global::<Extensions>();
+        ext.set_active_tab(0);
+        let poll = Mutex::new(ExtensionPoll::default());
+        let revision = ext.get_request_revision();
+        let list = |state: &str| serde_json::from_value::<List>(json!({
+            "entries": [{"id":"fixture", "name":"测试", "state":state,
+                         "detail":"", "version":"1.0.0", "highlights":["示例"]}],
+            "diagnostic":""
+        })).unwrap();
+        apply_poll(&ui, &poll, revision, list("running"), true);
+        let rows = ext.get_entry_rows();
+        assert!(ext.get_entries().row_data(0).unwrap().running);
+        apply_poll(&ui, &poll, revision, list("running"), true);
+        assert!(ext.get_entry_rows() == rows);
+        assert!(!ext.get_busy());
+        assert_eq!(ext.get_request_revision(), revision);
+        ext.set_busy(true);
+        apply_poll(&ui, &poll, revision, list("stopped"), true);
+        assert!(ext.get_entry_rows() == rows);
+        ext.set_busy(false);
+        ext.set_request_revision(revision + 1);
+        apply_poll(&ui, &poll, revision, list("stopped"), true);
+        assert!(ext.get_entry_rows() == rows);
+        ext.set_active_tab(1);
+        apply_poll(&ui, &poll, revision + 1, list("stopped"), true);
+        assert!(ext.get_entry_rows() == rows);
+        ext.set_active_tab(0);
+        apply_poll(&ui, &poll, revision + 1, list("stopped"), true);
+        assert!(!ext.get_entries().row_data(0).unwrap().running);
     }
 
     #[test]
@@ -2045,6 +2558,7 @@ mod tests {
                     "values": {"start_minute": 540, "work_minutes": 510, "monthly_pay": 12000}
                 })).unwrap(),
                 schema: manifest.settings_schema,
+                states: Default::default(),
             },
             edits: BTreeMap::new(),
         };
@@ -2110,6 +2624,7 @@ mod tests {
                 }))
                 .unwrap(),
                 schema: manifest.settings_schema,
+                states: Default::default(),
             },
             edits: BTreeMap::new(),
         };

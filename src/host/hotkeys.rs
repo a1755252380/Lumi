@@ -1,5 +1,6 @@
 use lumi_core::{config::AppConfig, event::AudioFlow};
 use lumi_island::parse_hotkey;
+use lumi_plugin_host::PluginHotkeyDecl;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::Input::KeyboardAndMouse::{
@@ -8,16 +9,30 @@ use windows::Win32::{
 };
 
 pub const AUDIO_FLOWS: [AudioFlow; 2] = [AudioFlow::Render, AudioFlow::Capture];
+const PLUGIN_HOTKEY_ID_BASE: i32 = 100;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HotkeyAction {
     Audio(AudioFlow),
     OpenChat,
+    Plugin {
+        plugin_id: String,
+        hotkey_id: String,
+    },
+}
+
+struct RegisteredPluginHotkey {
+    id: i32,
+    modifiers: HOT_KEY_MODIFIERS,
+    vk: u32,
+    plugin_id: String,
+    hotkey_id: String,
 }
 
 pub struct Hotkeys {
     host: HWND,
     bindings: [Option<(HOT_KEY_MODIFIERS, u32)>; 3],
+    plugin_bindings: Vec<RegisteredPluginHotkey>,
 }
 
 impl Hotkeys {
@@ -25,10 +40,11 @@ impl Hotkeys {
         Self {
             host,
             bindings: [None; 3],
+            plugin_bindings: Vec::new(),
         }
     }
 
-    pub fn register(&mut self, config: &AppConfig) {
+    pub fn register_with_plugins(&mut self, config: &AppConfig, plugins: &[PluginHotkeyDecl]) {
         self.clear();
         let entries = [
             ("audio output", config.audio.hotkey_cycle_output.as_str()),
@@ -50,22 +66,67 @@ impl Hotkeys {
                 Err(error) => eprintln!("Unable to register {label} hotkey {trimmed}: {error}"),
             }
         }
+        let mut next_id = PLUGIN_HOTKEY_ID_BASE;
+        for decl in plugins {
+            let raw = config
+                .general
+                .resolve_plugin_hotkey(&decl.plugin_id, &decl.hotkey_id, &decl.default)
+                .trim();
+            if raw.is_empty() {
+                continue;
+            }
+            let Some((modifiers, vk)) = parse_hotkey(raw) else {
+                eprintln!(
+                    "Invalid plugin hotkey {}:{}: {raw}",
+                    decl.plugin_id, decl.hotkey_id
+                );
+                continue;
+            };
+            let id = next_id;
+            next_id += 1;
+            match unsafe { RegisterHotKey(self.host, id, modifiers | MOD_NOREPEAT, vk) } {
+                Ok(()) => self.plugin_bindings.push(RegisteredPluginHotkey {
+                    id,
+                    modifiers,
+                    vk,
+                    plugin_id: decl.plugin_id.clone(),
+                    hotkey_id: decl.hotkey_id.clone(),
+                }),
+                Err(error) => eprintln!(
+                    "Unable to register plugin hotkey {}:{} ({raw}): {error}",
+                    decl.plugin_id, decl.hotkey_id
+                ),
+            }
+        }
     }
 
     pub fn action(&self, id: WPARAM, key: LPARAM) -> Option<HotkeyAction> {
-        let index = id.0.checked_sub(1)?;
-        let (modifiers, vk) = self.bindings.get(index).copied().flatten()?;
-        // Ignore a message left in the queue when its binding was reloaded.
         let flags = (key.0 as u32 & 0xffff) & !MOD_NOREPEAT.0;
-        if flags != modifiers.0 || (key.0 as u32 >> 16) != vk {
+        let msg_vk = key.0 as u32 >> 16;
+        if let Some(index) = id.0.checked_sub(1)
+            && index < self.bindings.len()
+        {
+            let (modifiers, vk) = self.bindings[index]?;
+            // Ignore a message left in the queue when its binding was reloaded.
+            if flags != modifiers.0 || msg_vk != vk {
+                return None;
+            }
+            return match index {
+                0 => Some(HotkeyAction::Audio(AUDIO_FLOWS[0])),
+                1 => Some(HotkeyAction::Audio(AUDIO_FLOWS[1])),
+                2 => Some(HotkeyAction::OpenChat),
+                _ => None,
+            };
+        }
+        let target_id = id.0 as i32;
+        let binding = self.plugin_bindings.iter().find(|b| b.id == target_id)?;
+        if flags != binding.modifiers.0 || msg_vk != binding.vk {
             return None;
         }
-        match index {
-            0 => Some(HotkeyAction::Audio(AUDIO_FLOWS[0])),
-            1 => Some(HotkeyAction::Audio(AUDIO_FLOWS[1])),
-            2 => Some(HotkeyAction::OpenChat),
-            _ => None,
-        }
+        Some(HotkeyAction::Plugin {
+            plugin_id: binding.plugin_id.clone(),
+            hotkey_id: binding.hotkey_id.clone(),
+        })
     }
 
     pub fn clear(&mut self) {
@@ -73,6 +134,9 @@ impl Hotkeys {
             if binding.take().is_some() {
                 let _ = unsafe { UnregisterHotKey(self.host, index as i32 + 1) };
             }
+        }
+        for binding in self.plugin_bindings.drain(..) {
+            let _ = unsafe { UnregisterHotKey(self.host, binding.id) };
         }
     }
 }

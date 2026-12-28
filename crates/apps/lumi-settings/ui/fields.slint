@@ -46,7 +46,7 @@ component ChoiceGrid inherits Rectangle {
             Text {
                 text: option.label;
                 color: i == root.selected ? Theme.accent-ink : Theme.text-primary;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -94,7 +94,7 @@ component ExpressionGrid inherits Rectangle {
             y: 52px;
             text: face.name;
             color: i == root.selected ? Theme.accent-text : Theme.text-primary;
-            font-size: 12px;
+            font-size: 12px; font-family: Theme.font-sans;
             font-weight: 500;
             horizontal-alignment: center;
             overflow: elide;
@@ -124,7 +124,7 @@ export component FieldRow inherits VerticalLayout {
         padding-left: Theme.row-inset;
         padding-right: Theme.row-inset;
         height: 37px;
-        Text { text: root.title; color: Theme.text-secondary; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+        Text { text: root.title; color: Theme.text-secondary; font-size: 12.5px; font-family: Theme.font-sans; font-weight: 600; vertical-alignment: center; }
     }
     if field.kind != 8 && field.kind != 10 && field.kind != 7 && !(field.kind == 2 && field.options.length > 4 && !root.use-dropdown)
         && field.kind != 11: HorizontalLayout {
@@ -145,7 +145,7 @@ export component FieldRow inherits VerticalLayout {
                 vertical-alignment: center;
                 wrap: word-wrap;
             }
-            if root.field.description != "": VerticalLayout {
+            if root.field.description != "" && root.field.kind != 13: VerticalLayout {
                 alignment: center;
                 HelpTooltip { text: root.field.description; }
             }
@@ -230,6 +230,34 @@ export component FieldRow inherits VerticalLayout {
                 recorded(key) => { Settings.record-hotkey(root.index, key); }
             }
         }
+        if field.kind == 13: HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            if field.value == 1: VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "恢复默认";
+                    height: 28px;
+                    activated => { Settings.action("storage-reset:" + field.placeholder); }
+                }
+            }
+            if field.on: VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "更改";
+                    height: 28px;
+                    activated => { Settings.action("storage-pick:" + field.placeholder); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                QuietButton {
+                    label: "打开";
+                    height: 28px;
+                    activated => { Settings.action("storage-open:" + field.placeholder); }
+                }
+            }
+        }
         if field.kind == 4 || field.kind == 5 || field.kind == 9: VerticalLayout {
             alignment: center;
             QuietButton {
@@ -241,6 +269,26 @@ export component FieldRow inherits VerticalLayout {
                     else { Settings.edit(root.index, 0); }
                 }
             }
+        }
+    }
+    if field.kind == 13: VerticalLayout {
+        padding-left: Theme.row-inset;
+        padding-right: Theme.row-inset;
+        padding-bottom: 10px;
+        spacing: 2px;
+        Text {
+            text: field.key;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            font-family: Theme.font-sans;
+            wrap: word-wrap;
+        }
+        if field.description != "": Text {
+            text: field.description;
+            color: Theme.text-muted;
+            font-size: 11px;
+            font-family: Theme.font-sans;
+            wrap: word-wrap;
         }
     }
     if field.kind == 1 && root.fine: HorizontalLayout {
@@ -263,7 +311,7 @@ export component FieldRow inherits VerticalLayout {
             spacing: 12px;
             HorizontalLayout {
                 spacing: 6px;
-                Text { text: root.title; color: Theme.text-secondary; font-size: 12.5px; font-weight: 600; vertical-alignment: center; }
+                Text { text: root.title; color: Theme.text-secondary; font-size: 12.5px; font-family: Theme.font-sans; font-weight: 600; vertical-alignment: center; }
                 if root.field.description != "": VerticalLayout {
                     alignment: center;
                     HelpTooltip { text: root.field.description; }

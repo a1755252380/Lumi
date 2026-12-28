@@ -151,7 +151,7 @@ export component NativePanelView inherits Rectangle {
 
     if NativePanel.ready && NativePanel.banner != "": Text {
         text: NativePanel.banner;
-        font-size: Theme.caption-size;
+        font-size: Theme.caption-size; font-family: Theme.font-sans;
         color: root.dark-fallback ? #c1c3d1 : Theme.text-subdued;
         wrap: word-wrap;
     }
@@ -246,7 +246,7 @@ export component NativePanelView inherits Rectangle {
                                         padding-bottom: 2px;
                                         Text {
                                             text: badge.text;
-                                            font-size: Theme.hint-size;
+                                            font-size: Theme.hint-size; font-family: Theme.font-sans;
                                             font-weight: 600;
                                             color: badge.tone == 1 ? Theme.amber
                                                 : badge.tone == 2 ? Theme.mint
@@ -295,7 +295,7 @@ export component NativePanelView inherits Rectangle {
 
                         for line in item.lines: Text {
                             text: line.text;
-                            font-size: Theme.hint-size;
+                            font-size: Theme.hint-size; font-family: Theme.font-sans;
                             color: line.tone == 1 ? Theme.amber
                                 : line.tone == 2 ? Theme.mint
                                 : line.tone == 3 ? root.panel-accent
@@ -342,7 +342,7 @@ export component NativePanelView inherits Rectangle {
                         Text {
                             width: 150px;
                             text: bar.label;
-                            font-size: Theme.caption-size;
+                            font-size: Theme.caption-size; font-family: Theme.font-sans;
                             color: root.dark-fallback ? #c1c3d1 : Theme.text-secondary;
                             overflow: elide;
                             vertical-alignment: center;
@@ -361,7 +361,7 @@ export component NativePanelView inherits Rectangle {
                         Text {
                             width: 86px;
                             text: bar.duration;
-                            font-size: Theme.caption-size;
+                            font-size: Theme.caption-size; font-family: Theme.font-sans;
                             color: root.dark-fallback ? #f3f4f6 : Theme.text-primary;
                             horizontal-alignment: right;
                             vertical-alignment: center;

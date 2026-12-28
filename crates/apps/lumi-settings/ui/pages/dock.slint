@@ -49,7 +49,7 @@ component DockPreviewPill inherits Rectangle {
         Text {
             text: root.item.short-name;
             color: root.item.selected ? Theme.accent-text : Theme.text-primary;
-            font-size: 10px;
+            font-size: 10px; font-family: Theme.font-sans;
             font-weight: 700;
             vertical-alignment: center;
         }
@@ -75,7 +75,7 @@ component DockPreviewPill inherits Rectangle {
         Text {
             text: root.item.short-name;
             color: root.item.selected ? Theme.accent-text : Theme.text-primary;
-            font-size: 9.5px;
+            font-size: 9.5px; font-family: Theme.font-sans;
             font-weight: 700;
             horizontal-alignment: center;
         }
@@ -117,7 +117,7 @@ component DockLayoutCanvas inherits FieldCard {
             Text {
                 text: "桌面布局模拟画布";
                 color: Theme.text-secondary;
-                font-size: 12.5px;
+                font-size: 12.5px; font-family: Theme.font-sans;
                 font-weight: 600;
                 vertical-alignment: center;
             }
@@ -134,7 +134,7 @@ component DockLayoutCanvas inherits FieldCard {
                         ? ("共 " + Settings.dock-canvas-items.length + " 个容器")
                         : "全局已关闭";
                     color: Settings.dock-global-enabled ? Theme.accent-text : Theme.danger;
-                    font-size: 10.5px;
+                    font-size: 10.5px; font-family: Theme.font-sans;
                     font-weight: 600;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -146,7 +146,7 @@ component DockLayoutCanvas inherits FieldCard {
                     + " · " + Settings.dock-canvas-items[root.inspected-index].detail
                     + (root.hovered-index >= 0 && root.hovered-index != Settings.dock ? " · 点击切换" : "");
                 color: root.hovered-index >= 0 && root.hovered-index != Settings.dock ? Theme.accent-text : Theme.text-muted;
-                font-size: 11px;
+                font-size: 11px; font-family: Theme.font-sans;
                 font-weight: 500;
                 vertical-alignment: center;
                 overflow: elide;
@@ -192,7 +192,7 @@ component DockLayoutCanvas inherits FieldCard {
                     Text {
                         text: screen.label;
                         color: screen.active ? Theme.text-primary : Theme.text-secondary;
-                        font-size: 10px;
+                        font-size: 10px; font-family: Theme.font-sans;
                         font-weight: 600;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
@@ -201,7 +201,7 @@ component DockLayoutCanvas inherits FieldCard {
                     if parent.width >= 150px: Text {
                         text: screen.resolution;
                         color: Theme.text-muted;
-                        font-size: 9.5px;
+                        font-size: 9.5px; font-family: Theme.font-sans;
                         vertical-alignment: center;
                     }
                 }
@@ -256,7 +256,7 @@ component DockLayoutCanvas inherits FieldCard {
                 height: parent.height;
                 text: "暂无 Dock 容器";
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -313,7 +313,7 @@ component DockLayoutCanvas inherits FieldCard {
                         Text {
                             text: item.name + " · " + (item.offline ? "离线" : item.edge-label);
                             color: item.selected ? Theme.accent-text : Theme.text-primary;
-                            font-size: 11.5px;
+                            font-size: 11.5px; font-family: Theme.font-sans;
                             font-weight: item.selected ? 600 : 500;
                             vertical-alignment: center;
                         }
@@ -358,7 +358,7 @@ component DockLayoutCanvas inherits FieldCard {
             }
         }
         Rectangle { horizontal-stretch: 1; }
-        Text { text: "全局 Dock"; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; }
+        Text { text: "全局 Dock"; color: Theme.text-secondary; font-size: 12px; font-family: Theme.font-sans; vertical-alignment: center; }
         JellyToggle {
             label: "全局 Dock";
             checked: Settings.fields.length > 0 && Settings.fields[0].on;
@@ -386,7 +386,7 @@ component DockLayoutCanvas inherits FieldCard {
                 height: parent.height;
                 text: Settings.dock-display-status;
                 color: Theme.danger;
-                font-size: 11px;
+                font-size: 11px; font-family: Theme.font-sans;
                 font-weight: 500;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -412,7 +412,7 @@ component DockMaterialCard inherits FieldCard {
         Text {
             text: "容器材质";
             color: Theme.text-secondary;
-            font-size: 12.5px;
+            font-size: 12.5px; font-family: Theme.font-sans;
             font-weight: 600;
         }
         for row in 2: HorizontalLayout {
@@ -444,7 +444,7 @@ component DockMaterialCard inherits FieldCard {
                         width: parent.width - 12px;
                         text: Settings.fields[1].options[option-idx].label;
                         color: Settings.fields[1].value == option-idx ? Theme.accent-text : Theme.text-primary;
-                        font-size: 11.5px;
+                        font-size: 11.5px; font-family: Theme.font-sans;
                         font-weight: 500;
                         horizontal-alignment: center;
                         overflow: elide;
@@ -488,7 +488,7 @@ export component DockPage inherits VerticalLayout {
                 Text {
                     text: "图标效果";
                     color: Theme.text-secondary;
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     font-weight: 600;
                     vertical-alignment: center;
                 }
@@ -508,7 +508,7 @@ export component DockPage inherits VerticalLayout {
                 Text {
                     text: "停靠位置";
                     color: Theme.text-secondary;
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     font-weight: 600;
                 }
                 HorizontalLayout {
@@ -525,7 +525,7 @@ export component DockPage inherits VerticalLayout {
                             height: parent.height;
                             text: option.label;
                             color: Settings.fields[2].value == index ? Theme.accent-text : Theme.text-primary;
-                            font-size: 12px;
+                            font-size: 12px; font-family: Theme.font-sans;
                             font-weight: Settings.fields[2].value == index ? 600 : 500;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -546,7 +546,7 @@ export component DockPage inherits VerticalLayout {
                 Text {
                     text: "图标布局";
                     color: Theme.text-secondary;
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     font-weight: 600;
                     vertical-alignment: center;
                 }
@@ -605,7 +605,7 @@ export component DockPage inherits VerticalLayout {
                 Text {
                     text: "显示策略";
                     color: Theme.text-secondary;
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     font-weight: 600;
                     vertical-alignment: center;
                 }
@@ -626,7 +626,7 @@ export component DockPage inherits VerticalLayout {
                 Text {
                     text: "悬停与提示";
                     color: Theme.text-secondary;
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     font-weight: 600;
                     vertical-alignment: center;
                 }
@@ -677,7 +677,7 @@ export component DockPage inherits VerticalLayout {
                 Text {
                     text: "桌面联动（快捷方式与文件）";
                     color: Theme.text-secondary;
-                    font-size: 12.5px;
+                    font-size: 12.5px; font-family: Theme.font-sans;
                     font-weight: 600;
                     vertical-alignment: center;
                 }

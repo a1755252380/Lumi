@@ -2247,13 +2247,17 @@ impl<'a> Canvas<'a> {
 
     fn text_format(&self, font_size: f32, weight: DWRITE_FONT_WEIGHT) -> Result<IDWriteTextFormat> {
         let custom = self.font_family.borrow();
-        let family = custom
-            .as_ref()
-            .map_or_else(|| default_font_family(self.write), |utf16| PCWSTR(utf16.as_ptr()));
+        let (family, collection) = if let Some(utf16) = custom.as_ref() {
+            (PCWSTR(utf16.as_ptr()), None)
+        } else if let Some(collection) = bundled_font_collection(self.write) {
+            (w!("ChillRoundM"), Some(collection))
+        } else {
+            (default_sans_font_family(self.write), None)
+        };
         unsafe {
             let format = self.write.CreateTextFormat(
                 family,
-                None,
+                collection.as_ref(),
                 weight,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
@@ -2489,7 +2493,46 @@ fn resolve_font_family(write: &IDWriteFactory, key: &str) -> Option<Vec<u16>> {
     None
 }
 
-fn default_font_family(write: &IDWriteFactory) -> PCWSTR {
+/// 使用 DirectWrite 5 从本地 `assets/fonts/ChillRoundM.otf` 构建私有字体集合。
+/// 按线程缓存避免重复解析字库，加载失败时返回 `None` 自动回退系统无衬线字体。
+fn bundled_font_collection(write: &IDWriteFactory) -> Option<IDWriteFontCollection> {
+    thread_local! {
+        static BUNDLED_COLLECTION: RefCell<Option<Option<IDWriteFontCollection>>> =
+            const { RefCell::new(None) };
+    }
+    BUNDLED_COLLECTION.with(|slot| {
+        if let Some(cached) = slot.borrow().as_ref() {
+            return cached.clone();
+        }
+        let loaded = load_bundled_font_collection(write);
+        *slot.borrow_mut() = Some(loaded.clone());
+        loaded
+    })
+}
+
+fn load_bundled_font_collection(write: &IDWriteFactory) -> Option<IDWriteFontCollection> {
+    let path = lumi_core::fonts::bundled_font_path()?;
+    let factory5 = write.cast::<IDWriteFactory5>().ok()?;
+    let utf16: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let font_file = factory5
+            .CreateFontFileReference(PCWSTR(utf16.as_ptr()), None)
+            .ok()?;
+        let builder = factory5.CreateFontSetBuilder().ok()?;
+        builder.AddFontFile(&font_file).ok()?;
+        let font_set = builder.CreateFontSet().ok()?;
+        let collection1 = factory5
+            .CreateFontCollectionFromFontSet(&font_set)
+            .ok()?;
+        collection1.cast::<IDWriteFontCollection>().ok()
+    }
+}
+
+fn default_sans_font_family(write: &IDWriteFactory) -> PCWSTR {
     static FAMILY: OnceLock<DefaultFontFamily> = OnceLock::new();
     match FAMILY.get_or_init(|| {
         let mut collection = None;

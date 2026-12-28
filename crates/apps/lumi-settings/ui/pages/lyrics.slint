@@ -24,7 +24,7 @@ component WallpaperChip inherits Rectangle {
     txt := Text {
         text: root.label;
         color: root.active ? #7dd3fc : #f8fafc;
-        font-size: 10.5px;
+        font-size: 10.5px; font-family: Theme.font-sans;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -68,7 +68,7 @@ export component LyricsPage inherits VerticalLayout {
                 text: (Settings.lyrics-floating ? "悬浮置顶" : "桌面背景层")
                     + (Settings.lyrics-unlocked ? " · 可拖动缩放" : " · 已固定");
                 color: Theme.text-muted;
-                font-size: 11.5px;
+                font-size: 11.5px; font-family: Theme.font-sans;
                 vertical-alignment: center;
             }
         }
@@ -176,14 +176,14 @@ export component LyricsPage inherits VerticalLayout {
             Text {
                 text: Settings.lyrics-status;
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
             Text {
                 text: root.live-preview ? "实时预览" : "预览已暂停";
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 vertical-alignment: center;
             }
             JellyToggle {
@@ -256,7 +256,7 @@ export component LyricsPage inherits VerticalLayout {
             Text {
                 text: Settings.lyrics-offset-label;
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: 12px; font-family: Theme.font-sans;
                 width: 48px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -291,7 +291,7 @@ export component LyricsPage inherits VerticalLayout {
                 Text {
                     text: "仅重置位置、尺寸、锚点与宽度，保留已选样式、字号与译文偏好";
                     color: Theme.text-muted;
-                    font-size: 11px;
+                    font-size: 11px; font-family: Theme.font-sans;
                 }
             }
             VerticalLayout {
