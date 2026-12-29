@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; object-src 'none'; form-action 'none'">
+<title>初见微光 · Lumi 离线交互原型</title>
+<link rel="stylesheet" href="welcome.css">
+<body>
+<main>
+  <header>
+    <img src="../../../assets/icons/lumi-mascot-color.svg" alt="">Lumi
+    <button id="theme" aria-label="切换深浅主题"></button>
+    <button id="skip">跳过引导</button>
+  </header>
+  <div id="page"></div>
+  <footer>
+    <button id="back">←　上一步</button>
+    <div id="progress"></div>
+    <button id="next" class="primary"></button>
+  </footer>
+</main>
+<script src="welcome.js"></script>
+</body>
+</html>

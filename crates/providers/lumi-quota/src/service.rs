@@ -33,6 +33,14 @@ pub(crate) fn service_group(provider: &str) -> usize {
         "sub2api" | "sub2_api" | "sub2-api" => 8,
         "kiro" => 9,
         "antigravity" | "antigravity_local" | "antigravity_cli" | "antigravity_oauth" => 10,
+        "mimo" => 1,
+        "alibaba_token_plan" => 2,
+        "copilot" => 3,
+        "volcengine_ark" => 4,
+        "cursor" => 5,
+        "trae_cn" => 7,
+        "qoder" => 8,
+        "grok" => 9,
         _ => 0,
     }
 }

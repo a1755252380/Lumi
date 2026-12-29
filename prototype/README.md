@@ -2,13 +2,15 @@
 
 用 Edge 打开[原型导航](index.html)。四个常用入口直接可见，专项预览、基线与历史方案按用途折叠。所有数据只用于模拟，请勿填写真实凭据。
 
-## 版本清单 · 2026-12-28
+## 版本清单 · 2026-12-29
 
 | 入口 | 状态与核对范围 | 参考来源 |
 | --- | --- | --- |
+| [初见微光](settings/welcome/index.html) | P0 待确认 · 四步引导、模拟桌面与设置重看，刷新重置 | 灵动岛悬停、托盘菜单与设置导航。所有跳转均为页内演示 |
+| [插件快捷键](settings/plugin-hotkeys.html) | 已确认 · 双入口同步模拟 | 插件清单与快捷键页 |
 | [渠道与额度 · 纯 Logo](settings/provider-logo.html) | 正式界面已接入。渠道切换与紧凑弹窗，模拟数据 | [AI 调度](../crates/apps/lumi-settings/ui/pages/bubble_language.slint)、[额度](../crates/apps/lumi-settings/ui/pages/quota.slint) |
-| [轻语 · 记忆设置](settings/chat-memory.html) | 待确认。高级设置使用 Collapse，模拟开关与摘要，工作台「浮层与弹窗」可单独试用 | [聊天界面](../crates/apps/lumi-settings/ui/chat.slint) |
-| [轻语 · 气泡与头像](settings/chat-v2.html) | 待确认。短消息对齐、模拟灵动岛表情、临时头像与中文表情 | [聊天界面](../crates/apps/lumi-settings/ui/chat.slint) |
+| [轻语 · 记忆设置](settings/chat-memory.html) | 已确认 420ms 展开动效。高级设置使用 Collapse，模拟开关与摘要，工作台「浮层与弹窗」可单独试用 | [聊天界面](../crates/apps/lumi-settings/ui/chat.slint) |
+| [轻语 · 信息与微信表情](settings/chat-v2.html) | 已确认。记忆旁的信息入口、双头像、灵动岛模拟与微信组件 110 个表情 | [聊天界面](../crates/apps/lumi-settings/ui/chat.slint) |
 | [设置中心](settings/index.html) | P1 主原型。核对七组导航、标题栏、页码与分区，增加轻语、桌面歌词、插件快捷键示例 | [导航](../crates/apps/lumi-settings/ui/main.slint)、[字段](../crates/apps/lumi-settings/src/pages.rs)、[初始页](../crates/apps/lumi-settings/src/controller.rs) |
 | [Aether UI](aether-ui/index.html) | 组件工作台，单独维护 | [说明](aether-ui/README.md) |
 | [桌面歌词](lyrics/index.html) | 独立演示，歌词设置在桌面美学中 | [说明](lyrics/README.md) |

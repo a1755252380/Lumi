@@ -53,6 +53,21 @@ fn drawer_and_loading_masks_isolate_input() {
         frame();
     };
     frame();
+    // 折叠面板向下展开，首帧、中间帧和末帧的下边界依次降低。
+    let bottom = |pixels: &[slint::Rgb8Pixel]| {
+        let bg = pixels[640 * 960 + 500];
+        (480..640).rev().find(|y| pixels[y * 960 + 500] != bg).unwrap()
+    };
+    let closed = bottom(&frame());
+    click(500., closed as f32 - 25.);
+    clock.set(210);
+    let halfway = bottom(&frame());
+    clock.set(420);
+    let open = bottom(&frame());
+    assert!(closed < halfway && halfway < open, "{closed} {halfway} {open}");
+    press(Key::Return);
+    clock.set(850);
+    assert_eq!(bottom(&frame()), closed);
     click(800., 186.);
     assert!(ui.get_drawer());
     press(Key::Escape);
@@ -62,11 +77,11 @@ fn drawer_and_loading_masks_isolate_input() {
     press(Key::Escape);
     assert!(!ui.get_drawer());
 
-    clock.set(500);
+    clock.set(1350);
     frame();
     click(800., 378.);
     assert!(ui.get_reading());
-    clock.set(820);
+    clock.set(1670);
     frame();
     click(817., 48.);
     assert!(!ui.get_dark());
@@ -77,24 +92,24 @@ fn drawer_and_loading_masks_isolate_input() {
     press(Key::Return);
     assert!(ui.get_reading());
     press(Key::Escape);
-    clock.set(1200);
+    clock.set(2050);
     frame();
     click(882., 378.);
     assert!(ui.get_writing());
     press(Key::Escape);
     assert!(ui.get_writing());
     ui.set_writing(false);
-    clock.set(1600);
+    clock.set(2450);
     frame();
     click(370., 100.);
-    clock.set(2000);
+    clock.set(2850);
     frame();
     click(885., 405.);
     assert!(ui.get_local_busy());
-    clock.set(2350);
+    clock.set(3200);
     let first = frame();
     // 只比较卡片中部，确保渲染后端真实绘制了变化的方块。
-    clock.set(2670);
+    clock.set(3520);
     let second = frame();
     assert!(
         (350..442)
@@ -103,7 +118,7 @@ fn drawer_and_loading_masks_isolate_input() {
     click(885., 405.);
     click(817., 48.);
     assert!(ui.get_dark() && ui.get_local_busy());
-    clock.set(4450);
+    clock.set(5300);
     frame();
     assert!(!ui.get_local_busy());
 }

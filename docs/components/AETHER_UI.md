@@ -121,6 +121,7 @@ export component PanelExample inherits VerticalLayout {
 
 | 导出 | 属性和事件 | 使用要点 |
 | --- | --- | --- |
+| Collapse | title、summary、expanded、enabled | 默认折叠。点击标题或聚焦后按 Enter、空格切换。内容按自然高度向下展开，箭头随动。使用 Theme.collapse-motion（420ms），关闭动效后立即切换。轻语记忆页通过双向绑定在离开时收起 |
 | Theme | dark-mode、accent-index、anim-duration | 强调色索引 0 至 3。沿用 standard-motion 和原版果冻曲线，预览不提供动效开关。每个窗口初始化自己的主题 |
 | QuietButton | label、primary、ghost、danger、enabled、activated | 按压回弹，支持空格及回车 |
 | SidebarBrand | subtitle | 原版 Lumi 品牌区，副标题由调用方传入 |

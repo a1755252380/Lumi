@@ -197,6 +197,10 @@ pub(crate) fn sync_face(state: &lumi_island::IslandState, force: bool) {
     if msg == 0 {
         return;
     }
+    // 内嵌页与独立窗口可能同时打开，复用同一份表情帧。设置中心自行决定主题。
+    if let Ok(settings) = unsafe { FindWindowW(lumi_core::settings_ipc::SETTINGS_MESSAGE_CLASS, None) } {
+        let _ = unsafe { PostMessageW(settings, msg, WPARAM(packed), LPARAM(0)) };
+    }
     if let Ok(chat) = unsafe { FindWindowW(None, CHAT_TITLE) } {
         // 保留原表情编码，附带已解析的主题。旧聊天窗口忽略 LPARAM。
         let theme = if state.light_mode {

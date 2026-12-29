@@ -33,7 +33,13 @@ impl SourceKey {
     pub fn cacheable(&self) -> bool {
         !matches!(
             self.provider.as_str(),
-            "antigravity" | "antigravity_local" | "antigravity_cli" | "zcode"
+            "antigravity"
+                | "antigravity_local"
+                | "antigravity_cli"
+                | "codex_cli"
+                | "alibaba_token_plan"
+                | "volcengine_ark"
+                | "zcode"
         )
     }
 
@@ -252,6 +258,13 @@ mod tests {
         assert_eq!(reloaded.get(&src_a), Some(vec![snap]));
         assert_eq!(reloaded.get(&src_b), None);
         assert_eq!(reloaded.get(&ag), None);
+        for cli in ["codex_cli", "alibaba_token_plan", "volcengine_ark"] {
+            assert!(!SourceKey::from_source(&QuotaSource {
+                provider: cli.into(),
+                ..ag.clone()
+            })
+            .cacheable());
+        }
         let _ = fs::remove_file(&path);
     }
 }

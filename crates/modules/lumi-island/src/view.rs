@@ -2433,10 +2433,19 @@ fn monitor_card(grid: D2D_RECT_F, index: usize) -> D2D_RECT_F {
 fn quota_provider_label(provider: &str) -> &str {
     match provider.trim().to_ascii_lowercase().as_str() {
         "claude" | "claude_local" => "Claude",
-        "codex" | "codex_local" | "codex_subscription" => "Codex",
-        "gemini" | "gemini_local" | "gemini_web" => "Gemini",
+        "codex" | "codex_local" | "codex_subscription" | "codex_cli" => "Codex",
+        "gemini" | "gemini_local" | "gemini_web" | "gemini_code_assist" => "Gemini",
         "deepseek" => "DeepSeek",
         "kimi" | "moonshot" => "Kimi",
+        "openrouter" => "OpenRouter",
+        "mimo" => "小米 MiMo",
+        "alibaba_token_plan" => "百炼 Token Plan",
+        "copilot" => "GitHub Copilot",
+        "volcengine_ark" => "火山方舟",
+        "cursor" => "Cursor",
+        "trae_cn" => "Trae CN",
+        "qoder" => "Qoder",
+        "grok" => "Grok",
         "antigravity" | "antigravity_local" | "antigravity_cli" => "Antigravity",
         _ => provider,
     }

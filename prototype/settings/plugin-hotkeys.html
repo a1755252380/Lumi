@@ -1,0 +1,26 @@
+<!doctype html><meta charset="utf-8"><title>插件快捷键 · 模拟</title>
+<style>body{background:#f4f6fa;color:#18223b;font:14px "Microsoft YaHei";max-width:760px;margin:8vh auto}button,section{background:white;border:1px solid #dce3ee;border-radius:10px;padding:9px 15px;margin:4px}button{cursor:pointer;color:inherit}button.active{color:white;background:#2563eb}div{display:flex;align-items:center;padding:12px;border-bottom:1px solid #edf1f7}span{flex:1}small{color:#67748b}</style>
+<small>隔离预览 · 仅模拟参数配置中的快捷键分区</small>
+<h2>插件快捷键</h2><nav></nav><section></section><p>点击键位后按组合键，Esc 取消。切换入口可核对修改。</p>
+<script>
+const tabs=['译影 · 参数配置','摸鱼搭子 · 参数配置','智脑 · 快捷键']
+const rows=[ [0,'截图提字与翻译','Alt+S'],[0,'输入快译浮窗','Alt+T'],[1,'摸鱼老板键','Ctrl+Shift+B'],[1,'恢复原样','Ctrl+Shift+R'],[1,'暂停/恢复望风','Ctrl+Shift+P']]
+let tab=0,record=-1
+function draw(t=tab,r=-1){
+ tab=t;record=r
+ document.querySelector('nav').innerHTML=tabs.map((s,i)=>`<button class="${i===t?'active':''}" onclick="draw(${i})">${s}</button>`).join('')
+ document.querySelector('section').innerHTML=rows.map(([p,l,d,v=d],i)=>t===2||t===p?`<div><span>${t===2?tabs[p].split(' ')[0]+' · ':''}${l}</span><button onclick="draw(tab,${i})">${r===i?'请按组合键':v||'未设置'}</button><button onclick="setKey(${i},rows[${i}][2])">恢复默认</button><button onclick="setKey(${i},'')">清除</button></div>`:'').join('')
+}
+function setKey(i,v){
+ if(v&&rows.some((a,j)=>j!==i&&(a[3]??a[2])===v))alert('快捷键已被占用')
+ else rows[i][3]=v
+ draw()
+}
+onkeydown=e=>{
+ if(record<0)return
+ e.preventDefault()
+ if(e.key==='Escape')return draw()
+ if((e.ctrlKey||e.altKey)&&/^[a-z0-9]$/i.test(e.key))setKey(record,(e.ctrlKey?'Ctrl+':'')+(e.altKey?'Alt+':'')+(e.shiftKey?'Shift+':'')+e.key.toUpperCase())
+}
+draw()
+</script>

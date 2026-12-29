@@ -23,13 +23,15 @@ pub(crate) fn query(
     let bearer = format!("Bearer {key}");
     let headers = [("Authorization", bearer.as_str())];
     let mut items = Vec::new();
-    let mut failure = None;
-    for (path, decode) in [
+    let mut partial_errors = Vec::new();
+    let mut first_error = None;
+    for (path, label, decode) in [
         (
             "key",
+            "密钥额度",
             key_quota as fn(&QuotaSource, &Value) -> Option<QuotaSnapshot>,
         ),
-        ("credits", credits),
+        ("credits", "账户余额", credits),
     ] {
         if cancelled() {
             return Ok(Vec::new());
@@ -38,12 +40,16 @@ pub(crate) fn query(
         match get_json(&url, &headers, cancelled) {
             Ok(response) => items.extend(decode(source, &response["data"])),
             Err(error) => {
-                failure.get_or_insert_with(|| error.to_owned());
+                first_error.get_or_insert_with(|| error.to_owned());
+                partial_errors.push(format!("OpenRouter {label}查询失败：{error}"));
             }
         }
     }
     if items.is_empty() {
-        return Err(failure.unwrap_or_else(|| "OpenRouter 未返回可用额度或余额".into()));
+        return Err(first_error.unwrap_or_else(|| "OpenRouter 未返回可用额度或余额".into()));
+    }
+    for msg in partial_errors {
+        items.push(crate::provider::error(source, &msg));
     }
     Ok(items)
 }
@@ -138,5 +144,16 @@ mod tests {
         let key = key_quota(&source, &json!({"limit": null, "usage": 12})).unwrap();
         assert_eq!((key.used, key.limit), (12.0, 0.0));
         assert!(key_quota(&source, &json!({"limit": 20, "usage": 12})).is_none());
+    }
+
+    #[test]
+    fn credits_clamp_negative_and_mark_zero_exhausted() {
+        let source = source();
+        let negative = credits(&source, &json!({"total_credits": 10, "total_usage": 15})).unwrap();
+        assert_eq!(negative.used, 0.0);
+        assert_eq!(negative.status, lumi_core::event::QuotaStatus::Exhausted);
+        let zero = credits(&source, &json!({"total_credits": 10, "total_usage": 10})).unwrap();
+        assert_eq!(zero.used, 0.0);
+        assert_eq!(zero.status, lumi_core::event::QuotaStatus::Exhausted);
     }
 }

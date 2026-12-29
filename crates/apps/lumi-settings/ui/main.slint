@@ -7,7 +7,7 @@ import {
     OptionItem, TooltipHost, TooltipOverlay, Card as FieldCard, Drawer as SettingsDrawer
 } from "@aether-ui";
 export { DesktopEditor, WidgetPanelWindow, DesktopTile, EditorTask } from "pages/widget_editor.slint";
-export { CompanionChat, ChatLine, MemoryRow, ChatState } from "chat.slint";
+export { CompanionChat, ChatLine, ChatPart, MemoryRow, ChatState } from "chat.slint";
 import { CompanionChatView } from "chat.slint";
 import { PersonaCard, PersonaDialog, PersonaDetailDialog } from "pages/persona.slint";
 import { SettingsFeedback } from "feedback.slint";
@@ -339,6 +339,70 @@ component WindowMaterialBackdrop inherits Rectangle {
     if !Settings.custom-bg-has: MaterialCanvas {
         width: parent.width;
         height: parent.height;
+    }
+}
+
+component PluginHotkeys inherits VerticalLayout {
+    spacing: 8px;
+    Text {
+        text: "插件快捷键";
+        color: Theme.text-secondary;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    FieldCard {
+        for hk[index] in Settings.plugin-hotkeys: VerticalLayout {
+            if index > 0: Rectangle { height: 1px; background: Theme.border-subtle; }
+            HorizontalLayout {
+                min-height: Theme.row-height;
+                padding-left: Theme.row-inset;
+                padding-right: Theme.row-inset;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: Settings.page == 12 ? hk.label : hk.plugin-name + " · " + hk.label;
+                        color: Theme.text-primary;
+                        font-size: 13px;
+                        font-weight: 500;
+                    }
+                    if hk.description != "": Text {
+                        text: hk.description;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    HotkeyRecorder {
+                        width: 170px;
+                        value: hk.value;
+                        recorded(key) => { Settings.record-plugin-hotkey(hk.key, key); }
+                    }
+                }
+                if hk.is-custom: VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "恢复默认";
+                        height: 28px;
+                        activated => { Settings.reset-plugin-hotkey(hk.key); }
+                    }
+                }
+                if hk.value != "": VerticalLayout {
+                    alignment: center;
+                    QuietButton {
+                        label: "解绑";
+                        height: 28px;
+                        activated => { Settings.clear-plugin-hotkey(hk.key); }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1446,69 +1510,7 @@ export component SettingsCenter inherits Window {
                     if Settings.page == 15: VerticalLayout {
                         spacing: Theme.section-gap;
                         FieldList {}
-                        if Settings.plugin-hotkeys.length > 0: VerticalLayout {
-                            spacing: 8px;
-                            Text {
-                                text: "插件快捷键";
-                                color: Theme.text-secondary;
-                                font-size: 13px;
-                                font-weight: 600;
-                            }
-                            FieldCard {
-                                for hk[index] in Settings.plugin-hotkeys: VerticalLayout {
-                                    if index > 0: Rectangle { height: 1px; background: Theme.border-subtle; }
-                                    HorizontalLayout {
-                                        min-height: Theme.row-height;
-                                        padding-left: Theme.row-inset;
-                                        padding-right: Theme.row-inset;
-                                        padding-top: 8px;
-                                        padding-bottom: 8px;
-                                        spacing: 12px;
-                                        VerticalLayout {
-                                            horizontal-stretch: 1;
-                                            alignment: center;
-                                            spacing: 2px;
-                                            Text {
-                                                text: hk.plugin-name + " · " + hk.label;
-                                                color: Theme.text-primary;
-                                                font-size: 13px;
-                                                font-weight: 500;
-                                            }
-                                            if hk.description != "": Text {
-                                                text: hk.description;
-                                                color: Theme.text-muted;
-                                                font-size: 11px;
-                                                wrap: word-wrap;
-                                            }
-                                        }
-                                        VerticalLayout {
-                                            alignment: center;
-                                            HotkeyRecorder {
-                                                width: 170px;
-                                                value: hk.value;
-                                                recorded(key) => { Settings.record-plugin-hotkey(hk.key, key); }
-                                            }
-                                        }
-                                        if hk.is-custom: VerticalLayout {
-                                            alignment: center;
-                                            QuietButton {
-                                                label: "恢复默认";
-                                                height: 28px;
-                                                activated => { Settings.reset-plugin-hotkey(hk.key); }
-                                            }
-                                        }
-                                        if hk.value != "": VerticalLayout {
-                                            alignment: center;
-                                            QuietButton {
-                                                label: "解绑";
-                                                height: 28px;
-                                                activated => { Settings.clear-plugin-hotkey(hk.key); }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        if Settings.plugin-hotkeys.length > 0: PluginHotkeys {}
                     }
                     if Settings.page == 8 && root.section == 1: DailyToolsPage {}
                     if Settings.page == 9: QuotaPage {}
@@ -1707,6 +1709,7 @@ export component SettingsCenter inherits Window {
                     }
                     if Settings.page == 11 && !Extensions.web-active: ExtensionsPage {}
                     if Settings.page == 12: BuiltinFeaturePage {}
+                    if Settings.page == 12 && Extensions.plugin-tab == 1 && Settings.plugin-hotkeys.length > 0: PluginHotkeys {}
                     if Settings.page == 17 && root.section == 0: ThemeCenterPage { open-material => { root.go-material(10); } }
                     if Settings.page == 17 && root.section == 1: DesktopEffectsPage {
                         open-island-motion => {

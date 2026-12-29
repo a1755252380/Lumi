@@ -50,19 +50,16 @@ use windows::{
                 SHQueryUserNotificationState, ShellExecuteW,
             },
             WindowsAndMessaging::{
-                ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, CreateWindowExW,
-                DefWindowProcW, DeregisterShellHookWindow, DestroyWindow, DispatchMessageW,
-                EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EnumWindows, FLASHW_STOP, FLASHWINFO,
-                FlashWindowEx, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
-                GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect,
-                GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST,
-                HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, MSG, OBJID_WINDOW,
-                PostThreadMessageW, RegisterClassW, RegisterShellHookWindow,
-                RegisterWindowMessageW, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS,
-                SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
-                ShowWindowAsync, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-                WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT, WNDCLASSW, WS_CAPTION,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+                ASFW_ANY, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW,
+                DeregisterShellHookWindow, DestroyWindow, DispatchMessageW, EVENT_OBJECT_SHOW,
+                EVENT_SYSTEM_FOREGROUND, EnumWindows, FLASHW_STOP, FLASHWINFO, FlashWindowEx,
+                GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindow,
+                GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+                IsIconic, IsWindow, IsWindowVisible, MSG, OBJID_WINDOW, PostThreadMessageW,
+                RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW, SW_RESTORE,
+                SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync, TranslateMessage,
+                WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+                WM_QUIT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
             },
         },
     },
@@ -1257,8 +1254,6 @@ struct EnumContext {
     source: ImSource,
     visible_preferred: Option<(HWND, i64)>,
     visible_fallback: Option<(HWND, i64)>,
-    hidden_preferred: Option<(HWND, i64)>,
-    hidden_fallback: Option<(HWND, i64)>,
     exe_path: Option<String>,
 }
 
@@ -1268,14 +1263,9 @@ fn update_best(slot: &mut Option<(HWND, i64)>, hwnd: HWND, area: i64) {
     }
 }
 
-/// 过滤系统托盘隐藏主窗口：要求具备标准应用窗口样式且非工具/免激活/被拥有窗口，
-/// 兼容微信 4.2.x（0x86C70000，不含 WS_SYSMENU，但含 WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX），
-/// 排除托盘消息窗、电源消息窗和 IME 窗口。
-fn is_hidden_app_window_style(style: u32, ex_style: u32, has_owner: bool) -> bool {
-    !has_owner
-        && (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0)
-        && (style & WS_MINIMIZEBOX.0 != 0)
-        && (style & (WS_CAPTION.0 | WS_SYSMENU.0 | WS_THICKFRAME.0) != 0)
+/// 仅允许激活无拥有者且非工具/免激活样式的顶层主窗口。
+fn is_activatable_app_window_style(ex_style: u32, has_owner: bool) -> bool {
+    !has_owner && (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0)
 }
 
 fn window_area_if_normal(hwnd: HWND) -> Option<i64> {
@@ -1290,32 +1280,16 @@ fn window_area_if_normal(hwnd: HWND) -> Option<i64> {
     }
 }
 
-/// 返回“任务栏最小化”或“可见且具备正常尺寸”主窗的估算面积。
+/// 返回“可见且任务栏最小化”或“可见且具备正常尺寸”主窗的估算面积；
+/// 绝不触碰托盘隐藏窗口（!IsWindowVisible）或 DWM 遮蔽窗口，避免外部强显导致 Qt/Electron 冻结。
 fn direct_activatable_area(hwnd: HWND) -> Option<i64> {
     unsafe {
-        if !IsWindow(hwnd).as_bool() {
+        if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
             return None;
         }
-        if IsIconic(hwnd).as_bool() {
-            return Some(1);
-        }
-        if !IsWindowVisible(hwnd).as_bool() {
-            return None;
-        }
-        window_area_if_normal(hwnd)
-    }
-}
-
-/// 返回隐藏在系统托盘中的标准应用主窗面积，排除托盘消息窗与辅助窗口。
-fn hidden_main_window_area(hwnd: HWND) -> Option<i64> {
-    unsafe {
-        if !IsWindow(hwnd).as_bool() || IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
-            return None;
-        }
-        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         let has_owner = GetWindow(hwnd, GW_OWNER).is_ok();
-        if !is_hidden_app_window_style(style, ex_style, has_owner) {
+        if !is_activatable_app_window_style(ex_style, has_owner) {
             return None;
         }
         let mut cloaked = 0u32;
@@ -1325,8 +1299,11 @@ fn hidden_main_window_area(hwnd: HWND) -> Option<i64> {
             (&mut cloaked as *mut u32).cast(),
             size_of::<u32>() as u32,
         );
-        if cloaked != 0 || GetWindowTextLengthW(hwnd) <= 0 {
+        if cloaked != 0 {
             return None;
+        }
+        if IsIconic(hwnd).as_bool() {
+            return Some(1);
         }
         window_area_if_normal(hwnd)
     }
@@ -1351,7 +1328,7 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
         return TRUE;
     }
 
-    // 即使主窗收在托盘里，也先记下进程 exe 路径，供真正未找到主窗时启动使用
+    // 即使主窗收在托盘里，也先记下进程 exe 路径，供托盘单实例唤起使用
     if ctx.exe_path.is_none() {
         ctx.exe_path = Some(full_path);
     }
@@ -1365,21 +1342,13 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
         } else if !get_window_title(hwnd).is_empty() {
             update_best(&mut ctx.visible_fallback, hwnd, area);
         }
-    } else if let Some(area) = hidden_main_window_area(hwnd) {
-        if is_preferred {
-            update_best(&mut ctx.hidden_preferred, hwnd, area);
-        } else {
-            update_best(&mut ctx.hidden_fallback, hwnd, area);
-        }
     }
 
     TRUE
 }
 
-fn restore_and_focus_window(hwnd: HWND) -> bool {
-    let is_visible = direct_activatable_area(hwnd).is_some();
-    let is_hidden = !is_visible && hidden_main_window_area(hwnd).is_some();
-    if !is_visible && !is_hidden {
+fn activate_visible_window(hwnd: HWND) -> bool {
+    if direct_activatable_area(hwnd).is_none() {
         return false;
     }
 
@@ -1393,43 +1362,22 @@ fn restore_and_focus_window(hwnd: HWND) -> bool {
         };
         let _ = FlashWindowEx(&stop);
 
-        // 使用非阻塞的 ShowWindowAsync，避免与微信 UI 线程产生跨进程同步死锁
-        if is_hidden {
-            let _ = ShowWindowAsync(hwnd, SW_SHOW);
-            thread::sleep(Duration::from_millis(60));
-        }
+        // 仅对可见且真正处于最小化状态的窗口发起异步恢复，避免跨进程同步调用卡死目标 UI 线程
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-            thread::sleep(Duration::from_millis(60));
+            thread::sleep(Duration::from_millis(50));
         }
 
-        let _ = AllowSetForegroundWindow(ASFW_ANY);
-        let _ = BringWindowToTop(hwnd);
+        let mut target_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
+        let _ = AllowSetForegroundWindow(if target_pid != 0 {
+            target_pid
+        } else {
+            ASFW_ANY
+        });
         let _ = SetForegroundWindow(hwnd);
-
-        if GetForegroundWindow().0 != hwnd.0 {
-            let _ = SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS,
-            );
-            let _ = SetWindowPos(
-                hwnd,
-                HWND_NOTOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
-            );
-            let _ = SetForegroundWindow(hwnd);
-        }
     }
-    // 只要已定位到真实主窗并执行了唤起/抬升，就绝不回退 ShellExecute 重复拉起 Weixin.exe。
+    // 只要已定位到可见/最小化主窗并完成激活请求，就不回退 ShellExecute 重复拉起客户端。
     true
 }
 
@@ -1442,6 +1390,7 @@ fn launch_single_instance_fallback(exe_path: &str) -> bool {
         .chain(std::iter::once(0))
         .collect();
     unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
         let co_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let res = ShellExecuteW(
             HWND::default(),
@@ -1459,23 +1408,21 @@ fn launch_single_instance_fallback(exe_path: &str) -> bool {
 }
 
 fn focus_im_window(source: ImSource, cached_hwnd: Option<isize>, cached_exe_path: Option<&str>) {
-    // 1. 若缓存句柄仍归属该来源且是可见/最小化或托盘隐藏主窗，直接唤起并返回
+    // 1. 仅当缓存句柄仍归属该来源且是可见/最小化主窗时，直接异步激活并返回
     if let Some(raw) = cached_hwnd {
         if raw != 0 {
             let hwnd = HWND(raw as *mut core::ffi::c_void);
-            if hwnd_to_im_source(hwnd) == Some(source) && restore_and_focus_window(hwnd) {
+            if hwnd_to_im_source(hwnd) == Some(source) && activate_visible_window(hwnd) {
                 return;
             }
         }
     }
 
-    // 2. 枚举当前可见/最小化及托盘隐藏主窗，同时记录运行中的 exe 路径
+    // 2. 枚举当前可见/最小化主窗，同时记录运行中的 exe 路径
     let mut ctx = EnumContext {
         source,
         visible_preferred: None,
         visible_fallback: None,
-        hidden_preferred: None,
-        hidden_fallback: None,
         exe_path: None,
     };
     unsafe {
@@ -1485,18 +1432,14 @@ fn focus_im_window(source: ImSource, cached_hwnd: Option<isize>, cached_exe_path
         );
     }
 
-    if let Some((hwnd, _)) = ctx
-        .visible_preferred
-        .or(ctx.visible_fallback)
-        .or(ctx.hidden_preferred)
-        .or(ctx.hidden_fallback)
-    {
-        if restore_and_focus_window(hwnd) {
+    if let Some((hwnd, _)) = ctx.visible_preferred.or(ctx.visible_fallback) {
+        if activate_visible_window(hwnd) {
             return;
         }
     }
 
-    // 3. 仅在未找到任何可见或隐藏主窗时才尝试启动应用
+    // 3. 未找到可见/最小化主窗（如隐藏在系统托盘）时，通过应用自身单实例入口唤起，
+    //    让 Qt/Electron/企微等客户端在自身 UI 线程安全恢复窗口状态，避免外部强显冻结。
     if let Some(exe_path) = ctx.exe_path.as_deref().or(cached_exe_path) {
         let _ = launch_single_instance_fallback(exe_path);
     }
@@ -1695,20 +1638,17 @@ mod tests {
     }
 
     #[test]
-    fn wechat_preferred_class_and_hidden_style_filter() {
+    fn wechat_preferred_class_and_activatable_style_filter() {
         assert!(ImSource::WeChat.matches_preferred_class("WeChatMainWndForPC"));
         assert!(ImSource::WeChat.matches_preferred_class("Qt51514QWindowIcon"));
         assert!(ImSource::WeChat.matches_preferred_class("Qt670QWindowIcon"));
         assert!(!ImSource::WeChat.matches_preferred_class("Qt51514WxTrayIconMessageWindowClass"));
         assert!(!ImSource::WeChat.matches_preferred_class("Base_PowerMessageWindow"));
 
-        // 微信 4.2.x 托盘隐藏主窗口与标准主窗口
-        assert!(is_hidden_app_window_style(0x86c7_0000, 0x0000_0100, false));
-        assert!(is_hidden_app_window_style(0x06cf_0000, 0x0000_0100, false));
-        // 托盘消息窗 / 电源消息窗 / 工具窗 / 有 owner 的 IME 窗口
-        assert!(!is_hidden_app_window_style(0x04c0_0000, 0x0000_0100, false));
-        assert!(!is_hidden_app_window_style(0x8400_0000, 0x0800_0000, false));
-        assert!(!is_hidden_app_window_style(0x86c7_0000, WS_EX_TOOLWINDOW.0, false));
-        assert!(!is_hidden_app_window_style(0x86c7_0000, 0x0000_0100, true));
+        // 仅允许无拥有者且非工具/免激活样式的顶层主窗口
+        assert!(is_activatable_app_window_style(0x0000_0100, false));
+        assert!(!is_activatable_app_window_style(WS_EX_TOOLWINDOW.0, false));
+        assert!(!is_activatable_app_window_style(WS_EX_NOACTIVATE.0, false));
+        assert!(!is_activatable_app_window_style(0x0000_0100, true));
     }
 }

@@ -72,10 +72,13 @@ export component SoftButton inherits Rectangle {
         padding-right: 11px;
         alignment: center;
         spacing: root.show-icon ? 4px : 0px;
-        if root.show-icon : IconDisplay {
-            icon: root.icon;
-            size: 14px;
-            stroke: caption.color;
+        if root.show-icon : VerticalLayout {
+            alignment: center;
+            IconDisplay {
+                icon: root.icon;
+                size: 14px;
+                stroke: caption.color;
+            }
         }
         caption := Text {
             text: root.label;

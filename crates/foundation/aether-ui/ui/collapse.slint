@@ -1,0 +1,98 @@
+import { Theme } from "theme.slint";
+import { IconDisplay, IconSet } from "@lucide";
+
+// 内容保持自然高度，只改变裁剪区，避免展开过程中文字和开关被拉伸。
+export component Collapse inherits Rectangle {
+    in property <string> title;
+    in property <string> summary;
+    in property <bool> enabled: true;
+    in-out property <bool> expanded: false;
+    in property <color> title-color: Theme.text-primary;
+    in property <color> summary-color: Theme.text-secondary;
+    in property <color> hover-color: Theme.bg-card-hover;
+    in property <color> divider-color: Theme.border-subtle;
+    private property <float> reveal: root.expanded ? 1 : 0;
+    animate reveal { duration: Theme.collapse-motion; easing: ease-in-out; }
+
+    background: Theme.bg-card;
+    border-radius: Theme.card-radius;
+    height: header.height + viewport.height;
+    forward-focus: keyboard;
+
+    header := Rectangle {
+        height: Theme.row-height + Theme.item-gap / 2;
+        width: parent.width;
+        border-radius: root.border-radius;
+        background: area.has-hover ? root.hover-color : transparent;
+        border-width: keyboard.has-focus ? 1px : 0px;
+        border-color: Theme.accent-text;
+        accessible-role: button;
+        accessible-label: root.title + " " + root.summary;
+        accessible-expanded: root.expanded;
+        accessible-enabled: root.enabled;
+
+        HorizontalLayout {
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            spacing: Theme.item-gap;
+            Text {
+                text: root.title;
+                color: root.title-color;
+                font-size: Theme.body-size;
+                font-weight: 500;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if root.summary != "": Text {
+                text: root.summary;
+                font-family: Theme.font-sans;
+                font-size: Theme.body-size - 1px;
+                color: root.summary-color;
+                overflow: elide;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                IconDisplay {
+                    size: 18px;
+                    icon: IconSet.ChevronDown;
+                    stroke: root.summary-color;
+                    transform-rotation: (root.reveal - 1) * 90deg;
+                }
+            }
+        }
+        keyboard := FocusScope {
+            enabled: root.enabled;
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == " " {
+                    if !event.repeat { root.expanded = !root.expanded; }
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        area := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => { keyboard.focus(); root.expanded = !root.expanded; }
+        }
+    }
+    viewport := Rectangle {
+        y: header.height;
+        width: parent.width;
+        height: content.preferred-height * root.reveal;
+        visible: root.reveal > 0;
+        clip: true;
+        content := VerticalLayout {
+            width: parent.width;
+            height: self.preferred-height;
+            padding-left: Theme.row-inset;
+            padding-right: Theme.row-inset;
+            padding-bottom: Theme.item-gap;
+            spacing: Theme.item-gap;
+            Rectangle { height: 1px; background: root.divider-color; }
+            @children
+        }
+    }
+}

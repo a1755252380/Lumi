@@ -26,6 +26,7 @@ body {
    ========================================================================== */
 
 .ae-collapse {
+  --collapse-duration: 420ms;
   background: var(--bg-card);
   border-radius: var(--card-radius);
 }
@@ -60,8 +61,16 @@ body {
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 2;
-  transition: transform var(--anim-duration);
+  transition: transform var(--collapse-duration) ease-in-out;
 }
+.ae-collapse::details-content {
+  interpolate-size: allow-keywords;
+  block-size: 0;
+  overflow: clip;
+  transition: block-size var(--collapse-duration) ease-in-out,
+    content-visibility var(--collapse-duration) allow-discrete;
+}
+.ae-collapse[open]::details-content { block-size: auto; }
 .ae-collapse[open] > summary .ae-collapse-arrow { transform: rotate(90deg); }
 .ae-collapse-body {
   margin: 0 16px;
@@ -69,7 +78,7 @@ body {
   border-top: 1px solid var(--border-subtle);
 }
 @media (prefers-reduced-motion: reduce) {
-  .ae-collapse-arrow { transition: none; }
+  .ae-collapse { --collapse-duration: 0ms; }
 }
 
 .workbench {

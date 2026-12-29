@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; img-src blob:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' blob:">
 <title>轻语 · 气泡与头像</title>
 <link rel="stylesheet" href="style.css">
 <style>
@@ -88,27 +88,63 @@
   dialog { background: var(--card); color: var(--ink); border: none; border-radius: var(--radius); }
   dialog::backdrop { background: var(--panel); }
   dialog button { margin: 4px; background: var(--control); }
+  body { display: block; padding: 10px 16px; background: radial-gradient(at bottom left,#acf2ff,transparent 48%),linear-gradient(135deg,#b1d2fb,#e3eafa 46%,#bedaff); }
+  .dark body { background: var(--canvas); }
+  main { height: 100%; --glass: color-mix(in srgb,var(--visual) 48%,transparent); }
+  main section { height: 52px; padding-block: 0; }
+  main section a { text-decoration: none; color: inherit; background: var(--glass); padding: 5px 10px; border-radius: 16px; }
+  .avatar { display: grid; place-items: center; }
+  article { padding:0; overflow:visible; margin-bottom:34px; }
+  article:last-child { margin-bottom:0; }
+  .avatar { border-radius:11px; }
+  footer { display:block; }
+  footer textarea { height:42px; min-height:0; display:block; }
+  footer button { justify-content:center; }
+  footer div:first-child button { height:26px; min-height:26px; }
+  footer #send { color:white; }
+  section { box-shadow:none; }
+  #search { background:none; }
+  #search svg { width:14px; height:14px; }
+  article p small { display:block; background:#ffffff20; color:white; padding:4px 9px; border-radius:8px; margin-block:3px; min-width:156px; }
+  center { font-size: 11px; margin-bottom: 9px; }
+  footer { position:relative; padding-block: 6px 10px; }
+  footer button:not(#send) { padding:4px; background:transparent; }
+  footer div:first-child small { margin: 0 0 0 auto; }
+  #quote { background:var(--glass); padding:5px 10px; font-size:11px; border-radius:9px; }
+  [hidden] { display:none; }
+  #emoji { position:absolute; bottom:100%; padding:10px; max-height:180px; overflow:auto; width:min(350px,95%); background:var(--card); border-radius:14px; box-shadow:0 4px 18px var(--shadow); }
+  .icon { display:inline-block; width:16px; height:16px; vertical-align:middle; background:url("../../assets/wechat-emoji.png") no-repeat; background-size:181px 164.5px; }
+  .hit { outline:2px solid var(--accent); }
+  #profile { width:min(380px,95%); }
 </style>
 <body>
-<header>
-  <strong>轻语 · 交互预览</strong>
-  <button id="island" data-face title="点击切换模拟表情">灵动岛　</button>
-  <button id="theme">深浅切换</button>
-</header>
 <main>
   <section>
-    <button class="avatar" data-face data-owner="lumi" aria-label="更换微光头像"></button>
+    <span class="avatar" data-face data-owner="lumi"></span>
     <div><b>微光</b><br><small>随时在呢</small></div>
-    <button data-owner="me">我的头像</button>
+    <button id="search" title="搜索消息"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button>
+    <a href="chat-memory.html">记忆</a>
+    <button id="info">信息</button>
   </section>
   <div id="history" role="log"></div>
   <footer>
-    <div id="emoji"></div>
-    <textarea rows="2" placeholder="输入消息，Enter 发送，Shift+Enter 换行" aria-label="消息"></textarea>
-    <div><small>本地模拟 · 点击头像更换，刷新后重置</small><button id="send" disabled>发送</button></div>
+    <div><button id="pat" title="拍一拍">👋</button><button id="edit" title="编辑消息">✎</button>
+      <button id="picker" title="表情"></button>
+      <small>本次 Token · 输入 939 · 输出 119 · 携带 8 轮历史</small></div>
+    <div id="emoji" hidden></div>
+    <div id="quote">引用　灵动岛：发呆呢？哈哈，我在</div>
+    <textarea rows="2" placeholder="发消息给 微光… Enter 发送，Shift+Enter 换行" aria-label="消息"></textarea>
+    <div><small>1 对 1 · 本地模拟 · 记忆预览</small><button id="send" disabled>发送</button></div>
   </footer>
 </main>
-<dialog>
+<dialog id="profile">
+  <h3>信息</h3>
+  <section><span class="avatar" data-owner="lumi" data-face></span><div>微光<br><small>灵动岛表情同步</small></div><button data-edit="lumi">编辑头像</button></section>
+  <section><span class="avatar" data-owner="me">我</span><div>我</div><button data-edit="me">编辑头像</button></section>
+  <p><small>仅在本页预览，刷新后重置</small></p>
+  <button id="island" data-face>模拟灵动岛　</button><button id="theme">深浅切换</button><button id="done">完成</button>
+</dialog>
+<dialog id="photo">
   <h3></h3>
   <button id="pick">选择图片</button><button id="reset">恢复默认</button><button id="cancel">取消</button>
   <input type="file" hidden accept="image/png,image/jpeg,image/webp">
@@ -134,15 +170,18 @@
     button.style.backgroundImage = url ? "url(" + url + ")" : "";
     button.textContent = owner === "me" && !url ? "我" : "";
   }
-  const dialog = $("dialog");
-  const file = $("input");
+  const dialog = $("#photo");
+  $("#info").onclick = () => $("#profile").showModal();
+  if (location.hash === "#info") $("#info").click();
+  $("#done").onclick = () => $("#profile").close();
+  const file = $("#photo input");
   let owner;
   document.addEventListener("click", event => {
-    const target = event.target.closest("[data-owner]");
+    const target = event.target.closest("[data-edit]");
     if (!target) return;
-    owner = target.dataset.owner;
-    $("h3").textContent = owner === "me" ? "我的头像" : "微光头像";
-    $("dialog p").textContent = "";
+    owner = target.dataset.edit;
+    $("#photo h3").textContent = owner === "me" ? "我的头像" : "微光头像";
+    $("#photo p").textContent = "";
     dialog.showModal();
   });
   function replacePhoto(url) {
@@ -168,46 +207,81 @@
       await preview.decode();
       if (revision === token) return replacePhoto(url);
     } catch {
-      if (revision === token) $("dialog p").textContent = "图片无法读取，请重新选择";
+      if (revision === token) $("#photo p").textContent = "图片无法读取，请重新选择";
     }
     URL.revokeObjectURL(url);
   };
 
-  const symbols = {捂脸:"🤦", 破涕为笑:"😂", 偷笑:"🤭", 发呆:"😶", 叹气:"😮‍💨", 爱心:"❤️", 强:"👍", 挥手:"👋"};
-  function display(text) {
-    for (const [name, emoji] of Object.entries(symbols)) {
-      text = text.replaceAll("[" + name + "]", emoji).replaceAll("【" + name + "】", emoji);
-      if (text === name || text.endsWith(" " + name)) text = text.slice(0, -name.length) + emoji;
+  const names = "右哼哼 奸笑 红包 生病 冷汗 惊恐 Emm 得意 菜刀 太阳 强壮 捂脸 机智 耶 尴尬 抓狂 流汗 社会社会 擦汗 西瓜 拥抱 破涕为笑 皱眉 鸡 微笑 发怒 吐 憨笑 旺柴 抠鼻 啤酒 强 笑脸 调皮 呲牙 惊讶 难过 色 悠闲 疑问 鼓掌 害羞 睡 无语 偷笑 愉快 白眼 傲慢 困 发呆 好的 坏笑 咖啡 弱 失望 奋斗 咒骂 吃瓜 加油 汗 天啊 打脸 左哼哼 饭 握手 吐舌 哇 嘘 晕 衰 骷髅 敲打 再见 嘿哈 猪头 胜利 恐惧 哈欠 鄙视 委屈 流泪 快哭了 阴险 亲亲 可怜 玫瑰 抱拳 脸红 凋谢 嘴唇 爱心 心碎 蛋糕 闭嘴 炸弹 便便 月亮 勾引 合十 拳头 OK 大哭 跳跳 发抖 怄火 转圈 礼物 庆祝 鬼魂 撇嘴".split(" ");
+  function icon(name) {
+    const cell = names.indexOf(name);
+    const element = document.createElement("span");
+    element.className = "icon";
+    element.title = name;
+    element.style.backgroundPosition = -16.5 * (cell % 11) + "px " + -16.5 * Math.floor(cell / 11) + "px";
+    return element;
+  }
+  function display(bubble, text) {
+    const normalized = text.replace(/(^|\s)(捂脸|偷笑|旺柴|破涕为笑|呲牙|流泪|嘿哈|坏笑|吃瓜|笑脸|皱眉|大哭|白眼)(?=[！。，!?？\s]*$)/gu,"$1[$2]");
+    const tokens = normalized.split(/(\[[^\[\]\n]+\]|【[^【】\n]+】)/u);
+    for (const token of tokens) {
+      const name = token.slice(1,-1);
+      bubble.append(/^[\[【]/u.test(token) && names.includes(name) ? icon(name) : token);
     }
-    return text;
   }
   function appendMessage(text, mine = false) {
     const row = document.createElement("article");
-    const avatar = document.createElement("button");
+    const avatar = document.createElement("span");
     avatar.className = "avatar";
     avatar.dataset.owner = mine ? "me" : "lumi";
-    avatar.ariaLabel = mine ? "更换我的头像" : "更换微光头像";
+    avatar.ariaLabel = mine ? "我" : "微光";
     if (mine) row.className = "mine";
     else avatar.dataset.face = "";
     paint(avatar);
     const bubble = document.createElement("p");
-    bubble.textContent = display(text);
+    bubble.dataset.text = text;
+    display(bubble, text);
     row.append(avatar, bubble);
     timeline.append(row);
     timeline.scrollTop = timeline.scrollHeight;
   }
   appendMessage("明天的闹钟定好了吗？");
-  appendMessage("定好了，还多加了一个备用的", true);
-  appendMessage("你上次也是这么说的 [偷笑]");
-  appendMessage("嗯", true);
-  appendMessage("都快一点了，还不睡呀？");
   appendMessage("不睡咯", true);
-  appendMessage("行吧，谁先睡着谁是小狗 捂脸");
+  appendMessage("都快一点了还不睡啊");
+  appendMessage("行吧 谁先睡着谁是狗 捂脸");
+  appendMessage("你想聊啥", true);
+  function quote(row, text) {
+    const preview = document.createElement("small");
+    preview.textContent = text;
+    row.querySelector("p").prepend(preview);
+  }
+  quote(timeline.lastChild, "灵动岛\n刚才在岛里发了会儿呆，…");
+  appendMessage("你还知道回来啊");
+  appendMessage("我昨晚压根没睡踏实 捂脸");
+  appendMessage("想聊啥 聊聊你这一晚上都干嘛了呗");
+  $("#pat").onclick = () => {
+    const note = document.createElement("center");
+    note.textContent = "你拍了拍 微光 的小脑袋";
+    timeline.append(note);
+    appendMessage("诶呀别拍啦，我在认真值班呢！");
+  };
+  $("#pat").click();
+  $("#search").onclick = () => {
+    const query = prompt("搜索消息");
+    for (const bubble of timeline.querySelectorAll("p")) {
+      bubble.classList.toggle("hit", Boolean(query && bubble.dataset.text.includes(query)));
+    }
+    timeline.querySelector(".hit")?.scrollIntoView({block:"nearest"});
+  };
+  $("#edit").onclick = () => input.focus();
+  $("#picker").append(icon("微笑"));
+  $("#picker").onclick = () => $("#emoji").hidden = !$("#emoji").hidden;
   input.oninput = () => $("#send").disabled = !input.value.trim();
-  for (const [name, emoji] of Object.entries(symbols)) {
+  for (const name of names) {
+    const emoji = "[" + name + "]";
     const button = document.createElement("button");
     button.title = name;
-    button.textContent = emoji;
+    button.append(icon(name));
     button.onclick = () => {
       input.setRangeText(emoji, input.selectionStart, input.selectionEnd, "end");
       input.oninput();
@@ -217,6 +291,10 @@
   }
   $("#send").onclick = () => {
     appendMessage(input.value.trim(), true);
+    if (!$("#quote").hidden) quote(timeline.lastChild, $("#quote").textContent);
+    $("#quote").hidden = true;
+    $("#emoji").hidden = true;
+    timeline.scrollTop = timeline.scrollHeight;
     input.value = "";
     input.oninput();
     input.focus();

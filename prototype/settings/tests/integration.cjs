@@ -83,8 +83,31 @@ const {chromium} = require("playwright-core");
     await click("applyLook");
     assert.equal(await page.getAttribute("body","data-finish"),"paper");
     await click("undoLook");
+    await page.goto(pathToFileURL(path.resolve(__dirname, "../chat-v2.html")).href);
+    await page.click("#info");
+    await page.click("#island");
+    await page.click('[data-edit="me"]');
+    await page.setInputFiles("#photo input", {
+      name: "avatar.png", mimeType: "image/png", buffer: await page.screenshot(),
+    });
+    await page.waitForSelector("#profile .photo");
+    await page.click('[data-edit="me"]');
+    await page.click("#reset");
+    assert.equal(await page.locator(".photo").count(), 0);
+    await page.click("#done");
+    await page.click("#picker");
+    assert.equal(await page.locator("#emoji button").count(), 110);
+    await page.click('#emoji button[title="捂脸"]');
+    await page.press("textarea", "Enter");
+    assert.equal(await page.locator("article:last-child .icon").getAttribute("title"), "捂脸");
+    for (const width of [360, 1150]) {
+      await page.setViewportSize({width, height: 790});
+      const gaps = await page.locator("article.mine").evaluateAll(rows => rows.map(row =>
+        row.querySelector(".avatar").getBoundingClientRect().left - row.querySelector("p").getBoundingClientRect().right));
+      assert(gaps.length >= 2 && gaps.every(gap => gap === 9));
+    }
     assert.deepEqual(errors, []);
-    console.log("PASS permissions, sampling, archive, daily/studio, material and undo");
+    console.log("PASS permissions, sampling, archive, daily/studio, material, undo and chat");
   } finally {
     await browser.close();
   }

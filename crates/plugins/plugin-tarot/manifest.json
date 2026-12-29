@@ -64,12 +64,6 @@
       "default": true
     },
     {
-      "key": "fetch_rws_images",
-      "label": "联网加载 1909 韦特原画并本地缓存",
-      "type": "boolean",
-      "default": true
-    },
-    {
       "key": "use_host_ai",
       "label": "优先使用 Lumi 宿主 AI 深度推演",
       "type": "boolean",

@@ -1016,6 +1016,13 @@ impl Controller {
             WM_THEMECHANGED,
         };
         match message {
+            msg if msg != 0 && msg == self.ipc.chat_face => {
+                if ui.global::<crate::Settings>().get_page() == crate::pages::CHAT_TAB as i32
+                    && let Some(face) = lumi_core::settings_ipc::ChatFaceSync::unpack(value)
+                {
+                    crate::chat::render_face(ui.global::<crate::ChatState>(), ui.global::<Theme>().get_dark_mode(), face);
+                }
+            }
             msg if msg != 0 && msg == self.ipc.open_salary => {
                 crate::open_salary_page(ui);
             }
@@ -1242,10 +1249,15 @@ impl Controller {
         })
     }
 
-    fn sync_plugin_hotkeys_with_config(&self, settings: &Settings, cfg: &AppConfig) {
+    fn sync_plugin_hotkeys_with_config(&self, ui: &SettingsCenter, cfg: &AppConfig) {
+        let settings = ui.global::<Settings>();
+        let feature = ui.global::<crate::Extensions>().get_feature_id();
+        // 只过滤当前页面的展示行，冲突检测始终使用所有插件声明。
         let decls = self.plugin_hotkey_decls();
         let rows: Vec<PluginHotkeyRow> = decls
             .into_iter()
+            .filter(|decl| settings.get_page() as usize != crate::pages::PLUGIN_SETTINGS_TAB
+                || decl.plugin_id == feature.as_str())
             .map(|decl| {
                 let full_key = lumi_core::config::General::plugin_hotkey_key(&decl.plugin_id, &decl.hotkey_id);
                 let is_custom = cfg.general.plugin_hotkeys.contains_key(&full_key);
@@ -1269,8 +1281,7 @@ impl Controller {
 
     fn sync_plugin_hotkeys(&self, ui: &SettingsCenter) {
         let state = self.state.borrow();
-        let settings = ui.global::<Settings>();
-        self.sync_plugin_hotkeys_with_config(&settings, &state.file.config);
+        self.sync_plugin_hotkeys_with_config(ui, &state.file.config);
     }
 
     fn record_hotkey(self: &Rc<Self>, ui: &SettingsCenter, row: usize, value: &str) {
@@ -1829,9 +1840,13 @@ impl Controller {
                     });
                 }
             }
+            "plugin-hotkeys-open" => {
+                self.sync_plugin_hotkeys(ui);
+                self.refresh_plugin_hotkeys(ui);
+            }
             "hotkeys-loaded" => {
                 self.scanning_hotkeys.set(false);
-                if self.state.borrow().page == HOTKEY_TAB {
+                if matches!(self.state.borrow().page, HOTKEY_TAB | crate::pages::PLUGIN_SETTINGS_TAB) {
                     self.sync_plugin_hotkeys(ui);
                 }
             }
@@ -2105,8 +2120,8 @@ impl Controller {
             settings.set_section_offsets(model(section_offsets.collect()));
             settings.set_fields(model(tab.rows.iter().map(|row| state.field(row)).collect()));
         }
-        if state.page == HOTKEY_TAB {
-            self.sync_plugin_hotkeys_with_config(&settings, config);
+        if matches!(state.page, HOTKEY_TAB | crate::pages::PLUGIN_SETTINGS_TAB) {
+            self.sync_plugin_hotkeys_with_config(ui, config);
         }
         settings.set_dock(dock as i32);
         if state.page == DOCK_TAB {

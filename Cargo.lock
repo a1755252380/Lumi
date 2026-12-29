@@ -3221,7 +3221,7 @@ checksum = "abda673a589707d580a7d80edb8f932be7daaa2401f296f296860486088a1d42"
 
 [[package]]
 name = "lumi"
-version = "3.2.3"
+version = "3.2.5"
 dependencies = [
  "aether-ui",
  "image",
@@ -4557,7 +4557,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plugin-moyu-buddy"
-version = "1.2.6"
+version = "1.2.8"
 dependencies = [
  "aether-ui",
  "lumi-core",
@@ -4608,7 +4608,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-snap-translate"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aether-ui",
  "ct2rs",
@@ -4628,7 +4628,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-startup"
-version = "2.1.9"
+version = "2.1.11"
 dependencies = [
  "aether-ui",
  "chrono",
@@ -4643,7 +4643,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-tarot"
-version = "1.1.7"
+version = "1.1.9"
 dependencies = [
  "aether-ui",
  "image",
@@ -4653,7 +4653,6 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
- "ureq 2.12.1",
 ]
 
 [[package]]

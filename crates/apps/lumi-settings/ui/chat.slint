@@ -1,10 +1,23 @@
-import { IconButton, ActionPill, QuietButton, SettingInput, JellyToggle, Theme } from "@aether-ui";
+import { Collapse, IconButton, ActionPill, QuietButton, SettingInput, JellyToggle, Theme } from "@aether-ui";
 import { IconDisplay, IconSet } from "@lucide";
 import { ScrollView } from "std-widgets.slint";
 
 export struct MemoryRow { body: string, source: string }
 
+export struct ChatPart { text: string, cell: int }
+
+component ChatEmoji inherits Image {
+    in property <int> cell;
+    source: @image-url("../../../../assets/wechat-emoji.png");
+    source-clip-x: Math.mod(root.cell, 11) * 66;
+    source-clip-y: Math.floor(root.cell / 11) * 66;
+    source-clip-width: 64;
+    source-clip-height: 64;
+    image-fit: contain;
+}
+
 export struct ChatLine {
+    parts: [ChatPart],
     id: int,
     kind: string,
     mine: bool,
@@ -220,6 +233,13 @@ export global ChatState {
 
     // 1-on-1 Companion Interaction Properties
     in property <string> mascot-state: "idle"; // idle | typing | happy
+    in property <image> my-avatar;
+    in property <image> lumi-avatar;
+    in property <bool> avatar-busy;
+    in property <string> avatar-problem;
+    callback avatar-action(bool, string);
+    in property <[string]> emoji-names;
+    callback insert-emoji(string, int, int) -> int;
     in property <image> island-face;
     in property <bool> has-island-face: false;
     in property <string> status-text: "随时在呢";
@@ -248,7 +268,50 @@ export global ChatState {
     callback toggle-pin;
 }
 
+component ChatAvatar inherits Rectangle {
+    in property <bool> mine;
+    in property <bool> heading;
+    in property <bool> typing;
+    private property <image> photo: mine ? ChatState.my-avatar : ChatState.lumi-avatar;
+    width: heading ? 36px : 32px;
+    height: self.width;
+    border-radius: 11px;
+    if root.photo.width > 0: Rectangle {
+        border-radius: root.border-radius;
+        clip: true;
+        Image { width: 100%; height: 100%; source: root.photo; image-fit: cover; }
+        if !root.mine: TouchArea { double-clicked => { ChatState.action("pat"); } }
+    }
+    if root.mine && root.photo.width == 0: Text {
+        text: "我";
+        font-size: 12px; font-family: Theme.font-sans;
+        font-weight: 600;
+        color: Theme.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if !root.mine && root.photo.width == 0: LumiMascot {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        small: !root.heading;
+        state: root.typing || (root.heading && ChatState.pending) ? "typing" : ChatState.mascot-state;
+        synced-face: ChatState.island-face;
+        has-synced-face: ChatState.has-island-face;
+        patted => { ChatState.action("pat"); }
+    }
+    if !root.mine && root.photo.width > 0 && ChatState.has-island-face: Rectangle {
+        width: 18px; height: 16px;
+        x: root.width - self.width + 2px;
+        y: root.height - self.height + 2px;
+        background: Theme.bg-card;
+        border-radius: 8px;
+        Image { width: 100%; height: 100%; source: ChatState.island-face; image-fit: contain; }
+    }
+}
+
 export component CompanionChatView inherits Rectangle {
+    private property <bool> info-open;
+    private property <bool> emoji-open;
     in property <bool> embedded: false;
     in property <bool> docked: false;
     in property <float> chat-reveal: 1;
@@ -377,6 +440,11 @@ export component CompanionChatView inherits Rectangle {
                 return accept;
             }
             if event.text == Key.Escape {
+                if root.info-open || root.emoji-open {
+                    root.info-open = false;
+                    root.emoji-open = false;
+                    return accept;
+                }
                 if root.ctx-open {
                     root.close-ctx();
                     return accept;
@@ -455,12 +523,9 @@ export component CompanionChatView inherits Rectangle {
                     alignment: start;
                     horizontal-stretch: 1;
 
-                    if !root.docked || root.strip-edge >= 2: LumiMascot {
+                    if !root.docked || root.strip-edge >= 2: ChatAvatar {
+                        heading: true;
                         y: (header.height - self.height) / 2;
-                        state: ChatState.pending ? "typing" : ChatState.mascot-state;
-                        synced-face: ChatState.island-face;
-                        has-synced-face: ChatState.has-island-face;
-                        patted => { ChatState.action("pat"); }
                     }
 
                     VerticalLayout {
@@ -558,6 +623,26 @@ export component CompanionChatView inherits Rectangle {
                                 if ChatState.managing && (ChatState.memory-input != "" || root.plan-dirty) { root.confirm-memory("discard", -1); }
                                 else { ChatState.managing = !ChatState.managing; ChatState.action("close-archive"); ChatState.editing = -1; }
                             }
+                        }
+                    }
+
+                    if !root.docked && !ChatState.managing: Rectangle {
+                        y: (header.height - self.height) / 2;
+                        width: info-label.preferred-width + 18px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: info-touch.has-hover ? root.hover-bg : root.surface-bg;
+                        info-label := Text {
+                            text: "信息";
+                            font-size: 11.5px; font-family: Theme.font-sans;
+                            font-weight: 500;
+                            color: root.fg-primary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        info-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.info-open = true; root.close-ctx(); }
                         }
                     }
 
@@ -1118,146 +1203,122 @@ export component CompanionChatView inherits Rectangle {
                         }
 
                         // 4. 高级设置（默认折叠：长对话压缩、防出戏/语感、日期建议、用量预算、当前渠道）
-                        if !ChatState.temporary: Rectangle {
-                            border-radius: 14px;
+                        if !ChatState.temporary: Collapse {
+                            title: "高级设置";
+                            summary: (ChatState.voice-sample-count > 0 ? "语感 " + ChatState.voice-sample-count + " 条 · " : "") + ChatState.budget-label;
+                            expanded <=> root.advanced-open;
+                            title-color: root.fg-primary;
+                            summary-color: root.fg-secondary;
+                            hover-color: root.hover-bg;
+                            divider-color: root.divider-bg;
                             background: root.bubble-ai-bg;
+                            border-radius: 14px;
                             drop-shadow-color: root.bubble-shadow;
                             drop-shadow-blur: 8px;
                             drop-shadow-offset-y: 2px;
                             VerticalLayout {
-                                padding: 14px;
                                 spacing: 10px;
+                                MemSwitchRow {
+                                    title: "长对话压缩";
+                                    checked: ChatState.summary-on;
+                                    enabled: controls.unlocked;
+                                    toggled => { ChatState.memory-action("summary-toggle", -1); }
+                                }
 
-                                Rectangle {
-                                    height: 26px;
-                                    border-radius: 8px;
-                                    background: adv-touch.has-hover ? root.hover-bg : transparent;
-                                    HorizontalLayout {
-                                        padding-left: 2px;
-                                        padding-right: 2px;
-                                        spacing: 8px;
-                                        Text { text: "高级设置"; font-size: 13px; font-weight: 500; color: root.fg-primary; horizontal-stretch: 1; vertical-alignment: center; }
-                                        Text {
-                                            text: (ChatState.voice-sample-count > 0 ? "语感 " + ChatState.voice-sample-count + " 条 · " : "") + ChatState.budget-label;
-                                            font-size: 11.5px; font-family: Theme.font-sans;
-                                            color: root.fg-secondary;
-                                            vertical-alignment: center;
-                                        }
-                                        Text { text: root.advanced-open ? "▾" : "▸"; font-size: 12px; font-family: Theme.font-sans; color: root.fg-secondary; vertical-alignment: center; }
+                                if ChatState.summary-on: VerticalLayout {
+                                    spacing: 8px;
+                                    MemSwitchRow {
+                                        title: "模型滚动摘要";
+                                        subtitle: "关闭则本地提取";
+                                        checked: ChatState.model-summary-on;
+                                        enabled: controls.unlocked;
+                                        toggled => { ChatState.memory-action("summary-model-toggle", -1); }
                                     }
-                                    adv-touch := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => { root.advanced-open = !root.advanced-open; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Note { text: ChatState.summary-info != "" ? ChatState.summary-info : "暂无摘要"; font-size: 11.5px; font-family: Theme.font-sans; horizontal-stretch: 1; vertical-alignment: center; }
+                                        QuietButton { height: 28px; label: "立即整理"; enabled: controls.unlocked; activated => { ChatState.memory-action("summarize", -1); } }
+                                        if ChatState.summary-body != "": QuietButton { height: 28px; label: "清除"; ghost: true; enabled: controls.unlocked; activated => { ChatState.memory-action("summary-clear", -1); } }
+                                    }
+                                    if ChatState.summary-body != "": Rectangle {
+                                        border-radius: 10px;
+                                        background: root.surface-bg;
+                                        VerticalLayout {
+                                            padding: 10px;
+                                            Note { text: ChatState.summary-body; color: root.fg-primary; }
+                                        }
                                     }
                                 }
 
-                                if root.advanced-open: VerticalLayout {
-                                    spacing: 10px;
+                                Rectangle { height: 1px; background: root.divider-bg; }
 
-                                    Rectangle { height: 1px; background: root.divider-bg; }
+                                MemSwitchRow {
+                                    title: "防出戏纠偏";
+                                    subtitle: "自动过滤 AI 腔";
+                                    checked: ChatState.ooc-retry-on;
+                                    enabled: controls.unlocked;
+                                    toggled => { ChatState.memory-action("ooc-retry-toggle", -1); }
+                                }
 
-                                    MemSwitchRow {
-                                        title: "长对话压缩";
-                                        checked: ChatState.summary-on;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: "语感样本"; font-size: 13px; font-weight: 500; color: root.fg-primary; }
+                                        Text {
+                                            text: ChatState.voice-sample-count > 0 ? "已收录 " + ChatState.voice-sample-count + " 条" : "点击回复「像 TA」收录";
+                                            font-size: 11.5px; font-family: Theme.font-sans;
+                                            color: root.fg-secondary;
+                                        }
+                                    }
+                                    if ChatState.voice-sample-count > 0: QuietButton {
+                                        y: (parent.height - self.height) / 2;
+                                        height: 28px;
+                                        label: "清空";
+                                        ghost: true;
                                         enabled: controls.unlocked;
-                                        toggled => { ChatState.memory-action("summary-toggle", -1); }
+                                        activated => { ChatState.memory-action("voice-clear", -1); }
                                     }
+                                }
 
-                                    if ChatState.summary-on: VerticalLayout {
-                                        spacing: 8px;
-                                        MemSwitchRow {
-                                            title: "模型滚动摘要";
-                                            subtitle: "关闭则本地提取";
-                                            checked: ChatState.model-summary-on;
-                                            enabled: controls.unlocked;
-                                            toggled => { ChatState.memory-action("summary-model-toggle", -1); }
-                                        }
-                                        HorizontalLayout {
-                                            spacing: 8px;
-                                            Note { text: ChatState.summary-info != "" ? ChatState.summary-info : "暂无摘要"; font-size: 11.5px; font-family: Theme.font-sans; horizontal-stretch: 1; vertical-alignment: center; }
-                                            QuietButton { height: 28px; label: "立即整理"; enabled: controls.unlocked; activated => { ChatState.memory-action("summarize", -1); } }
-                                            if ChatState.summary-body != "": QuietButton { height: 28px; label: "清除"; ghost: true; enabled: controls.unlocked; activated => { ChatState.memory-action("summary-clear", -1); } }
-                                        }
-                                        if ChatState.summary-body != "": Rectangle {
-                                            border-radius: 10px;
-                                            background: root.surface-bg;
-                                            VerticalLayout {
-                                                padding: 10px;
-                                                Note { text: ChatState.summary-body; color: root.fg-primary; }
-                                            }
-                                        }
+                                Rectangle { height: 1px; background: root.divider-bg; }
+
+                                MemSwitchRow {
+                                    title: "自动识别日期";
+                                    subtitle: "聊天中提及时建议约定";
+                                    checked: ChatState.plans-suggest;
+                                    enabled: controls.unlocked;
+                                    toggled => { ChatState.memory-action("plan-suggest", -1); }
+                                }
+
+                                Rectangle { height: 1px; background: root.divider-bg; }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: "本次用量"; font-size: 13px; font-weight: 500; color: root.fg-primary; }
+                                        Text { text: ChatState.usage-report != "" ? ChatState.usage-report : "0 Token"; font-size: 11.5px; font-family: Theme.font-sans; color: root.fg-secondary; }
                                     }
-
-                                    Rectangle { height: 1px; background: root.divider-bg; }
-
-                                    MemSwitchRow {
-                                        title: "防出戏纠偏";
-                                        subtitle: "自动过滤 AI 腔";
-                                        checked: ChatState.ooc-retry-on;
+                                    QuietButton {
+                                        y: (parent.height - self.height) / 2;
+                                        height: 28px;
+                                        label: ChatState.budget-label;
                                         enabled: controls.unlocked;
-                                        toggled => { ChatState.memory-action("ooc-retry-toggle", -1); }
+                                        activated => { ChatState.memory-action("budget-cycle", -1); }
                                     }
+                                }
 
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        VerticalLayout {
-                                            horizontal-stretch: 1;
-                                            alignment: center;
-                                            spacing: 2px;
-                                            Text { text: "语感样本"; font-size: 13px; font-weight: 500; color: root.fg-primary; }
-                                            Text {
-                                                text: ChatState.voice-sample-count > 0 ? "已收录 " + ChatState.voice-sample-count + " 条" : "点击回复「像 TA」收录";
-                                                font-size: 11.5px; font-family: Theme.font-sans;
-                                                color: root.fg-secondary;
-                                            }
-                                        }
-                                        if ChatState.voice-sample-count > 0: QuietButton {
-                                            y: (parent.height - self.height) / 2;
-                                            height: 28px;
-                                            label: "清空";
-                                            ghost: true;
-                                            enabled: controls.unlocked;
-                                            activated => { ChatState.memory-action("voice-clear", -1); }
-                                        }
-                                    }
+                                Rectangle { height: 1px; background: root.divider-bg; }
 
-                                    Rectangle { height: 1px; background: root.divider-bg; }
-
-                                    MemSwitchRow {
-                                        title: "自动识别日期";
-                                        subtitle: "聊天中提及时建议约定";
-                                        checked: ChatState.plans-suggest;
-                                        enabled: controls.unlocked;
-                                        toggled => { ChatState.memory-action("plan-suggest", -1); }
-                                    }
-
-                                    Rectangle { height: 1px; background: root.divider-bg; }
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        VerticalLayout {
-                                            horizontal-stretch: 1;
-                                            alignment: center;
-                                            spacing: 2px;
-                                            Text { text: "本次用量"; font-size: 13px; font-weight: 500; color: root.fg-primary; }
-                                            Text { text: ChatState.usage-report != "" ? ChatState.usage-report : "0 Token"; font-size: 11.5px; font-family: Theme.font-sans; color: root.fg-secondary; }
-                                        }
-                                        QuietButton {
-                                            y: (parent.height - self.height) / 2;
-                                            height: 28px;
-                                            label: ChatState.budget-label;
-                                            enabled: controls.unlocked;
-                                            activated => { ChatState.memory-action("budget-cycle", -1); }
-                                        }
-                                    }
-
-                                    Rectangle { height: 1px; background: root.divider-bg; }
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        Text { text: "当前渠道"; font-size: 12.5px; font-family: Theme.font-sans; color: root.fg-secondary; vertical-alignment: center; }
-                                        Text { text: ChatState.channel; font-size: 12px; font-family: Theme.font-sans; color: root.fg-muted; horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
-                                    }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "当前渠道"; font-size: 12.5px; font-family: Theme.font-sans; color: root.fg-secondary; vertical-alignment: center; }
+                                    Text { text: ChatState.channel; font-size: 12px; font-family: Theme.font-sans; color: root.fg-muted; horizontal-stretch: 1; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
                                 }
                             }
                         }
@@ -1451,24 +1512,12 @@ export component CompanionChatView inherits Rectangle {
                             alignment: line.mine ? end : start;
 
                             // Lumi Avatar (left)
-                            if !root.docked && !line.mine: Rectangle {
+                            if !root.docked && !line.mine: ChatAvatar {
                                 y: 0px;
-                                width: 32px;
-                                height: 32px;
-                                border-radius: 11px;
                                 background: root.win-bg;
                                 drop-shadow-color: root.bubble-shadow;
                                 drop-shadow-blur: 10px;
                                 drop-shadow-offset-y: 2px;
-                                LumiMascot {
-                                    x: (parent.width - self.width) / 2;
-                                    y: (parent.height - self.height) / 2;
-                                    small: true;
-                                    state: ChatState.mascot-state == "happy" ? "happy" : "idle";
-                                    synced-face: ChatState.island-face;
-                                    has-synced-face: ChatState.has-island-face;
-                                    patted => { ChatState.action("pat"); }
-                                }
                             }
 
                             // Body + Hover Bar
@@ -1478,81 +1527,114 @@ export component CompanionChatView inherits Rectangle {
 
                                 private property <length> max-bw: max(120px, (timeline-wrap.width - 80px) * 0.80);
 
-                                bubble := Rectangle {
-                                    width: min(body-col.max-bw, max(measure-txt.preferred-width, line.quote-text != "" ? 156px : 0px) + 26px);
-                                    height: bubble-inner.preferred-height;
-                                    background: line.mine ? root.bubble-user-bg : root.bubble-ai-bg;
-                                    border-radius: 17px;
-                                    border-top-left-radius: line.mine ? 17px : 5px;
-                                    border-top-right-radius: line.mine ? 5px : 17px;
-                                    border-width: line.highlighted ? 2px : (line.search-match ? 1px : 0px);
-                                    border-color: root.accent-c;
-                                    drop-shadow-color: root.bubble-shadow;
-                                    drop-shadow-blur: 10px;
-                                    drop-shadow-offset-y: 2px;
-                                    animate border-width { duration: 180ms; }
+                                // 操作栏可能比短消息更宽，气泡在同一列中独立向头像对齐。
+                                HorizontalLayout {
+                                    alignment: line.mine ? end : start;
+                                    bubble := Rectangle {
+                                        width: min(body-col.max-bw, max(line.parts.length > 0 ? measure-parts.preferred-width : measure-txt.preferred-width, line.quote-text != "" ? 156px : 0px) + 26px);
+                                        height: bubble-inner.preferred-height;
+                                        background: line.mine ? root.bubble-user-bg : root.bubble-ai-bg;
+                                        border-radius: 17px;
+                                        border-top-left-radius: line.mine ? 17px : 5px;
+                                        border-top-right-radius: line.mine ? 5px : 17px;
+                                        border-width: line.highlighted ? 2px : (line.search-match ? 1px : 0px);
+                                        border-color: root.accent-c;
+                                        drop-shadow-color: root.bubble-shadow;
+                                        drop-shadow-blur: 10px;
+                                        drop-shadow-offset-y: 2px;
+                                        animate border-width { duration: 180ms; }
 
-                                    measure-txt := Text {
-                                        visible: false;
-                                        text: line.body;
-                                        font-size: 13.5px;
-                                    }
-
-                                    // Context menu trigger
-                                    bubble-touch := TouchArea {
-                                        pointer-event(event) => {
-                                            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                                                root.show-ctx(line.id, line.mine, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                                            } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                                                root.close-ctx();
-                                            }
-                                        }
-                                    }
-
-                                    bubble-inner := VerticalLayout {
-                                        padding-left: 13px;
-                                        padding-right: 13px;
-                                        padding-top: 9px;
-                                        padding-bottom: 9px;
-                                        spacing: 6px;
-
-                                        // Embedded Quote Card
-                                        if line.quote-text != "": Rectangle {
-                                            border-radius: 9px;
-                                            background: line.mine ? root.quote-user-bg : root.quote-ai-bg;
-                                            VerticalLayout {
-                                                padding-left: 9px;
-                                                padding-right: 9px;
-                                                padding-top: 5px;
-                                                padding-bottom: 5px;
-                                                spacing: 1px;
-                                                Text {
-                                                    text: line.quote-sender;
-                                                    font-size: 10.5px; font-family: Theme.font-sans;
-                                                    font-weight: 600;
-                                                    color: root.accent-c;
-                                                    overflow: elide;
-                                                }
-                                                Text {
-                                                    text: line.quote-text;
-                                                    font-size: 11.5px; font-family: Theme.font-sans;
-                                                    color: line.mine ? #FFFFFFD0 : root.fg-secondary;
-                                                    overflow: elide;
-                                                }
-                                            }
-                                            TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => { ChatState.msg-action("jump", line.quote-id); }
-                                            }
-                                        }
-
-                                        // Message Text (selectable/copyable via read-only TextInput)
-                                        TextInput {
-                                            font-size: 13.5px;
-                                            color: line.mine ? root.bubble-user-fg : root.bubble-ai-fg;
-                                            read-only: true;
-                                            wrap: word-wrap;
+                                        measure-txt := Text {
+                                            visible: false;
                                             text: line.body;
+                                            font-size: 13.5px;
+                                        }
+
+                                        // 使用图片的显示宽度测量，避免按原标记字数给短气泡留白。
+                                        measure-parts := HorizontalLayout {
+                                            visible: false;
+                                            for piece in line.parts: Text {
+                                                text: piece.cell < 0 ? piece.text : "";
+                                                min-width: piece.cell < 0 ? 0px : 18px;
+                                                font-size: 13.5px;
+                                            }
+                                        }
+
+                                        // Context menu trigger
+                                        bubble-touch := TouchArea {
+                                            pointer-event(event) => {
+                                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                                                    root.show-ctx(line.id, line.mine, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                                } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                                    root.close-ctx();
+                                                }
+                                            }
+                                        }
+
+                                        bubble-inner := VerticalLayout {
+                                            padding-left: 13px;
+                                            padding-right: 13px;
+                                            padding-top: 9px;
+                                            padding-bottom: 9px;
+                                            spacing: 6px;
+
+                                            // Embedded Quote Card
+                                            if line.quote-text != "": Rectangle {
+                                                border-radius: 9px;
+                                                background: line.mine ? root.quote-user-bg : root.quote-ai-bg;
+                                                VerticalLayout {
+                                                    padding-left: 9px;
+                                                    padding-right: 9px;
+                                                    padding-top: 5px;
+                                                    padding-bottom: 5px;
+                                                    spacing: 1px;
+                                                    Text {
+                                                        text: line.quote-sender;
+                                                        font-size: 10.5px; font-family: Theme.font-sans;
+                                                        font-weight: 600;
+                                                        color: root.accent-c;
+                                                        overflow: elide;
+                                                    }
+                                                    Text {
+                                                        text: line.quote-text;
+                                                        font-size: 11.5px; font-family: Theme.font-sans;
+                                                        color: line.mine ? #FFFFFFD0 : root.fg-secondary;
+                                                        overflow: elide;
+                                                    }
+                                                }
+                                                TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { ChatState.msg-action("jump", line.quote-id); }
+                                                }
+                                            }
+
+                                            // Message Text (selectable/copyable via read-only TextInput)
+                                            if line.parts.length == 0: TextInput {
+                                                font-size: 13.5px;
+                                                color: line.mine ? root.bubble-user-fg : root.bubble-ai-fg;
+                                                read-only: true;
+                                                wrap: word-wrap;
+                                                text: line.body;
+                                            }
+                                            if line.parts.length > 0: FlexboxLayout {
+                                                alignment: start;
+                                                cross-axis-alignment: center;
+                                                for piece in line.parts: Rectangle {
+                                                    width: piece.cell >= 0 ? 18px : min(piece-text.preferred-width, bubble.width - 26px);
+                                                    height: piece.cell >= 0 ? 18px : piece-text.preferred-height;
+                                                    piece-text := Text {
+                                                        text: piece.cell >= 0 ? "" : piece.text;
+                                                        font-size: 13.5px;
+                                                        color: line.mine ? root.bubble-user-fg : root.bubble-ai-fg;
+                                                        wrap: word-wrap;
+                                                    }
+                                                    if piece.cell >= 0: ChatEmoji {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    cell: piece.cell;
+                                                }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1571,20 +1653,10 @@ export component CompanionChatView inherits Rectangle {
                             }
 
                             // User Avatar (right)
-                            if !root.docked && line.mine: Rectangle {
+                            if !root.docked && line.mine: ChatAvatar {
                                 y: 0px;
-                                width: 32px;
-                                height: 32px;
-                                border-radius: 11px;
+                                mine: true;
                                 background: root.surface-bg;
-                                Text {
-                                    text: "我";
-                                    font-size: 12px; font-family: Theme.font-sans;
-                                    font-weight: 600;
-                                    color: root.fg-secondary;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
                             }
                         }
                     }
@@ -1593,18 +1665,12 @@ export component CompanionChatView inherits Rectangle {
                     if ChatState.pending && ChatState.ready: HorizontalLayout {
                         spacing: 9px;
                         alignment: start;
-                        Rectangle {
-                            width: 32px; height: 32px; border-radius: 11px;
+                        ChatAvatar {
+                            typing: true;
                             background: root.win-bg;
                             drop-shadow-color: root.bubble-shadow;
                             drop-shadow-blur: 10px;
                             drop-shadow-offset-y: 2px;
-                            LumiMascot {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                small: true;
-                                state: "typing";
-                            }
                         }
                         Rectangle {
                             border-radius: 17px;
@@ -1796,6 +1862,13 @@ export component CompanionChatView inherits Rectangle {
                                 stroke-width: 1.9;
                             }
                         }
+                        IconButton {
+                            width: 28px; height: 26px;
+                            label: "微信表情";
+                            enabled: input.enabled;
+                            clicked => { root.emoji-open = true; root.close-ctx(); }
+                            ChatEmoji { cell: 24; x: 6px; y: 5px; width: 16px; height: 16px; }
+                        }
                     }
 
                     Text {
@@ -1863,7 +1936,8 @@ export component CompanionChatView inherits Rectangle {
                         accessible-label: "输入消息";
                         key-pressed(event) => {
                             if event.text == Key.Escape {
-                                if root.ctx-open { root.close-ctx(); }
+                                if root.info-open || root.emoji-open { root.info-open = false; root.emoji-open = false; }
+                                else if root.ctx-open { root.close-ctx(); }
                                 else if ChatState.search-open { ChatState.search-open = false; }
                                 else if root.docked { root.fold-chat(); }
                                 else { ChatState.close-window(); }
@@ -1932,6 +2006,93 @@ export component CompanionChatView inherits Rectangle {
     // =========================================================================
     // 7. Right-Click Context Menu Popover
     // =========================================================================
+    if root.info-open || root.emoji-open: Rectangle {
+        background: root.info-open ? root.bubble-shadow : transparent;
+        TouchArea { clicked => { root.info-open = false; root.emoji-open = false; } }
+        if root.info-open: Rectangle {
+            width: min(340px, root.width - 24px);
+            height: info-content.preferred-height;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            background: Theme.bg-card;
+            border-radius: Theme.panel-radius;
+            drop-shadow-color: root.bubble-shadow;
+            drop-shadow-blur: 16px;
+            TouchArea { }
+            info-content := VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+                HorizontalLayout {
+                    Text { text: "信息"; color: root.fg-primary; font-weight: 600; }
+                    ActionPill { text: "完成"; clicked => { root.info-open = false; } }
+                }
+                for is-self in [false, true]: HorizontalLayout {
+                    spacing: 8px;
+                    ChatAvatar { mine: is-self; background: root.surface-bg; }
+                    Text {
+                        text: is-self ? "我" : ChatState.persona;
+                        color: root.fg-primary;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    ActionPill {
+                        text: "编辑头像";
+                        clicked => { ChatState.avatar-action(is-self, "pick"); }
+                    }
+                    ActionPill {
+                        text: "恢复默认";
+                        clicked => { ChatState.avatar-action(is-self, "reset"); }
+                    }
+                }
+                Text {
+                    text: ChatState.avatar-busy ? "正在处理头像…" : ChatState.avatar-problem != "" ? ChatState.avatar-problem : "头像保存在本机 · 微光表情跟随灵动岛";
+                    color: root.fg-secondary;
+                    wrap: word-wrap;
+                    font-size: 12px;
+                }
+            }
+        }
+        if root.emoji-open: Rectangle {
+            width: min(340px, root.width - 24px);
+            height: min(218px, root.height - composer.height - 12px);
+            x: 12px;
+            y: root.height - composer.height - self.height;
+            background: Theme.bg-card;
+            border-radius: Theme.panel-radius;
+            drop-shadow-color: root.bubble-shadow;
+            drop-shadow-blur: 16px;
+            ScrollView {
+                x: 6px; y: 6px;
+                width: parent.width - 12px;
+                height: parent.height - 12px;
+                content-width: self.visible-width;
+                content-height: grid.preferred-height;
+                grid := FlexboxLayout {
+                    width: parent.visible-width;
+                    alignment: start;
+                    for name[i] in ChatState.emoji-names: Rectangle {
+                        width: 30px; height: 30px;
+                        background: pick.has-hover ? root.hover-bg : transparent;
+                        border-radius: 6px;
+                        ChatEmoji { x: 4px; y: 4px; width: 22px; height: 22px; cell: i; }
+                        pick := TouchArea {
+                            accessible-role: button;
+                            accessible-label: name;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.emoji-open = false;
+                                input.focus();
+                                let pos = ChatState.insert-emoji(name, input.anchor-position-byte-offset, input.cursor-position-byte-offset);
+                                input.set-selection-offsets(pos, pos);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if root.ctx-open && root.chat-reveal == 1: Rectangle {
         x: root.ctx-x;
         y: root.ctx-y;

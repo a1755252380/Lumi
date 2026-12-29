@@ -20,7 +20,6 @@ use serde_json::{json, Value};
 pub struct TarotConfig {
     pub default_spread: String,
     pub enable_dust: bool,
-    pub fetch_rws_images: bool,
     pub use_host_ai: bool,
 }
 
@@ -29,7 +28,6 @@ impl Default for TarotConfig {
         Self {
             default_spread: "single".to_string(),
             enable_dust: true,
-            fetch_rws_images: true,
             use_host_ai: true,
         }
     }
@@ -37,8 +35,11 @@ impl Default for TarotConfig {
 
 impl TarotConfig {
     pub fn from_plugin_config(cfg: &PluginConfig) -> Result<Self, String> {
+        // 兼容旧宿主发来的历史快照，其他未知字段继续严格校验。
+        let mut values = cfg.values.clone();
+        values.remove("fetch_rws_images");
         let mut parsed: TarotConfig =
-            serde_json::from_value(Value::Object(cfg.values.clone())).map_err(|e| e.to_string())?;
+            serde_json::from_value(Value::Object(values)).map_err(|e| e.to_string())?;
         if !matches!(
             parsed.default_spread.as_str(),
             "single" | "trinity" | "choice"
@@ -54,7 +55,6 @@ pub enum HostToUi {
     Init {
         config: TarotConfig,
         data_dir: Option<PathBuf>,
-        cache_dir: Option<PathBuf>,
     },
     ApplyConfig(TarotConfig),
     SurfaceChanged(lumi_sdk::surface::Changes),
@@ -124,7 +124,7 @@ pub(super) fn bridge(mut client: Client) -> IpcBridge {
         let cache_dir = client.snapshot.cache_dir.clone();
         let models_dir = client.snapshot.models_dir.clone();
         if let Some(dir) = data_dir.clone() {
-            let _ = storage::initialize_paths(dir, download_dir, cache_dir.clone(), models_dir);
+            let _ = storage::initialize_paths(dir, download_dir, cache_dir, models_dir);
         }
 
         let mut current_revision = client.snapshot.config.revision;
@@ -134,7 +134,6 @@ pub(super) fn bridge(mut client: Client) -> IpcBridge {
         let _ = tx_ui.send(HostToUi::Init {
             config: initial_cfg,
             data_dir,
-            cache_dir,
         });
 
         // Handshake ready

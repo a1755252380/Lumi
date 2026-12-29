@@ -888,6 +888,7 @@ fn open_sidebar(ui: &SettingsCenter, id: SharedString) {
     global.set_plugin_tab(default_tab);
     global.set_active_plugin(plugin);
     global.set_feature_id(id.clone());
+    ui.global::<Settings>().invoke_action("plugin-hotkeys-open".into());
     global.invoke_request("read".into(), id);
 }
 

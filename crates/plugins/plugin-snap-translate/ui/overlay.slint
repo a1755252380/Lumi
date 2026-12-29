@@ -14,6 +14,16 @@ export component OverlayWindow inherits Window {
         SnapTheme.dark = dark;
     }
 
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            return reject;
+        }
+    }
     in-out property <image> screen-image;
 
     in-out property <length> sel-x: 0px;

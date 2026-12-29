@@ -689,6 +689,8 @@ function handle(action) {
     case "calibrate":
       v.speech = "自然、简短";
       return toast("已写入说话习惯草稿");
+    case "chatInfo":
+      return window.open("chat-v2.html#info", "_blank", "noopener");
     case "memory":
       return v.temporary ? toast("临时聊天不读写记忆") : memoryPanel();
     case "memorySwitch":

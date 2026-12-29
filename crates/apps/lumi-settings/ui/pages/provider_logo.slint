@@ -8,7 +8,7 @@ export component ProviderLogo inherits Image {
     private property <bool> monochrome: provider-id == "openai" || provider-id == "codex_subscription" || provider-id == "codex_cli" || provider-id == "codex_local"
         || provider-id == "opencode_go"
         || provider-id == "openrouter"
-        || provider-id == "grok_bot"
+        || provider-id == "grok_bot" || provider-id == "grok"
         || provider-id == "zhipu" || provider-id == "glm"
         || provider-id == "one_api"
         || provider-id == "moonshot" || provider-id == "kimi" || provider-id == "kimi_coding";
@@ -19,13 +19,13 @@ export component ProviderLogo inherits Image {
         provider-id == "groq" ? @image-url("../../../../../assets/icons/providers/groq.svg") :
         provider-id == "openrouter" ? @image-url("../../../../../assets/icons/providers/openrouter.svg") :
         provider-id == "deepseek" ? @image-url("../../../../../assets/icons/providers/deepseek.png") :
-        provider-id == "qwen" ? @image-url("../../../../../assets/icons/providers/qwen.png") :
-        provider-id == "doubao" ? @image-url("../../../../../assets/icons/providers/doubao.png") :
+        provider-id == "qwen" || provider-id == "alibaba_token_plan" ? @image-url("../../../../../assets/icons/providers/qwen.png") :
+        provider-id == "doubao" || provider-id == "volcengine_ark" ? @image-url("../../../../../assets/icons/providers/doubao.png") :
         provider-id == "moonshot" || provider-id == "kimi" || provider-id == "kimi_coding" ? @image-url("../../../../../assets/icons/providers/kimi.svg") :
         provider-id == "openai" || provider-id == "codex_subscription" || provider-id == "codex_cli" || provider-id == "codex_local" ? @image-url("../../../../../assets/icons/providers/openai.svg") :
         provider-id == "claude_local" || provider-id == "claude" || provider-id == "anthropic" ? @image-url("../../../../../assets/icons/providers/claude.svg") :
         provider-id == "opencode_go" ? @image-url("../../../../../assets/icons/providers/opencode.svg") :
-        provider-id == "grok_bot" ? @image-url("../../../../../assets/icons/providers/grok.svg") :
+        provider-id == "grok_bot" || provider-id == "grok" ? @image-url("../../../../../assets/icons/providers/grok.svg") :
         provider-id == "minimax" ? @image-url("../../../../../assets/icons/providers/minimax.png") :
         provider-id == "workbuddy" ? @image-url("../../../../../assets/icons/providers/workbuddy.svg") :
         provider-id == "kiro" ? @image-url("../../../../../assets/icons/providers/kiro.svg") :

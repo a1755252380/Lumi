@@ -364,7 +364,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
     }
 
     pure function needs-secret(idx: int) -> bool {
-        idx >= 0 && idx != 1 && idx != 12 && idx != 18 && idx < 22
+        idx >= 0 && idx != 1 && idx != 12 && idx != 18 && !(idx >= 22 && idx <= 25) && idx != 27 && idx != 29
     }
 
     pure function needs-endpoint(idx: int) -> bool {
@@ -374,6 +374,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
     pure function endpoint-placeholder(idx: int) -> string {
         if idx == 1 { return "可选：agy.exe 绝对路径（留空自动查找）"; }
         if idx == 3 { return "可选：Google 邮箱或账号序号（默认 0）"; }
+        if idx == 4 { return "可选：cn 或 global（留空使用国内站）"; }
         if idx == 6 || idx == 7 { return "可选：cn 或 global（留空使用默认）"; }
         if idx == 11 { return "可选：https://www.codebuddy.cn 或 workbuddy.cn"; }
         if idx == 12 { return "可选：kiro-auth-token.json 路径（留空自动查找）"; }
@@ -383,14 +384,20 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
         if idx == 23 { return "可选：Codex 用量缓存路径（留空自动查找）"; }
         if idx == 24 { return "可选：Gemini 缓存文件路径（留空自动查找）"; }
         if idx == 25 { return "可选：Antigravity 缓存文件路径（留空自动查找）"; }
-        if idx >= 13 { return "必填：中转站或兼容接口的 HTTPS 地址"; }
+        if idx == 26 { return "可选：cn 或 sgp（留空使用国内站）"; }
+        if idx == 27 { return "可选：cn / intl / cn_team / intl_team（留空默认 cn）"; }
+        if idx == 28 { return "可选：GitHub 企业域名（留空使用 github.com）"; }
+        if idx == 29 { return "可选：arkcli.exe 绝对路径（留空自动查找）"; }
+        if idx == 32 { return "可选：global 或 cn（留空使用 qoder.com）"; }
+        if idx >= 13 && idx <= 17 { return "必填：中转站或兼容接口的 HTTPS 地址"; }
         return "可选：留空使用官方默认接口";
     }
 
     pure function secret-placeholder(idx: int) -> string {
         if idx == 20 || idx == 21 { return "Google OAuth Access Token 或可刷新的凭据 JSON"; }
         if idx == 2 { return "Access Token 或含 access_token / account_id 的 JSON"; }
-        if idx == 3 || idx == 9 { return "浏览器登录态 Cookie 请求头（加密存入 Windows 凭据）"; }
+        if idx == 3 || idx == 9 || idx == 30 || idx == 31 || idx == 32 { return "浏览器登录态 Cookie 请求头（加密存入 Windows 凭据）"; }
+        if idx == 33 { return "Grok CLI access_token 或 grok.com 浏览器 Cookie"; }
         if idx == 11 { return "含 uid 与 access_token / cookie 的 JSON"; }
         return "API Key / Token（仅加密存入 Windows 凭据管理器）";
     }
@@ -404,6 +411,10 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
         if idx == 6 { return "https://open.bigmodel.cn/usercenter/apikeys"; }
         if idx == 7 { return "https://platform.minimaxi.com/"; }
         if idx == 9 { return "https://www.doubao.com/member/quota-management"; }
+        if idx == 30 { return "https://cursor.com/dashboard"; }
+        if idx == 31 { return "https://www.trae.cn/"; }
+        if idx == 32 { return "https://qoder.com/account/usage"; }
+        if idx == 33 { return "https://grok.com/?_s=usage"; }
         return "";
     }
 
@@ -459,6 +470,24 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
         }
         if idx >= 22 && idx <= 25 {
             return "1. 无需 API Key 或 Cookie，直接读取本机已生成的本地额度缓存文件；\n2. 缓存路径留空将自动查找默认缓存位置，也可手动指定具体文件路径；\n3. 点击「验证并连接」立即检查本地缓存，或点击「直接保存」添加到监控列表。";
+        }
+        if idx == 26 {
+            return "1. 在小米 MiMo 平台获取 Token Plan API Key；\n2. 地区可选填 cn（国内，默认）或 sgp（国际），密钥仅发送到所选区域；\n3. 粘贴密钥并点击「验证并连接」。";
+        }
+        if idx == 27 {
+            return "1. 安装并登录阿里云百炼 CLI（bl auth login --console）；\n2. 地区可选填 cn（个人国内，默认）、intl（个人国际）、cn_team（团队国内）或 intl_team（团队国际）；\n3. 无需粘贴密钥，直接点击「验证并连接」。";
+        }
+        if idx == 28 {
+            return "1. 提供已授权 Copilot 的 GitHub OAuth Token；\n2. 企业用户可在接口地址栏填写企业域名（如 ghe.example.com）；\n3. 粘贴 Token 并点击「验证并连接」。";
+        }
+        if idx == 29 {
+            return "1. 安装并登录火山方舟 CLI（arkcli auth login）；\n2. 可留空自动查找 arkcli，或在路径栏填写 arkcli.exe 绝对路径；\n3. 支持读取个人/团队 Coding Plan 与 Agent Plan 额度。";
+        }
+        if idx == 30 || idx == 31 || idx == 32 {
+            return "1. 在浏览器登录对应平台的用量/控制台页面；\n2. 按 F12 → Network（网络）刷新页面，复制请求的完整 Cookie 值（不含 Cookie: 前缀）；\n3. Qoder 可在地区栏填 global（默认）或 cn；粘贴 Cookie 后点击「验证并连接」。";
+        }
+        if idx == 33 {
+            return "1. 优先使用 Grok CLI access_token（可查询 cli-chat-proxy 账单与预付余额）；\n2. 也可粘贴 grok.com 浏览器 Cookie 尝试 gRPC-Web 账单查询；\n3. 粘贴后点击「验证并连接」。";
         }
         return "1. 登录你的中转站后台，进入「令牌管理 / API 令牌」新建或复制 sk-... 令牌；\n2. 接口地址填写中转站根地址（例如 https://api.example.com，不要带 /v1/chat/completions）；\n3. 将令牌粘贴到密钥框并点击「验证并连接」。";
     }
@@ -517,7 +546,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
                 && (root.needs-endpoint(root.selected-provider) || root.show-guide): VerticalLayout {
                 horizontal-stretch: 2;
                 spacing: 4px;
-                Text { text: root.selected-provider == 20 || root.selected-provider == 21 ? "Google Cloud 项目 ID" : root.selected-provider == 1 || root.selected-provider == 18 ? "CLI 路径（可选）" : root.selected-provider >= 22 && root.selected-provider <= 25 ? "缓存路径（可选）" : "接口地址 / 地区 / 路径"; color: Theme.text-primary; font-size: 12px; font-family: Theme.font-sans; }
+                Text { text: root.selected-provider == 20 || root.selected-provider == 21 ? "Google Cloud 项目 ID" : root.selected-provider == 1 || root.selected-provider == 18 || root.selected-provider == 29 ? "CLI 路径（可选）" : root.selected-provider >= 22 && root.selected-provider <= 25 ? "缓存路径（可选）" : "接口地址 / 地区 / 路径"; color: Theme.text-primary; font-size: 12px; font-family: Theme.font-sans; }
                 SettingInput {
                     text <=> root.endpoint-text;
                     placeholder-text: root.endpoint-placeholder(root.selected-provider);
@@ -531,7 +560,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
 
         if root.needs-secret(root.selected-provider): VerticalLayout {
             spacing: 4px;
-            Text { text: root.selected-provider == 20 || root.selected-provider == 21 ? "Google OAuth 凭据" : root.selected-provider == 3 ? "登录 Cookie" : "API Key / 凭据"; color: Theme.text-primary; font-size: 12px; font-family: Theme.font-sans; }
+            Text { text: root.selected-provider == 20 || root.selected-provider == 21 ? "Google OAuth 凭据" : root.selected-provider == 3 || root.selected-provider == 9 || root.selected-provider == 30 || root.selected-provider == 31 || root.selected-provider == 32 ? "登录 Cookie" : "API Key / 凭据"; color: Theme.text-primary; font-size: 12px; font-family: Theme.font-sans; }
             SettingInput {
                 text <=> root.secret-text;
                 placeholder-text: root.secret-placeholder(root.selected-provider);

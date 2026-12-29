@@ -221,7 +221,8 @@ pub(crate) fn workbuddy(
             _ => continue,
         };
         if let Some(amount) = number(&row["CycleRemainCapacity"]).filter(|n| *n > 0.0) {
-            items.push(balance(source, label, amount, "积分", None, [62, 159, 223]));
+            let expires = reset(&row["CycleEndTime"]).or_else(|| reset(&row["ExpireTime"]));
+            items.push(balance(source, label, amount, "积分", expires, [62, 159, 223]));
         }
     }
     Ok(items)

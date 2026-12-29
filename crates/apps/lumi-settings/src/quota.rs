@@ -51,6 +51,14 @@ pub(super) const PROVIDERS: &[ProviderSpec] = &[
     ProviderSpec { id: "codex_local", label: "Codex 本地缓存", needs_secret: false, needs_endpoint: false, accent: [16, 163, 127] },
     ProviderSpec { id: "gemini_local", label: "Gemini 本地缓存", needs_secret: false, needs_endpoint: false, accent: [66, 133, 244] },
     ProviderSpec { id: "antigravity_local", label: "Antigravity 本地缓存", needs_secret: false, needs_endpoint: false, accent: [95, 146, 230] },
+    ProviderSpec { id: "mimo", label: "小米 MiMo", needs_secret: true, needs_endpoint: false, accent: [255, 105, 0] },
+    ProviderSpec { id: "alibaba_token_plan", label: "阿里百炼 Token Plan", needs_secret: false, needs_endpoint: false, accent: [255, 106, 0] },
+    ProviderSpec { id: "copilot", label: "GitHub Copilot", needs_secret: true, needs_endpoint: false, accent: [36, 41, 47] },
+    ProviderSpec { id: "volcengine_ark", label: "火山方舟", needs_secret: false, needs_endpoint: false, accent: [22, 100, 255] },
+    ProviderSpec { id: "cursor", label: "Cursor", needs_secret: true, needs_endpoint: false, accent: [31, 41, 55] },
+    ProviderSpec { id: "trae_cn", label: "Trae CN", needs_secret: true, needs_endpoint: false, accent: [16, 185, 129] },
+    ProviderSpec { id: "qoder", label: "Qoder", needs_secret: true, needs_endpoint: false, accent: [139, 92, 246] },
+    ProviderSpec { id: "grok", label: "Grok", needs_secret: true, needs_endpoint: false, accent: [30, 30, 30] },
 ];
 
 pub(super) enum ConnectOutcome {
@@ -684,5 +692,23 @@ mod tests {
             account_labels(&sources),
             vec!["Antigravity CLI", "Codex CLI", "主力 Codex"]
         );
+    }
+
+    #[test]
+    fn new_cli_and_secret_providers_enforce_credential_rules() {
+        for id in ["alibaba_token_plan", "volcengine_ark"] {
+            let index = PROVIDERS.iter().position(|spec| spec.id == id).unwrap();
+            let source = QuotaPreview::default()
+                .start_connect(index, "", "", "ignored", false, 0)
+                .unwrap()
+                .unwrap();
+            assert_eq!(source.provider, id);
+            assert!(source.credential.is_none());
+        }
+        for id in ["mimo", "copilot", "cursor", "trae_cn", "qoder", "grok"] {
+            let index = PROVIDERS.iter().position(|spec| spec.id == id).unwrap();
+            let result = QuotaPreview::default().start_connect(index, "", "", "", false, 0);
+            assert_eq!(result.unwrap_err(), "请输入 API Key、Token 或 Cookie");
+        }
     }
 }

@@ -201,6 +201,12 @@ impl Candidate {
     pub fn config(&self) -> io::Result<PluginConfig> {
         match read_json::<PluginConfig>(&self.config_path, MAX_MANIFEST_BYTES) {
             Ok(mut config) if config.schema_version == 1 => {
+                // 旧版星语仍可使用原设置。新版只在读取时忽略废弃字段，不重写用户文件。
+                if self.manifest.id == "tarot"
+                    && !self.manifest.settings_schema.iter().any(|field| field.key == "fetch_rws_images")
+                {
+                    config.values.remove("fetch_rws_images");
+                }
                 // 仅忽略新版序曲移除的键，旧插件和其他未知字段仍按原清单校验。
                 if self.manifest.id == "startup" {
                     for key in [
@@ -290,4 +296,25 @@ pub(crate) fn random_suffix() -> io::Result<String> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|err| io::Error::other(err.to_string()))?;
     Ok(format!("{:032x}", u128::from_ne_bytes(bytes)))
+}
+
+#[test]
+fn tarot_ignores_only_retired_artwork_setting_without_rewriting_config() {
+    let root = std::env::temp_dir().join(format!("tarot-config-{}", random_suffix().unwrap()));
+    let dir = root.join("plugins/tarot");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("manifest.json"), include_str!("../../../plugins/plugin-tarot/manifest.json")).unwrap();
+    fs::write(dir.join("plugin-tarot.exe"), []).unwrap();
+    let path = dir.join("config.json");
+    let old = r#"{"schema_version":1,"revision":7,"values":{"fetch_rws_images":true,"use_host_ai":false}}"#;
+    fs::write(&path, old).unwrap();
+    let candidate = load_installed_candidates(&root).unwrap().remove("tarot").unwrap();
+    let cfg = candidate.effective_config().unwrap();
+    assert_eq!(cfg.revision, 7);
+    assert_eq!(cfg.values["use_host_ai"], false);
+    assert!(!cfg.values.contains_key("fetch_rws_images"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), old);
+    fs::write(&path, old.replace("fetch_rws_images", "unexpected")).unwrap();
+    assert!(candidate.effective_config().is_err());
+    fs::remove_dir_all(root).unwrap();
 }

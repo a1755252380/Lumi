@@ -1,5 +1,7 @@
 //! 正式聊天只使用保存后的配置。配置、凭据和网络请求都在工作线程处理。
 mod window;
+mod avatar;
+mod emoji;
 use crate::MemoryRow;
 use crate::chat_memory::{Vault, date};
 use crate::{
@@ -50,9 +52,27 @@ impl ChatHost for SettingsCenter {
         self.global::<ChatState>()
     }
     fn apply_profile_theme(&self, _dark: bool, _accent: i32) {}
-    fn refresh_face(&self) {}
+    fn refresh_face(&self) {
+        crate::native::request_chat_face();
+    }
     fn open_ai_settings(&self) {
         self.global::<crate::Settings>().invoke_navigate(13);
+    }
+}
+
+pub(crate) fn render_face(chat: ChatState<'_>, dark: bool, face: lumi_core::settings_ipc::ChatFaceSync) {
+    let Some(artwork) = face.expression.and_then(|idx| lumi_core::expressions::FACES.get(idx)) else {
+        chat.set_has_island_face(false);
+        return;
+    };
+    let ink = if dark { "#FFFFFF" } else { "#141417" };
+    if let Ok(image) =
+        slint::Image::load_from_svg_data(artwork.svg_frame(ink, face.frame).as_bytes())
+    {
+        chat.set_island_face(image);
+        chat.set_has_island_face(true);
+    } else {
+        chat.set_has_island_face(false);
     }
 }
 
@@ -279,6 +299,7 @@ impl Session {
                     kind: it.kind.into(),
                     mine: it.mine,
                     body: it.body.as_str().into(),
+                    parts: emoji::parts(&it.body),
                     quote_id: qid,
                     quote_sender: qsender.into(),
                     quote_text: qtext.into(),
@@ -1352,6 +1373,8 @@ fn action_with_archive<H: ChatHost>(
         return;
     }
     if action == "reload" {
+        avatar::load(ui);
+        ui.refresh_face();
         s.epoch += 1;
         s.workers += 1;
         let id = s.epoch;
@@ -1801,6 +1824,8 @@ fn sync_island_bubbles<H: ChatHost>(ui: &H, state: &Shared) {
 }
 
 fn bind_core<H: ChatHost>(ui: &H, state: &Shared) {
+    avatar::bind(ui);
+    emoji::bind(ui);
     let alarm = slint::Timer::default();
     let bubble_timer = slint::Timer::default();
     let weak_b = ui.as_weak();
@@ -2157,6 +2182,27 @@ mod tests {
         );
         assert_eq!(ui.chat().get_lines().row_count(), 4);
         render("chat", 544, 720);
+        emoji::bind(&ui);
+        let saved = ui.chat().get_lines();
+        let examples = ["晚安 捂脸", "嗯", "[捂脸]【旺柴】一起玩", "这是一条稍长的消息"];
+        let rows = examples.iter().enumerate().map(|(i, &text)| ChatLine {
+            id: i as i32,
+            kind: "msg".into(),
+            mine: i % 2 == 1,
+            body: text.into(),
+            parts: emoji::parts(text),
+            ..Default::default()
+        }).collect::<Vec<_>>();
+        ui.chat().set_lines(ModelRc::new(VecModel::from(rows)));
+        render("chat-emoji", 544, 720);
+        click(446., 27.);
+        render("chat-info", 544, 720);
+        click(10., 100.);
+        click(88., 598.);
+        render("chat-picker", 544, 720);
+        click(10., 100.);
+        render("chat-emoji-wide", 1150, 790);
+        ui.chat().set_lines(saved);
         ui.global::<Theme>().set_dark_mode(true);
         deliver(
             "今天有点累",

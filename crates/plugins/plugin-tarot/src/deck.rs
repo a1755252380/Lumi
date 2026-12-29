@@ -10,8 +10,6 @@ pub struct TarotCard {
     pub en: String,
     pub elem: &'static str,
     pub good: bool,
-    pub wiki_url: String,
-    pub st_url: String,
     pub up_kw: &'static str,
     pub rev_kw: &'static str,
     pub up_tip: &'static str,
@@ -111,32 +109,32 @@ impl SpreadKind {
 
 type MajorRow = (
     &'static str, &'static str, &'static str, &'static str, bool,
-    &'static str, &'static str, &'static str, &'static str, &'static str, &'static str,
+    &'static str, &'static str, &'static str, &'static str,
 );
 
 const MAJOR_RAW: &[MajorRow] = &[
-    ("0", "愚者", "The Fool", "风", true, "RWS_Tarot_00_Fool.jpg", "ar00", "新起点 · 信任直觉 · 无畏自由", "鲁莽 · 犹豫不前 · 忽视风险", "保持轻盈与好奇，顺着直觉勇敢迈出第一步。", "先看清脚下细节与边界，再决定步伐。"),
-    ("I", "魔术师", "The Magician", "风", true, "RWS_Tarot_01_Magician.jpg", "ar01", "行动力 · 显化创造 · 资源齐备", "精力分散 · 缺乏落地 · 自我怀疑", "所需条件已齐备，此刻适合主动把想法变成现实。", "收拢分散的注意力，先专注落定一件事。"),
-    ("II", "女祭司", "The High Priestess", "水", false, "RWS_Tarot_02_High_Priestess.jpg", "ar02", "直觉洞察 · 静观其变 · 潜意识", "信息遮蔽 · 忽略内心 · 思绪焦躁", "答案藏在安静的直觉深处，不必急于对外表态。", "暂时远离外界杂音，给自己留一段独处沉淀。"),
-    ("III", "皇后", "The Empress", "土", true, "RWS_Tarot_03_Empress.jpg", "ar03", "丰盛滋养 · 创造力 · 温柔生长", "过度付出 · 停滞感 · 忽略自我", "用温和与耐心滋养当下，美好的成果正自然成熟。", "先把精力收回来照顾自己，再顾及他人的期待。"),
-    ("IV", "皇帝", "The Emperor", "火", false, "RWS_Tarot_04_Emperor.jpg", "ar04", "秩序掌控 · 稳固根基 · 果断边界", "过度固执 · 控制欲强 · 缺乏弹性", "建立清晰的规则与执行计划，稳扎稳打最见成效。", "适当放松紧绷的控制欲，给变化留出一点弹性。"),
-    ("V", "教皇", "The Hierophant", "土", false, "RWS_Tarot_05_Hierophant.jpg", "ar05", "成熟经验 · 导师指引 · 稳妥传承", "打破常规 · 独立思考 · 摆脱束缚", "借鉴成熟的方法或请教前辈，能帮你少走弯路。", "不必盲从既有框架，大胆走出属于自己的节奏。"),
-    ("VI", "恋人", "The Lovers", "风", true, "RWS_Tarot_06_Lovers.jpg", "ar06", "真诚契合 · 内心抉择 · 价值共鸣", "立场分歧 · 摇摆不定 · 价值冲突", "忠于内心真正认同的价值，做出坦诚而笃定的选择。", "先厘清自己最在乎的底线，再谈妥协与沟通。"),
-    ("VII", "战车", "The Chariot", "水", true, "RWS_Tarot_07_Chariot.jpg", "ar07", "意志突破 · 掌控方向 · 势如破竹", "方向偏离 · 情绪急躁 · 失去节奏", "目标既已清晰，集中意志果断推进，终将破局。", "先校准方向再踩油门，避免被焦躁带偏节奏。"),
-    ("VIII", "力量", "Strength", "火", true, "RWS_Tarot_08_Strength.jpg", "ar08", "以柔克刚 · 内在笃定 · 温柔勇气", "能量疲惫 · 自我消耗 · 信心不足", "用温和而坚定的耐心去化解阻力，远胜硬碰硬。", "允许自己暂时放慢喘息，恢复元气比硬撑重要。"),
-    ("IX", "隐者", "The Hermit", "土", false, "RWS_Tarot_09_Hermit.jpg", "ar09", "向内沉淀 · 独立思考 · 提灯寻路", "过度孤立 · 逃避现实 · 封闭内心", "放慢外部喧嚣，向内梳理会让你看清真正方向。", "别把所有重担都闷在心里，适度向外界敞开。"),
-    ("X", "命运之轮", "Wheel of Fortune", "火", true, "RWS_Tarot_10_Wheel_of_Fortune.jpg", "ar10", "转机降临 · 周期更迭 · 顺势而为", "暂时阻力 · 节奏延迟 · 抗拒变化", "顺应正在展开的转折窗口，借势而行会事半功倍。", "低谷只是周期的过渡，稳住心态静待轮盘回转。"),
-    ("XI", "正义", "Justice", "风", false, "RWS_Tarot_11_Justice.jpg", "ar11", "客观公正 · 清晰权衡 · 因果明朗", "天平失衡 · 情绪偏见 · 回避责任", "回归事实与理性权衡，公正的答案自会浮现。", "检视是否有被情绪遮蔽的盲区，重新校准判断。"),
-    ("XII", "倒吊人", "The Hanged Man", "水", false, "RWS_Tarot_12_Hanged_Man.jpg", "ar12", "换位顿悟 · 主动暂停 · 破局视角", "无谓僵持 · 拖延消耗 · 执念不放", "换个颠倒的视角审视现状，暂时的停顿正是在蓄力。", "若旧路已明显走不通，果断松手跳出僵局。"),
-    ("XIII", "死神", "Death", "水", false, "RWS_Tarot_13_Death.jpg", "ar13", "深刻蜕变 · 告别旧局 · 迎来新生", "恋旧不舍 · 抗拒结束 · 迟滞停摆", "干净利落地告别已耗尽的旧阶段，新秩序才会腾出空间。", "放下对过往惯性的执着，真正的蜕变就在眼前。"),
-    ("XIV", "节制", "Temperance", "火", true, "RWS_Tarot_14_Temperance.jpg", "ar14", "平衡融合 · 循序渐进 · 内心疗愈", "节奏失调 · 急于求成 · 情绪极端", "不疾不徐地调和各方节奏，平稳推进就是最快。", "收敛极端念头，先恢复日常作息与内在平衡。"),
-    ("XV", "恶魔", "The Devil", "土", false, "RWS_Tarot_15_Devil.jpg", "ar15", "觉察执念 · 欲望诱惑 · 看清束缚", "挣脱松绑 · 清醒自救 · 重获自由", "看清是什么焦虑或欲望在牵动你，觉察本身就是松绑。", "你正在摆脱消耗性的旧惯性，继续保持清醒。"),
-    ("XVI", "高塔", "The Tower", "火", false, "RWS_Tarot_16_Tower.jpg", "ar16", "打破假象 · 突发顿悟 · 推倒重建", "内在震荡 · 延迟变动 · 主动缓冲", "旧框架的松动是为了让你重建更真实稳固的未来。", "主动做小步修正，远胜被动等待剧烈变化。"),
-    ("XVII", "星星", "The Star", "风", true, "RWS_Tarot_17_Star.jpg", "ar17", "澄明希望 · 深度疗愈 · 灵感涌现", "信心动摇 · 暂时疲惫 · 自我设限", "前路正变得清澈明朗，保持信任与温柔的期待。", "别因一时低迷否定自己，指引你的微光一直都在。"),
-    ("XVIII", "月亮", "The Moon", "水", false, "RWS_Tarot_18_Moon.jpg", "ar18", "迷雾敏锐 · 潜意识浮现 · 审慎核实", "迷雾渐散 · 真相浮现 · 情绪释怀", "局面仍有隐匿信息，先耐心观察核实再做判断。", "笼罩的困惑正在消退，真实情况很快水落石出。"),
-    ("XIX", "太阳", "The Sun", "火", true, "RWS_Tarot_19_Sun.jpg", "ar19", "明朗喜悦 · 坦荡成功 · 温暖收获", "短暂云翳 · 过度乐观 · 延迟兑现", "局势温暖而清晰，大方展现自己并享受应得的成果。", "好消息只是稍微晚一点，保持踏实即可顺利兑现。"),
-    ("XX", "审判", "Judgement", "火", true, "RWS_Tarot_20_Judgement.jpg", "ar20", "清醒觉醒 · 复盘跃升 · 聆听召唤", "自我苛责 · 犹豫迟疑 · 错失信号", "总结过往的回响，你已准备好迈向全新的阶段。", "不必反复苛责过去，接纳当下就能重新启航。"),
-    ("XXI", "世界", "The World", "土", true, "RWS_Tarot_21_World.jpg", "ar21", "圆满达成 · 完整闭环 · 新周期开启", "临门一脚 · 收尾未完 · 延迟完结", "一段重要旅程迎来圆满收官，值得安心庆祝并展望新章。", "距离圆满只差最后一步，把收尾细节补齐即可。"),
+    ("0", "愚者", "The Fool", "风", true, "新起点 · 信任直觉 · 无畏自由", "鲁莽 · 犹豫不前 · 忽视风险", "保持轻盈与好奇，顺着直觉勇敢迈出第一步。", "先看清脚下细节与边界，再决定步伐。"),
+    ("I", "魔术师", "The Magician", "风", true, "行动力 · 显化创造 · 资源齐备", "精力分散 · 缺乏落地 · 自我怀疑", "所需条件已齐备，此刻适合主动把想法变成现实。", "收拢分散的注意力，先专注落定一件事。"),
+    ("II", "女祭司", "The High Priestess", "水", false, "直觉洞察 · 静观其变 · 潜意识", "信息遮蔽 · 忽略内心 · 思绪焦躁", "答案藏在安静的直觉深处，不必急于对外表态。", "暂时远离外界杂音，给自己留一段独处沉淀。"),
+    ("III", "皇后", "The Empress", "土", true, "丰盛滋养 · 创造力 · 温柔生长", "过度付出 · 停滞感 · 忽略自我", "用温和与耐心滋养当下，美好的成果正自然成熟。", "先把精力收回来照顾自己，再顾及他人的期待。"),
+    ("IV", "皇帝", "The Emperor", "火", false, "秩序掌控 · 稳固根基 · 果断边界", "过度固执 · 控制欲强 · 缺乏弹性", "建立清晰的规则与执行计划，稳扎稳打最见成效。", "适当放松紧绷的控制欲，给变化留出一点弹性。"),
+    ("V", "教皇", "The Hierophant", "土", false, "成熟经验 · 导师指引 · 稳妥传承", "打破常规 · 独立思考 · 摆脱束缚", "借鉴成熟的方法或请教前辈，能帮你少走弯路。", "不必盲从既有框架，大胆走出属于自己的节奏。"),
+    ("VI", "恋人", "The Lovers", "风", true, "真诚契合 · 内心抉择 · 价值共鸣", "立场分歧 · 摇摆不定 · 价值冲突", "忠于内心真正认同的价值，做出坦诚而笃定的选择。", "先厘清自己最在乎的底线，再谈妥协与沟通。"),
+    ("VII", "战车", "The Chariot", "水", true, "意志突破 · 掌控方向 · 势如破竹", "方向偏离 · 情绪急躁 · 失去节奏", "目标既已清晰，集中意志果断推进，终将破局。", "先校准方向再踩油门，避免被焦躁带偏节奏。"),
+    ("VIII", "力量", "Strength", "火", true, "以柔克刚 · 内在笃定 · 温柔勇气", "能量疲惫 · 自我消耗 · 信心不足", "用温和而坚定的耐心去化解阻力，远胜硬碰硬。", "允许自己暂时放慢喘息，恢复元气比硬撑重要。"),
+    ("IX", "隐者", "The Hermit", "土", false, "向内沉淀 · 独立思考 · 提灯寻路", "过度孤立 · 逃避现实 · 封闭内心", "放慢外部喧嚣，向内梳理会让你看清真正方向。", "别把所有重担都闷在心里，适度向外界敞开。"),
+    ("X", "命运之轮", "Wheel of Fortune", "火", true, "转机降临 · 周期更迭 · 顺势而为", "暂时阻力 · 节奏延迟 · 抗拒变化", "顺应正在展开的转折窗口，借势而行会事半功倍。", "低谷只是周期的过渡，稳住心态静待轮盘回转。"),
+    ("XI", "正义", "Justice", "风", false, "客观公正 · 清晰权衡 · 因果明朗", "天平失衡 · 情绪偏见 · 回避责任", "回归事实与理性权衡，公正的答案自会浮现。", "检视是否有被情绪遮蔽的盲区，重新校准判断。"),
+    ("XII", "倒吊人", "The Hanged Man", "水", false, "换位顿悟 · 主动暂停 · 破局视角", "无谓僵持 · 拖延消耗 · 执念不放", "换个颠倒的视角审视现状，暂时的停顿正是在蓄力。", "若旧路已明显走不通，果断松手跳出僵局。"),
+    ("XIII", "死神", "Death", "水", false, "深刻蜕变 · 告别旧局 · 迎来新生", "恋旧不舍 · 抗拒结束 · 迟滞停摆", "干净利落地告别已耗尽的旧阶段，新秩序才会腾出空间。", "放下对过往惯性的执着，真正的蜕变就在眼前。"),
+    ("XIV", "节制", "Temperance", "火", true, "平衡融合 · 循序渐进 · 内心疗愈", "节奏失调 · 急于求成 · 情绪极端", "不疾不徐地调和各方节奏，平稳推进就是最快。", "收敛极端念头，先恢复日常作息与内在平衡。"),
+    ("XV", "恶魔", "The Devil", "土", false, "觉察执念 · 欲望诱惑 · 看清束缚", "挣脱松绑 · 清醒自救 · 重获自由", "看清是什么焦虑或欲望在牵动你，觉察本身就是松绑。", "你正在摆脱消耗性的旧惯性，继续保持清醒。"),
+    ("XVI", "高塔", "The Tower", "火", false, "打破假象 · 突发顿悟 · 推倒重建", "内在震荡 · 延迟变动 · 主动缓冲", "旧框架的松动是为了让你重建更真实稳固的未来。", "主动做小步修正，远胜被动等待剧烈变化。"),
+    ("XVII", "星星", "The Star", "风", true, "澄明希望 · 深度疗愈 · 灵感涌现", "信心动摇 · 暂时疲惫 · 自我设限", "前路正变得清澈明朗，保持信任与温柔的期待。", "别因一时低迷否定自己，指引你的微光一直都在。"),
+    ("XVIII", "月亮", "The Moon", "水", false, "迷雾敏锐 · 潜意识浮现 · 审慎核实", "迷雾渐散 · 真相浮现 · 情绪释怀", "局面仍有隐匿信息，先耐心观察核实再做判断。", "笼罩的困惑正在消退，真实情况很快水落石出。"),
+    ("XIX", "太阳", "The Sun", "火", true, "明朗喜悦 · 坦荡成功 · 温暖收获", "短暂云翳 · 过度乐观 · 延迟兑现", "局势温暖而清晰，大方展现自己并享受应得的成果。", "好消息只是稍微晚一点，保持踏实即可顺利兑现。"),
+    ("XX", "审判", "Judgement", "火", true, "清醒觉醒 · 复盘跃升 · 聆听召唤", "自我苛责 · 犹豫迟疑 · 错失信号", "总结过往的回响，你已准备好迈向全新的阶段。", "不必反复苛责过去，接纳当下就能重新启航。"),
+    ("XXI", "世界", "The World", "土", true, "圆满达成 · 完整闭环 · 新周期开启", "临门一脚 · 收尾未完 · 延迟完结", "一段重要旅程迎来圆满收官，值得安心庆祝并展望新章。", "距离圆满只差最后一步，把收尾细节补齐即可。"),
 ];
 
 type MinorRank = (
@@ -149,8 +147,6 @@ struct SuitSpec {
     cn: &'static str,
     en: &'static str,
     elem: &'static str,
-    wiki_prefix: &'static str,
-    st_prefix: &'static str,
     ranks: &'static [MinorRank],
 }
 
@@ -223,13 +219,12 @@ const PENTACLES_RANKS: &[MinorRank] = &[
 ];
 
 const SUITS: &[SuitSpec] = &[
-    SuitSpec { key: "wands", cn: "权杖", en: "Wands", elem: "火", wiki_prefix: "Wands", st_prefix: "wa", ranks: WANDS_RANKS },
-    SuitSpec { key: "cups", cn: "圣杯", en: "Cups", elem: "水", wiki_prefix: "Cups", st_prefix: "cu", ranks: CUPS_RANKS },
-    SuitSpec { key: "swords", cn: "宝剑", en: "Swords", elem: "风", wiki_prefix: "Swords", st_prefix: "sw", ranks: SWORDS_RANKS },
-    SuitSpec { key: "pentacles", cn: "星币", en: "Pentacles", elem: "土", wiki_prefix: "Pents", st_prefix: "pe", ranks: PENTACLES_RANKS },
+    SuitSpec { key: "wands", cn: "权杖", en: "Wands", elem: "火", ranks: WANDS_RANKS },
+    SuitSpec { key: "cups", cn: "圣杯", en: "Cups", elem: "水", ranks: CUPS_RANKS },
+    SuitSpec { key: "swords", cn: "宝剑", en: "Swords", elem: "风", ranks: SWORDS_RANKS },
+    SuitSpec { key: "pentacles", cn: "星币", en: "Pentacles", elem: "土", ranks: PENTACLES_RANKS },
 ];
 
-const ST_RANK_CODES: &[&str] = &["ac", "02", "03", "04", "05", "06", "07", "08", "09", "10", "pa", "kn", "qu", "ki"];
 const MINOR_NUMS: &[&str] = &["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "P", "Kn", "Q", "K"];
 
 pub fn build_base_deck() -> Vec<TarotCard> {
@@ -245,12 +240,10 @@ pub fn build_base_deck() -> Vec<TarotCard> {
             en: m.2.to_string(),
             elem: m.3,
             good: m.4,
-            wiki_url: format!("https://commons.wikimedia.org/wiki/Special:FilePath/{}?width=380", m.5),
-            st_url: format!("https://www.sacred-texts.com/tarot/pkt/img/{}.jpg", m.6),
-            up_kw: m.7,
-            rev_kw: m.8,
-            up_tip: m.9,
-            rev_tip: m.10,
+            up_kw: m.5,
+            rev_kw: m.6,
+            up_tip: m.7,
+            rev_tip: m.8,
         });
     }
 
@@ -265,16 +258,6 @@ pub fn build_base_deck() -> Vec<TarotCard> {
                 en: format!("{} of {}", r.1, s.en),
                 elem: s.elem,
                 good: r.2,
-                wiki_url: format!(
-                    "https://commons.wikimedia.org/wiki/Special:FilePath/{}{:02}.jpg?width=380",
-                    s.wiki_prefix,
-                    idx + 1
-                ),
-                st_url: format!(
-                    "https://www.sacred-texts.com/tarot/pkt/img/{}{}.jpg",
-                    s.st_prefix,
-                    ST_RANK_CODES[idx]
-                ),
                 up_kw: r.3,
                 rev_kw: r.4,
                 up_tip: r.5,

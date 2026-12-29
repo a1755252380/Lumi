@@ -7,7 +7,6 @@ mod lunar;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
@@ -20,7 +19,7 @@ use slint::{
     SharedString, Timer, TimerMode, VecModel,
 };
 
-use crate::artwork::{fetch_rws_rgba, render_fallback_image, try_load_local_card_image};
+use crate::artwork::{load_card_rgba, render_fallback_image};
 use crate::deck::{
     build_host_ai_prompt, build_offline_synthesis, create_shuffled_deck, physical_cut, DeckEntry,
     DrawnSlot, SpreadKind,
@@ -98,7 +97,6 @@ impl Default for TableCardSpring {
 
 struct AppState {
     config: TarotConfig,
-    cache_dir: Option<PathBuf>,
     host_connected: bool,
     lunar_name: &'static str,
     stage: &'static str,
@@ -155,7 +153,6 @@ impl AppState {
 
         Self {
             config: TarotConfig::default(),
-            cache_dir: None,
             host_connected,
             lunar_name,
             stage: "setup",
@@ -736,14 +733,13 @@ fn start_offline_reading(
     set_mood(win, state, "(-ω-)", "深度推演中");
 }
 
-fn spawn_card_image_fetch(
+fn spawn_card_image_load(
     tx_img: Sender<LoadedCardImage>,
     slot_idx: usize,
     card: deck::TarotCard,
-    cache_dir: Option<PathBuf>,
 ) {
     thread::spawn(move || {
-        if let Some((width, height, rgba)) = fetch_rws_rgba(&card, cache_dir.as_ref()) {
+        if let Some((width, height, rgba)) = load_card_rgba(&card) {
             let _ = tx_img.send(LoadedCardImage {
                 slot_idx,
                 card_id: card.id,
@@ -755,13 +751,6 @@ fn spawn_card_image_fetch(
     });
 }
 
-fn bytemuck_rgba_slice(bytes: &[u8]) -> Vec<Rgba8Pixel> {
-    bytes
-        .as_chunks::<4>().0.iter()
-        .map(|c| Rgba8Pixel::new(c[0], c[1], c[2], c[3]))
-        .collect()
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ipc = spawn_ipc_bridge();
     let host_connected = ipc.connected;
@@ -769,18 +758,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 延迟创建 Slint 窗口：在宿主模式下收到显式打开/嵌入指令前，保持纯 Headless 等待，
     // 绝不初始化 Slint 图形上下文，避免后台静置占用 30+ MB 内存。
     let mut initial_cfg: Option<TarotConfig> = None;
-    let mut initial_cache_dir: Option<PathBuf> = None;
     let mut initial_light: Option<bool> = None;
     let mut first_show_cmd: Option<HostToUi> = None;
 
     if host_connected {
         while let Ok(msg) = ipc.rx_from_host.recv() {
             match msg {
-                HostToUi::Init { config, data_dir, cache_dir } => {
+                HostToUi::Init { config, .. } => {
                     initial_cfg = Some(config);
-                    initial_cache_dir = cache_dir
-                        .map(|d| d.join("card-cache"))
-                        .or_else(|| data_dir.map(|d| d.join("card-cache")));
                 }
                 HostToUi::ApplyConfig(config) => {
                     initial_cfg = Some(config);
@@ -820,7 +805,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(config) = initial_cfg {
         let mut s = state.borrow_mut();
-        s.cache_dir = initial_cache_dir;
         s.spread = SpreadKind::from_key(&config.default_spread);
         win.set_enable_dust(config.enable_dust);
         s.config = config;
@@ -1151,12 +1135,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // 1. Drain IPC messages from Lumi host
             while let Ok(msg) = rx_host.borrow().try_recv() {
                 match msg {
-                    HostToUi::Init { config, data_dir, cache_dir } => {
+                    HostToUi::Init { config, .. } => {
                         let mut s = st.borrow_mut();
                         w.set_ai_available(s.host_connected && config.use_host_ai);
-                        s.cache_dir = cache_dir
-                            .map(|d| d.join("card-cache"))
-                            .or_else(|| data_dir.map(|d| d.join("card-cache")));
                         s.spread = SpreadKind::from_key(&config.default_spread);
                         w.set_enable_dust(config.enable_dust);
                         sync_rec_chips(&w, s.spread);
@@ -1254,8 +1235,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .unwrap_or(false)
                 {
                     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(loaded.width, loaded.height);
-                    buf.make_mut_slice()
-                        .copy_from_slice(&bytemuck_rgba_slice(&loaded.rgba));
+                    buf.make_mut_bytes().copy_from_slice(&loaded.rgba);
                     s.slot_images
                         .insert(loaded.slot_idx, Image::from_rgba8(buf));
                     img_updated = true;
@@ -1431,21 +1411,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 if let Some(entry) = s.deck.get(deck_idx).cloned() {
                     let label = s.spread.slot_labels()[slot_idx];
-                    let card_clone = entry.card.clone();
-
-                    // Instant local-first image load (`assets/cards/` or cache)
-                    if let Some(local_img) =
-                        try_load_local_card_image(&card_clone, s.cache_dir.as_ref())
-                    {
-                        s.slot_images.insert(slot_idx, local_img);
-                    } else if s.config.fetch_rws_images {
-                        spawn_card_image_fetch(
-                            tx_img_c.clone(),
-                            slot_idx,
-                            card_clone,
-                            s.cache_dir.clone(),
-                        );
-                    }
+                    // 落牌时按需读取并解码，避免阻塞翻牌动画或预加载全副牌。
+                    spawn_card_image_load(
+                        tx_img_c.clone(),
+                        slot_idx,
+                        entry.card.clone(),
+                    );
 
                     s.drawn_slots.push(DrawnSlot {
                         slot_index: slot_idx,
@@ -1588,7 +1559,6 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.default_spread, "single");
         assert!(cfg.enable_dust);
-        assert!(cfg.fetch_rws_images);
         assert!(cfg.use_host_ai);
     }
 

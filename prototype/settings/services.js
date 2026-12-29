@@ -443,6 +443,7 @@ function chatBody() {
       conversation(id) +
       actions(
         ["记忆", "memory"],
+        ...(currentSettings ? [["信息", "chatInfo"]] : []),
         ["查看约定", "plans"],
         ["新会话", "session"],
         [v.temporary ? "退出临时聊天" : "进入临时聊天", "temporary"],

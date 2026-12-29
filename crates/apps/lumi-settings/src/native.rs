@@ -95,6 +95,7 @@ pub struct MessageHost {
     pub hwnd: HWND,
     pub preview_state: u32,
     pub open_salary: u32,
+    pub chat_face: u32,
     preview_request: u32,
 }
 
@@ -121,6 +122,7 @@ impl MessageHost {
             Ok(Self {
                 hwnd,
                 preview_state: RegisterWindowMessageW(PREVIEW_STATE),
+                chat_face: RegisterWindowMessageW(lumi_core::settings_ipc::CHAT_FACE),
                 open_salary: RegisterWindowMessageW(OPEN_SALARY_SETTINGS),
                 preview_request: RegisterWindowMessageW(PREVIEW_REQUEST),
             })
@@ -152,6 +154,11 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 pub fn post(hwnd: usize, msg: u32) {
     let _ = unsafe { PostMessageW(HWND(hwnd as *mut _), msg, WPARAM(0), LPARAM(0)) };
+}
+
+pub(crate) fn request_chat_face() {
+    let msg = unsafe { RegisterWindowMessageW(lumi_core::settings_ipc::CHAT_FACE) };
+    post_to_resident(msg, 0, LPARAM(0));
 }
 
 fn post_to_resident(message: u32, value: usize, lp: LPARAM) -> bool {
@@ -375,6 +382,10 @@ pub fn pick_theme_bundle_file() -> Option<std::path::PathBuf> {
         "导入 Lumi 桌面方案",
         "Lumi 桌面方案 (*.lumitheme;*.json)\0*.lumitheme;*.json\0\0",
     )
+}
+
+pub fn pick_chat_avatar() -> Option<std::path::PathBuf> {
+    pick_data_file("选择聊天头像", "头像图片\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0\0")
 }
 
 pub fn pick_background_image_file() -> Option<std::path::PathBuf> {

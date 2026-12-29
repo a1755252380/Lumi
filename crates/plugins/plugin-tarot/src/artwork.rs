@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
@@ -29,36 +28,11 @@ pub fn local_card_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Synchronously checks local `assets/cards/` and `card-cache/` for instant zero-latency load.
-pub fn try_load_local_card_image(card: &TarotCard, cache_dir: Option<&PathBuf>) -> Option<Image> {
-    if let Some((w, h, rgba)) = try_load_local_rgba(card, cache_dir) {
-        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
-        let pixels: Vec<Rgba8Pixel> = rgba
-            .as_chunks::<4>().0.iter()
-            .map(|c| Rgba8Pixel::new(c[0], c[1], c[2], c[3]))
-            .collect();
-        buf.make_mut_slice().copy_from_slice(&pixels);
-        return Some(Image::from_rgba8(buf));
-    }
-    None
-}
-
-fn try_load_local_rgba(card: &TarotCard, cache_dir: Option<&PathBuf>) -> Option<(u32, u32, Vec<u8>)> {
-    // Layer 1: User-placed / bundled `assets/cards/<id>.jpg|.png`
-    for dir in local_card_dirs() {
-        if let Some(decoded) = try_read_card_in_dir(&dir, &card.id) {
-            return Some(decoded);
-        }
-    }
-
-    // Layer 2: Plugin runtime cache `data_dir/card-cache/<id>.jpg|.png`
-    if let Some(dir) = cache_dir {
-        if let Some(decoded) = try_read_card_in_dir(dir, &card.id) {
-            return Some(decoded);
-        }
-    }
-
-    None
+/// 只在后台读取本地牌面，资源缺失或损坏时由界面保留符纹底图。
+pub fn load_card_rgba(card: &TarotCard) -> Option<(u32, u32, Vec<u8>)> {
+    local_card_dirs()
+        .iter()
+        .find_map(|dir| try_read_card_in_dir(dir, &card.id))
 }
 
 fn try_read_card_in_dir(dir: &Path, card_id: &str) -> Option<(u32, u32, Vec<u8>)> {
@@ -171,51 +145,29 @@ pub fn render_fallback_image(card: &TarotCard, dark_mode: bool) -> Image {
     Image::from_rgba8(buf)
 }
 
-/// 4-Layer 1909 RWS artwork loader:
-/// 1. Local `assets/cards/<id>.jpg|.png`
-/// 2. Runtime disk cache `data_dir/card-cache/<id>.jpg`
-/// 3. Online fetch (Wikimedia -> Sacred-Texts, respecting Windows system proxy) + auto-cache
-/// 4. Returns `None` so caller keeps the procedural fallback image.
-pub fn fetch_rws_rgba(card: &TarotCard, cache_dir: Option<&PathBuf>) -> Option<(u32, u32, Vec<u8>)> {
-    if let Some(local) = try_load_local_rgba(card, cache_dir) {
-        return Some(local);
-    }
-
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(6))
-        .timeout_read(Duration::from_secs(12))
-        .try_proxy_from_env(true)
-        .build();
-
-    let urls = [card.wiki_url.as_str(), card.st_url.as_str()];
-    for url in urls {
-        if let Ok(resp) = agent
-            .get(url)
-            .set(
-                "User-Agent",
-                "LumiTarotPlugin/1.1 (+https://github.com/a1755252380/Lumi)",
-            )
-            .call()
-        {
-            let mut bytes = Vec::new();
-            if resp.into_reader().read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
-                if let Some(decoded) = decode_image_bytes(&bytes) {
-                    if let Some(dir) = cache_dir {
-                        let _ = fs::create_dir_all(dir);
-                        let _ = fs::write(dir.join(format!("{}.jpg", card.id)), &bytes);
-                    }
-                    return Some(decoded);
-                }
-            }
-        }
-    }
-
-    None
-}
-
 fn decode_image_bytes(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let img = image::load_from_memory(bytes).ok()?;
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     Some((w, h, rgba.into_raw()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_deck_decodes_without_network_or_cache() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/cards");
+        let deck = crate::deck::build_base_deck();
+        assert_eq!(deck.len(), 78);
+        let mut ids = std::collections::HashSet::new();
+        for card in &deck {
+            assert!(ids.insert(&card.id));
+            let (w, h, _) = try_read_card_in_dir(&dir, &card.id)
+                .unwrap_or_else(|| panic!("缺少或无法解码牌面 {}", card.id));
+            assert!(h > w && w > 0, "{}", card.id);
+            assert!(load_card_rgba(card).is_some(), "{}", card.id);
+        }
+    }
 }

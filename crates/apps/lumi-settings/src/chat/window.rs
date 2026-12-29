@@ -1,6 +1,5 @@
 use crate::{ChatState, CompanionChat, Theme, native};
 use lumi_core::{
-    expressions::FACES,
     settings_ipc::{
         CHAT_DOCK, CHAT_DOCK_RELEASE, CHAT_FACE, ChatDockLayout, ChatFaceSync, HOST_CLASS,
     },
@@ -346,19 +345,7 @@ impl Morph {
             return;
         }
         self.rendered_face.set(Some((face, dark)));
-        let Some(artwork) = face.expression.and_then(|idx| FACES.get(idx)) else {
-            ui.global::<ChatState>().set_has_island_face(false);
-            return;
-        };
-        let ink = if dark { "#FFFFFF" } else { "#141417" };
-        if let Ok(image) =
-            slint::Image::load_from_svg_data(artwork.svg_frame(ink, face.frame).as_bytes())
-        {
-            ui.global::<ChatState>().set_island_face(image);
-            ui.global::<ChatState>().set_has_island_face(true);
-        } else {
-            ui.global::<ChatState>().set_has_island_face(false);
-        }
+        super::render_face(ui.global::<ChatState>(), dark, face);
     }
 
     /// Winit 的 no-frame 仍保留 WS_CAPTION 和 WS_THICKFRAME。DWM 会按完整窗口

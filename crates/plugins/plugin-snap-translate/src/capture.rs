@@ -150,6 +150,8 @@ mod win_impl {
             BitBlt(mem_dc.0, 0, 0, w, h, screen_dc.0, x, y, SRCCOPY)
                 .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
 
+            // GetDIBits 要求目标位图已从设备上下文中移出。
+            drop(_selected);
             let mut bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -173,7 +175,7 @@ mod win_impl {
                 &mut bmi,
                 DIB_RGB_COLORS,
             );
-            if lines == 0 {
+            if lines != h {
                 return Err(io::Error::new(io::ErrorKind::Other, "GetDIBits failed"));
             }
 

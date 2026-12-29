@@ -1,4 +1,5 @@
-import { Theme, IconSet, SettingInput, StringSelect, JellyToggle, JellySegment, SidebarBrand, SidebarItem, SidebarIndicator, QuietButton, Drawer, Modal, Toast, ScopedLoadingOverlay, LoadingOverlay, PageTransition } from "@aether-ui";
+import { ScrollView } from "std-widgets.slint";
+import { Collapse, Theme, IconSet, SettingInput, StringSelect, JellyToggle, JellySegment, SidebarBrand, SidebarItem, SidebarIndicator, QuietButton, Drawer, Modal, Toast, ScopedLoadingOverlay, LoadingOverlay, PageTransition } from "@aether-ui";
 
 component Sample inherits Rectangle {
     in property <string> heading;
@@ -176,61 +177,72 @@ export component Gallery inherits Window {
             for page in 4: PageTransition {
                 active: page == (root.plugin ? 2 : 0) + root.tab;
                 width: parent.width; height: parent.height;
-                if mod(page, 2) == 0: VerticalLayout {
-                    spacing: Theme.item-gap;
-                    Sample {
-                        heading: "弹窗与抽屉";
-                        detail: "按 Esc 返回当前页面";
-                        QuietButton {
-                            label: "打开抽屉";
-                            enabled: !root.blocked;
-                            property <bool> launched;
-                            changed enabled => {
-                                if self.enabled && self.launched {
-                                    self.launched = false;
-                                    self.focus();
+                if mod(page, 2) == 0: ScrollView {
+                    VerticalLayout {
+                        spacing: Theme.item-gap;
+                        Sample {
+                            heading: "弹窗与抽屉";
+                            detail: "按 Esc 返回当前页面";
+                            QuietButton {
+                                label: "打开抽屉";
+                                enabled: !root.blocked;
+                                property <bool> launched;
+                                changed enabled => {
+                                    if self.enabled && self.launched {
+                                        self.launched = false;
+                                        self.focus();
+                                    }
+                                }
+                                activated => { self.launched = true; toast.clear(); root.drawer = true; }
+                            }
+                            QuietButton { label: "确认弹窗"; primary: true; enabled: !root.blocked; activated => { toast.clear(); root.confirm = true; } }
+                        }
+                        Sample {
+                            heading: "外观方案";
+                            detail: root.scheme + " · " + root.accents[Theme.accent-index];
+                            QuietButton {
+                                label: "编辑方案"; enabled: !root.blocked;
+                                activated => {
+                                    toast.clear();
+                                    root.draft = root.scheme;
+                                    root.draft-accent = Theme.accent-index;
+                                    root.editing = true;
                                 }
                             }
-                            activated => { self.launched = true; toast.clear(); root.drawer = true; }
                         }
-                        QuietButton { label: "确认弹窗"; primary: true; enabled: !root.blocked; activated => { toast.clear(); root.confirm = true; } }
-                    }
-                    Sample {
-                        heading: "外观方案";
-                        detail: root.scheme + " · " + root.accents[Theme.accent-index];
-                        QuietButton {
-                            label: "编辑方案"; enabled: !root.blocked;
-                            activated => {
-                                toast.clear();
-                                root.draft = root.scheme;
-                                root.draft-accent = Theme.accent-index;
-                                root.editing = true;
+                        Sample {
+                            heading: "加载遮罩";
+                            detail: "切页取消读取，修改中离开需确认";
+                            LoadAction {
+                                label: "模拟读取";
+                                enabled: !root.blocked;
+                                current-page: page == (root.plugin ? 2 : 0) + root.tab;
+                                start => { toast.clear(); root.percent = 0; root.reading = true; }
+                            }
+                            LoadAction {
+                                label: "模拟修改";
+                                enabled: !root.blocked;
+                                current-page: page == (root.plugin ? 2 : 0) + root.tab;
+                                start => { toast.clear(); root.percent = 0; root.writing = true; }
+                            }
+                        }
+                        Sample {
+                            heading: "轻量提示";
+                            detail: "连续点击可重置显示时间";
+                            QuietButton { label: "成功"; enabled: !root.blocked; activated => { toast.show("设置已保存（演示）"); } }
+                            QuietButton { label: "失败"; danger: true; enabled: !root.blocked; activated => { toast.show("保存失败，请重试（演示）"); } }
+                        }
+                        Collapse {
+                            title: "折叠面板";
+                            summary: "Collapse";
+                            enabled: !root.blocked;
+                            Text {
+                                text: "点击标题或按回车、空格收起内容。";
+                                color: Theme.text-secondary;
+                                font-size: Theme.body-size;
                             }
                         }
                     }
-                    Sample {
-                        heading: "加载遮罩";
-                        detail: "切页取消读取，修改中离开需确认";
-                        LoadAction {
-                            label: "模拟读取";
-                            enabled: !root.blocked;
-                            current-page: page == (root.plugin ? 2 : 0) + root.tab;
-                            start => { toast.clear(); root.percent = 0; root.reading = true; }
-                        }
-                        LoadAction {
-                            label: "模拟修改";
-                            enabled: !root.blocked;
-                            current-page: page == (root.plugin ? 2 : 0) + root.tab;
-                            start => { toast.clear(); root.percent = 0; root.writing = true; }
-                        }
-                    }
-                    Sample {
-                        heading: "轻量提示";
-                        detail: "连续点击可重置显示时间";
-                        QuietButton { label: "成功"; enabled: !root.blocked; activated => { toast.show("设置已保存（演示）"); } }
-                        QuietButton { label: "失败"; danger: true; enabled: !root.blocked; activated => { toast.show("保存失败，请重试（演示）"); } }
-                    }
-                    Rectangle { vertical-stretch: 1; }
                 }
                 if mod(page, 2) == 1: VerticalLayout {
                     spacing: Theme.item-gap;

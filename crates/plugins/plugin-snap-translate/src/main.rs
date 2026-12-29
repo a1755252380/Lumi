@@ -108,6 +108,8 @@ struct UiRuntime {
     standalone: RefCell<Option<StandaloneWindow>>,
     overlay: RefCell<Option<OverlayWindow>>,
     pinned: RefCell<Option<PinnedWindow>>,
+    capturing: std::cell::Cell<bool>,
+    restore_panel: std::cell::Cell<bool>,
     last_frame: RefCell<Option<CapturedFrame>>,
     last_crop: RefCell<Option<CapturedFrame>>,
     active_engine: RefCell<OnlineEngine>,
@@ -120,6 +122,38 @@ struct UiRuntime {
     ipc_tx: Sender<IpcCommand>,
     worker_tx: Sender<WorkerCommand>,
     native_coord: Arc<Mutex<NativeCoordinator>>,
+}
+
+fn create_runtime(
+    shared: Arc<RwLock<SharedHostState>>,
+    ipc_tx: Sender<IpcCommand>,
+    worker_tx: Sender<WorkerCommand>,
+    native_coord: Arc<Mutex<NativeCoordinator>>,
+) -> Rc<UiRuntime> {
+    Rc::new(UiRuntime {
+        standalone: RefCell::new(None),
+        overlay: RefCell::new(None),
+        pinned: RefCell::new(None),
+        capturing: Default::default(),
+        restore_panel: Default::default(),
+        last_frame: RefCell::new(None),
+        last_crop: RefCell::new(None),
+        active_engine: RefCell::new(
+            shared
+                .read()
+                .map(|g| g.config.default_engine)
+                .unwrap_or_default(),
+        ),
+        snap_src_is_zh: RefCell::new(false),
+        ai_stream_bufs: RefCell::new(HashMap::new()),
+        toast_timer: Timer::default(),
+        debounce_timer: Timer::default(),
+        reply_debounce_timer: Timer::default(),
+        shared: shared.clone(),
+        ipc_tx,
+        worker_tx,
+        native_coord,
+    })
 }
 
 fn main() -> io::Result<()> {
@@ -190,28 +224,7 @@ fn main() -> io::Result<()> {
     // =========================================================================
     // Phase 2: 首次需要展示独立浮窗或截图选区时，进入 Slint 事件循环
     // =========================================================================
-    let runtime = Rc::new(UiRuntime {
-        standalone: RefCell::new(None),
-        overlay: RefCell::new(None),
-        pinned: RefCell::new(None),
-        last_frame: RefCell::new(None),
-        last_crop: RefCell::new(None),
-        active_engine: RefCell::new(
-            shared
-                .read()
-                .map(|g| g.config.default_engine)
-                .unwrap_or_default(),
-        ),
-        snap_src_is_zh: RefCell::new(false),
-        ai_stream_bufs: RefCell::new(HashMap::new()),
-        toast_timer: Timer::default(),
-        debounce_timer: Timer::default(),
-        reply_debounce_timer: Timer::default(),
-        shared: shared.clone(),
-        ipc_tx: ipc_tx.clone(),
-        worker_tx: worker_tx.clone(),
-        native_coord: native_coord.clone(),
-    });
+    let runtime = create_runtime(shared, ipc_tx, worker_tx.clone(), native_coord);
 
     UI_RUNTIME.with(|cell| {
         *cell.borrow_mut() = Some(runtime.clone());
@@ -232,7 +245,8 @@ fn main() -> io::Result<()> {
             }
         });
 
-    handle_host_event(&runtime, first_ui_event);
+    // 首次由快捷键直接截图时也要等事件循环就绪，才能接收后台截图结果。
+    Timer::single_shot(Duration::ZERO, move || handle_host_event(&runtime, first_ui_event));
 
     let _ = slint::run_event_loop_until_quit();
 
@@ -689,6 +703,13 @@ fn ensure_standalone(rt: &Rc<UiRuntime>) -> StandaloneWindow {
     });
 
     let rt_weak = Rc::downgrade(rt);
+    win.on_switch_mode(move |snap| {
+        if let Some(rt) = rt_weak.upgrade().filter(|_| snap) {
+            open_screenshot_overlay(&rt);
+        }
+    });
+
+    let rt_weak = Rc::downgrade(rt);
     win.on_source_edited(move |val| {
         if let Some(rt) = rt_weak.upgrade() {
             schedule_panel_translate(&rt, val.to_string());
@@ -891,22 +912,70 @@ fn open_standalone(rt: &Rc<UiRuntime>, mode_ocr: bool, initial_text: Option<Stri
 }
 
 fn open_screenshot_overlay(rt: &Rc<UiRuntime>) {
-    let Ok(frame) = capture::capture_virtual_screen() else {
+    if rt.overlay.borrow().as_ref().is_some_and(|w| w.window().is_visible())
+        || rt.capturing.replace(true)
+    {
         return;
-    };
+    }
+    // 先隐藏浮窗并等待桌面合成，避免把译影本身截入图片。
+    let visible = rt.standalone.borrow().as_ref().is_some_and(|w| w.window().is_visible());
+    rt.restore_panel.set(visible);
+    if visible {
+        let _ = ensure_standalone(rt).hide();
+    }
+    let result = std::thread::Builder::new().name("snap-capture".into()).spawn(move || {
+        if visible {
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        let frame = capture::capture_virtual_screen();
+        let _ = slint::invoke_from_event_loop(move || with_ui_runtime(|rt| {
+            rt.capturing.set(false);
+            match frame {
+                Ok(frame) => show_overlay(rt, frame),
+                Err(_) => capture_failed(rt),
+            }
+        }));
+    });
+    if result.is_err() {
+        rt.capturing.set(false);
+        capture_failed(rt);
+    }
+}
+
+fn capture_failed(rt: &Rc<UiRuntime>) {
+    release_overlay_resources(rt);
+    let win = ensure_standalone(rt);
+    win.set_status_level(1);
+    win.set_status_text("截图失败，请重试".into());
+    let _ = win.show();
+}
+
+fn show_overlay(rt: &Rc<UiRuntime>, frame: CapturedFrame) {
+    let origin = slint::PhysicalPosition::new(frame.origin_x, frame.origin_y);
+    let size = slint::PhysicalSize::new(frame.width, frame.height);
     let mut pixel_buf = SharedPixelBuffer::<slint::Rgba8Pixel>::new(frame.width, frame.height);
     pixel_buf.make_mut_bytes().copy_from_slice(&frame.rgba);
     let img = Image::from_rgba8(pixel_buf);
     *rt.last_frame.borrow_mut() = Some(frame);
 
-    let ov = if let Some(ref existing) = *rt.overlay.borrow() {
-        existing.clone_strong()
+    let cached = rt.overlay.borrow().as_ref().map(ComponentHandle::clone_strong);
+    let ov = if let Some(existing) = cached {
+        existing
     } else {
-        let created = OverlayWindow::new().expect("create OverlayWindow");
+        let Ok(created) = OverlayWindow::new() else {
+            return capture_failed(rt);
+        };
         if let Ok(guard) = rt.shared.read() {
             created.invoke_apply_surface(guard.surface.material, guard.surface.tone, guard.surface.dark);
         }
 
+        let rt_weak = Rc::downgrade(rt);
+        created.window().on_close_requested(move || {
+            if let Some(rt) = rt_weak.upgrade() {
+                release_overlay_resources(&rt);
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
         let rt_weak = Rc::downgrade(rt);
         created.on_cancel(move || {
             if let Some(rt) = rt_weak.upgrade() {
@@ -917,6 +986,10 @@ fn open_screenshot_overlay(rt: &Rc<UiRuntime>) {
         let rt_weak = Rc::downgrade(rt);
         created.on_selection_finished(move |x, y, w, h| {
             if let Some(rt) = rt_weak.upgrade() {
+                // 选区是相对虚拟桌面左上角的逻辑坐标，截图按物理像素存储。
+                let scale = rt.overlay.borrow().as_ref().map_or(1.0, |ov| ov.window().scale_factor());
+                let px = |v: i32| (v as f32 * scale).round() as i32;
+                let (x, y, w, h) = (px(x), px(y), px(x + w) - px(x), px(y + h) - px(y));
                 let cropped = rt
                     .last_frame
                     .borrow()
@@ -1084,13 +1157,24 @@ fn open_screenshot_overlay(rt: &Rc<UiRuntime>) {
     ov.set_show_popup(false);
     ov.set_show_inplace(false);
     ov.set_reply_open(false);
-    let _ = ov.show();
+    ov.window().set_position(origin);
+    ov.window().set_size(size);
+    if ov.show().is_err() {
+        return capture_failed(rt);
+    }
+    ov.window().set_position(origin);
+    ov.window().set_size(size);
 }
 
 fn release_overlay_resources(rt: &UiRuntime) {
     if let Some(ref ov) = *rt.overlay.borrow() {
         ov.set_screen_image(Image::default());
         let _ = ov.hide();
+    }
+    if rt.restore_panel.replace(false) {
+        if let Some(win) = rt.standalone.borrow().as_ref() {
+            let _ = win.show();
+        }
     }
     *rt.last_frame.borrow_mut() = None;
     *rt.last_crop.borrow_mut() = None;
@@ -1138,8 +1222,9 @@ fn open_pinned_window(rt: &Rc<UiRuntime>, crop: CapturedFrame) {
     buf.make_mut_bytes().copy_from_slice(&crop.rgba);
     let img = Image::from_rgba8(buf);
 
-    let win = if let Some(ref existing) = *rt.pinned.borrow() {
-        existing.clone_strong()
+    let cached = rt.pinned.borrow().as_ref().map(ComponentHandle::clone_strong);
+    let win = if let Some(existing) = cached {
+        existing
     } else {
         let created = PinnedWindow::new().expect("create PinnedWindow");
         let w_weak = created.as_weak();
@@ -1368,6 +1453,76 @@ fn refresh_model_list(rt: &UiRuntime) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_can_reopen_and_crop_scaled_selection() {
+        use slint::platform::{
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+            Platform, WindowAdapter, WindowEvent,
+        };
+        struct TestPlatform;
+        impl Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+        slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+        let rt = create_runtime(
+            Default::default(),
+            mpsc::channel().0,
+            mpsc::channel().0,
+            Arc::new(Mutex::new(NativeCoordinator::new(OfflineModelId::None))),
+        );
+        for _ in 0..2 {
+            show_overlay(&rt, CapturedFrame {
+                origin_x: -300, origin_y: 0, width: 600, height: 400,
+                rgba: vec![255; 600 * 400 * 4],
+            });
+            let ov = rt.overlay.borrow().as_ref().unwrap().clone_strong();
+            assert!(ov.window().is_visible());
+            ov.window().dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
+            ov.invoke_selection_finished(10, 20, 80, 40);
+            let crop = rt.last_crop.borrow().clone().unwrap();
+            assert_eq!((crop.width, crop.height), (120, 60));
+            ov.invoke_cancel();
+            assert!(!ov.window().is_visible());
+            assert!(rt.last_frame.borrow().is_none() && rt.last_crop.borrow().is_none());
+        }
+    }
+
+    #[test]
+    fn standalone_capture_tab_hit_target() {
+        use slint::platform::{
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+            Platform, WindowAdapter, WindowEvent,
+        };
+        struct TestPlatform(Rc<MinimalSoftwareWindow>);
+        impl Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(TestPlatform(window.clone()))).unwrap();
+        let win = StandaloneWindow::new().unwrap();
+        let clicked = Rc::new(std::cell::Cell::new(false));
+        let observed = clicked.clone();
+        win.on_switch_mode(move |snap| observed.set(snap));
+        win.show().unwrap();
+        window.set_size(slint::PhysicalSize::new(560, 356));
+        let mut pixels = vec![slint::Rgb8Pixel::default(); 560 * 356];
+        window.draw_if_needed(|renderer| { renderer.render(&mut pixels, 560); });
+        if let Some(path) = std::env::var_os("LUMI_SNAP_TEST_FRAME") {
+            let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let position = slint::LogicalPosition::new(132.0, 24.0);
+        let button = slint::platform::PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert!(clicked.get());
+        assert!(!win.get_mode_ocr());
+    }
 
     #[test]
     fn manifest_is_valid_and_parses_default_config() {

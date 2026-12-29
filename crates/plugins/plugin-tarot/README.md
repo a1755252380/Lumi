@@ -21,20 +21,17 @@
    - 点击「生成 AI 深度推演」先弹出整窗磨砂确认 Modal，明确提示会消耗 Token 并可能产生额外费用
    - 确认后使用「星语」独有的四段式 1909 韦特塔罗大师 Prompt（融入月相、元素尊贵生克、大小阿卡纳比例、正逆位细微意象与行动指引）调用 Lumi 宿主 `ai.generate`
 4. **本地离线牌面目录 `assets/cards/`**：
-   - 支持直接将 78 张牌面图片放入 `assets/cards/`（命名见 `assets/cards/README.md`），运行时优先秒开本地素材
-   - 附带一键下载脚本 `scripts/download_cards.ps1`，可直接批量下载全部 78 张 1909 韦特公版原画至 `assets/cards/`
+   - 随包提供全部 78 张韦特牌，按需在后台读取。牌面仅读取本地图片，文件损坏或缺失时使用符纹底图。
+   - 图源、命名与验证见 [牌面目录](assets/cards/README.md)。
 
 ## 接入与打包
 ```powershell
-# 1. 可选：一键下载全部 78 张 1909 经典韦特原画到本地 assets/cards/
-powershell -ExecutionPolicy Bypass -File crates\plugins\plugin-tarot\scripts\download_cards.ps1
-
-# 2. 编译与单元测试（0 错误 0 警告）
+# 1. 编译与单元测试（0 错误 0 警告）
 cargo test -p plugin-tarot
 
-# 3. 脱离宿主独立预览
+# 2. 脱离宿主独立预览
 cargo run -p plugin-tarot
 
-# 4. 打包发布插件（pack_plugins.ps1 会自动把 assets/cards/ 一并打入 zip）
+# 3. 打包发布插件（pack_plugins.ps1 会自动把 assets/cards/ 一并打入 zip）
 powershell -ExecutionPolicy Bypass -File scripts\pack_plugins.ps1 -PluginId tarot
 ```

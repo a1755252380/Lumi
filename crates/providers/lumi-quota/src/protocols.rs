@@ -7,16 +7,24 @@ use serde_json::Value;
 
 use crate::provider::{reset as format_reset, snapshot};
 
+pub(crate) mod alibaba_token_plan;
 pub(crate) mod antigravity;
 pub(crate) mod codex_cli;
-pub(crate) mod openrouter;
+pub(crate) mod copilot;
+pub(crate) mod cursor;
 pub(crate) mod doubao;
 pub(crate) mod gemini;
 pub(crate) mod google_quota;
+pub(crate) mod grok;
 pub(crate) mod kiro;
+pub(crate) mod mimo;
+pub(crate) mod openrouter;
 pub(crate) mod plans;
+pub(crate) mod qoder;
 pub(crate) mod relay;
 pub(crate) mod subscriptions;
+pub(crate) mod trae_cn;
+pub(crate) mod volcengine_ark;
 
 #[derive(Debug)]
 struct Window {

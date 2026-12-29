@@ -15,18 +15,20 @@ use windows::{
     Win32::Networking::WinHttp::{
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_COOKIES, WINHTTP_FLAG_SECURE,
         WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_REDIRECT_POLICY,
-        WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RETRY_AFTER,
-        WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
-        WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+        WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CUSTOM, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE,
+        WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
+        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+        WinHttpSetTimeouts,
     },
     core::{HSTRING, PCWSTR, w},
 };
 
 use crate::protocols::{
-    antigravity, codex_cli, doubao, gemini, google_quota, kiro, openrouter,
+    alibaba_token_plan, antigravity, codex_cli, copilot, cursor, doubao, gemini, google_quota,
+    grok, kiro, mimo, openrouter,
     plans::{self, PlanProvider},
-    relay, subscriptions,
+    qoder, relay, subscriptions, trae_cn, volcengine_ark,
 };
 use crate::provider::{QuotaProvider, error, number, reset, snapshot};
 
@@ -49,7 +51,13 @@ enum Kind {
     Relay(relay::Kind),
     Codex,
     OpenRouter,
+    GrokBot,
     Grok,
+    MiMo,
+    Copilot,
+    Cursor,
+    TraeCn,
+    Qoder,
     Gemini,
     Google(google_quota::Kind),
     Doubao,
@@ -83,6 +91,8 @@ fn query(source: &QuotaSource, cancelled: &dyn Fn() -> bool) -> Result<Vec<Quota
         "kiro" => return kiro::query(source, cancelled),
         "antigravity_cli" => return antigravity::query(source, cancelled),
         "codex_cli" => return codex_cli::query(source, cancelled),
+        "alibaba_token_plan" => return alibaba_token_plan::query(source, cancelled),
+        "volcengine_ark" => return volcengine_ark::query(source, cancelled),
         "openrouter" => (Kind::OpenRouter, openrouter::BASE),
         "deepseek" => (Kind::DeepSeek, "https://api.deepseek.com/user/balance"),
         "glm" | "glm_coding" | "zai" | "zhipu" if !matches!(endpoint, Some("cn" | "global")) => {
@@ -108,6 +118,10 @@ fn query(source: &QuotaSource, cancelled: &dyn Fn() -> bool) -> Result<Vec<Quota
             Kind::Plan(PlanProvider::MiniMaxChina),
             PlanProvider::MiniMaxChina.endpoint(),
         ),
+        "kimi" | "moonshot" if endpoint == Some("global") => (
+            Kind::KimiBalance,
+            "https://api.moonshot.ai/v1/users/me/balance",
+        ),
         "kimi" | "moonshot" => (
             Kind::KimiBalance,
             "https://api.moonshot.cn/v1/users/me/balance",
@@ -122,7 +136,13 @@ fn query(source: &QuotaSource, cancelled: &dyn Fn() -> bool) -> Result<Vec<Quota
         "sub2api" | "sub2_api" | "sub2-api" => (Kind::Relay(Relay::Sub2Api), ""),
         "relay_general" => (Kind::Relay(Relay::General), ""),
         "codex_subscription" => (Kind::Codex, CODEX_USAGE_URL),
-        "grok" | "grokbot" | "grok_bot" | "grok bot" => (Kind::Grok, ""),
+        "grokbot" | "grok_bot" | "grok bot" => (Kind::GrokBot, ""),
+        "grok" => (Kind::Grok, ""),
+        "mimo" => (Kind::MiMo, ""),
+        "copilot" => (Kind::Copilot, ""),
+        "cursor" => (Kind::Cursor, ""),
+        "trae_cn" => (Kind::TraeCn, ""),
+        "qoder" => (Kind::Qoder, ""),
         "gemini_web" => (Kind::Gemini, ""),
         "antigravity_oauth" => (Kind::Google(google_quota::Kind::Antigravity), ""),
         "gemini_code_assist" => (Kind::Google(google_quota::Kind::Gemini), ""),
@@ -140,7 +160,7 @@ fn query(source: &QuotaSource, cancelled: &dyn Fn() -> bool) -> Result<Vec<Quota
             Kind::Gemini => {
                 let url = gemini::request_url(endpoint.unwrap_or("0"))?;
                 let cookie = gemini::cookie(key)?;
-                let raw = request(
+                let resp = request_status(
                     &url,
                     None,
                     &[
@@ -149,7 +169,23 @@ fn query(source: &QuotaSource, cancelled: &dyn Fn() -> bool) -> Result<Vec<Quota
                     ],
                     cancelled,
                 )?;
-                gemini::decode_response(source, &raw)
+                match resp.status {
+                    200..=299 => gemini::decode_response(source, &resp.body),
+                    300..=399 => {
+                        let loc = resp.location.as_deref().unwrap_or("");
+                        if loc.contains("google.com/sorry") {
+                            Err("Google 需要浏览器人机验证，请先在浏览器打开 gemini.google.com/usage 完成验证".into())
+                        } else if loc.contains("accounts.google.com") {
+                            Err(gemini::LOGIN_ERROR.into())
+                        } else {
+                            Err(gemini::LOGIN_ERROR.into())
+                        }
+                    }
+                    401 | 403 => Err(gemini::LOGIN_ERROR.into()),
+                    429 => Err("Gemini 额度查询频率受限，请稍后重试".into()),
+                    500..=599 => Err("Gemini 服务暂不可用".into()),
+                    _ => Err("Gemini 额度接口请求失败".into()),
+                }
             }
             Kind::Doubao => {
                 let url = checked_url(default)?;
@@ -169,14 +205,21 @@ fn query(source: &QuotaSource, cancelled: &dyn Fn() -> bool) -> Result<Vec<Quota
             }
             Kind::Google(kind) => google_quota::query(source, kind, key, cancelled),
             Kind::OpenRouter => openrouter::query(source, key, cancelled),
-            Kind::Grok => {
+            Kind::GrokBot => {
                 if !valid_token(key) {
                     return Err("凭据格式无效".into());
                 }
                 subscriptions::grok(source, key, cancelled)
             }
+            Kind::Grok => grok::query(source, key, cancelled),
+            Kind::MiMo => mimo::query(source, key, cancelled),
+            Kind::Copilot => copilot::query(source, key, cancelled),
+            Kind::Cursor => cursor::query(source, key, cancelled),
+            Kind::TraeCn => trae_cn::query(source, key, cancelled),
+            Kind::Qoder => qoder::query(source, key, cancelled),
             _ => {
-                let selected = if (matches!(kind, Kind::Plan(_))
+                let selected = if ((matches!(kind, Kind::Plan(_))
+                    || matches!(kind, Kind::KimiBalance))
                     && matches!(endpoint, Some("cn" | "global")))
                     || matches!(kind, Kind::Codex)
                 {
@@ -487,12 +530,59 @@ fn codex_auth_errors_distinguish_login_from_access_denial() {
     assert_eq!(auth_error(&other, 401), "额度接口拒绝凭据");
 }
 
-fn request(
+pub(crate) struct HttpResponse {
+    pub status: u32,
+    pub location: Option<String>,
+    pub grpc_status: Option<i32>,
+    pub grpc_message: Option<String>,
+    pub body: Vec<u8>,
+}
+
+fn query_string_header(request: *mut c_void, query_flag: u32, name: Option<&str>) -> Option<String> {
+    let custom = name.map(HSTRING::from);
+    let header_name = custom
+        .as_ref()
+        .map_or(PCWSTR::null(), |s| PCWSTR(s.as_ptr()));
+    let mut len = 0u32;
+    let mut index = 0u32;
+    let _ = unsafe {
+        WinHttpQueryHeaders(
+            request,
+            query_flag,
+            header_name,
+            None,
+            &mut len,
+            &mut index,
+        )
+    };
+    if len == 0 || len > 16_384 {
+        return None;
+    }
+    let mut buf = vec![0u16; (len as usize / 2) + 1];
+    let mut index = 0u32;
+    unsafe {
+        WinHttpQueryHeaders(
+            request,
+            query_flag,
+            header_name,
+            Some(buf.as_mut_ptr().cast()),
+            &mut len,
+            &mut index,
+        )
+    }
+    .ok()?;
+    let units = (len as usize / 2).min(buf.len());
+    let value = String::from_utf16_lossy(&buf[..units]);
+    let trimmed = value.trim_end_matches('\0').trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+pub(crate) fn request_status(
     url: &Url,
     payload: Option<&[u8]>,
     headers: &[(&str, &str)],
     cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<u8>, &'static str> {
+) -> Result<HttpResponse, &'static str> {
     const HTTP_ERROR: &str = "额度接口请求失败";
     if cancelled() {
         return Err(HTTP_ERROR);
@@ -517,7 +607,7 @@ fn request(
             0,
         )
     })?;
-    unsafe { WinHttpSetTimeouts(session.0, 2_000, 2_000, 2_000, 2_000) }.map_err(|_| HTTP_ERROR)?;
+    unsafe { WinHttpSetTimeouts(session.0, 5_000, 5_000, 5_000, 10_000) }.map_err(|_| HTTP_ERROR)?;
     let connection = Handle::take(unsafe {
         WinHttpConnect(
             session.0,
@@ -556,7 +646,14 @@ fn request(
         )
         .map_err(|_| HTTP_ERROR)?;
     }
-    let mut encoded: Vec<u16> = "Accept: application/json\r\n".encode_utf16().collect();
+    let has_accept = headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("accept"));
+    let mut encoded: Vec<u16> = if has_accept {
+        Vec::new()
+    } else {
+        "Accept: application/json\r\n".encode_utf16().collect()
+    };
     for &(name, value) in headers {
         if value.len() > 65_536 || !value.bytes().all(|byte| (32..127).contains(&byte)) {
             encoded.fill(0);
@@ -597,55 +694,81 @@ fn request(
         )
     }
     .map_err(|_| HTTP_ERROR)?;
-    match status {
-        200..=299 => {}
-        401 | 403 => return Err(auth_error(url, status)),
-        429 => {
-            let mut retry_after = 0u32;
-            let mut retry_len = std::mem::size_of::<u32>() as u32;
-            let mut retry_idx = 0;
-            let ok = unsafe {
-                WinHttpQueryHeaders(
-                    request.0,
-                    WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER,
-                    PCWSTR::null(),
-                    Some((&mut retry_after as *mut u32).cast()),
-                    &mut retry_len,
-                    &mut retry_idx,
-                )
-            }
-            .is_ok();
-            if ok && retry_after > 0 {
-                LAST_RETRY_AFTER.with(|cell| cell.set(Some(u64::from(retry_after).clamp(30, 3600))));
-            }
-            return Err("额度接口请求频率受限");
+
+    if status == 429 {
+        let mut retry_after = 0u32;
+        let mut retry_len = std::mem::size_of::<u32>() as u32;
+        let mut retry_idx = 0;
+        let ok = unsafe {
+            WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some((&mut retry_after as *mut u32).cast()),
+                &mut retry_len,
+                &mut retry_idx,
+            )
         }
-        500..=599 => return Err("额度服务暂不可用"),
-        _ => return Err(HTTP_ERROR),
+        .is_ok();
+        if ok && retry_after > 0 {
+            LAST_RETRY_AFTER.with(|cell| cell.set(Some(u64::from(retry_after).clamp(30, 3600))));
+        }
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
+
+    let location = (300..=399)
+        .contains(&status)
+        .then(|| query_string_header(request.0, WINHTTP_QUERY_LOCATION, None))
+        .flatten();
+    let grpc_status = query_string_header(request.0, WINHTTP_QUERY_CUSTOM, Some("grpc-status"))
+        .and_then(|v| v.parse::<i32>().ok());
+    let grpc_message =
+        query_string_header(request.0, WINHTTP_QUERY_CUSTOM, Some("grpc-message"));
+
+    let deadline = Instant::now() + Duration::from_secs(12);
     let mut body = Vec::new();
     let mut buffer = [0u8; 4096];
     while !cancelled() && Instant::now() < deadline {
-        let mut len = 0;
+        let mut read = 0;
         unsafe {
             WinHttpReadData(
                 request.0,
                 buffer.as_mut_ptr().cast(),
                 buffer.len() as u32,
-                &mut len,
+                &mut read,
             )
         }
         .map_err(|_| HTTP_ERROR)?;
-        if len == 0 {
-            return Ok(body);
+        if read == 0 {
+            return Ok(HttpResponse {
+                status,
+                location,
+                grpc_status,
+                grpc_message,
+                body,
+            });
         }
-        if body.len() + len as usize > MAX_BODY {
+        if body.len() + read as usize > MAX_BODY {
             return Err("额度接口响应过大");
         }
-        body.extend_from_slice(&buffer[..len as usize]);
+        body.extend_from_slice(&buffer[..read as usize]);
     }
     Err(HTTP_ERROR)
+}
+
+fn request(
+    url: &Url,
+    payload: Option<&[u8]>,
+    headers: &[(&str, &str)],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, &'static str> {
+    let resp = request_status(url, payload, headers, cancelled)?;
+    match resp.status {
+        200..=299 => Ok(resp.body),
+        401 | 403 => Err(auth_error(url, resp.status)),
+        429 => Err("额度接口请求频率受限"),
+        500..=599 => Err("额度服务暂不可用"),
+        _ => Err("额度接口请求失败"),
+    }
 }
 
 #[cfg(test)]
