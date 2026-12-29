@@ -52,7 +52,7 @@ impl Session {
     fn current_display(&self) -> Option<&str> {
         self.displays
             .iter()
-            .find(|m| m.work == self.work)
+            .find(|m| self.view.as_ref().map_or(m.work == self.work, |name| m.matches_name(name)))
             .map(|m| m.name.as_str())
     }
     pub(super) fn layout_model(&self) {
@@ -83,7 +83,11 @@ impl Session {
                     }
                     let locks = self.lock_overridden.clone();
                     self.history
-                        .record_with_locks(before, locks, &self.draft, &self.lock_overridden, "layout", 0)
+                        .record_state(
+                            (before, locks, Some(self.draft_extras.clone())),
+                            (&self.draft, &self.lock_overridden, Some(&self.draft_extras)),
+                            "layout", 0,
+                        )
                 }
                 ui.set_selected(-3);
             }
@@ -147,7 +151,13 @@ impl Session {
             "delete-plan" => {
                 cfg.layouts.remove(index.ok_or("未找到布局")?);
             }
-            "adaptive" => cfg.adaptive_ink = j != 0,
+            "adaptive" => {
+                if matches!(cfg.theme_mode.as_str(), "" | "follow") {
+                    let source = crate::widget_edit::global_theme_index(cfg, self.draft_extras.auto_day_night_theme);
+                    cfg.theme_mode = crate::widget_edit::global_theme_key(source).into();
+                }
+                cfg.adaptive_ink = j != 0;
+            }
             "duplicate" => {
                 if j >= cfg.slot_count() {
                     return Err("组件不存在");
@@ -159,7 +169,11 @@ impl Session {
             }
             _ => return Err("无法执行布局操作"),
         }
-        self.history.record(old, cfg, action, j);
+        self.history.record_state(
+            (old, self.lock_overridden.clone(), Some(self.draft_extras.clone())),
+            (cfg, &self.lock_overridden, Some(&self.draft_extras)),
+            action, j,
+        );
         Ok(())
     }
 }

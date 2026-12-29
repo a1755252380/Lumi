@@ -1,24 +1,32 @@
-//! 9 款桌面组件独立绘制路由（单点分发，每款组件完全隔离在各自文件中）。
+//! 18 款桌面组件独立绘制路由（单点分发，每款组件完全隔离在各自文件中）。
 
 use lumi_core::config::DesktopWidgets;
 use windows::core::Result;
 
 use super::{Data, primitives::WidgetDrawCtx};
 
+pub mod aiquota;
 pub mod battery;
 pub mod calendar;
 pub mod clock;
 pub mod companion;
 pub mod countdown;
+pub mod focus;
 pub mod hardware;
 pub mod lyrics;
 pub mod lyrics_card_borderless;
 pub mod lyrics_split_vinyl;
+pub mod mail;
+pub mod mixer;
 pub mod music;
+pub mod note;
+pub mod parcel;
+pub mod photo;
 pub mod todo;
+pub mod water;
 pub mod weather;
 
-/// 按 `kind: 0..=9` 路由到对应独立卡片的绘制入口。
+/// 按 `kind: 0..=17` 路由到对应独立卡片的绘制入口。
 pub fn draw(kind: usize, ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, data: &Data) -> Result<()> {
     match kind {
         0 => clock::draw(ctx, cfg, data),
@@ -31,6 +39,14 @@ pub fn draw(kind: usize, ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, data: &Data)
         7 => todo::draw(ctx, cfg, data),
         8 => companion::draw(ctx, cfg, data),
         9 => lyrics::draw(ctx, cfg, data),
+        10 => focus::draw(ctx, cfg, data),
+        11 => note::draw(ctx, cfg, data),
+        12 => photo::draw(ctx, cfg, data),
+        13 => mixer::draw(ctx, cfg, data),
+        14 => aiquota::draw(ctx, cfg, data),
+        15 => parcel::draw(ctx, cfg, data),
+        16 => water::draw(ctx, cfg, data),
+        17 => mail::draw(ctx, cfg, data),
         _ => Ok(()),
     }
 }

@@ -43,6 +43,7 @@ pub(super) fn draw(
     rect: D2D_RECT_F,
     rgb: [u8; 3],
     playing: bool,
+    style_variant: &str,
 ) -> Result<()> {
     let center = D2D_POINT_2F {
         x: (rect.left + rect.right) * 0.5,
@@ -56,7 +57,12 @@ pub(super) fn draw(
     let fraction = progress.map_or(0.0, |p| p.fraction(playing));
     let c = ctx.canvas;
     let compact = ctx.size_class == WidgetSizeClass::Small;
-    match ctx.style_variant {
+    let spin = if playing && ctx.motion_allowed && data.media_spin_rad.is_finite() {
+        data.media_spin_rad
+    } else {
+        0.0
+    };
+    match style_variant {
         "orbit" => {
             let radius = width * 0.46;
             c.stroke_circle(center, radius, 1.0, ctx.ink(0.21))?;
@@ -222,7 +228,7 @@ pub(super) fn draw(
                 c.stroke_circle(hub, r, 1.25, ctx.ink(0.85))?;
                 if !compact {
                     for i in 0..5 {
-                        let a = i as f32 * TAU / 5.0 + data.media_spin_rad * 2.0;
+                        let a = i as f32 * TAU / 5.0 + spin * 2.0;
                         c.fill_circle(
                             D2D_POINT_2F {
                                 x: hub.x + r * 0.63 * a.cos(),

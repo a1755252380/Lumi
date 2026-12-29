@@ -1,11 +1,15 @@
 //! 3 号组件：倒数日。
 //!
-//! 杂志化大数字焦点 + 精密进度细条 + 5 种尺寸规格自适应布局。
+//! P5A 样式变体（通过 `resolve_known_style_variant(3, ctx.style_variant)` 安全回退）：
+//! - `milestone`（默认）：杂志化大数字焦点 + 精密进度细条 + 副列表
+//! - `days_badge`：醒目圆角天数徽章卡片
+//! - `ticket_stamp`：纪念票券/登机牌虚线裁切版式
+//!
 //! `Medium` / `Square` / `Wide` 主区域优先展示最近的倒数日，副区域展示其他所有倒数日。
 
 use lumi_core::{
     config::DesktopWidgets,
-    desktop_layout::{CountdownItem, WidgetSizeClass},
+    desktop_layout::{CountdownItem, WidgetSizeClass, resolve_known_style_variant},
 };
 use windows::{
     Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F},
@@ -16,8 +20,15 @@ use crate::widgets::{
     Data, days_until,
     icons::{VectorIcon, draw_vector_icon},
     layout::{split_horizontal, split_vertical},
-    primitives::{WidgetDrawCtx, draw_linear_meter, draw_smart_text, draw_sub_card, draw_sub_card_alpha},
+    primitives::{
+        WidgetDrawCtx, draw_linear_meter, draw_smart_text, draw_sub_card, draw_sub_card_alpha,
+    },
 };
+
+/// 规范化倒数日样式变体 ID（未知值安全回退到 `milestone`）。
+pub fn resolve_countdown_style(raw: &str) -> &'static str {
+    resolve_known_style_variant(3, raw)
+}
 
 struct CountdownSummary {
     prefix: &'static str,
@@ -25,6 +36,7 @@ struct CountdownSummary {
     unit: &'static str,
     ratio: f32,
     is_today: bool,
+    is_past: bool,
 }
 
 fn build_summary(target_date: &str) -> CountdownSummary {
@@ -35,6 +47,7 @@ fn build_summary(target_date: &str) -> CountdownSummary {
             unit: "天",
             ratio: 1.0,
             is_today: true,
+            is_past: false,
         },
         Some(d) if d > 0 => {
             let span = if d <= 30 { 30.0 } else { 365.0 };
@@ -45,6 +58,7 @@ fn build_summary(target_date: &str) -> CountdownSummary {
                 unit: "天",
                 ratio,
                 is_today: false,
+                is_past: false,
             }
         }
         Some(d) => CountdownSummary {
@@ -53,6 +67,7 @@ fn build_summary(target_date: &str) -> CountdownSummary {
             unit: "天",
             ratio: 1.0,
             is_today: false,
+            is_past: true,
         },
         None => CountdownSummary {
             prefix: "倒数日",
@@ -60,8 +75,21 @@ fn build_summary(target_date: &str) -> CountdownSummary {
             unit: "",
             ratio: 0.0,
             is_today: false,
+            is_past: false,
         },
     }
+}
+
+/// 根据天数数字位数自适应缩放字号，避免 4 位数（如 `1284`）溢出裁切。
+fn adaptive_number_font(base_font: f32, number: &str) -> f32 {
+    let digits = number.chars().count();
+    let scale = match digits {
+        0..=2 => 1.0,
+        3 => 0.88,
+        4 => 0.72,
+        _ => 0.60,
+    };
+    (base_font * scale).max(18.0)
 }
 
 /// 计算倒数日排序键：今天最优先，其次未来由近到远，再其次已过由近到远，最后无日期/无效日期。
@@ -94,9 +122,66 @@ fn item_display_fields(item: Option<&CountdownItem>) -> (&str, &str) {
     }
 }
 
+fn summary_number_color(ctx: &WidgetDrawCtx, summary: &CountdownSummary) -> [u8; 3] {
+    if ctx.is_monochrome() {
+        ctx.theme.ink_rgb
+    } else if summary.is_today {
+        ctx.theme.accent.ok
+    } else {
+        ctx.theme.accent.primary
+    }
+}
+
+fn draw_dashed_vertical_line(
+    ctx: &WidgetDrawCtx,
+    x: f32,
+    top: f32,
+    bottom: f32,
+    dash: f32,
+    gap: f32,
+) -> Result<()> {
+    let mut y = top;
+    let col = ctx.hairline();
+    while y < bottom {
+        let seg_end = (y + dash).min(bottom);
+        ctx.canvas.stroke_line(
+            D2D_POINT_2F { x, y },
+            D2D_POINT_2F { x, y: seg_end },
+            1.0,
+            col,
+        )?;
+        y += dash + gap;
+    }
+    Ok(())
+}
+
+fn draw_dashed_horizontal_line(
+    ctx: &WidgetDrawCtx,
+    left: f32,
+    right: f32,
+    y: f32,
+    dash: f32,
+    gap: f32,
+) -> Result<()> {
+    let mut x = left;
+    let col = ctx.hairline();
+    while x < right {
+        let seg_end = (x + dash).min(right);
+        ctx.canvas.stroke_line(
+            D2D_POINT_2F { x, y },
+            D2D_POINT_2F { x: seg_end, y },
+            1.0,
+            col,
+        )?;
+        x += dash + gap;
+    }
+    Ok(())
+}
+
 pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, _data: &Data) -> Result<()> {
     let content = ctx.layout.content;
     let sorted = sort_countdown_items(&cfg.normalized_countdown_items());
+    let style = resolve_countdown_style(ctx.style_variant);
 
     let primary_item = match ctx.size_class {
         WidgetSizeClass::Small | WidgetSizeClass::Banner => {
@@ -110,47 +195,695 @@ pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, _data: &Data) -> Result<(
     };
     let (title, target_date) = item_display_fields(primary_item);
     let summary = build_summary(target_date);
-
-    let accent_rgb = if ctx.is_monochrome() {
-        ctx.theme.ink_rgb
-    } else if summary.is_today {
-        ctx.theme.accent.ok
-    } else {
-        ctx.theme.accent.primary
-    };
-
+    let accent_rgb = summary_number_color(ctx, &summary);
     let others: &[CountdownItem] = if sorted.len() > 1 {
         &sorted[1..]
     } else {
         &[]
     };
 
+    match style {
+        "days_badge" => draw_days_badge(
+            ctx,
+            content,
+            cfg,
+            sorted.len(),
+            title,
+            target_date,
+            &summary,
+            accent_rgb,
+            others,
+        ),
+        "ticket_stamp" => draw_ticket_stamp(
+            ctx,
+            content,
+            cfg,
+            sorted.len(),
+            title,
+            target_date,
+            &summary,
+            accent_rgb,
+            others,
+        ),
+        _ => match ctx.size_class {
+            WidgetSizeClass::Small => draw_small(
+                ctx,
+                content,
+                cfg,
+                sorted.len(),
+                title,
+                target_date,
+                &summary,
+                accent_rgb,
+            ),
+            WidgetSizeClass::Banner => draw_banner(
+                ctx,
+                content,
+                cfg,
+                sorted.len(),
+                title,
+                target_date,
+                &summary,
+                accent_rgb,
+            ),
+            WidgetSizeClass::Medium | WidgetSizeClass::Wide => {
+                draw_horizontal(ctx, content, title, target_date, &summary, accent_rgb, others)
+            }
+            WidgetSizeClass::Square => {
+                draw_square(ctx, content, title, target_date, &summary, accent_rgb, others)
+            }
+        },
+    }
+}
+
+// ============================================================================
+// Style: days_badge — 醒目圆角天数徽章卡片
+// ============================================================================
+
+#[allow(clippy::too_many_arguments)]
+fn draw_days_badge(
+    ctx: &WidgetDrawCtx,
+    content: D2D_RECT_F,
+    cfg: &DesktopWidgets,
+    total_items: usize,
+    title: &str,
+    target_date: &str,
+    summary: &CountdownSummary,
+    accent_rgb: [u8; 3],
+    others: &[CountdownItem],
+) -> Result<()> {
+    let badge_fg = if ctx.is_monochrome() {
+        ctx.ink(0.98)
+    } else if summary.is_today {
+        ctx.accent_ok(1.0)
+    } else if summary.is_past {
+        ctx.muted()
+    } else {
+        ctx.accent_primary(1.0)
+    };
+
     match ctx.size_class {
-        WidgetSizeClass::Small => draw_small(
-            ctx,
-            content,
-            cfg,
-            sorted.len(),
-            title,
-            target_date,
-            &summary,
-            accent_rgb,
-        ),
-        WidgetSizeClass::Banner => draw_banner(
-            ctx,
-            content,
-            cfg,
-            sorted.len(),
-            title,
-            target_date,
-            &summary,
-            accent_rgb,
-        ),
+        WidgetSizeClass::Small => {
+            let sw_w = draw_countdown_switcher(ctx, cfg, total_items, content.right, content.top, 18.0)?;
+            draw_smart_text(
+                ctx,
+                summary.prefix,
+                D2D_RECT_F {
+                    left: content.left,
+                    top: content.top,
+                    right: (content.right - sw_w).max(content.left + 32.0),
+                    bottom: content.top + 18.0,
+                },
+                11.0,
+                true,
+                1,
+                ctx.muted(),
+            )?;
+
+            let badge_r = D2D_RECT_F {
+                left: content.left,
+                top: content.top + 24.0,
+                right: content.right,
+                bottom: (content.bottom - 42.0).max(content.top + 70.0),
+            };
+            draw_sub_card_alpha(ctx, badge_r, ctx.concentric_radius_for(badge_r).min(16.0), 0.94)?;
+            let base = ((badge_r.bottom - badge_r.top) * 0.66).clamp(24.0, 44.0);
+            let font = adaptive_number_font(base, &summary.number);
+            let num_text = if summary.unit.is_empty() {
+                summary.number.clone()
+            } else {
+                format!("{}{}", summary.number, summary.unit)
+            };
+            ctx.canvas.with_font_family(Some("mono_num"), || {
+                ctx.canvas.label(&num_text, badge_r, font, badge_fg)
+            })?;
+
+            draw_smart_text(
+                ctx,
+                title,
+                D2D_RECT_F {
+                    left: content.left,
+                    top: badge_r.bottom + 6.0,
+                    right: content.right,
+                    bottom: content.bottom - 16.0,
+                },
+                12.0,
+                true,
+                1,
+                ctx.ink(0.95),
+            )?;
+            if !target_date.is_empty() {
+                draw_smart_text(
+                    ctx,
+                    target_date,
+                    D2D_RECT_F {
+                        left: content.left,
+                        top: content.bottom - 15.0,
+                        right: content.right,
+                        bottom: content.bottom,
+                    },
+                    10.5,
+                    false,
+                    1,
+                    ctx.muted(),
+                )?;
+            }
+            Ok(())
+        }
+        WidgetSizeClass::Banner => {
+            let cols = split_horizontal(content, &[0.38, 0.62], ctx.layout.gap);
+            let (badge_r, right_r) = (cols[0], cols[1]);
+            draw_sub_card_alpha(ctx, badge_r, ctx.concentric_radius_for(badge_r).min(14.0), 0.94)?;
+            let font = adaptive_number_font(30.0, &summary.number);
+            let num_text = if summary.unit.is_empty() {
+                summary.number.clone()
+            } else {
+                format!("{}{}", summary.number, summary.unit)
+            };
+            ctx.canvas.with_font_family(Some("mono_num"), || {
+                ctx.canvas.label(&num_text, badge_r, font, badge_fg)
+            })?;
+
+            let sw_w =
+                draw_countdown_switcher(ctx, cfg, total_items, right_r.right, right_r.top + 4.0, 18.0)?;
+            draw_smart_text(
+                ctx,
+                summary.prefix,
+                D2D_RECT_F {
+                    left: right_r.left,
+                    top: right_r.top + 4.0,
+                    right: (right_r.right - sw_w).max(right_r.left + 32.0),
+                    bottom: right_r.top + 22.0,
+                },
+                11.0,
+                false,
+                1,
+                ctx.muted(),
+            )?;
+            draw_smart_text(
+                ctx,
+                title,
+                D2D_RECT_F {
+                    left: right_r.left,
+                    top: right_r.top + 22.0,
+                    right: right_r.right,
+                    bottom: right_r.bottom - 18.0,
+                },
+                13.5,
+                true,
+                1,
+                ctx.ink(0.96),
+            )?;
+            if !target_date.is_empty() {
+                draw_smart_text(
+                    ctx,
+                    target_date,
+                    D2D_RECT_F {
+                        left: right_r.left,
+                        top: right_r.bottom - 17.0,
+                        right: right_r.right,
+                        bottom: right_r.bottom,
+                    },
+                    10.5,
+                    false,
+                    1,
+                    ctx.muted(),
+                )?;
+            }
+            Ok(())
+        }
         WidgetSizeClass::Medium | WidgetSizeClass::Wide => {
-            draw_horizontal(ctx, content, title, target_date, &summary, accent_rgb, others)
+            let cols = split_horizontal(content, &[0.46, 0.54], ctx.layout.gap);
+            let (left_r, right_r) = (cols[0], cols[1]);
+            draw_sub_card_alpha(ctx, left_r, ctx.concentric_radius_for(left_r).min(16.0), 0.92)?;
+            draw_smart_text(
+                ctx,
+                summary.prefix,
+                D2D_RECT_F {
+                    left: left_r.left + 12.0,
+                    top: left_r.top + 10.0,
+                    right: left_r.right - 12.0,
+                    bottom: left_r.top + 26.0,
+                },
+                11.0,
+                true,
+                1,
+                ctx.muted(),
+            )?;
+            let hero_r = D2D_RECT_F {
+                left: left_r.left + 12.0,
+                top: left_r.top + 26.0,
+                right: left_r.right - 12.0,
+                bottom: left_r.bottom - 36.0,
+            };
+            draw_hero_number(ctx, hero_r, summary, 42.0)?;
+            draw_smart_text(
+                ctx,
+                title,
+                D2D_RECT_F {
+                    left: left_r.left + 12.0,
+                    top: left_r.bottom - 34.0,
+                    right: left_r.right - 12.0,
+                    bottom: left_r.bottom - 16.0,
+                },
+                12.0,
+                true,
+                1,
+                ctx.ink(0.95),
+            )?;
+            if !target_date.is_empty() {
+                draw_smart_text(
+                    ctx,
+                    target_date,
+                    D2D_RECT_F {
+                        left: left_r.left + 12.0,
+                        top: left_r.bottom - 17.0,
+                        right: left_r.right - 12.0,
+                        bottom: left_r.bottom - 4.0,
+                    },
+                    10.0,
+                    false,
+                    1,
+                    ctx.muted(),
+                )?;
+            }
+            draw_other_countdowns_panel(ctx, right_r, others)
         }
         WidgetSizeClass::Square => {
-            draw_square(ctx, content, title, target_date, &summary, accent_rgb, others)
+            let rows = split_vertical(content, &[0.46, 0.54], ctx.layout.gap);
+            let (top_r, bot_r) = (rows[0], rows[1]);
+            draw_sub_card_alpha(ctx, top_r, ctx.concentric_radius_for(top_r).min(16.0), 0.92)?;
+            let inner = split_horizontal(
+                D2D_RECT_F {
+                    left: top_r.left + 14.0,
+                    top: top_r.top + 12.0,
+                    right: top_r.right - 14.0,
+                    bottom: top_r.bottom - 14.0,
+                },
+                &[0.54, 0.46],
+                10.0,
+            );
+            draw_smart_text(
+                ctx,
+                summary.prefix,
+                D2D_RECT_F {
+                    left: inner[0].left,
+                    top: inner[0].top,
+                    right: inner[0].right,
+                    bottom: inner[0].top + 18.0,
+                },
+                11.5,
+                false,
+                1,
+                ctx.muted(),
+            )?;
+            draw_smart_text(
+                ctx,
+                title,
+                D2D_RECT_F {
+                    left: inner[0].left,
+                    top: inner[0].top + 22.0,
+                    right: inner[0].right,
+                    bottom: inner[0].bottom - 20.0,
+                },
+                16.0,
+                true,
+                2,
+                ctx.ink(0.96),
+            )?;
+            if !target_date.is_empty() {
+                draw_smart_text(
+                    ctx,
+                    target_date,
+                    D2D_RECT_F {
+                        left: inner[0].left,
+                        top: inner[0].bottom - 18.0,
+                        right: inner[0].right,
+                        bottom: inner[0].bottom,
+                    },
+                    11.0,
+                    false,
+                    1,
+                    ctx.muted(),
+                )?;
+            }
+            draw_hero_number_right(ctx, inner[1], summary, 52.0)?;
+            draw_linear_meter(
+                ctx,
+                D2D_RECT_F {
+                    left: top_r.left + 14.0,
+                    top: top_r.bottom - 10.0,
+                    right: top_r.right - 14.0,
+                    bottom: top_r.bottom - 5.0,
+                },
+                summary.ratio,
+                accent_rgb,
+            )?;
+            draw_other_countdowns_panel(ctx, bot_r, others)
+        }
+    }
+}
+
+// ============================================================================
+// Style: ticket_stamp — 纪念票券/登机牌虚线裁切版式
+// ============================================================================
+
+#[allow(clippy::too_many_arguments)]
+fn draw_ticket_stamp(
+    ctx: &WidgetDrawCtx,
+    content: D2D_RECT_F,
+    cfg: &DesktopWidgets,
+    total_items: usize,
+    title: &str,
+    target_date: &str,
+    summary: &CountdownSummary,
+    _accent_rgb: [u8; 3],
+    others: &[CountdownItem],
+) -> Result<()> {
+    let fg = if ctx.is_monochrome() {
+        ctx.ink(0.98)
+    } else if summary.is_today {
+        ctx.accent_ok(1.0)
+    } else if summary.is_past {
+        ctx.muted()
+    } else {
+        ctx.accent_primary(1.0)
+    };
+
+    match ctx.size_class {
+        WidgetSizeClass::Small => {
+            draw_sub_card_alpha(ctx, content, ctx.concentric_radius_for(content).min(14.0), 0.76)?;
+            let pad = 10.0;
+            let sw_w = draw_countdown_switcher(
+                ctx,
+                cfg,
+                total_items,
+                content.right - pad,
+                content.top + pad,
+                16.0,
+            )?;
+            draw_smart_text(
+                ctx,
+                summary.prefix,
+                D2D_RECT_F {
+                    left: content.left + pad,
+                    top: content.top + pad,
+                    right: (content.right - pad - sw_w).max(content.left + pad + 32.0),
+                    bottom: content.top + pad + 16.0,
+                },
+                10.5,
+                true,
+                1,
+                fg,
+            )?;
+            let stub_y = content.bottom - 52.0;
+            draw_smart_text(
+                ctx,
+                title,
+                D2D_RECT_F {
+                    left: content.left + pad,
+                    top: content.top + pad + 18.0,
+                    right: content.right - pad,
+                    bottom: stub_y - 6.0,
+                },
+                13.0,
+                true,
+                2,
+                ctx.ink(0.95),
+            )?;
+            draw_dashed_horizontal_line(
+                ctx,
+                content.left + 8.0,
+                content.right - 8.0,
+                stub_y,
+                4.0,
+                3.0,
+            )?;
+            let stub_r = D2D_RECT_F {
+                left: content.left + pad,
+                top: stub_y + 4.0,
+                right: content.right - pad,
+                bottom: content.bottom - 6.0,
+            };
+            let font = adaptive_number_font(30.0, &summary.number);
+            let txt = if summary.unit.is_empty() {
+                summary.number.clone()
+            } else {
+                format!("{}{}", summary.number, summary.unit)
+            };
+            ctx.canvas.with_font_family(Some("mono_num"), || {
+                ctx.canvas.label_left(&txt, stub_r, font, fg)
+            })?;
+            if !target_date.is_empty() {
+                ctx.canvas.label_right(
+                    target_date,
+                    D2D_RECT_F {
+                        left: stub_r.left + 58.0,
+                        top: stub_r.top + 14.0,
+                        right: stub_r.right,
+                        bottom: stub_r.bottom,
+                    },
+                    9.5,
+                    ctx.muted(),
+                )?;
+            }
+            Ok(())
+        }
+        WidgetSizeClass::Banner => {
+            draw_sub_card_alpha(ctx, content, ctx.concentric_radius_for(content).min(14.0), 0.76)?;
+            let div_x = content.left + (content.right - content.left) * 0.62;
+            let sw_w = draw_countdown_switcher(
+                ctx,
+                cfg,
+                total_items,
+                div_x - 10.0,
+                content.top + 8.0,
+                16.0,
+            )?;
+            draw_smart_text(
+                ctx,
+                summary.prefix,
+                D2D_RECT_F {
+                    left: content.left + 12.0,
+                    top: content.top + 8.0,
+                    right: (div_x - 12.0 - sw_w).max(content.left + 44.0),
+                    bottom: content.top + 24.0,
+                },
+                10.5,
+                true,
+                1,
+                fg,
+            )?;
+            draw_smart_text(
+                ctx,
+                title,
+                D2D_RECT_F {
+                    left: content.left + 12.0,
+                    top: content.top + 24.0,
+                    right: div_x - 10.0,
+                    bottom: content.bottom - 22.0,
+                },
+                13.5,
+                true,
+                1,
+                ctx.ink(0.96),
+            )?;
+            if !target_date.is_empty() {
+                draw_smart_text(
+                    ctx,
+                    target_date,
+                    D2D_RECT_F {
+                        left: content.left + 12.0,
+                        top: content.bottom - 20.0,
+                        right: div_x - 10.0,
+                        bottom: content.bottom - 6.0,
+                    },
+                    10.0,
+                    false,
+                    1,
+                    ctx.muted(),
+                )?;
+            }
+            draw_dashed_vertical_line(ctx, div_x, content.top + 6.0, content.bottom - 6.0, 4.0, 3.0)?;
+            let stub_r = D2D_RECT_F {
+                left: div_x + 8.0,
+                top: content.top + 6.0,
+                right: content.right - 10.0,
+                bottom: content.bottom - 6.0,
+            };
+            let font = adaptive_number_font(32.0, &summary.number);
+            let txt = if summary.unit.is_empty() {
+                summary.number.clone()
+            } else {
+                format!("{}{}", summary.number, summary.unit)
+            };
+            ctx.canvas.with_font_family(Some("mono_num"), || {
+                ctx.canvas.label(&txt, stub_r, font, fg)
+            })
+        }
+        WidgetSizeClass::Medium | WidgetSizeClass::Wide => {
+            let cols = split_horizontal(content, &[0.58, 0.42], 0.0);
+            let (left_r, right_r) = (cols[0], cols[1]);
+            draw_sub_card_alpha(ctx, content, ctx.concentric_radius_for(content).min(16.0), 0.72)?;
+            draw_smart_text(
+                ctx,
+                &format!("{} · {}", summary.prefix, if target_date.is_empty() { "纪念日" } else { target_date }),
+                D2D_RECT_F {
+                    left: left_r.left + 14.0,
+                    top: left_r.top + 12.0,
+                    right: left_r.right - 12.0,
+                    bottom: left_r.top + 28.0,
+                },
+                11.0,
+                true,
+                1,
+                fg,
+            )?;
+            draw_smart_text(
+                ctx,
+                title,
+                D2D_RECT_F {
+                    left: left_r.left + 14.0,
+                    top: left_r.top + 30.0,
+                    right: left_r.right - 12.0,
+                    bottom: left_r.top + 74.0,
+                },
+                16.5,
+                true,
+                2,
+                ctx.ink(0.96),
+            )?;
+            let next_info = others.first().map(|it| it.title.trim()).unwrap_or("无更多日程");
+            draw_smart_text(
+                ctx,
+                &format!("下一项 · {next_info}"),
+                D2D_RECT_F {
+                    left: left_r.left + 14.0,
+                    top: left_r.bottom - 26.0,
+                    right: left_r.right - 12.0,
+                    bottom: left_r.bottom - 10.0,
+                },
+                10.5,
+                false,
+                1,
+                ctx.muted(),
+            )?;
+
+            draw_dashed_vertical_line(
+                ctx,
+                left_r.right,
+                content.top + 10.0,
+                content.bottom - 10.0,
+                5.0,
+                4.0,
+            )?;
+
+            let font = adaptive_number_font(46.0, &summary.number);
+            ctx.canvas.with_font_family(Some("mono_num"), || {
+                ctx.canvas.label(
+                    &summary.number,
+                    D2D_RECT_F {
+                        left: right_r.left + 8.0,
+                        top: right_r.top + 12.0,
+                        right: right_r.right - 8.0,
+                        bottom: right_r.bottom - 30.0,
+                    },
+                    font,
+                    fg,
+                )
+            })?;
+            if !summary.unit.is_empty() {
+                ctx.canvas.label_regular(
+                    summary.unit,
+                    D2D_RECT_F {
+                        left: right_r.left + 8.0,
+                        top: right_r.bottom - 32.0,
+                        right: right_r.right - 8.0,
+                        bottom: right_r.bottom - 10.0,
+                    },
+                    12.0,
+                    ctx.muted(),
+                )?;
+            }
+            Ok(())
+        }
+        WidgetSizeClass::Square => {
+            let rows = split_vertical(content, &[0.46, 0.54], 0.0);
+            let (top_r, bot_r) = (rows[0], rows[1]);
+            draw_sub_card_alpha(ctx, top_r, ctx.concentric_radius_for(top_r).min(14.0), 0.72)?;
+            draw_smart_text(
+                ctx,
+                summary.prefix,
+                D2D_RECT_F {
+                    left: top_r.left + 14.0,
+                    top: top_r.top + 12.0,
+                    right: top_r.right - 14.0,
+                    bottom: top_r.top + 28.0,
+                },
+                11.5,
+                true,
+                1,
+                fg,
+            )?;
+            draw_smart_text(
+                ctx,
+                title,
+                D2D_RECT_F {
+                    left: top_r.left + 14.0,
+                    top: top_r.top + 30.0,
+                    right: top_r.right * 0.62,
+                    bottom: top_r.bottom - 26.0,
+                },
+                17.0,
+                true,
+                2,
+                ctx.ink(0.96),
+            )?;
+            if !target_date.is_empty() {
+                draw_smart_text(
+                    ctx,
+                    target_date,
+                    D2D_RECT_F {
+                        left: top_r.left + 14.0,
+                        top: top_r.bottom - 24.0,
+                        right: top_r.right * 0.62,
+                        bottom: top_r.bottom - 8.0,
+                    },
+                    11.0,
+                    false,
+                    1,
+                    ctx.muted(),
+                )?;
+            }
+            draw_hero_number_right(
+                ctx,
+                D2D_RECT_F {
+                    left: top_r.right * 0.60,
+                    top: top_r.top + 24.0,
+                    right: top_r.right - 14.0,
+                    bottom: top_r.bottom - 14.0,
+                },
+                summary,
+                52.0,
+            )?;
+            draw_dashed_horizontal_line(
+                ctx,
+                content.left + 10.0,
+                content.right - 10.0,
+                top_r.bottom,
+                5.0,
+                4.0,
+            )?;
+            draw_other_countdowns_panel(
+                ctx,
+                D2D_RECT_F {
+                    left: bot_r.left,
+                    top: bot_r.top + 8.0,
+                    right: bot_r.right,
+                    bottom: bot_r.bottom,
+                },
+                others,
+            )
         }
     }
 }
@@ -212,12 +945,8 @@ fn draw_countdown_switcher(
     )?;
     ctx.push_action("countdown.prev", prev_r);
 
-    ctx.canvas.label_regular(
-        &format!("{idx}/{total}"),
-        label_r,
-        10.0,
-        ctx.muted(),
-    )?;
+    ctx.canvas
+        .label_regular(&format!("{idx}/{total}"), label_r, 10.0, ctx.muted())?;
 
     let next_hover = ctx.is_hovered_rect(next_r);
     draw_sub_card_alpha(ctx, next_r, 5.0, if next_hover { 1.0 } else { 0.58 })?;
@@ -239,6 +968,7 @@ fn draw_countdown_switcher(
     Ok(total_w + 6.0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_small(
     ctx: &WidgetDrawCtx,
     content: D2D_RECT_F,
@@ -251,7 +981,8 @@ fn draw_small(
 ) -> Result<()> {
     let h = (content.bottom - content.top).max(1.0);
     let header_h = (h * 0.22).clamp(16.0, 24.0);
-    let sw_w = draw_countdown_switcher(ctx, cfg, total_items, content.right, content.top, header_h)?;
+    let sw_w =
+        draw_countdown_switcher(ctx, cfg, total_items, content.right, content.top, header_h)?;
     draw_smart_text(
         ctx,
         &format!("{} · {title}", summary.prefix),
@@ -307,6 +1038,7 @@ fn draw_small(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_banner(
     ctx: &WidgetDrawCtx,
     content: D2D_RECT_F,
@@ -321,7 +1053,8 @@ fn draw_banner(
     let (left_r, right_r) = (cols[0], cols[1]);
 
     let title_h = 20.0;
-    let sw_w = draw_countdown_switcher(ctx, cfg, total_items, left_r.right, left_r.top + 2.0, title_h)?;
+    let sw_w =
+        draw_countdown_switcher(ctx, cfg, total_items, left_r.right, left_r.top + 2.0, title_h)?;
     draw_smart_text(
         ctx,
         &format!("{} · {title}", summary.prefix),
@@ -518,11 +1251,14 @@ fn draw_hero_number(
     max_font: f32,
 ) -> Result<()> {
     let h = (rect.bottom - rect.top).max(18.0);
-    let font_size = (h * 0.78).clamp(22.0, max_font);
+    let base = (h * 0.78).clamp(22.0, max_font);
+    let font_size = adaptive_number_font(base, &summary.number);
     let num_color = if ctx.is_monochrome() {
         ctx.ink(0.98)
     } else if summary.is_today {
         ctx.accent_ok(1.0)
+    } else if summary.is_past {
+        ctx.muted()
     } else {
         ctx.accent_primary(1.0)
     };
@@ -561,11 +1297,14 @@ fn draw_hero_number_right(
     max_font: f32,
 ) -> Result<()> {
     let h = (rect.bottom - rect.top).max(18.0);
-    let font_size = (h * 0.72).clamp(22.0, max_font);
+    let base = (h * 0.72).clamp(22.0, max_font);
+    let font_size = adaptive_number_font(base, &summary.number);
     let num_color = if ctx.is_monochrome() {
         ctx.ink(0.98)
     } else if summary.is_today {
         ctx.accent_ok(1.0)
+    } else if summary.is_past {
+        ctx.muted()
     } else {
         ctx.accent_primary(1.0)
     };
@@ -676,10 +1415,7 @@ fn draw_other_countdowns_panel(
         })?;
     } else if !others.is_empty() {
         let count_label = format!("{}项", others.len());
-        let count_w = ctx
-            .canvas
-            .label_width(&count_label, 10.0)
-            .unwrap_or(24.0);
+        let count_w = ctx.canvas.label_width(&count_label, 10.0).unwrap_or(24.0);
         head_right_reserve = count_w + 6.0;
         ctx.canvas.label_right(
             &count_label,
@@ -700,7 +1436,8 @@ fn draw_other_countdowns_panel(
         D2D_RECT_F {
             left: rect.left + pad_x + icon_sz + 5.0,
             top: rect.top + pad_y,
-            right: (rect.right - pad_x - head_right_reserve).max(rect.left + pad_x + icon_sz + 24.0),
+            right: (rect.right - pad_x - head_right_reserve)
+                .max(rect.left + pad_x + icon_sz + 24.0),
             bottom: rect.top + pad_y + head_h,
         },
         11.5,
@@ -751,32 +1488,57 @@ fn draw_other_countdowns_panel(
             )?;
         }
 
-        let (dot_color, badge, badge_color, title_color) = match days_until(item.target_date.trim()) {
-            Some(0) => (
-                if ctx.is_monochrome() { ctx.ink(0.55) } else { ctx.accent_ok(0.92) },
-                "今天".to_string(),
-                if ctx.is_monochrome() { ctx.ink(0.86) } else { ctx.accent_ok(0.95) },
-                ctx.ink(0.90),
-            ),
-            Some(d) if d > 0 => (
-                if ctx.is_monochrome() { ctx.ink(0.55) } else { ctx.accent_primary(0.85) },
-                format!("{d}天"),
-                if ctx.is_monochrome() { ctx.ink(0.86) } else { ctx.accent_primary(0.95) },
-                ctx.ink(0.90),
-            ),
-            Some(d) => (
-                if ctx.is_monochrome() { ctx.ink(0.55) } else { ctx.ink(0.40) },
-                format!("已过{}天", d.unsigned_abs()),
-                ctx.muted(),
-                ctx.ink(0.65),
-            ),
-            None => (
-                if ctx.is_monochrome() { ctx.ink(0.55) } else { ctx.ink(0.40) },
-                "—".to_string(),
-                ctx.muted(),
-                ctx.ink(0.65),
-            ),
-        };
+        let (dot_color, badge, badge_color, title_color) =
+            match days_until(item.target_date.trim()) {
+                Some(0) => (
+                    if ctx.is_monochrome() {
+                        ctx.ink(0.55)
+                    } else {
+                        ctx.accent_ok(0.92)
+                    },
+                    "今天".to_string(),
+                    if ctx.is_monochrome() {
+                        ctx.ink(0.86)
+                    } else {
+                        ctx.accent_ok(0.95)
+                    },
+                    ctx.ink(0.90),
+                ),
+                Some(d) if d > 0 => (
+                    if ctx.is_monochrome() {
+                        ctx.ink(0.55)
+                    } else {
+                        ctx.accent_primary(0.85)
+                    },
+                    format!("{d}天"),
+                    if ctx.is_monochrome() {
+                        ctx.ink(0.86)
+                    } else {
+                        ctx.accent_primary(0.95)
+                    },
+                    ctx.ink(0.90),
+                ),
+                Some(d) => (
+                    if ctx.is_monochrome() {
+                        ctx.ink(0.55)
+                    } else {
+                        ctx.ink(0.40)
+                    },
+                    format!("已过{}天", d.unsigned_abs()),
+                    ctx.muted(),
+                    ctx.ink(0.65),
+                ),
+                None => (
+                    if ctx.is_monochrome() {
+                        ctx.ink(0.55)
+                    } else {
+                        ctx.ink(0.40)
+                    },
+                    "—".to_string(),
+                    ctx.muted(),
+                    ctx.ink(0.65),
+                ),
+            };
 
         let dot_cy = row_top + (row_bot - row_top) * 0.5;
         ctx.canvas.fill_circle(
@@ -833,7 +1595,7 @@ fn draw_other_countdowns_panel(
 
 #[cfg(test)]
 mod tests {
-    use super::sort_countdown_items;
+    use super::{adaptive_number_font, build_summary, resolve_countdown_style, sort_countdown_items};
     use lumi_core::desktop_layout::CountdownItem;
     use windows::Win32::System::SystemInformation::GetLocalTime;
 
@@ -872,6 +1634,33 @@ mod tests {
             title: title.into(),
             target_date,
         }
+    }
+
+    #[test]
+    fn countdown_style_resolution_falls_back_to_milestone() {
+        assert_eq!(resolve_countdown_style("milestone"), "milestone");
+        assert_eq!(resolve_countdown_style("days_badge"), "days_badge");
+        assert_eq!(resolve_countdown_style("ticket_stamp"), "ticket_stamp");
+        assert_eq!(resolve_countdown_style("unknown"), "milestone");
+        assert_eq!(resolve_countdown_style(""), "milestone");
+    }
+
+    #[test]
+    fn summary_handles_today_past_and_four_digit_days() {
+        let today = build_summary(&fmt(0));
+        assert!(today.is_today);
+        assert_eq!(today.number, "0");
+        assert_eq!(today.prefix, "今天");
+
+        let past = build_summary(&fmt(-18));
+        assert!(past.is_past);
+        assert_eq!(past.number, "18");
+        assert_eq!(past.prefix, "已过");
+
+        let far = build_summary(&fmt(1284));
+        assert!(!far.is_past && !far.is_today);
+        assert_eq!(far.number, "1284");
+        assert!(adaptive_number_font(50.0, &far.number) < adaptive_number_font(50.0, "42"));
     }
 
     #[test]

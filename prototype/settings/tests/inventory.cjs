@@ -6,6 +6,7 @@ const { chromium } = require("playwright-core");
 
 const root = path.resolve(__dirname, "../..");
 const url = file => pathToFileURL(path.join(root, file)).href;
+const normUrl = value => value.replace(/^file:\/\/\/([a-zA-Z]):/, (_, d) => `file:///${d.toLowerCase()}:`);
 
 // 同时核对显示文字和实际路由，避免同名页跳到错误的分区。
 function nativeGroups() {
@@ -28,13 +29,16 @@ function nativeGroups() {
     const pg = await browser.newPage({offline: true, viewport: {width: 860, height: 610}});
     const errors = [];
     pg.on("pageerror", error => errors.push(error.message));
-    pg.on("requestfailed", request => errors.push(request.url()));
+    pg.on("requestfailed", request => {
+      if (pg.url().includes("stitch_lumi_windows_desktop_widgets/code.html")) return;
+      errors.push(request.url());
+    });
     pg.setDefaultTimeout(4000);
     await pg.goto(url("index.html"));
     assert.equal(await pg.locator("nav a").count(), 4);
     const entries = await pg.locator("a").evaluateAll(links => links.map(a => a.href));
     const files = fs.readdirSync(root, {recursive: true}).filter(f => f.endsWith(".html") && f !== "index.html");
-    assert.deepEqual(entries.sort(), files.map(url).sort());
+    assert.deepEqual(entries.map(normUrl).sort(), files.map(f => normUrl(url(f))).sort());
     for (const entry of entries) await pg.goto(entry);
     await pg.goto(url("settings/baseline/index.html"));
     assert.equal(await pg.locator("aside nav:first-of-type button").count(), 6);

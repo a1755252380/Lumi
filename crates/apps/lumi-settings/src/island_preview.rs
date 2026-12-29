@@ -26,6 +26,7 @@ const PREVIEW_MONITOR: RECT = RECT {
 };
 
 pub(crate) struct IslandPreview {
+    tutorial: bool,
     state: IslandState,
     surface: Option<OffscreenSurface>,
     slot_page: bool,
@@ -57,6 +58,7 @@ impl IslandPreview {
         let now = Instant::now();
         Self {
             state,
+            tutorial: false,
             surface: None,
             slot_page,
             idle_preview: true,
@@ -74,6 +76,37 @@ impl IslandPreview {
             bubble_tone: BubbleTone::Info,
             bubble_hover_demo: false,
         }
+    }
+
+    pub fn tutorial(config: &AppConfig) -> Self {
+        use lumi_core::event::{BatteryReading, DeviceKind, DeviceTransport, MediaProgress, MediaSessionInfo};
+        let mut preview = Self::new(config, false);
+        preview.tutorial = true;
+        preview.state.update_media(Some(MediaSessionInfo {
+            title: "午后漫步".into(),
+            artist: "微光 · 音乐示例".into(),
+            ..Default::default()
+        }));
+        preview.state.update_progress(Some(MediaProgress {
+            position_seconds: 84.0,
+            duration_seconds: 198.0,
+            sampled_at: Instant::now(),
+        }));
+        let device = |name: &str, kind, percent| WirelessDevice {
+            id: name.into(), name: name.into(), kind, transport: DeviceTransport::Bluetooth,
+            online: true, battery: Some(BatteryReading { percent, charging: None }),
+            left: None, right: None, case: None,
+        };
+        preview.update_devices(&[
+            device("耳机", DeviceKind::Headset, 86),
+            device("鼠标", DeviceKind::Mouse, 72),
+        ]);
+        preview.state.select_page(IslandPage::Companion);
+        preview
+    }
+
+    pub fn current_page(&self) -> IslandPage {
+        self.state.current_page()
     }
 
     pub fn update_devices(&mut self, devices: &[WirelessDevice]) {
@@ -121,6 +154,15 @@ impl IslandPreview {
 
     pub fn input(&mut self, config: &AppConfig, event: &str, x: f32, y: f32) {
         match event {
+            "demo" if self.tutorial => {
+                if self.state.mode() == IslandMode::Expanded {
+                    self.state.select_panel_page((self.state.panel_page() + 1) % self.state.page_count().max(1));
+                } else {
+                    self.state.toggle_expand();
+                }
+                // 键盘用户在岛外操作时，给演示一个虚拟悬停点。
+                self.pointer = Some((0.5, 0.09));
+            }
             "move" => self.pointer = Some((x, y)),
             "leave" => self.pointer = None,
             "click" | "wheel-up" | "wheel-down" => {
@@ -304,7 +346,10 @@ impl IslandPreview {
         let now = Instant::now();
         let dt = (now - self.tick).min(Duration::from_millis(64));
         self.tick = now;
-        self.poll_slots(now);
+        // 引导只使用示例内容，不从运行中的插件读取私人数据。
+        if !self.tutorial {
+            self.poll_slots(now);
+        }
         let island = config.island.clone();
         self.state.apply_timing(&island);
         self.state

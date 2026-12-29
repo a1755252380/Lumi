@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; connect-src 'none'; style-src 'self' 'unsafe-inline'; object-src 'none'"
+  />
+  <title>Lumi · 多屏编辑 P0</title>
+  <link rel="stylesheet" href="studio.css" />
+  <header>
+    <img src="../../../assets/icons/lumi-mascot-color.svg" width="38" alt="" />
+    <h1>多屏编辑</h1>
+    <span>P0 · 离线模拟</span>
+    <div class="space"></div>
+    <button id="undo">撤销</button><button id="redo">重做</button>
+    <button id="restart">模拟重启</button><button id="save">保存草稿</button>
+  </header>
+  <main>
+    <section>
+      <select id="layout" aria-label="屏幕排列">
+        <option>副屏在左 · 125% / 100%</option>
+        <option>副屏在右 · 100% / 150%</option>
+        <option>副屏在上 · 150% / 125%</option>
+        <option>副屏在下 · 100% / 125%</option>
+        <option>左侧竖屏 · 125% / 150%</option>
+      </select>
+      <button id="swap">交换主副屏</button><button id="plug">断开 B 屏</button>
+      <div class="space"></div>
+      <span id="status" role="status"></span>
+    </section>
+    <div id="stage"><div id="world"></div></div>
+    <section>
+      <strong id="name"></strong><span id="detail"></span>
+      <div class="space"></div>
+      <button id="lock"></button><button id="tone">切换深浅</button
+      ><button id="copy">复制</button>
+    </section>
+    <p>
+      把 B 屏时钟拖到 A 屏，再试试移动天气。Esc 取消拖动，D 模拟断开或重连 B
+      屏。保存点仅在本页有效，模拟重启会放弃未保存的改动。
+    </p>
+  </main>
+  <script src="studio.js"></script>
+</html>

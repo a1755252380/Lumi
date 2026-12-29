@@ -142,19 +142,68 @@ pub(super) fn bind<H: ChatHost>(ui: &H) {
             .collect::<Vec<slint::SharedString>>(),
     )));
     let weak = ui.as_weak();
+    ui.chat().on_draft_changed(move |text| {
+        if let Some(ui) = weak.upgrade() {
+            ui.chat().set_draft_parts(draft_parts(&text));
+        }
+    });
+    let weak = ui.as_weak();
     ui.chat().on_insert_emoji(move |name, anchor, cursor| {
         let Some(ui) = weak.upgrade() else { return 0 };
         let mut draft = ui.chat().get_draft().to_string();
-        let start = anchor.min(cursor) as usize;
-        let end = anchor.max(cursor) as usize;
-        if draft.get(start..end).is_none() {
-            return draft.len() as i32;
-        }
+        let (start, end) = if anchor < 0 || cursor < 0 {
+            (draft.len(), draft.len())
+        } else {
+            let s = anchor.min(cursor) as usize;
+            let e = anchor.max(cursor) as usize;
+            if draft.get(s..e).is_some() {
+                (s, e)
+            } else {
+                (draft.len(), draft.len())
+            }
+        };
         let token = format!("[{name}]");
         draft.replace_range(start..end, &token);
+        ui.chat().set_draft_parts(draft_parts(&draft));
         ui.chat().set_draft(draft.into());
         (start + token.len()) as i32
     });
+    let weak = ui.as_weak();
+    ui.chat().on_backspace_emoji(move |anchor, cursor| {
+        if anchor != cursor || cursor <= 0 {
+            return -1;
+        }
+        let Some(ui) = weak.upgrade() else { return -1 };
+        let mut draft = ui.chat().get_draft().to_string();
+        let cur = cursor as usize;
+        if let Some(start) = find_emoji_token_before(&draft, cur) {
+            draft.replace_range(start..cur, "");
+            ui.chat().set_draft_parts(draft_parts(&draft));
+            ui.chat().set_draft(draft.into());
+            start as i32
+        } else {
+            -1
+        }
+    });
+}
+
+fn find_emoji_token_before(draft: &str, cursor: usize) -> Option<usize> {
+    if cursor == 0 || cursor > draft.len() || !draft.is_char_boundary(cursor) {
+        return None;
+    }
+    let prefix = &draft[..cursor];
+    let last = prefix.chars().next_back()?;
+    let (open, close_len) = match last {
+        ']' => ('[', 1),
+        '】' => ('【', '】'.len_utf8()),
+        _ => return None,
+    };
+    let inner_end = prefix.len() - close_len;
+    let body = &prefix[..inner_end];
+    let (open_pos, _) = body.char_indices().rev().take(8).find(|&(_, c)| c == open)?;
+    let name = &body[open_pos + open.len_utf8()..];
+    index(name)?;
+    Some(open_pos)
 }
 
 fn part(text: &str, cell: i32) -> ChatPart {
@@ -162,6 +211,52 @@ fn part(text: &str, cell: i32) -> ChatPart {
         text: text.into(),
         cell,
     }
+}
+
+fn push_draft_text(parts: &mut Vec<ChatPart>, text: &str) {
+    let flat = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    if !flat.is_empty() {
+        parts.push(part(&flat, -1));
+    }
+}
+
+/// 仅扫描方括号与中文括号标记，供输入框上方单行实时预览使用。
+pub(super) fn draft_parts(body: &str) -> ModelRc<ChatPart> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut has_emoji = false;
+    for (offset, ch) in body.char_indices() {
+        let close = match ch {
+            '[' => ']',
+            '【' => '】',
+            _ => continue,
+        };
+        let rest = &body[offset + ch.len_utf8()..];
+        let Some(end) = rest
+            .char_indices()
+            .take(8)
+            .find(|&(_, c)| c == close)
+            .map(|(i, _)| i)
+        else {
+            continue;
+        };
+        let name = &rest[..end];
+        if let Some(cell) = index(name) {
+            if offset > start {
+                push_draft_text(&mut parts, &body[start..offset]);
+            }
+            parts.push(part(name, cell));
+            has_emoji = true;
+            start = offset + ch.len_utf8() + name.len() + close.len_utf8();
+        }
+    }
+    if !has_emoji {
+        return ModelRc::default();
+    }
+    if start < body.len() {
+        push_draft_text(&mut parts, &body[start..]);
+    }
+    ModelRc::new(VecModel::from(parts))
 }
 
 pub(super) fn parts(body: &str) -> ModelRc<ChatPart> {
@@ -245,5 +340,25 @@ mod tests {
         for text in ["好的", "她捂脸笑了", "[未知]", "我吃了 饭", "[捂脸"] {
             assert_eq!(parts(text).row_count(), 0);
         }
+    }
+
+    #[test]
+    fn draft_preview_and_whole_token_backspace() {
+        assert_eq!(draft_parts("晚安 旺柴").row_count(), 0);
+        assert_eq!(draft_parts("[未知] 你好").row_count(), 0);
+        let dp = draft_parts("你好\n[旺柴]【捂脸】!");
+        assert_eq!(dp.row_count(), 4);
+        assert_eq!(dp.row_data(0).unwrap().text, "你好 ");
+        assert_eq!(dp.row_data(1).unwrap().cell, 28);
+        assert_eq!(dp.row_data(2).unwrap().cell, 11);
+        assert_eq!(dp.row_data(3).unwrap().text, "!");
+
+        let s1 = "嗨[旺柴]";
+        assert_eq!(find_emoji_token_before(s1, s1.len()), Some("嗨".len()));
+        assert_eq!(find_emoji_token_before(s1, s1.len() - 1), None);
+        let s2 = "嗨【捂脸】";
+        assert_eq!(find_emoji_token_before(s2, s2.len()), Some("嗨".len()));
+        let s3 = "[未知]";
+        assert_eq!(find_emoji_token_before(s3, s3.len()), None);
     }
 }

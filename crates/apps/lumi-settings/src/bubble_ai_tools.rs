@@ -71,7 +71,7 @@ pub fn configured_model_rows(
     config: &BubbleAi,
     latencies: &HashMap<String, String>,
 ) -> Vec<crate::ConfiguredModelRow> {
-    let active_id = config.preset().id;
+    let active_id = config.provider.trim();
     BUBBLE_AI_PRESETS
         .iter()
         .filter(|preset| config.has_configured_key(preset.id))
@@ -99,7 +99,7 @@ pub fn configured_model_rows(
                 provider_name: provider_name.into(),
                 model_name: model_name.into(),
                 base_url: base_url.into(),
-                is_default: preset.id == active_id,
+                is_default: preset.id.eq_ignore_ascii_case(active_id),
                 latency_text: latencies
                     .get(preset.id)
                     .map(String::as_str)

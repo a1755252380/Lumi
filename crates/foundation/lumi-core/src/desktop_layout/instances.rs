@@ -16,6 +16,8 @@ pub struct Instance {
     pub title: String,
     pub target: String,
     pub todos: Vec<Todo>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note_text: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placement {
@@ -111,6 +113,7 @@ impl DesktopWidgets {
             countdown_title: x.title.clone(),
             countdown_target_date: x.target.clone(),
             todos: x.todos.clone(),
+            note_text: x.note_text.clone(),
             ..Default::default()
         };
         cfg.cards[self.kind(i)] = x.card.clone();
@@ -153,6 +156,11 @@ impl DesktopWidgets {
             } else {
                 Vec::new()
             },
+            note_text: if kind == super::NOTE_WIDGET_INDEX {
+                src.note_text.clone()
+            } else {
+                String::new()
+            },
         };
         self.instances.push(copy);
         Some(index)
@@ -170,6 +178,7 @@ impl DesktopWidgets {
                 x.target.clone_from(&src.countdown_target_date);
             }
             7 => x.todos.clone_from(&src.todos),
+            super::NOTE_WIDGET_INDEX => x.note_text.clone_from(&src.note_text),
             _ => {}
         }
     }

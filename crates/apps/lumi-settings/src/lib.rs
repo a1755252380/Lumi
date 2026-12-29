@@ -27,6 +27,7 @@ mod updater;
 mod weather;
 mod widget_edit;
 mod widget_panel;
+mod welcome;
 pub use widget_panel::run_widget_panel_singleton;
 
 use std::error::Error;
@@ -89,6 +90,7 @@ fn run(open_salary: bool, open_update: bool) -> Result<(), Box<dyn Error>> {
     let ui = SettingsCenter::new()?;
     let controller = controller::Controller::new(config, path.clone(), native::MessageHost::new()?);
     controller.bind(&ui);
+    welcome::bind_replay(&ui, std::rc::Rc::downgrade(&controller));
     ai_permissions::bind(&ui);
     let weak_controller = std::rc::Rc::downgrade(&controller);
     let _extensions = extensions::bind(&ui, move |ui, message| {
@@ -180,6 +182,10 @@ pub fn run_chat_singleton() {
 }
 
 pub fn run_settings() {
+    if std::env::args().any(|arg| arg == "--welcome") {
+        welcome::run();
+        return;
+    }
     let open_salary = std::env::args().any(|arg| arg == "--settings-salary");
     let open_update = std::env::args().any(|arg| arg == "--settings-update");
     let instance = native::Instance::acquire();

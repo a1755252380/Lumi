@@ -60,7 +60,9 @@ fn guides_match_free_presets() {
 pub(super) fn sync(ui: &SettingsCenter, cfg: &Island) {
     let s = ui.global::<Settings>();
     let ai = &cfg.bubble_ai;
-    let preset = ai.preset();
+    let preset = BUBBLE_AI_PRESETS.iter()
+        .find(|p| p.id == s.get_channel_id().as_str())
+        .unwrap_or_else(|| ai.preset());
     let (url, steps) = if preset.free_tier {
         free_guide(preset.id)
     } else {

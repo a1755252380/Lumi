@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>已配置模型 · 默认渠道交互预览</title>
+<style>
+*{box-sizing:border-box}
+body{margin:16px 18px;background:linear-gradient(110deg,#162637,#141b2a);color:#eff3fa;font:13px/1.4 "Microsoft YaHei UI",sans-serif;min-height:95vh}
+main{padding:15px;border:1px solid #ffffff19;border-radius:16px;background:#22262eee;max-width:1150px;margin:auto}
+header,footer,.brand{display:flex;align-items:center;gap:7px}
+h1{font-size:14px;font-weight:500;margin:0}
+small,b{font-size:10px;font-weight:400;border-radius:12px;padding:3px 7px;background:#343a44;color:#c2cbd6}
+button{cursor:pointer;color:inherit;font:inherit;background:#242830;border:1px solid #ffffff18;border-radius:9px;height:26px;box-shadow:0 3px 7px #0002}
+header button,b{margin-left:auto;background:#90d8d2;color:#10292d}
+header button{height:30px;padding:0 10px}
+section{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,350px),1fr));gap:12px;margin-top:12px}
+article{position:relative;padding:11px;border:1px solid #ffffff1c;border-radius:12px;background:#ffffff08}
+article:has([aria-pressed=true]){border-color:#90d8d2;box-shadow:inset 0 0 0 .5px #90d8d2;background:#242830}
+img{width:22px;height:22px;object-fit:contain}
+p{font-size:11px;margin:6px 0 0}
+address{font:10px/14px "Segoe UI",sans-serif;color:#bbc4cf;overflow-wrap:anywhere}
+.toggle{position:absolute;inset:0;width:100%;height:100%;border:none;background:transparent;box-shadow:none;border-radius:inherit}
+footer{margin-top:24px}
+footer button{position:relative;flex:1}
+footer button:last-child{background:transparent;border:none;color:#c1cad4;box-shadow:none}
+button:hover{filter:brightness(1.15)}
+.toggle:hover,footer button:hover{background:#ffffff09}
+button:focus-visible{outline:2px solid #90d8d2;outline-offset:2px}
+output{display:block;text-align:center;margin-top:14px;color:#c2cbd6}
+</style>
+<main>
+<header><h1>已配置模型</h1><small>2 个可用</small><button id="add">＋ 添加模型 / 渠道</button></header>
+<section></section>
+</main>
+<output aria-live="polite"></output>
+<script>
+const list = document.querySelector("section");
+const notice = document.querySelector("output");
+let timer;
+function feedback(text) {
+  clearTimeout(timer);
+  notice.textContent = text;
+  timer = setTimeout(() => notice.textContent = "", 2000);
+}
+const models = [
+  ["智谱 BigModel","glm.svg","GLM-4.7-Flash","https://open.bigmodel.cn/api/paas/v4"],
+  ["DeepSeek","deepseek.png","deepseek-flash","https://api.deepseek.com/v1"]
+];
+for (const [name,icon,model,url] of models) {
+  const card = document.createElement("article");
+  card.innerHTML = `<div class="brand"><img alt="" src="../../assets/icons/providers/${icon}">${name}<b hidden>默认</b></div>
+    <p>${model}</p><address>${url}</address>
+    <button class="toggle" aria-label="${model} 作为默认模型"></button>
+    <footer><button>测试</button><button>配置</button><button>移除</button></footer>`;
+  list.append(card);
+  const toggle = card.querySelector(".toggle");
+  toggle.onclick = () => {
+    const cancel = toggle.getAttribute("aria-pressed") === "true";
+    selectModel(cancel ? null : toggle);
+    feedback(cancel ? "已取消默认模型" : `已将 ${model} 设为默认模型`);
+  };
+  for (const button of card.querySelectorAll("footer button")) {
+    button.onclick = () => feedback(`模拟操作 · ${button.textContent} ${model}`);
+  }
+}
+function selectModel(selected) {
+  for (const button of list.querySelectorAll(".toggle")) {
+    const active = button === selected;
+    button.setAttribute("aria-pressed", String(active));
+    button.title = active ? "点击取消默认" : "点击设为默认";
+    button.parentElement.querySelector("b").hidden = !active;
+  }
+}
+selectModel(list.lastElementChild.querySelector(".toggle"));
+document.querySelector("#add").onclick = () => feedback("模拟操作 · 添加模型 / 渠道");
+</script>
+</html>

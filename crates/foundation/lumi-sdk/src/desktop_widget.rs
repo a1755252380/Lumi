@@ -18,6 +18,38 @@ pub const WIDGET_ACTION: &str = "widget.action";
 pub const MAX_DESKTOP_WIDGETS: usize = 8;
 pub const MAX_WIDGET_ITEMS: usize = 5;
 
+/// 内置桌面组件稳定语义 ID 列表（10 类核心 + 8 类 P5B 扩展），供宿主与插件避免 ID 冲突。
+pub const BUILTIN_WIDGET_IDS: [&str; 18] = [
+    "clock",
+    "music",
+    "hardware",
+    "countdown",
+    "calendar",
+    "weather",
+    "battery",
+    "todo",
+    "companion",
+    "lyrics",
+    "focus",
+    "note",
+    "photo",
+    "mixer",
+    "aiquota",
+    "parcel",
+    "water",
+    "mail",
+];
+
+/// 桌面组件动效降级语义模式（新增持续动效默认 `Static`）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetMotionMode {
+    #[default]
+    Static,
+    Subtle,
+    Reduced,
+}
+
 fn default_widget_size() -> [u16; 2] {
     [260, 128]
 }

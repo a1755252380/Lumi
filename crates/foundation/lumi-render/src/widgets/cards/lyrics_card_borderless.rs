@@ -3,7 +3,10 @@
 //! 遵循严格依赖方向：`lumi-render` 不反向依赖 `lumi-lyrics`，由宿主在物理材质底板与
 //! 头部/可选播控渲染完成后，将 `lumi-lyrics::LyricsEngine` 叠加绘制于 `content_rect` 内。
 
-use lumi_core::{config::DesktopWidgets, desktop_layout::WidgetSizeClass};
+use lumi_core::{
+    config::DesktopWidgets,
+    desktop_layout::{WidgetSizeClass, resolve_known_style_variant},
+};
 use windows::{
     Win32::Graphics::Direct2D::{
         Common::{D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F},
@@ -86,8 +89,9 @@ pub fn content_rect(
     let layout = compute_card_layout(size_class, w, h);
     let m = header_metrics(size_class, show_controls);
     let reserved = m.row_h + if show_controls { PROGRESS_RESERVE } else { 0.0 } + m.gap;
+    let resolved = resolve_known_style_variant(9, style_variant);
     let mut r = layout.content;
-    if let Some((_, inset)) = editions::art_bounds(size_class, style_variant, r) {
+    if let Some((_, inset)) = editions::art_bounds(size_class, resolved, r) {
         r.left += inset;
     }
     r.top = (r.top + reserved).min((r.bottom - 20.0).max(r.top));
@@ -95,7 +99,8 @@ pub fn content_rect(
 }
 
 pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, data: &Data) -> Result<()> {
-    let borderless = ctx.style_variant == "borderless";
+    let resolved = resolve_known_style_variant(9, ctx.style_variant);
+    let borderless = resolved == "borderless";
     let show_controls = cfg.lyrics_widget_show_controls;
     let media = data.media;
     let has_media = media.is_some_and(|m| !m.title.trim().is_empty());
@@ -109,8 +114,8 @@ pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, data: &Data) -> Result<()
     };
     let m = header_metrics(ctx.size_class, show_controls);
     let mut content = ctx.layout.content;
-    if let Some((bounds, inset)) = editions::art_bounds(ctx.size_class, ctx.style_variant, content) {
-        editions::draw(ctx, data, bounds, accent, playing)?;
+    if let Some((bounds, inset)) = editions::art_bounds(ctx.size_class, resolved, content) {
+        editions::draw(ctx, data, bounds, accent, playing, resolved)?;
         content.left += if inset == 0.0 { 22.0 } else { inset };
     }
     let header_bottom = content.top + m.row_h;
@@ -186,7 +191,7 @@ pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, data: &Data) -> Result<()
 
     // 4. 无播放媒体时绘制轻量「等待播放音乐」占位（位于歌词主体安全区）
     if !has_media {
-        let lr = content_rect(ctx.size_class, ctx.style_variant, show_controls);
+        let lr = content_rect(ctx.size_class, resolved, show_controls);
         draw_empty_placeholder(ctx, lr, borderless)?;
     }
 

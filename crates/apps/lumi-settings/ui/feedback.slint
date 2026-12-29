@@ -36,19 +36,27 @@ export component SettingsFeedback inherits Rectangle {
         opened: Settings.confirm-command != "";
         enabled: self.opened && !root.inspecting-rules;
         secondary-label: Settings.confirm-command == "storage-migrate" ? "仅更改位置"
+            : Settings.confirm-command == "theme-edit-desktop" ? "使用已应用方案"
             : root.can-inspect ? "查看规则" : "";
         secondary-activated => {
             if Settings.confirm-command == "storage-migrate" {
                 Settings.confirm-command = "";
                 Settings.action("storage-apply-no-migrate");
+            } else if Settings.confirm-command == "theme-edit-desktop" {
+                Settings.confirm-command = "";
+                Settings.edit-desktop-mode(false);
             } else {
                 root.inspecting-rules = true;
             }
         }
         heading: Settings.confirm-title;
         message: Settings.confirm-message;
-        danger: Settings.confirm-command != "storage-migrate";
+        danger: Settings.confirm-command != "storage-migrate"
+            && Settings.confirm-command != "theme-export"
+            && Settings.confirm-command != "theme-edit-desktop";
         confirm-label: Settings.confirm-command == "storage-migrate" ? "迁移并切换"
+            : Settings.confirm-command == "theme-export" ? "选择导出位置"
+            : Settings.confirm-command == "theme-edit-desktop" ? "带入预览"
             : Settings.confirm-command == "delete-dock" ? "删除容器"
             : Settings.confirm-command == "remove-taskbar-rule" ? "移除"
             : Settings.confirm-command == "ext-uninstall" ? "卸载插件"

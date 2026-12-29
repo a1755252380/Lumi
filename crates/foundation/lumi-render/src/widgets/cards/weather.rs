@@ -1,15 +1,26 @@
 //! 5 号组件：天气与环境（纯 Direct2D 分层矢量天气图标 + 太阳轨迹弧线，无系统 Emoji）。
 //!
+//! P5A 样式变体（通过 `resolve_known_style_variant(5, ctx.style_variant)` 安全回退）：
+//! - `solar_arc`（默认）：主实况 + 太阳轨迹弧线
+//! - `temp_badge`：醒目气温胶囊徽章 + 核心指标
+//! - `dual_metric`：实况气温 / 体感气温双指标并列（体感缺失时优雅降级）
+//! - `silhouette`：柔和天气剪影 + 杂志化排版
+//!
 //! 材质契约联动：`ctx.is_monochrome()`（如墨水暖纸）下严禁橙粉霓虹渐变，
 //! 改用高反差单色印刷细线与柔和墨色。
 
 use lumi_core::{
-    config::DesktopWidgets, desktop_layout::WidgetSizeClass, event::WeatherSnapshot,
+    config::DesktopWidgets,
+    desktop_layout::{WidgetSizeClass, resolve_known_style_variant},
+    event::WeatherSnapshot,
 };
 use windows::{
     Win32::{
         Foundation::SYSTEMTIME,
-        Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F},
+        Graphics::Direct2D::{
+            Common::{D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F},
+            D2D1_ROUNDED_RECT,
+        },
     },
     core::Result,
 };
@@ -18,8 +29,38 @@ use crate::widgets::{
     Data,
     icons::{VectorIcon, draw_vector_icon},
     layout::{grid_cells, split_horizontal, split_vertical},
-    primitives::{WidgetDrawCtx, draw_smart_text, draw_sub_card},
+    primitives::{WidgetDrawCtx, draw_smart_text, draw_sub_card, draw_sub_card_alpha},
 };
+
+/// 规范化天气样式变体 ID（未知值安全回退到 `solar_arc`）。
+pub fn resolve_weather_style(raw: &str) -> &'static str {
+    resolve_known_style_variant(5, raw)
+}
+
+/// 格式化气温字符串，负数与非有限值安全处理。
+pub fn format_temp_c(temp_c: f32) -> String {
+    if !temp_c.is_finite() {
+        return "--°".to_string();
+    }
+    let rounded = temp_c.round();
+    // 避免出现 "-0°"
+    let display = if rounded == 0.0 { 0.0 } else { rounded };
+    format!("{display:.0}°")
+}
+
+/// 有效体感气温；当体感值缺失（非有限）时优雅降级为实况气温。
+pub fn effective_feels_like(w: &WeatherSnapshot) -> (f32, bool) {
+    if w.feels_like_c.is_finite() {
+        (w.feels_like_c, true)
+    } else {
+        (w.temp_c, false)
+    }
+}
+
+/// 判断快照是否处于离线/过期错误状态。
+pub fn is_offline_snapshot(w: &WeatherSnapshot) -> bool {
+    w.error.as_deref().is_some_and(|e| !e.trim().is_empty())
+}
 
 pub fn draw(ctx: &WidgetDrawCtx, _cfg: &DesktopWidgets, data: &Data) -> Result<()> {
     let content = ctx.layout.content;
@@ -27,12 +68,51 @@ pub fn draw(ctx: &WidgetDrawCtx, _cfg: &DesktopWidgets, data: &Data) -> Result<(
         return draw_empty_state(ctx, content);
     };
     let now = data.local_time();
+    let style = resolve_weather_style(ctx.style_variant);
 
-    match ctx.size_class {
-        WidgetSizeClass::Small => draw_small(ctx, content, w),
-        WidgetSizeClass::Banner => draw_banner(ctx, content, w),
-        WidgetSizeClass::Medium | WidgetSizeClass::Wide => draw_horizontal(ctx, content, w, now),
-        WidgetSizeClass::Square => draw_square(ctx, content, w, now),
+    match style {
+        "temp_badge" => draw_temp_badge(ctx, content, w, now),
+        "dual_metric" => draw_dual_metric(ctx, content, w, now),
+        "silhouette" => draw_silhouette(ctx, content, w, now),
+        _ => match ctx.size_class {
+            WidgetSizeClass::Small => draw_small(ctx, content, w),
+            WidgetSizeClass::Banner => draw_banner(ctx, content, w),
+            WidgetSizeClass::Medium | WidgetSizeClass::Wide => draw_horizontal(ctx, content, w, now),
+            WidgetSizeClass::Square => draw_square(ctx, content, w, now),
+        },
+    }
+}
+
+fn draw_offline_pill(ctx: &WidgetDrawCtx, rect: D2D_RECT_F) -> Result<()> {
+    let h = rect.bottom - rect.top;
+    let radius = (h * 0.5).clamp(5.0, 9.0);
+    let fill = if ctx.is_monochrome() {
+        ctx.ink(0.10)
+    } else {
+        ctx.accent_warn(0.16)
+    };
+    let text_col = if ctx.is_monochrome() {
+        ctx.ink(0.86)
+    } else {
+        ctx.accent_warn(0.96)
+    };
+    ctx.canvas.solid_round_rect(
+        D2D1_ROUNDED_RECT {
+            rect,
+            radiusX: radius,
+            radiusY: radius,
+        },
+        fill,
+    )?;
+    ctx.canvas.label_regular("离线", rect, 10.0, text_col)
+}
+
+fn feels_summary_text(w: &WeatherSnapshot) -> String {
+    let (feels, has_real) = effective_feels_like(w);
+    if has_real {
+        format!("体感 {}", format_temp_c(feels))
+    } else {
+        format!("实况 {}", format_temp_c(feels))
     }
 }
 
@@ -131,12 +211,7 @@ fn draw_empty_state(ctx: &WidgetDrawCtx, content: D2D_RECT_F) -> Result<()> {
     )
 }
 
-fn weather_icon_colors(
-    ctx: &WidgetDrawCtx,
-) -> (
-    windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
-    Option<windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F>,
-) {
+fn weather_icon_colors(ctx: &WidgetDrawCtx) -> (D2D1_COLOR_F, Option<D2D1_COLOR_F>) {
     if ctx.is_monochrome() {
         (ctx.ink(0.95), Some(ctx.muted()))
     } else {
@@ -144,14 +219,627 @@ fn weather_icon_colors(
     }
 }
 
+fn display_city(w: &WeatherSnapshot) -> &str {
+    let c = w.city.trim();
+    if c.is_empty() { "当前位置" } else { c }
+}
+
+fn display_condition(w: &WeatherSnapshot) -> &str {
+    let c = w.condition.trim();
+    if c.is_empty() { "实况" } else { c }
+}
+
+// ============================================================================
+// Style: temp_badge — 醒目气温胶囊徽章
+// ============================================================================
+
+fn draw_temp_badge(
+    ctx: &WidgetDrawCtx,
+    content: D2D_RECT_F,
+    w: &WeatherSnapshot,
+    now: SYSTEMTIME,
+) -> Result<()> {
+    let icon = VectorIcon::from_weather_code(w.code, w.is_night);
+    let (primary, secondary) = weather_icon_colors(ctx);
+    let offline = is_offline_snapshot(w);
+    let city = display_city(w);
+    let cond = display_condition(w);
+
+    match ctx.size_class {
+        WidgetSizeClass::Small => {
+            let head_right = if offline {
+                let pr = D2D_RECT_F {
+                    left: content.right - 34.0,
+                    top: content.top + 1.0,
+                    right: content.right,
+                    bottom: content.top + 17.0,
+                };
+                draw_offline_pill(ctx, pr)?;
+                pr.left - 4.0
+            } else {
+                content.right
+            };
+            draw_smart_text(
+                ctx,
+                city,
+                D2D_RECT_F {
+                    left: content.left,
+                    top: content.top,
+                    right: head_right.max(content.left + 40.0),
+                    bottom: content.top + 20.0,
+                },
+                12.0,
+                true,
+                1,
+                ctx.ink(0.92),
+            )?;
+
+            let badge_r = D2D_RECT_F {
+                left: content.left,
+                top: content.top + 28.0,
+                right: content.right,
+                bottom: (content.bottom - 38.0).max(content.top + 78.0),
+            };
+            draw_sub_card_alpha(ctx, badge_r, ctx.concentric_radius_for(badge_r).min(16.0), 0.92)?;
+            let icon_sz = 28.0;
+            let cy = (badge_r.top + badge_r.bottom) * 0.5;
+            draw_vector_icon(
+                ctx.canvas,
+                icon,
+                D2D_RECT_F {
+                    left: badge_r.left + 10.0,
+                    top: cy - icon_sz * 0.5,
+                    right: badge_r.left + 10.0 + icon_sz,
+                    bottom: cy + icon_sz * 0.5,
+                },
+                primary,
+                secondary,
+                1.6,
+            )?;
+            let temp_font = ((badge_r.bottom - badge_r.top) * 0.58).clamp(24.0, 38.0);
+            ctx.canvas.with_font_family(Some("mono_num"), || {
+                ctx.canvas.label_right(
+                    &format_temp_c(w.temp_c),
+                    D2D_RECT_F {
+                        left: badge_r.left + icon_sz + 12.0,
+                        top: badge_r.top,
+                        right: badge_r.right - 10.0,
+                        bottom: badge_r.bottom,
+                    },
+                    temp_font,
+                    ctx.ink(1.0),
+                )
+            })?;
+
+            draw_smart_text(
+                ctx,
+                &format!("{cond} · {}", feels_summary_text(w)),
+                D2D_RECT_F {
+                    left: content.left,
+                    top: content.bottom - 32.0,
+                    right: content.right,
+                    bottom: content.bottom - 16.0,
+                },
+                11.0,
+                false,
+                1,
+                ctx.ink(0.84),
+            )?;
+            draw_humidity_wind_row(
+                ctx,
+                D2D_RECT_F {
+                    left: content.left,
+                    top: content.bottom - 15.0,
+                    right: content.right,
+                    bottom: content.bottom,
+                },
+                w,
+            )
+        }
+        WidgetSizeClass::Banner => {
+            let cols = split_horizontal(content, &[0.46, 0.54], ctx.layout.gap);
+            let (badge_r, right_r) = (cols[0], cols[1]);
+            draw_sub_card_alpha(ctx, badge_r, ctx.concentric_radius_for(badge_r).min(14.0), 0.92)?;
+            let icon_sz = 26.0;
+            let cy = (badge_r.top + badge_r.bottom) * 0.5;
+            draw_vector_icon(
+                ctx.canvas,
+                icon,
+                D2D_RECT_F {
+                    left: badge_r.left + 8.0,
+                    top: cy - icon_sz * 0.5,
+                    right: badge_r.left + 8.0 + icon_sz,
+                    bottom: cy + icon_sz * 0.5,
+                },
+                primary,
+                secondary,
+                1.55,
+            )?;
+            ctx.canvas.with_font_family(Some("mono_num"), || {
+                ctx.canvas.label_right(
+                    &format_temp_c(w.temp_c),
+                    D2D_RECT_F {
+                        left: badge_r.left + icon_sz + 10.0,
+                        top: badge_r.top,
+                        right: badge_r.right - 8.0,
+                        bottom: badge_r.bottom,
+                    },
+                    28.0,
+                    ctx.ink(1.0),
+                )
+            })?;
+
+            let head_right = if offline {
+                let pr = D2D_RECT_F {
+                    left: right_r.right - 34.0,
+                    top: right_r.top + 3.0,
+                    right: right_r.right,
+                    bottom: right_r.top + 19.0,
+                };
+                draw_offline_pill(ctx, pr)?;
+                pr.left - 4.0
+            } else {
+                right_r.right
+            };
+            draw_smart_text(
+                ctx,
+                city,
+                D2D_RECT_F {
+                    left: right_r.left,
+                    top: right_r.top + 2.0,
+                    right: head_right.max(right_r.left + 40.0),
+                    bottom: right_r.top + 22.0,
+                },
+                12.5,
+                true,
+                1,
+                ctx.ink(0.95),
+            )?;
+            draw_smart_text(
+                ctx,
+                &format!("{cond} · {}", feels_summary_text(w)),
+                D2D_RECT_F {
+                    left: right_r.left,
+                    top: right_r.top + 23.0,
+                    right: right_r.right,
+                    bottom: right_r.bottom - 18.0,
+                },
+                11.0,
+                false,
+                1,
+                ctx.muted(),
+            )?;
+            draw_humidity_wind_row(
+                ctx,
+                D2D_RECT_F {
+                    left: right_r.left,
+                    top: right_r.bottom - 16.0,
+                    right: right_r.right,
+                    bottom: right_r.bottom - 1.0,
+                },
+                w,
+            )
+        }
+        WidgetSizeClass::Medium | WidgetSizeClass::Wide => {
+            let cols = split_horizontal(content, &[0.46, 0.54], ctx.layout.gap);
+            let (badge_r, right_r) = (cols[0], cols[1]);
+            draw_sub_card_alpha(ctx, badge_r, ctx.concentric_radius_for(badge_r).min(16.0), 0.92)?;
+            let icon_sz = if ctx.size_class == WidgetSizeClass::Wide {
+                44.0
+            } else {
+                36.0
+            };
+            draw_vector_icon(
+                ctx.canvas,
+                icon,
+                D2D_RECT_F {
+                    left: badge_r.left + 12.0,
+                    top: badge_r.top + 12.0,
+                    right: badge_r.left + 12.0 + icon_sz,
+                    bottom: badge_r.top + 12.0 + icon_sz,
+                },
+                primary,
+                secondary,
+                1.7,
+            )?;
+            if offline {
+                draw_offline_pill(
+                    ctx,
+                    D2D_RECT_F {
+                        left: badge_r.right - 46.0,
+                        top: badge_r.top + 12.0,
+                        right: badge_r.right - 12.0,
+                        bottom: badge_r.top + 29.0,
+                    },
+                )?;
+            }
+            let temp_font = if ctx.size_class == WidgetSizeClass::Wide {
+                50.0
+            } else {
+                42.0
+            };
+            ctx.canvas.with_font_family(Some("mono_num"), || {
+                ctx.canvas.label_left(
+                    &format_temp_c(w.temp_c),
+                    D2D_RECT_F {
+                        left: badge_r.left + 12.0,
+                        top: badge_r.top + icon_sz + 8.0,
+                        right: badge_r.right - 12.0,
+                        bottom: badge_r.bottom - 10.0,
+                    },
+                    temp_font,
+                    ctx.ink(1.0),
+                )
+            })?;
+
+            draw_smart_text(
+                ctx,
+                city,
+                D2D_RECT_F {
+                    left: right_r.left,
+                    top: right_r.top + 2.0,
+                    right: right_r.right,
+                    bottom: right_r.top + 22.0,
+                },
+                14.0,
+                true,
+                1,
+                ctx.ink(0.96),
+            )?;
+            draw_smart_text(
+                ctx,
+                &format!("{cond} · {}", feels_summary_text(w)),
+                D2D_RECT_F {
+                    left: right_r.left,
+                    top: right_r.top + 24.0,
+                    right: right_r.right,
+                    bottom: right_r.top + 42.0,
+                },
+                11.5,
+                false,
+                1,
+                ctx.muted(),
+            )?;
+            draw_sun_card(
+                ctx,
+                D2D_RECT_F {
+                    left: right_r.left,
+                    top: right_r.top + 48.0,
+                    right: right_r.right,
+                    bottom: right_r.bottom - 20.0,
+                },
+                w,
+                now,
+            )?;
+            draw_humidity_wind_row(
+                ctx,
+                D2D_RECT_F {
+                    left: right_r.left,
+                    top: right_r.bottom - 16.0,
+                    right: right_r.right,
+                    bottom: right_r.bottom,
+                },
+                w,
+            )
+        }
+        WidgetSizeClass::Square => draw_square(ctx, content, w, now),
+    }
+}
+
+// ============================================================================
+// Style: dual_metric — 实况气温 / 体感气温双指标并列（体感缺失优雅降级）
+// ============================================================================
+
+fn draw_dual_metric(
+    ctx: &WidgetDrawCtx,
+    content: D2D_RECT_F,
+    w: &WeatherSnapshot,
+    now: SYSTEMTIME,
+) -> Result<()> {
+    let (feels, has_feels) = effective_feels_like(w);
+    let icon = VectorIcon::from_weather_code(w.code, w.is_night);
+    let (primary, secondary) = weather_icon_colors(ctx);
+    let offline = is_offline_snapshot(w);
+    let city = display_city(w);
+    let cond = display_condition(w);
+
+    let head_h = 22.0;
+    let icon_sz = 20.0;
+    let offline_w = if offline { 38.0 } else { 0.0 };
+    if offline {
+        draw_offline_pill(
+            ctx,
+            D2D_RECT_F {
+                left: content.right - icon_sz - offline_w,
+                top: content.top + 2.0,
+                right: content.right - icon_sz - 4.0,
+                bottom: content.top + 19.0,
+            },
+        )?;
+    }
+    draw_vector_icon(
+        ctx.canvas,
+        icon,
+        D2D_RECT_F {
+            left: content.right - icon_sz,
+            top: content.top + 1.0,
+            right: content.right,
+            bottom: content.top + 1.0 + icon_sz,
+        },
+        primary,
+        secondary,
+        1.5,
+    )?;
+    draw_smart_text(
+        ctx,
+        &format!("{city} · {cond}"),
+        D2D_RECT_F {
+            left: content.left,
+            top: content.top,
+            right: (content.right - icon_sz - offline_w - 6.0).max(content.left + 40.0),
+            bottom: content.top + head_h,
+        },
+        12.0,
+        true,
+        1,
+        ctx.ink(0.94),
+    )?;
+
+    let foot_h = if ctx.size_class == WidgetSizeClass::Square {
+        92.0
+    } else {
+        20.0
+    };
+    let cards_r = D2D_RECT_F {
+        left: content.left,
+        top: content.top + head_h + 6.0,
+        right: content.right,
+        bottom: (content.bottom - foot_h - 6.0).max(content.top + head_h + 44.0),
+    };
+    let cols = split_horizontal(cards_r, &[1.0, 1.0], 8.0);
+    let temp_font = if ctx.size_class == WidgetSizeClass::Small {
+        26.0
+    } else if ctx.size_class == WidgetSizeClass::Banner {
+        24.0
+    } else {
+        38.0
+    };
+
+    // 左侧：实况气温
+    draw_sub_card_alpha(ctx, cols[0], ctx.concentric_radius_for(cols[0]).min(14.0), 0.88)?;
+    draw_smart_text(
+        ctx,
+        "实况",
+        D2D_RECT_F {
+            left: cols[0].left + 10.0,
+            top: cols[0].top + 7.0,
+            right: cols[0].right - 10.0,
+            bottom: cols[0].top + 22.0,
+        },
+        10.5,
+        false,
+        1,
+        ctx.muted(),
+    )?;
+    ctx.canvas.with_font_family(Some("mono_num"), || {
+        ctx.canvas.label_left(
+            &format_temp_c(w.temp_c),
+            D2D_RECT_F {
+                left: cols[0].left + 10.0,
+                top: cols[0].top + 20.0,
+                right: cols[0].right - 8.0,
+                bottom: cols[0].bottom - 6.0,
+            },
+            temp_font,
+            ctx.ink(1.0),
+        )
+    })?;
+
+    // 右侧：体感气温（缺失时优雅降级为实况气温）
+    draw_sub_card_alpha(ctx, cols[1], ctx.concentric_radius_for(cols[1]).min(14.0), 0.68)?;
+    draw_smart_text(
+        ctx,
+        if has_feels { "体感" } else { "实况(缺体感)" },
+        D2D_RECT_F {
+            left: cols[1].left + 10.0,
+            top: cols[1].top + 7.0,
+            right: cols[1].right - 10.0,
+            bottom: cols[1].top + 22.0,
+        },
+        10.5,
+        false,
+        1,
+        ctx.muted(),
+    )?;
+    ctx.canvas.with_font_family(Some("mono_num"), || {
+        ctx.canvas.label_left(
+            &format_temp_c(feels),
+            D2D_RECT_F {
+                left: cols[1].left + 10.0,
+                top: cols[1].top + 20.0,
+                right: cols[1].right - 8.0,
+                bottom: cols[1].bottom - 6.0,
+            },
+            temp_font,
+            ctx.ink(if has_feels { 0.90 } else { 0.68 }),
+        )
+    })?;
+
+    if ctx.size_class == WidgetSizeClass::Square {
+        draw_sun_card(
+            ctx,
+            D2D_RECT_F {
+                left: content.left,
+                top: cards_r.bottom + 8.0,
+                right: content.right,
+                bottom: content.bottom - 22.0,
+            },
+            w,
+            now,
+        )?;
+    }
+
+    draw_humidity_wind_row(
+        ctx,
+        D2D_RECT_F {
+            left: content.left,
+            top: content.bottom - 16.0,
+            right: content.right,
+            bottom: content.bottom,
+        },
+        w,
+    )
+}
+
+// ============================================================================
+// Style: silhouette — 柔和天气剪影 + 杂志化排版
+// ============================================================================
+
+fn draw_silhouette(
+    ctx: &WidgetDrawCtx,
+    content: D2D_RECT_F,
+    w: &WeatherSnapshot,
+    now: SYSTEMTIME,
+) -> Result<()> {
+    let icon = VectorIcon::from_weather_code(w.code, w.is_night);
+    let sil_color = if ctx.is_monochrome() {
+        ctx.ink(0.14)
+    } else {
+        ctx.accent_primary(0.22)
+    };
+    let sil_sec = if ctx.is_monochrome() {
+        Some(ctx.ink(0.08))
+    } else {
+        Some(ctx.accent_warn(0.18))
+    };
+
+    let ch = content.bottom - content.top;
+    let cw = content.right - content.left;
+    let sil_sz = (cw.min(ch) * 0.62).clamp(52.0, 128.0);
+    draw_vector_icon(
+        ctx.canvas,
+        icon,
+        D2D_RECT_F {
+            left: content.right - sil_sz + 8.0,
+            top: content.top - 4.0,
+            right: content.right + 8.0,
+            bottom: content.top - 4.0 + sil_sz,
+        },
+        sil_color,
+        sil_sec,
+        2.2,
+    )?;
+
+    let city = display_city(w);
+    let cond = display_condition(w);
+    let offline = is_offline_snapshot(w);
+    let head_right = if offline {
+        let pr = D2D_RECT_F {
+            left: content.right - 34.0,
+            top: content.top + 1.0,
+            right: content.right,
+            bottom: content.top + 17.0,
+        };
+        draw_offline_pill(ctx, pr)?;
+        pr.left - 6.0
+    } else {
+        content.right
+    };
+
+    draw_smart_text(
+        ctx,
+        city,
+        D2D_RECT_F {
+            left: content.left,
+            top: content.top,
+            right: head_right.max(content.left + 40.0),
+            bottom: content.top + 20.0,
+        },
+        12.5,
+        true,
+        1,
+        ctx.ink(0.92),
+    )?;
+
+    let temp_font = match ctx.size_class {
+        WidgetSizeClass::Banner => 34.0,
+        WidgetSizeClass::Small => 46.0,
+        WidgetSizeClass::Medium | WidgetSizeClass::Wide => 56.0,
+        WidgetSizeClass::Square => 64.0,
+    };
+    let bottom_reserve = if ctx.size_class == WidgetSizeClass::Square {
+        104.0
+    } else {
+        38.0
+    };
+    ctx.canvas.with_font_family(Some("mono_num"), || {
+        ctx.canvas.label_left(
+            &format_temp_c(w.temp_c),
+            D2D_RECT_F {
+                left: content.left,
+                top: content.top + 20.0,
+                right: content.right,
+                bottom: (content.bottom - bottom_reserve).max(content.top + 60.0),
+            },
+            temp_font,
+            ctx.ink(1.0),
+        )
+    })?;
+
+    if ctx.size_class == WidgetSizeClass::Square {
+        draw_sun_card(
+            ctx,
+            D2D_RECT_F {
+                left: content.left,
+                top: content.bottom - 98.0,
+                right: content.right,
+                bottom: content.bottom - 22.0,
+            },
+            w,
+            now,
+        )?;
+    } else {
+        draw_smart_text(
+            ctx,
+            &format!("{cond} · {}", feels_summary_text(w)),
+            D2D_RECT_F {
+                left: content.left,
+                top: content.bottom - 34.0,
+                right: content.right,
+                bottom: content.bottom - 17.0,
+            },
+            11.0,
+            false,
+            1,
+            ctx.ink(0.84),
+        )?;
+    }
+
+    draw_humidity_wind_row(
+        ctx,
+        D2D_RECT_F {
+            left: content.left,
+            top: content.bottom - 15.0,
+            right: content.right,
+            bottom: content.bottom,
+        },
+        w,
+    )
+}
+
+// ============================================================================
+// Style: solar_arc（默认）— 主实况 + 太阳轨迹弧线
+// ============================================================================
+
 fn draw_small(ctx: &WidgetDrawCtx, content: D2D_RECT_F, w: &WeatherSnapshot) -> Result<()> {
     let icon = VectorIcon::from_weather_code(w.code, w.is_night);
     let (primary, secondary) = weather_icon_colors(ctx);
     let icon_sz = 32.0;
+    let offline = is_offline_snapshot(w);
 
     draw_smart_text(
         ctx,
-        &w.city,
+        display_city(w),
         D2D_RECT_F {
             left: content.left,
             top: content.top,
@@ -185,17 +873,29 @@ fn draw_small(ctx: &WidgetDrawCtx, content: D2D_RECT_F, w: &WeatherSnapshot) -> 
     };
     let temp_font = ((temp_r.bottom - temp_r.top) * 0.78).clamp(30.0, 44.0);
     ctx.canvas.with_font_family(Some("mono_num"), || {
-        ctx.canvas
-            .label_left(&format!("{:.0}°", w.temp_c), temp_r, temp_font, ctx.ink(1.0))
+        ctx.canvas.label_left(&format_temp_c(w.temp_c), temp_r, temp_font, ctx.ink(1.0))
     })?;
+
+    let status_right = if offline {
+        let pr = D2D_RECT_F {
+            left: content.right - 34.0,
+            top: content.bottom - 34.0,
+            right: content.right,
+            bottom: content.bottom - 18.0,
+        };
+        draw_offline_pill(ctx, pr)?;
+        pr.left - 4.0
+    } else {
+        content.right
+    };
 
     draw_smart_text(
         ctx,
-        &format!("{} · 体感 {:.0}°", w.condition, w.feels_like_c),
+        &format!("{} · {}", display_condition(w), feels_summary_text(w)),
         D2D_RECT_F {
             left: content.left,
             top: content.bottom - 34.0,
-            right: content.right,
+            right: status_right.max(content.left + 40.0),
             bottom: content.bottom - 18.0,
         },
         11.0,
@@ -221,6 +921,7 @@ fn draw_banner(ctx: &WidgetDrawCtx, content: D2D_RECT_F, w: &WeatherSnapshot) ->
     let (primary, secondary) = weather_icon_colors(ctx);
     let cols = split_horizontal(content, &[0.44, 0.56], ctx.layout.gap);
     let (left_r, right_r) = (cols[0], cols[1]);
+    let offline = is_offline_snapshot(w);
 
     let icon_sz = ((left_r.bottom - left_r.top) * 0.54).clamp(28.0, 40.0);
     let cy = (left_r.top + left_r.bottom) * 0.5;
@@ -240,7 +941,7 @@ fn draw_banner(ctx: &WidgetDrawCtx, content: D2D_RECT_F, w: &WeatherSnapshot) ->
 
     ctx.canvas.with_font_family(Some("mono_num"), || {
         ctx.canvas.label_left(
-            &format!("{:.0}°", w.temp_c),
+            &format_temp_c(w.temp_c),
             D2D_RECT_F {
                 left: left_r.left + icon_sz + 8.0,
                 top: left_r.top,
@@ -252,13 +953,26 @@ fn draw_banner(ctx: &WidgetDrawCtx, content: D2D_RECT_F, w: &WeatherSnapshot) ->
         )
     })?;
 
+    let head_right = if offline {
+        let pr = D2D_RECT_F {
+            left: right_r.right - 34.0,
+            top: right_r.top + 5.0,
+            right: right_r.right,
+            bottom: right_r.top + 21.0,
+        };
+        draw_offline_pill(ctx, pr)?;
+        pr.left - 4.0
+    } else {
+        right_r.right
+    };
+
     draw_smart_text(
         ctx,
-        &format!("{} · {}", w.city, w.condition),
+        &format!("{} · {}", display_city(w), display_condition(w)),
         D2D_RECT_F {
             left: right_r.left,
             top: right_r.top + 4.0,
-            right: right_r.right,
+            right: head_right.max(right_r.left + 40.0),
             bottom: right_r.top + 24.0,
         },
         13.0,
@@ -269,7 +983,7 @@ fn draw_banner(ctx: &WidgetDrawCtx, content: D2D_RECT_F, w: &WeatherSnapshot) ->
 
     draw_smart_text(
         ctx,
-        &format!("体感 {:.0}°", w.feels_like_c),
+        &feels_summary_text(w),
         D2D_RECT_F {
             left: right_r.left,
             top: right_r.top + 25.0,
@@ -309,10 +1023,11 @@ fn draw_horizontal(
     } else {
         40.0
     };
+    let offline = is_offline_snapshot(w);
 
     draw_smart_text(
         ctx,
-        &format!("{} · {}", w.city, w.condition),
+        &format!("{} · {}", display_city(w), display_condition(w)),
         D2D_RECT_F {
             left: left_r.left,
             top: left_r.top,
@@ -350,17 +1065,29 @@ fn draw_horizontal(
         44.0
     };
     ctx.canvas.with_font_family(Some("mono_num"), || {
-        ctx.canvas
-            .label_left(&format!("{:.0}°", w.temp_c), temp_r, temp_font, ctx.ink(1.0))
+        ctx.canvas.label_left(&format_temp_c(w.temp_c), temp_r, temp_font, ctx.ink(1.0))
     })?;
+
+    let feels_right = if offline {
+        let pr = D2D_RECT_F {
+            left: left_r.right - 36.0,
+            top: left_r.bottom - 36.0,
+            right: left_r.right,
+            bottom: left_r.bottom - 19.0,
+        };
+        draw_offline_pill(ctx, pr)?;
+        pr.left - 4.0
+    } else {
+        left_r.right
+    };
 
     draw_smart_text(
         ctx,
-        &format!("体感 {:.0}°", w.feels_like_c),
+        &feels_summary_text(w),
         D2D_RECT_F {
             left: left_r.left,
             top: left_r.bottom - 36.0,
-            right: left_r.right,
+            right: feels_right.max(left_r.left + 40.0),
             bottom: left_r.bottom - 18.0,
         },
         11.5,
@@ -398,14 +1125,28 @@ fn draw_square(
     let icon = VectorIcon::from_weather_code(w.code, w.is_night);
     let (primary, secondary) = weather_icon_colors(ctx);
     let icon_sz = 54.0;
+    let offline = is_offline_snapshot(w);
+
+    let city_right = if offline {
+        let pr = D2D_RECT_F {
+            left: top_r.right - icon_sz - 46.0,
+            top: top_r.top + 2.0,
+            right: top_r.right - icon_sz - 10.0,
+            bottom: top_r.top + 19.0,
+        };
+        draw_offline_pill(ctx, pr)?;
+        pr.left - 6.0
+    } else {
+        top_r.right - icon_sz - 10.0
+    };
 
     draw_smart_text(
         ctx,
-        &w.city,
+        display_city(w),
         D2D_RECT_F {
             left: top_r.left,
             top: top_r.top,
-            right: top_r.right - icon_sz - 10.0,
+            right: city_right.max(top_r.left + 40.0),
             bottom: top_r.top + 22.0,
         },
         14.0,
@@ -415,7 +1156,7 @@ fn draw_square(
     )?;
     draw_smart_text(
         ctx,
-        &w.condition,
+        display_condition(w),
         D2D_RECT_F {
             left: top_r.left,
             top: top_r.top + 22.0,
@@ -443,7 +1184,7 @@ fn draw_square(
 
     ctx.canvas.with_font_family(Some("mono_num"), || {
         ctx.canvas.label_left(
-            &format!("{:.0}°", w.temp_c),
+            &format_temp_c(w.temp_c),
             D2D_RECT_F {
                 left: top_r.left,
                 top: top_r.top + 42.0,
@@ -456,14 +1197,15 @@ fn draw_square(
     })?;
 
     // 中部：三栏结构化环境指标（体感 / 湿度 / 风速）
+    let (feels, has_feels) = effective_feels_like(w);
     let cells = grid_cells(metrics_r, 3, 1, 8.0, 0.0);
     if cells.len() == 3 {
         draw_metric_tile(
             ctx,
             cells[0],
             None,
-            "体感",
-            &format!("{:.0}°", w.feels_like_c),
+            if has_feels { "体感" } else { "实况" },
+            &format_temp_c(feels),
         )?;
         draw_metric_tile(
             ctx,
@@ -796,4 +1538,72 @@ fn solar_progress(sunrise: &str, sunset: &str, now: SYSTEMTIME) -> f32 {
         return 0.5;
     }
     ((cur - sr) / (ss - sr)).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_snapshot(temp_c: f32, feels_like_c: f32, error: Option<&str>) -> WeatherSnapshot {
+        WeatherSnapshot {
+            city: "乌鲁木齐市·天山区高新北区".into(),
+            latitude: 43.8,
+            longitude: 87.6,
+            temp_c,
+            feels_like_c,
+            condition: "小雪".into(),
+            humidity: 78,
+            wind_speed_kmh: 24.0,
+            wind_direction_deg: 10.0,
+            uv_index: 1.0,
+            aqi: Some(32),
+            pm2_5: Some(12.0),
+            sunrise: "08:15".into(),
+            sunset: "18:30".into(),
+            updated_at: "12:00".into(),
+            code: 71,
+            is_night: false,
+            slots: Vec::new(),
+            daily: Vec::new(),
+            error: error.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn weather_style_resolution_falls_back_to_solar_arc() {
+        assert_eq!(resolve_weather_style("solar_arc"), "solar_arc");
+        assert_eq!(resolve_weather_style("temp_badge"), "temp_badge");
+        assert_eq!(resolve_weather_style("dual_metric"), "dual_metric");
+        assert_eq!(resolve_weather_style("silhouette"), "silhouette");
+        assert_eq!(resolve_weather_style("unknown_style"), "solar_arc");
+        assert_eq!(resolve_weather_style(""), "solar_arc");
+    }
+
+    #[test]
+    fn format_temp_handles_negative_zero_and_nan() {
+        assert_eq!(format_temp_c(-18.4), "-18°");
+        assert_eq!(format_temp_c(-0.2), "0°");
+        assert_eq!(format_temp_c(22.6), "23°");
+        assert_eq!(format_temp_c(f32::NAN), "--°");
+    }
+
+    #[test]
+    fn dual_metric_degrades_gracefully_when_feels_like_missing() {
+        let valid = sample_snapshot(20.0, 18.0, None);
+        assert_eq!(effective_feels_like(&valid), (18.0, true));
+
+        let missing = sample_snapshot(-18.0, f32::NAN, None);
+        assert_eq!(effective_feels_like(&missing), (-18.0, false));
+    }
+
+    #[test]
+    fn offline_snapshot_detects_non_empty_error() {
+        assert!(!is_offline_snapshot(&sample_snapshot(20.0, 19.0, None)));
+        assert!(!is_offline_snapshot(&sample_snapshot(20.0, 19.0, Some("  "))));
+        assert!(is_offline_snapshot(&sample_snapshot(
+            20.0,
+            19.0,
+            Some("network timeout")
+        )));
+    }
 }

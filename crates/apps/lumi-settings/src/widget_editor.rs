@@ -21,8 +21,11 @@ use windows::Win32::{
     },
 };
 
+#[path = "widget_screens.rs"]
+mod screens;
 #[path = "widget_layouts.rs"]
 mod widget_layouts;
+use screens::{Canvas, Satellite};
 
 /// 离屏渲染外扩阴影留白（DIP），与真实桌面画布双层物理阴影空间一致，确保阴影零裁切。
 const SHADOW_PAD_X: f32 = 28.0;
@@ -38,6 +41,8 @@ struct LiveMediaState {
 }
 
 pub(super) struct Session {
+    satellites: Vec<Satellite>,
+    last_light: Option<bool>,
     wallpaper_generation: u64,
     trial: Option<DesktopWidgets>,
     editor: DesktopEditor,
@@ -54,6 +59,7 @@ pub(super) struct Session {
     persona_name: String,
     original_extras: widget_edit::WidgetExtras,
     draft_extras: widget_edit::WidgetExtras,
+    preview_theme_delta: Option<super::materials::Delta>,
     surface: OffscreenSurface,
     surface_size: [u32; 2],
     screen: [f32; 2],
@@ -94,10 +100,7 @@ fn read_cpu_times() -> Option<(u64, u64)> {
     let mut user = FILETIME::default();
     unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()? };
     let to_u64 = |ft: FILETIME| ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
-    Some((
-        to_u64(idle),
-        to_u64(kernel).saturating_add(to_u64(user)),
-    ))
+    Some((to_u64(idle), to_u64(kernel).saturating_add(to_u64(user))))
 }
 
 fn read_memory_load_pct() -> f32 {
@@ -138,11 +141,6 @@ fn time_key(now: SYSTEMTIME, seconds: bool) -> [u16; 6] {
     ]
 }
 
-fn is_local_daytime() -> bool {
-    let now = unsafe { GetLocalTime() };
-    (7..19).contains(&now.wHour)
-}
-
 fn reserve_controls(blocks: &mut Vec<Area>, screen: [f32; 2]) {
     let [w, h] = screen;
     // 仅编辑时预留底部统一控制坞区域，不把该矩形写回布局配置。
@@ -179,11 +177,15 @@ fn ensure_surface(
 impl Session {
     /// 桌面组件自身明暗状态（与真实桌面 `DesktopWidgetsModule` 100% 一致，独立于编辑 HUD 的深浅模式）。
     fn desktop_light(&self) -> bool {
-        if self.draft_extras.auto_day_night_theme {
-            is_local_daytime()
-        } else {
-            theme::is_apps_light_theme()
-        }
+        let hour = unsafe { GetLocalTime() }.wHour;
+        widgets::base_light(
+            &self.draft.theme_mode,
+            theme::is_apps_light_theme(),
+            self.draft_extras
+                .auto_day_night_theme
+                .then(|| (7..19).contains(&hour)),
+            hour,
+        )
     }
 
     /// 退出桌面编辑时恢复未手动改写锁态的组件到进入前的锁定状态。
@@ -196,18 +198,6 @@ impl Session {
             }
         }
         out
-    }
-
-    fn monitor_size_dip(&self) -> [f32; 2] {
-        let dip_factor = 96.0 / self.dpi.max(1) as f32;
-        if self.full.right > self.full.left {
-            [
-                ((self.full.right - self.full.left) as f32 * dip_factor).max(1.0),
-                ((self.full.bottom - self.full.top) as f32 * dip_factor).max(1.0),
-            ]
-        } else {
-            [self.screen[0].max(1.0), self.screen[1].max(1.0)]
-        }
     }
 
     fn poll_system_metrics(&mut self, now: Instant, force: bool) -> bool {
@@ -243,7 +233,7 @@ impl Session {
             }
             self.mem_history.push(self.mem_pct);
         }
-        
+
         (prev_cpu.is_nan() != self.cpu_pct.is_nan())
             || (prev_cpu.is_finite()
                 && self.cpu_pct.is_finite()
@@ -271,27 +261,34 @@ impl Session {
 
     fn monitor(&mut self) -> bool {
         let next = monitors();
-        let topology_changed = !next
-            .iter()
-            .map(|m| (&m.name, m.work, m.dpi, m.primary))
-            .eq(self
-                .displays
-                .iter()
-                .map(|m| (&m.name, m.work, m.dpi, m.primary)));
+        let topology_changed = !screens::same_topology(&next, &self.displays);
+        if next.is_empty() {
+            self.cancel_gesture();
+            return false;
+        }
         self.displays = next;
         let displays = &self.displays;
-        let secondary = self.draft.monitor == "secondary";
-        let Some(m) = self
+        if self
             .view
             .as_ref()
-            .and_then(|name| displays.iter().find(|m| m.matches_name(name)))
-            .or_else(|| displays.iter().find(|m| m.primary != secondary))
-            .or_else(|| displays.iter().find(|m| m.primary))
+            .is_some_and(|name| !displays.iter().any(|m| m.matches_name(name)))
+        {
+            self.view = None;
+        }
+        let Some(m) = displays
+            .iter()
+            .find(|m| m.primary)
+            .or_else(|| displays.first())
         else {
             return false;
         };
         if !topology_changed && self.work == m.work && self.full == m.area && self.dpi == m.dpi {
             return false;
+        }
+        self.cancel_gesture();
+        // 屏幕变化后原先确认的范围可能已失效，不按新的屏幕集合静默重置。
+        if self.editor.get_prompt() >= 2 {
+            self.prompt(0);
         }
         self.work = m.work;
         self.full = m.area;
@@ -304,14 +301,13 @@ impl Session {
         let win = self.editor.window();
         win.set_position(PhysicalPosition::new(m.work.left, m.work.top));
         win.set_size(PhysicalSize::new(w, h));
-        if self.view.is_none() && secondary && m.primary {
-            self.notify("未检测到副屏，暂时在主屏编辑。")
-        }
+
         true
     }
 
     fn sync_bounds(&mut self) -> bool {
         let moved = self.monitor();
+        let moved = self.sync_satellites(moved) || moved;
         let blocks = layout::obstacles(self.work, self.dpi);
         if moved || self.blocks != blocks {
             self.blocks = blocks;
@@ -337,46 +333,87 @@ impl Session {
     }
 
     fn refresh_where(&mut self, should_redraw: impl Fn(usize, usize) -> bool) {
+        self.last_light = Some(self.desktop_light());
+        self.layout_model();
+        self.positions = self.render_canvas(
+            Canvas {
+                editor: self.editor.clone_strong(),
+                work: self.work,
+                full: self.full,
+                dpi: self.dpi,
+                screen: self.screen,
+                blocks: self.blocks.clone(),
+            },
+            &should_redraw,
+        );
+        for index in 0..self.satellites.len() {
+            let canvas = self.satellites[index].canvas();
+            canvas.editor.set_clean(self.editor.get_clean());
+            canvas.editor.set_prompt(self.editor.get_prompt());
+            canvas.editor.set_reset_count(self.editor.get_reset_count());
+            canvas.editor.set_selected(self.editor.get_selected());
+            canvas.editor.set_trial(self.trial.is_some());
+            canvas.editor.set_hud_dark(self.editor.get_hud_dark());
+            let view = canvas.editor.clone_strong();
+            self.render_canvas(canvas, &should_redraw);
+            self.refresh_inspector(&view);
+        }
+        self.refresh_inspector(&self.editor);
+    }
+
+    fn render_canvas(
+        &mut self,
+        canvas: Canvas,
+        should_redraw: &impl Fn(usize, usize) -> bool,
+    ) -> [Area; layout::CAPACITY] {
         let cfg = &self.draft;
         let enabled = cfg.slots();
-        self.layout_model();
-        let mut blocks = self.blocks.clone();
-        if !self.editor.get_clean() {
-            reserve_controls(&mut blocks, self.screen);
+        let Canvas {
+            editor,
+            work,
+            full,
+            dpi,
+            screen,
+            blocks: obstacles,
+        } = canvas;
+        let mut blocks = obstacles.clone();
+        if !editor.get_satellite() && !editor.get_clean() {
+            reserve_controls(&mut blocks, screen);
         }
         let mut visible = enabled;
         if !self.displays.is_empty() {
             for (i, on) in visible.iter_mut().enumerate() {
                 *on &= cfg
                     .card_monitor_index(i, &self.displays)
-                    .is_some_and(|k| self.displays[k].work == self.work);
+                    .is_some_and(|k| self.displays[k].work == work);
             }
         }
-        self.positions = layout::layout_slots(cfg, self.screen, &blocks, visible);
+        let mut positions = layout::layout_slots(cfg, screen, &blocks, visible);
         // 编辑控制坞只为自动布局预留空间，手动定位在编辑与纯净预览中保持一致。
-        if !self.editor.get_clean() && (0..cfg.slot_count()).any(|k| cfg.card(k).center.is_some()) {
+        if !editor.get_clean() && (0..cfg.slot_count()).any(|k| cfg.card(k).center.is_some()) {
             let manual: [bool; layout::CAPACITY] =
                 std::array::from_fn(|i| visible[i] && cfg.card(i).center.is_some());
-            let actual = layout::layout_slots(cfg, self.screen, &self.blocks, manual);
+            let actual = layout::layout_slots(cfg, screen, &obstacles, manual);
             for (i, &placed) in manual.iter().enumerate() {
                 if placed {
-                    self.positions[i] = actual[i];
+                    positions[i] = actual[i];
                 }
             }
         }
-        let dip_factor = 96.0 / self.dpi.max(1) as f32;
-        let monitor_size = self.monitor_size_dip();
-        let work_offset = if self.full.right > self.full.left {
+        let dip_factor = 96.0 / dpi.max(1) as f32;
+        let monitor_size = screens::size(full, dpi, screen);
+        let _scope = lumi_render::wallpaper::monitor_scope(full, dpi);
+        let work_offset = if full.right > full.left {
             [
-                (self.work.left - self.full.left) as f32 * dip_factor,
-                (self.work.top - self.full.top) as f32 * dip_factor,
+                (work.left - full.left) as f32 * dip_factor,
+                (work.top - full.top) as f32 * dip_factor,
             ]
         } else {
             [0.0, 0.0]
         };
-        let render_dpi = self.dpi.clamp(96, 192);
+        let render_dpi = dpi.clamp(96, 192);
         let dpi_scale = render_dpi as f32 / 96.0;
-        let desktop_light = self.desktop_light();
+        let desktop_light = self.last_light.unwrap_or_else(|| self.desktop_light());
         let live_wallpaper = lumi_render::wallpaper::has_live_wallpaper();
         let (media_snapshot, progress_snapshot) = self
             .media_shared
@@ -385,13 +422,24 @@ impl Session {
             .map(|m| (m.media.clone(), m.progress))
             .unwrap_or((None, None));
         // 预览沿用隔离样例，避免把真实歌名与示例歌词拼在一起。
-        let sample = enabled.iter().enumerate().any(|(i, &on)| on && cfg.kind(i) == layout::LYRICS_WIDGET_INDEX)
+        let sample = enabled
+            .iter()
+            .enumerate()
+            .any(|(i, &on)| on && cfg.kind(i) == layout::LYRICS_WIDGET_INDEX)
             .then(crate::lyrics_canvas::build_demo_lyrics);
         let sample_media = sample.as_ref().map(|l| lumi_core::event::MediaSessionInfo {
-            title: l.title.clone(), artist: "歌词预览".into(), album: String::new(),
-            lyric: None, is_playing: false, is_video: false, can_seek: false,
-            accent_rgb: Some([125, 185, 245]), artwork: None, source_app: String::new(),
-            song_id: None, volume: None,
+            title: l.title.clone(),
+            artist: "歌词预览".into(),
+            album: String::new(),
+            lyric: None,
+            is_playing: false,
+            is_video: false,
+            can_seek: false,
+            accent_rgb: Some([125, 185, 245]),
+            artwork: None,
+            source_app: String::new(),
+            song_id: None,
+            volume: None,
         });
         let companion_preview = widgets::CompanionWidgetInfo {
             persona: self.persona_name.clone(),
@@ -399,17 +447,11 @@ impl Session {
             message: "随时都在，想聊什么都可以找我。".into(),
             hint: "在灵动岛或设置中心随时继续对话".into(),
         };
-        let old = self.editor.get_tiles();
+        let old = editor.get_tiles();
         let mut render_failed = false;
         let mut tiles = Vec::with_capacity(cfg.slot_count());
 
-        for (i, a) in self
-            .positions
-            .iter()
-            .take(cfg.slot_count())
-            .copied()
-            .enumerate()
-        {
+        for (i, a) in positions.iter().take(cfg.slot_count()).copied().enumerate() {
             let kind = cfg.kind(i);
             let [fw, fh] = cfg.base_size(i);
             let card_scale = (a.w / fw.max(1.0)).max(0.1);
@@ -450,10 +492,20 @@ impl Session {
                         let mut raw = vec![0u8; (surf_w * surf_h * 4) as usize];
                         let lyric_card = kind == layout::LYRICS_WIDGET_INDEX;
                         let data = widgets::Data {
-                            media: if lyric_card { sample_media.as_ref() } else { media_snapshot.as_ref() },
-                            media_progress: if lyric_card { Some(lumi_core::event::MediaProgress {
-                                position_seconds: 5.8, duration_seconds: 18.0, sampled_at: Instant::now(),
-                            }) } else { progress_snapshot },
+                            media: if lyric_card {
+                                sample_media.as_ref()
+                            } else {
+                                media_snapshot.as_ref()
+                            },
+                            media_progress: if lyric_card {
+                                Some(lumi_core::event::MediaProgress {
+                                    position_seconds: 5.8,
+                                    duration_seconds: 18.0,
+                                    sampled_at: Instant::now(),
+                                })
+                            } else {
+                                progress_snapshot
+                            },
                             cpu: self.cpu_pct,
                             mem: self.mem_pct,
                             cpu_history: &self.cpu_history,
@@ -490,25 +542,51 @@ impl Session {
                                     )?;
                                     if lyric_card && let Some(lines) = &sample {
                                         let size = cfg.effective_size_class(i);
-                                        let rect = widgets::cards::lyrics::content_rect(size, cfg.effective_style_variant(i), cfg.lyrics_widget_show_controls);
+                                        let rect = widgets::cards::lyrics::content_rect(
+                                            size,
+                                            cfg.effective_style_variant(i),
+                                            cfg.lyrics_widget_show_controls,
+                                        );
                                         let input = lumi_lyrics::LyricsFrameInput {
-                                            width: rect.right - rect.left, height: rect.bottom - rect.top,
-                                            style: &cfg.lyrics_widget_style, render_mode: "yrc", align: "center",
+                                            width: rect.right - rect.left,
+                                            height: rect.bottom - rect.top,
+                                            style: &cfg.lyrics_widget_style,
+                                            render_mode: "yrc",
+                                            align: "center",
                                             font_size: match size {
                                                 layout::WidgetSizeClass::Small => 14.0,
                                                 layout::WidgetSizeClass::Banner => 15.0,
                                                 _ => 21.0,
                                             },
-                                            opacity: 1.0, show_translation: true,
-                                            light_mode: cfg.resolved_theme_mode(i).unwrap_or(desktop_light),
-                                            accent_rgb: sample_media.as_ref().and_then(|m| m.accent_rgb),
-                                            lit_color_rgb: None, dim_color_rgb: None, artwork: None, lyrics: Some(lines),
-                                            pos_secs: 5.8, duration_secs: Some(18.0), is_playing: false, dt_secs: 0.033,
-                                            elapsed_secs: 5.8, hover_point: None,
+                                            opacity: 1.0,
+                                            show_translation: true,
+                                            light_mode: widgets::widget_light(
+                                                cfg,
+                                                i,
+                                                desktop_light,
+                                                frame_state.wallpaper,
+                                            ),
+                                            accent_rgb: sample_media
+                                                .as_ref()
+                                                .and_then(|m| m.accent_rgb),
+                                            lit_color_rgb: None,
+                                            dim_color_rgb: None,
+                                            artwork: None,
+                                            lyrics: Some(lines),
+                                            pos_secs: 5.8,
+                                            duration_secs: Some(18.0),
+                                            is_playing: false,
+                                            dt_secs: 0.033,
+                                            elapsed_secs: 5.8,
+                                            hover_point: None,
                                         };
-                                        c.with_clip(rect, || c.with_translation(rect.left, rect.top, || {
-                                            lumi_lyrics::LyricsEngine::new().draw(c, &input).map(|_| ())
-                                        }))?;
+                                        c.with_clip(rect, || {
+                                            c.with_translation(rect.left, rect.top, || {
+                                                lumi_lyrics::LyricsEngine::new()
+                                                    .draw(c, &input)
+                                                    .map(|_| ())
+                                            })
+                                        })?;
                                     }
                                     Ok(())
                                 })
@@ -538,14 +616,18 @@ impl Session {
             self.notify("预览渲染失败，请取消后重试。");
         }
 
-        let ui = &self.editor;
+        let ui = &editor;
         ui.set_can_undo(self.history.can_undo());
         ui.set_can_redo(self.history.can_redo());
         ui.set_screens(widget_edit::screen_labels(&self.displays));
         ui.set_view_screen(
             self.displays
                 .iter()
-                .position(|m| m.work == self.work)
+                .position(|m| {
+                    self.view
+                        .as_ref()
+                        .map_or(m.work == self.work, |name| m.matches_name(name))
+                })
                 .map_or(0, |k| k as i32 + 1),
         );
         // 保持模型对象，避免拖动松手时销毁仍持有指针捕获的 TouchArea。
@@ -558,8 +640,27 @@ impl Session {
         } else {
             ui.set_tiles(ModelRc::new(VecModel::from(tiles)));
         }
+        positions
+    }
+
+    fn refresh_inspector(&self, ui: &DesktopEditor) {
+        let cfg = &self.draft;
+        let selected = ui.get_selected() as usize;
+        let target = (selected < cfg.slot_count())
+            .then(|| cfg.card_monitor_index(selected, &self.displays))
+            .flatten()
+            .and_then(|k| self.window_for(&self.displays[k]))
+            .unwrap_or(&self.editor);
+        let local = std::ptr::eq(target.window(), ui.window());
+        ui.set_local_inspector(local);
+        if ui.get_satellite() && !local {
+            return;
+        }
         ui.set_global_material(widget_edit::canonical_material_index(&cfg.material));
-        ui.set_global_theme_mode(widget_edit::theme_mode_index(Some(&cfg.theme_mode)));
+        ui.set_global_theme_mode(widget_edit::global_theme_index(
+            cfg,
+            self.draft_extras.auto_day_night_theme,
+        ));
         ui.set_global_glass(self.draft_extras.glass_blur_strength as i32);
         ui.set_day_night(self.draft_extras.auto_day_night_theme);
         ui.set_weather_auto_ip(
@@ -574,7 +675,8 @@ impl Session {
                 .eq_ignore_ascii_case("fahrenheit"),
         );
         ui.set_weather_wind_ms(
-            !self.draft_extras
+            !self
+                .draft_extras
                 .weather_wind_unit
                 .eq_ignore_ascii_case("kmh"),
         );
@@ -601,7 +703,9 @@ impl Session {
                 selected.monitor.as_deref(),
             ));
             ui.set_material(widget_edit::canonical_material_index(&selected.material));
-            ui.set_card_theme_mode(widget_edit::theme_mode_index(selected.theme_mode.as_deref()));
+            ui.set_card_theme_mode(widget_edit::theme_mode_index(
+                selected.theme_mode.as_deref(),
+            ));
             ui.set_card_ambient_mode(widget_edit::ambient_mode_index(selected.ambient));
             ui.set_material_label(
                 widget_edit::material_display_label(&selected.material, &cfg.material).into(),
@@ -666,15 +770,115 @@ impl Session {
         }
     }
 
+    fn reset_targets(&self, scope: i32) -> Vec<usize> {
+        let cfg = &self.draft;
+        let selected = self.editor.get_selected() as usize;
+        let slots = cfg.slots();
+        (0..cfg.slot_count())
+            .filter(|&i| {
+                slots[i]
+                    && !cfg.card(i).locked
+                    && match scope {
+                        3 => i == selected,
+                        4 => self.displays.iter().enumerate().any(|(k, m)| {
+                            self.view
+                                .as_ref()
+                                .map_or(m.work == self.work, |id| m.matches_name(id))
+                                && cfg.card_monitor_index(i, &self.displays) == Some(k)
+                                && cfg
+                                    .card(i)
+                                    .monitor
+                                    .as_ref()
+                                    .is_none_or(|name| m.matches_name(name))
+                        }),
+                        5 => true,
+                        _ => false,
+                    }
+            })
+            .collect()
+    }
+
+    fn prompt(&self, mode: i32) {
+        let count = self.reset_targets(mode).len() as i32;
+        for ui in std::iter::once(&self.editor).chain(self.satellites.iter().map(|v| &v.editor)) {
+            ui.set_reset_count(count);
+            ui.set_prompt(mode);
+        }
+    }
+
+    fn nudge(&mut self, i: usize, horizontal: bool, delta: i32) {
+        if i >= self.draft.slot_count() {
+            return;
+        }
+        if self.draft.card(i).locked {
+            self.notify("请先解锁组件。");
+            return;
+        }
+        let Some(k) = self.draft.card_monitor_index(i, &self.displays) else {
+            return;
+        };
+        let m = &self.displays[k];
+        let Some(t) = self.window_for(m).and_then(|e| e.get_tiles().row_data(i)) else {
+            return;
+        };
+        if t.wide <= 0. {
+            return;
+        }
+        let screen = screens::size(m.work, m.dpi, [1.; 2]);
+        let mut area = Area {
+            x: t.left,
+            y: t.top,
+            w: t.wide,
+            h: t.tall,
+        };
+        if horizontal {
+            area.x += delta as f32
+        } else {
+            area.y += delta as f32
+        }
+        let old = self.draft.clone();
+        self.draft.card_mut(i).center =
+            Some(layout::snap_area(area, screen, &[], 0.).center(screen));
+        self.history.record_state(
+            (
+                old,
+                self.lock_overridden.clone(),
+                Some(self.draft_extras.clone()),
+            ),
+            (&self.draft, &self.lock_overridden, Some(&self.draft_extras)),
+            "nudge",
+            i,
+        );
+        self.refresh(Some(i));
+    }
+
     fn action(&mut self, action: &str, n: i32) {
         if self.editor.get_busy() {
             return;
         }
         let i = self.editor.get_selected() as usize;
         let j = n as usize;
+        if action == "prompt" {
+            self.prompt(n);
+            return;
+        }
+        if self.editor.get_prompt() != 0 && action != "reset" {
+            return;
+        }
         if self.trial.is_some() && !matches!(action, "apply-plan" | "discard-plan") {
             return;
         }
+        if matches!(action, "move-x" | "move-y") {
+            self.nudge(i, action == "move-x", n);
+            return;
+        }
+        let reset = if action == "reset" && self.editor.get_prompt() == n && (3..=5).contains(&n) {
+            let items = self.reset_targets(n);
+            self.prompt(0);
+            items
+        } else {
+            Vec::new()
+        };
         if matches!(
             action,
             "try-plan"
@@ -695,6 +899,7 @@ impl Session {
         }
         let old = self.draft.clone();
         let old_locks = self.lock_overridden.clone();
+        let old_extras = self.draft_extras.clone();
         let mut content = (i >= layout::COUNT
             && i < self.draft.slot_count()
             && matches!(
@@ -706,8 +911,12 @@ impl Session {
         let mut redraw = Some(i);
         match action {
             "undo" | "redo" => {
-                self.history
-                    .step_with_locks(cfg, &mut self.lock_overridden, action == "redo");
+                self.history.step_state(
+                    cfg,
+                    &mut self.lock_overridden,
+                    Some(&mut self.draft_extras),
+                    action == "redo",
+                );
                 self.editor
                     .set_event_name(cfg.countdown_title.as_str().into());
                 self.editor
@@ -715,26 +924,30 @@ impl Session {
                 if i >= cfg.slot_count() && self.editor.get_selected() >= 0 {
                     self.editor.set_selected(-1);
                 }
-                if let Some(k) = (0..layout::COUNT).find(|&k| old.card(k) != cfg.card(k)) {
-                    self.view = cfg.card(k).monitor.clone();
-                }
-                self.sync_bounds();
+
                 self.refresh(None);
                 return;
             }
             "view" if j <= self.displays.len() => {
                 self.view = j.checked_sub(1).map(|k| self.displays[k].name.clone());
-                self.sync_bounds();
                 redraw = None;
             }
             "screen" if i < cfg.slot_count() && !cfg.card(i).locked && j <= self.displays.len() => {
                 cfg.card_mut(i).monitor = j.checked_sub(1).map(|k| self.displays[k].name.clone());
-                self.view = cfg.card(i).monitor.clone();
-                self.sync_bounds();
+
                 redraw = None;
             }
+            "set-clean" => {
+                self.editor.set_clean(n != 0);
+                return;
+            }
             "preview" => {}
-            "select" if (-3..cfg.slot_count() as i32).contains(&n) => self.editor.set_selected(n),
+            "select" if (-3..cfg.slot_count() as i32).contains(&n) => {
+                if self.editor.get_selected() != n {
+                    self.history.end_group();
+                }
+                self.editor.set_selected(n);
+            }
             "monitor" => {
                 self.view = None;
                 cfg.monitor = if n == 1 { "secondary" } else { "primary" }.into();
@@ -788,7 +1001,7 @@ impl Session {
                 redraw = Some(i);
             }
             "global-theme" => {
-                cfg.theme_mode = widget_edit::theme_mode_key(n).unwrap_or_default().to_owned();
+                cfg.theme_mode = widget_edit::global_theme_key(n).into();
                 redraw = None;
             }
             "card-glass" if i < cfg.slot_count() => {
@@ -801,61 +1014,50 @@ impl Session {
             }
             "global-glass" => {
                 self.draft_extras.glass_blur_strength = n.clamp(0, 100) as u32;
-                self.refresh(None);
-                return;
+                redraw = None;
             }
             "day-night" => {
                 self.draft_extras.auto_day_night_theme = n != 0;
-                self.refresh(None);
-                return;
+                redraw = None;
             }
             "weather-loc" => {
                 self.draft_extras.weather_location_mode =
                     if n == 0 { "auto_ip" } else { "manual" }.into();
-                self.refresh_where(|_, _| false);
-                return;
+                redraw = Some(usize::MAX);
             }
             "weather-temp" => {
                 self.draft_extras.weather_temp_unit =
                     if n == 1 { "fahrenheit" } else { "celsius" }.into();
-                self.refresh_where(|_, _| false);
-                return;
+                redraw = Some(usize::MAX);
             }
             "weather-wind" => {
                 self.draft_extras.weather_wind_unit = if n == 1 { "ms" } else { "kmh" }.into();
-                self.refresh_where(|_, _| false);
-                return;
+                redraw = Some(usize::MAX);
             }
             "weather-interval" => {
                 self.draft_extras.weather_refresh_interval_mins =
                     widget_edit::weather_interval_value(j);
-                self.refresh_where(|_, _| false);
-                return;
+                redraw = Some(usize::MAX);
             }
             "weather-aqi" => {
                 self.draft_extras.weather_enable_aqi = n != 0;
-                self.refresh_where(|_, _| false);
-                return;
+                redraw = Some(usize::MAX);
             }
             "dev-low" => {
                 self.draft_extras.devices_low_battery_threshold = n.clamp(10, 50) as u32;
-                self.refresh_where(|_, _| false);
-                return;
+                redraw = Some(usize::MAX);
             }
             "dev-poll" => {
                 self.draft_extras.devices_poll_interval_secs = widget_edit::devices_poll_value(j);
-                self.refresh_where(|_, _| false);
-                return;
+                redraw = Some(usize::MAX);
             }
             "dev-offline" => {
                 self.draft_extras.devices_show_offline = n != 0;
-                self.refresh_where(|_, _| false);
-                return;
+                redraw = Some(usize::MAX);
             }
             "dev-earbuds" => {
                 self.draft_extras.devices_show_earbuds_detail = n != 0;
-                self.refresh_where(|_, _| false);
-                return;
+                redraw = Some(usize::MAX);
             }
             "size-class" if i < cfg.slot_count() => {
                 if !widget_edit::apply_size_class(cfg, i, j) {
@@ -878,12 +1080,6 @@ impl Session {
             "opacity" if i < cfg.slot_count() => cfg.card_mut(i).opacity = n.clamp(10, 100) as u32,
             "toggle" if j < cfg.slot_count() => {
                 cfg.set_slot(j, !cfg.slots()[j]);
-                if cfg.slots()[j]
-                    && let Some(m) = cfg.card_monitor_index(j, &self.displays)
-                {
-                    self.view = Some(self.displays[m].name.clone());
-                    self.sync_bounds();
-                }
                 if i == j {
                     self.editor.set_selected(-1)
                 }
@@ -897,13 +1093,11 @@ impl Session {
                 self.lock_overridden[j] = true;
             }
             "reset" => {
-                for k in 0..cfg.slot_count() {
+                for k in reset {
+                    let binding = cfg.card(k).monitor.clone();
                     reset_position(cfg, k);
-                    cfg.card_mut(k).scale = 100;
+                    cfg.card_mut(k).monitor = binding;
                 }
-                cfg.clock_scale = 100;
-                self.view = None;
-                self.sync_bounds();
                 redraw = None;
             }
             "open-chat" => {
@@ -971,8 +1165,12 @@ impl Session {
         if let Some(src) = content {
             self.draft.set_content(i, &src);
         }
-        self.history
-            .record_with_locks(old, old_locks, &self.draft, &self.lock_overridden, action, i);
+        self.history.record_state(
+            (old, old_locks, Some(old_extras)),
+            (&self.draft, &self.lock_overridden, Some(&self.draft_extras)),
+            action,
+            i,
+        );
         self.refresh(redraw);
     }
 }
@@ -995,80 +1193,97 @@ fn reset_position(cfg: &mut DesktopWidgets, i: usize) {
     }
 }
 
+impl Session {
+    pub(super) fn has_preview_theme_delta(&self) -> bool {
+        self.preview_theme_delta.is_some()
+    }
+}
+
 impl Controller {
     pub(super) fn bind_desktop(self: &Rc<Self>, ui: &SettingsCenter) {
         let ctl = Rc::downgrade(self);
         let weak = ui.as_weak();
         ui.global::<Settings>().on_edit_desktop(move || {
-            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else {
-                return;
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.start_desktop_edit(&ui, false);
+            }
+        });
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        ui.global::<Settings>().on_edit_desktop_mode(move |use_preview| {
+            if let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) {
+                ctl.start_desktop_edit(&ui, use_preview);
+            }
+        });
+    }
+
+    fn start_desktop_edit(self: &Rc<Self>, ui: &SettingsCenter, use_preview: bool) {
+        if self.desktop.borrow().is_some() || ui.global::<Settings>().get_form_busy() {
+            return;
+        }
+        if self.desktop_start.running() {
+            return;
+        }
+        self.ipc.preview(PREVIEW_END);
+        let (ready, rx) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        // Explorer 负责收起、还原常规窗口。COM 调用在后台线程完成，编辑器销毁时自动释放。
+        std::thread::spawn(move || {
+            use windows::Win32::{
+                System::Com::*,
+                UI::Shell::{IShellDispatch, Shell},
             };
-            if ctl.desktop.borrow().is_some() || ui.global::<Settings>().get_form_busy() {
-                return;
+            // SAFETY: 在同一个线程上初始化、使用和释放 COM 对象。
+            unsafe {
+                if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+                    return;
+                }
+                if let Ok(shell) = CoCreateInstance::<_, IShellDispatch>(
+                    &Shell,
+                    None,
+                    CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
+                ) && shell.MinimizeAll().is_ok()
+                {
+                    let _ = ready.send(());
+                    let _ = wait.recv();
+                    let _ = shell.UndoMinimizeALL();
+                }
+                CoUninitialize();
             }
-            if ctl.desktop_start.running() {
-                return;
-            }
-            ctl.ipc.preview(PREVIEW_END);
-            let (ready, rx) = std::sync::mpsc::channel();
-            let (release, wait) = std::sync::mpsc::channel();
-            // Explorer 负责收起、还原常规窗口。COM 调用在后台线程完成，编辑器销毁时自动释放。
-            std::thread::spawn(move || {
-                use windows::Win32::{
-                    System::Com::*,
-                    UI::Shell::{IShellDispatch, Shell},
+        });
+        let mut release = Some(release);
+        let owner = Rc::downgrade(self);
+        let main = ui.as_weak();
+        let start = Instant::now();
+        self.desktop_start
+            .start(TimerMode::Repeated, Duration::from_millis(60), move || {
+                let (Some(ctl), Some(ui)) = (owner.upgrade(), main.upgrade()) else {
+                    return;
                 };
-                // SAFETY: 在同一个线程上初始化、使用和释放 COM 对象。
-                unsafe {
-                    if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+                let ok = match rx.try_recv() {
+                    Ok(()) => true,
+                    Err(std::sync::mpsc::TryRecvError::Empty)
+                        if start.elapsed() < Duration::from_secs(5) =>
+                    {
                         return;
                     }
-                    if let Ok(shell) = CoCreateInstance::<_, IShellDispatch>(
-                        &Shell,
-                        None,
-                        CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
-                    )
-                        && shell.MinimizeAll().is_ok() {
-                            let _ = ready.send(());
-                            let _ = wait.recv();
-                            let _ = shell.UndoMinimizeALL();
-                        }
-                    CoUninitialize();
+                    _ => false,
+                };
+                ctl.desktop_start.stop();
+                ui.window().set_minimized(false);
+                if let Err(e) = ctl.open_desktop(&ui, release.take().filter(|_| ok), use_preview) {
+                    ctl.status(&ui, &format!("无法启动桌面编辑器：{e}"));
+                } else if !ok && let Some(session) = ctl.desktop.borrow().as_ref() {
+                    session.notify("无法自动显示桌面，请手动收起遮挡窗口。");
                 }
             });
-            let mut release = Some(release);
-            let owner = Rc::downgrade(&ctl);
-            let main = ui.as_weak();
-            let start = Instant::now();
-            ctl.desktop_start
-                .start(TimerMode::Repeated, Duration::from_millis(60), move || {
-                    let (Some(ctl), Some(ui)) = (owner.upgrade(), main.upgrade()) else {
-                        return;
-                    };
-                    let ok = match rx.try_recv() {
-                        Ok(()) => true,
-                        Err(std::sync::mpsc::TryRecvError::Empty)
-                            if start.elapsed() < Duration::from_secs(5) =>
-                        {
-                            return;
-                        }
-                        _ => false,
-                    };
-                    ctl.desktop_start.stop();
-                    ui.window().set_minimized(false);
-                    if let Err(e) = ctl.open_desktop(&ui, release.take().filter(|_| ok)) {
-                        ctl.status(&ui, &format!("无法启动桌面编辑器：{e}"));
-                    } else if !ok && let Some(session) = ctl.desktop.borrow().as_ref() {
-                        session.notify("无法自动显示桌面，请手动收起遮挡窗口。");
-                    }
-                });
-        });
     }
 
     fn open_desktop(
         self: &Rc<Self>,
         ui: &SettingsCenter,
         shell: Option<std::sync::mpsc::Sender<()>>,
+        use_preview: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // 进入编辑前先同步磁盘最新状态（如刚在日常桌面锁定/解锁组件但热重载尚未防抖触发）
         if self.state.borrow().file.pending_count() == 0
@@ -1076,22 +1291,35 @@ impl Controller {
         {
             self.state.borrow_mut().file.accept_external(disk);
         }
-        let (mut draft, persona_name, extras, devices) = {
+        let (mut draft, original, persona_name, extras, devices, preview_theme_delta) = {
             let state = self.state.borrow();
             let cfg = &state.file.config;
             let persona_name = cfg
                 .personas()
                 .current()
                 .map_or_else(|| "微光".into(), |p| p.name.clone());
+            let md = self.material_draft.borrow();
+            let previewing = md.preset.is_some()
+                || md.imported.is_some()
+                || md.local.is_some()
+                || md.follow.is_some();
+            let (preview_widgets, delta) = if use_preview && previewing {
+                let next = md.preview(cfg);
+                let delta = super::materials::Delta::between(cfg, &next, md.local.is_some());
+                (next.widgets, (!delta.empty()).then_some(delta))
+            } else {
+                (cfg.widgets.clone(), None)
+            };
             (
+                preview_widgets,
                 cfg.widgets.clone(),
                 persona_name,
                 widget_edit::WidgetExtras::from_config(cfg),
                 state.wireless_devices.clone(),
+                delta,
             )
         };
         let ed = DesktopEditor::new()?;
-        let original = draft.clone();
         let saved_locks: Vec<bool> = (0..draft.slot_count())
             .map(|i| draft.card(i).locked)
             .collect();
@@ -1111,11 +1339,9 @@ impl Controller {
             for i in 0..prior.slot_count() {
                 prior.card_mut(i).locked = false;
             }
-            history.record_with_locks(
-                prior,
-                lock_overridden.clone(),
-                &draft,
-                &lock_overridden,
+            history.record_state(
+                (prior, lock_overridden.clone(), Some(extras.clone())),
+                (&draft, &lock_overridden, Some(&extras)),
                 "restore",
                 0,
             );
@@ -1160,6 +1386,8 @@ impl Controller {
         let now_key = time_key(unsafe { GetLocalTime() }, draft.seconds_visible());
 
         let mut session = Session {
+            satellites: Vec::new(),
+            last_light: None,
             wallpaper_generation: 0,
             trial: None,
             _shell: shell,
@@ -1175,6 +1403,7 @@ impl Controller {
             persona_name,
             original_extras: extras.clone(),
             draft_extras: extras,
+            preview_theme_delta,
             editor: ed.clone_strong(),
             surface: OffscreenSurface::new(init_surface_size[0], init_surface_size[1])?,
             surface_size: init_surface_size,
@@ -1182,7 +1411,7 @@ impl Controller {
             work: RECT::default(),
             full: RECT::default(),
             dpi: 0,
-            positions: Default::default(),
+            positions: [Area::default(); layout::CAPACITY],
             blocks: vec![],
             timer: Timer::default(),
             feedback: Timer::default(),
@@ -1200,74 +1429,45 @@ impl Controller {
             last_media_rev: 0,
         };
         let ctl = Rc::downgrade(self);
+        let main = ui.as_weak();
         ed.on_action(move |action, n| {
+            let Some(ctl) = ctl.upgrade() else { return };
+            let mut active = ctl.desktop.borrow_mut();
+            let Some(s) = active.as_mut() else { return };
+            if action == "request-close" {
+                if s.editor.get_busy() {
+                    return;
+                }
+                if s.trial.is_some() {
+                    s.action("discard-plan", 0);
+                    return;
+                }
+                s.cancel_gesture();
+                if s.finalized_draft() != s.original || s.draft_extras != s.original_extras {
+                    s.prompt(1);
+                } else if let Some(ui) = main.upgrade() {
+                    drop(active);
+                    ctl.end_desktop(&ui, true);
+                }
+                return;
+            }
+            s.action(&action, n);
+        });
+        let ctl = Rc::downgrade(self);
+        ed.on_place(move |n, x, y, gx, gy| {
             if let Some(ctl) = ctl.upgrade()
                 && let Some(s) = ctl.desktop.borrow_mut().as_mut()
             {
-                s.action(&action, n);
+                s.place(n as usize, [x, y], [gx, gy]);
             }
         });
         let ctl = Rc::downgrade(self);
-        ed.on_place(move |n, x, y| {
+        ed.on_drag_preview(move |n, x, y, gx, gy| {
             if let Some(ctl) = ctl.upgrade()
-                && let Some(s) = ctl.desktop.borrow_mut().as_mut()
-                && let Some(a) = s.positions.get(n as usize).copied()
+                && let Ok(active) = ctl.desktop.try_borrow()
+                && let Some(s) = active.as_ref()
             {
-                let i = n as usize;
-                if s.trial.is_some() || s.editor.get_busy() || a.w <= 0. || s.draft.card(i).locked {
-                    return;
-                }
-                let old = s.draft.clone();
-                let old_locks = s.lock_overridden.clone();
-                // 指针捕获允许拖出编辑窗口。用源屏 DPI 换算物理坐标，再映射到目标工作区。
-                let px = s.work.left as f32 + (x + a.w / 2.) * s.dpi as f32 / 96.;
-                let py = s.work.top as f32 + (y + a.h / 2.) * s.dpi as f32 / 96.;
-                if let Some(target) = s.displays.iter().find(|m| {
-                    m.work != s.work
-                        && (m.area.left..m.area.right).contains(&(px as i32))
-                        && (m.area.top..m.area.bottom).contains(&(py as i32))
-                }) {
-                    let r = target.work;
-                    s.view = Some(target.name.clone());
-                    s.draft.card_mut(i).monitor = s.view.clone();
-                    s.draft.card_mut(i).center = Some([
-                        ((px - r.left as f32) * 10000. / (r.right - r.left).max(1) as f32)
-                            .round()
-                            .clamp(0., 10000.) as i32,
-                        ((py - r.top as f32) * 10000. / (r.bottom - r.top).max(1) as f32)
-                            .round()
-                            .clamp(0., 10000.) as i32,
-                    ]);
-                    s.history
-                        .record_with_locks(old, old_locks, &s.draft, &s.lock_overridden, "place", i);
-                    s.sync_bounds();
-                    s.refresh(None);
-                    return;
-                }
-                let peers: Vec<Area> = s
-                    .positions
-                    .iter()
-                    .enumerate()
-                    .filter(|(k, r)| *k != i && r.w > 0.0 && r.h > 0.0)
-                    .map(|(_, r)| *r)
-                    .collect();
-                let snapped = layout::snap_area(
-                    Area { x, y, ..a },
-                    s.screen,
-                    &peers,
-                    if unsafe {
-                        windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x12)
-                    } < 0
-                    {
-                        0.
-                    } else {
-                        layout::SNAP_THRESHOLD
-                    },
-                );
-                s.draft.card_mut(i).center = Some(snapped.center(s.screen));
-                s.history
-                    .record_with_locks(old, old_locks, &s.draft, &s.lock_overridden, "place", i);
-                s.refresh(Some(i));
+                s.preview_drag(n as usize, [x, y], [gx, gy]);
             }
         });
         let ctl = Rc::downgrade(self);
@@ -1276,7 +1476,11 @@ impl Controller {
                 && let Some(s) = ctl.desktop.borrow_mut().as_mut()
                 && (n as usize) < s.draft.slot_count()
             {
-                if s.trial.is_some() || s.editor.get_busy() || s.draft.card(n as usize).locked {
+                if s.trial.is_some()
+                    || s.editor.get_busy()
+                    || s.editor.get_prompt() != 0
+                    || s.draft.card(n as usize).locked
+                {
                     return;
                 }
                 let old = s.draft.clone();
@@ -1291,11 +1495,9 @@ impl Controller {
                 } else {
                     s.draft.card_mut(n as usize).scale = value
                 }
-                s.history.record_with_locks(
-                    old,
-                    old_locks,
-                    &s.draft,
-                    &s.lock_overridden,
+                s.history.record_state(
+                    (old, old_locks, Some(s.draft_extras.clone())),
+                    (&s.draft, &s.lock_overridden, Some(&s.draft_extras)),
                     "resize",
                     n as usize,
                 );
@@ -1349,10 +1551,15 @@ impl Controller {
                 };
                 let extras = (s.original_extras != s.draft_extras)
                     .then(|| Box::new((s.original_extras.clone(), s.draft_extras.clone())));
-                s.editor.set_busy(true);
+                let theme_delta = s.preview_theme_delta.clone();
+                if let Some(delta) = theme_delta.as_ref() {
+                    ctl.material_pending.replace(Some(delta.clone()));
+                }
+                s.set_busy(true);
                 Change::DesktopEdit {
                     widgets: Box::new(merged),
                     extras,
+                    theme_delta,
                 }
             };
             ctl.submit_form(&ui, change, super::forms::Form::Desktop);
@@ -1360,7 +1567,7 @@ impl Controller {
         let weak = ed.as_weak();
         ed.window().on_close_requested(move || {
             if let Some(ed) = weak.upgrade() {
-                ed.invoke_finish(false)
+                ed.invoke_action("request-close".into(), 0)
             }
             slint::CloseRequestResponse::KeepWindowShown
         });
@@ -1372,10 +1579,25 @@ impl Controller {
                 let mut active = ctl.desktop.borrow_mut();
                 let Some(s) = active.as_mut() else { return };
                 let moved = s.sync_bounds();
+                if s.editor.get_hud_mode() == 0 {
+                    let dark = !theme::is_apps_light_theme();
+                    s.editor.set_dark(dark);
+                    s.editor.set_hud_dark(dark);
+                }
+                for v in &s.satellites {
+                    v.editor.set_hud_dark(s.editor.get_hud_dark());
+                }
+                // 复用已有轮询，睡眠恢复和 Windows 应用明暗变化也能刷新静态卡片。
+                if s.last_light != Some(s.desktop_light()) {
+                    s.refresh(None);
+                    return;
+                }
 
                 // 静态壁纸预烘焙完成时立即重绘全部卡片，保证玻璃/云母折射与真实桌面一致。
                 if !lumi_render::wallpaper::has_live_wallpaper() {
-                    let current = lumi_render::wallpaper::contrast_generation(s.monitor_size_dip());
+                    let current = s.displays.iter().fold(0u64, |v, m| {
+                        v.rotate_left(7) ^ lumi_render::wallpaper::monitor_generation(m.area, m.dpi)
+                    });
                     if current != lumi_render::wallpaper::LOADING_GENERATION
                         && current != s.wallpaper_generation
                     {
@@ -1450,7 +1672,7 @@ impl Controller {
     pub(super) fn end_desktop(&self, ui: &SettingsCenter, close: bool) {
         if !close {
             if let Some(s) = self.desktop.borrow().as_ref() {
-                s.editor.set_busy(false);
+                s.set_busy(false);
                 s.notify("保存失败，草稿已保留，请重试。");
             }
             return;
@@ -1498,7 +1720,7 @@ mod tests {
         let ctl = Controller::new(cfg.clone(), path.clone(), MessageHost::new().unwrap());
         ui.show().unwrap();
         let start = || {
-            ctl.open_desktop(&ui, None).unwrap();
+            ctl.open_desktop(&ui, None, false).unwrap();
             ctl.desktop.borrow().as_ref().unwrap().editor.clone_strong()
         };
         let wait = || {
@@ -1521,22 +1743,28 @@ mod tests {
             ed.invoke_action("card-glass".into(), 80);
             ed.invoke_action("global-glass".into(), 48);
             ed.invoke_action("weather-temp".into(), 1);
-            ed.invoke_place(0, 120., 80.);
+            ed.invoke_place(0, 120., 80., 0., 0.);
             ed.invoke_resize(0, 180);
             ed.invoke_action("lock".into(), 0);
             let card = ctl.desktop.borrow().as_ref().unwrap().draft.card(0).clone();
-            ed.invoke_place(0, 420., 320.);
+            ed.invoke_place(0, 420., 320., 0., 0.);
             ed.invoke_resize(0, 60);
             let active = ctl.desktop.borrow();
             let draft = &active.as_ref().unwrap().draft;
             assert_eq!(draft.card(0), &card);
             assert_eq!(draft.clock_scale, 180);
-            assert_eq!(draft.card(0).size_class, Some(layout::WidgetSizeClass::Wide));
+            assert_eq!(
+                draft.card(0).size_class,
+                Some(layout::WidgetSizeClass::Wide)
+            );
             assert_eq!(draft.card(0).style_variant.as_deref(), Some("swiss_analog"));
             assert_eq!(draft.card(0).glass_intensity, Some(80));
             assert_eq!(draft.card(0).theme_mode.as_deref(), Some("dark"));
             assert_eq!(draft.theme_mode, "light");
-            assert_eq!(active.as_ref().unwrap().draft_extras.glass_blur_strength, 48);
+            assert_eq!(
+                active.as_ref().unwrap().draft_extras.glass_blur_strength,
+                48
+            );
             assert_eq!(
                 active.as_ref().unwrap().draft_extras.weather_temp_unit,
                 "fahrenheit"
@@ -1549,6 +1777,10 @@ mod tests {
         ed.invoke_action("undo".into(), 0);
         assert!(!ctl.desktop.borrow().as_ref().unwrap().draft.card(0).locked);
         ed.invoke_action("redo".into(), 0);
+        assert_eq!(ctl.desktop.borrow().as_ref().unwrap().draft, edited);
+        ed.invoke_action("request-close".into(), 0);
+        assert_eq!(ed.get_prompt(), 1);
+        ed.invoke_action("prompt".into(), 0);
         assert_eq!(ctl.desktop.borrow().as_ref().unwrap().draft, edited);
         ed.invoke_finish(false);
         assert!(ctl.desktop.borrow().is_none());
@@ -1589,7 +1821,7 @@ mod tests {
         ed.invoke_action("redo".into(), 0);
         ed.invoke_action("toggle".into(), 7);
         ed.invoke_action("select".into(), 7);
-        ed.invoke_place(7, 240., 140.);
+        ed.invoke_place(7, 240., 140., 0., 0.);
         ed.invoke_resize(7, 125);
         ed.invoke_action("lock".into(), 7);
         ed.invoke_resize(7, 150);
@@ -1619,9 +1851,72 @@ mod tests {
     }
 
     #[test]
-    fn desktop_editor_renders_real_cards() {
+    fn desktop_editor_toolbar_moves_without_losing_actions() {
+        use slint::platform::{PointerEventButton, WindowEvent};
         let win = super::super::tests::test_settings_window();
         let ed = DesktopEditor::new().unwrap();
+        let action = Rc::new(std::cell::RefCell::new(None));
+        let sink = action.clone();
+        ed.on_action(move |key, value| {
+            sink.replace(Some((key.to_string(), value)));
+        });
+        ed.show().unwrap();
+        win.set_size(PhysicalSize::new(1260, 760));
+        let frame = |name: &str| {
+            slint::platform::update_timers_and_animations();
+            let mut pixels = vec![slint::Rgb8Pixel::default(); 1260 * 760];
+            ed.window().request_redraw();
+            win.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, 1260);
+            });
+            super::super::tests::capture_persona_frame(name, 1260, 760, &pixels);
+        };
+        let drag = |start: (f32, f32), end: (f32, f32)| {
+            let button = PointerEventButton::Left;
+            let position = slint::LogicalPosition::new(start.0, start.1);
+            ed.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            ed.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            let position = slint::LogicalPosition::new(end.0, end.1);
+            ed.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            ed.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        frame("toolbar-before");
+        // 拖动手柄后点击新位置的添加按钮，旧位置此时应当透出画布。
+        drag((630., 640.), (550., 520.));
+        frame("toolbar-moved");
+        drag((190., 599.), (190., 599.));
+        assert_eq!(action.take(), Some(("select".into(), -3)));
+        ed.set_prompt(1);
+        frame("toolbar-confirm");
+        drag((190., 599.), (190., 599.));
+        assert!(action.take().is_none());
+        ed.hide().unwrap();
+    }
+
+    #[test]
+    fn desktop_editor_renders_real_cards() {
+        use slint::platform::{
+            Platform, WindowAdapter,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        };
+        // 每个编辑窗口都需要独立渲染目标，避免共用测试窗口掩盖整屏消失问题。
+        struct TestScreens(Rc<std::cell::RefCell<Vec<Rc<MinimalSoftwareWindow>>>>);
+        impl Platform for TestScreens {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+                self.0.borrow_mut().push(window.clone());
+                Ok(window)
+            }
+        }
+        let windows = Rc::new(std::cell::RefCell::new(Vec::new()));
+        slint::platform::set_platform(Box::new(TestScreens(windows.clone()))).unwrap();
+        let ed = DesktopEditor::new().unwrap();
+        let _ = ed.window();
+        let win = windows.borrow()[0].clone();
         let mut draft = DesktopWidgets {
             enabled: true,
             ..Default::default()
@@ -1632,6 +1927,8 @@ mod tests {
         draft.card_mut(0).size_class = Some(layout::WidgetSizeClass::Wide);
         draft.card_mut(4).size_class = Some(layout::WidgetSizeClass::Square);
         let mut s = Session {
+            satellites: Vec::new(),
+            last_light: None,
             wallpaper_generation: 0,
             trial: None,
             _shell: None,
@@ -1645,6 +1942,7 @@ mod tests {
             persona_name: "微光".into(),
             original_extras: widget_edit::WidgetExtras::from_config(&AppConfig::default()),
             draft_extras: widget_edit::WidgetExtras::from_config(&AppConfig::default()),
+            preview_theme_delta: None,
             editor: ed.clone_strong(),
             surface: OffscreenSurface::new(640, 460).unwrap(),
             surface_size: [640, 460],
@@ -1652,7 +1950,7 @@ mod tests {
             work: RECT::default(),
             full: RECT::default(),
             dpi: 96,
-            positions: Default::default(),
+            positions: [Area::default(); layout::CAPACITY],
             blocks: vec![
                 Area {
                     x: 536.,
@@ -1742,7 +2040,7 @@ mod tests {
             assert!(pixels.iter().any(|p| p.r > 32));
             super::super::tests::capture_persona_frame(&format!("desktop-{id}"), w, h, &pixels);
         }
-        // 模拟负坐标副屏。编辑器只显示当前屏幕，在断开和重连时不改变单项绑定。
+        // 模拟负坐标副屏，验证两个窗口共享草稿和历史，断开时仅临时回退。
         let display = |left, primary, name: &str| {
             let work = RECT {
                 left,
@@ -1767,6 +2065,61 @@ mod tests {
         s.refresh(None);
         assert_eq!(s.positions[8].w, 0.);
         assert!(s.positions[0].w > 0.);
+        s.draft.card_mut(5).monitor = Some("B".into());
+        s.sync_satellites(true);
+        s.refresh(None);
+        let other = s.satellites[0].canvas().editor;
+        let second = windows.borrow()[1].clone();
+        let capture = |label: &str| {
+            let mut pixels = vec![slint::Rgb8Pixel::default(); 1260 * 760];
+            other.window().request_redraw();
+            second.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, 1260);
+            });
+            assert!(pixels.iter().any(|p| p.r > 32));
+            super::super::tests::capture_persona_frame(label, 1260, 760, &pixels);
+        };
+        assert!(other.get_local_inspector() && !ed.get_local_inspector());
+        capture("desktop-secondary-before");
+        let visible = |ed: &DesktopEditor, i| ed.get_tiles().row_data(i).unwrap().wide > 0.;
+        assert!(visible(&other, 5) && visible(&other, 8) && !visible(&ed, 8));
+        let before = s.draft.clone();
+        s.preview_drag(8, [940., 120.], [20., 15.]);
+        assert!(ed.get_ghost().active);
+        s.cancel_gesture();
+        assert!(!ed.get_ghost().active);
+        assert_eq!(s.draft, before);
+        s.drop_on_screen(8, [940., 120.], [20., 15.]);
+        assert!(ed.get_local_inspector() && !other.get_local_inspector());
+        capture("desktop-secondary-after");
+        assert!(visible(&ed, 8) && visible(&other, 5) && !visible(&other, 8));
+        assert_eq!(s.draft.card(8).monitor.as_deref(), Some("A"));
+        assert_eq!(s.draft.card(5), before.card(5));
+        let moved = s.draft.clone();
+        s.drop_on_screen(8, [-700., 150.], [20., 15.]);
+        assert!(visible(&other, 8) && visible(&other, 5) && !visible(&ed, 8));
+        let back = s.draft.clone();
+        s.action("view", 2);
+        assert_eq!(s.work, s.displays[0].work);
+        s.action("prompt", 4);
+        assert_eq!(ed.get_reset_count(), 2);
+        assert_eq!(other.get_prompt(), 4);
+        s.action("reset", 4);
+        assert_eq!(s.draft.card(8).center, None);
+        assert_eq!(s.draft.card(8).monitor.as_deref(), Some("B"));
+        assert_eq!(s.draft.card(0), back.card(0));
+        s.action("undo", 0);
+        assert_eq!(s.draft, back);
+        s.action("undo", 0);
+        assert_eq!(s.draft, moved);
+        s.action("redo", 0);
+        assert_eq!(s.draft, back);
+        s.action("undo", 0);
+        s.action("undo", 0);
+        assert_eq!(s.draft, before);
+        s.view = None;
+        s.satellites.clear();
+        s.draft.card_mut(5).monitor = None;
         let secondary = s.displays.pop().unwrap();
         s.refresh(None);
         assert!(s.positions[8].w > 0.);
@@ -1794,6 +2147,89 @@ mod tests {
         assert_eq!(s.draft.instances[0].todos.len(), original.todos.len() + 1);
         s.action("undo", 0);
         assert_eq!(s.draft.instances[0].todos, original.todos);
+        let previous = s.draft_extras.clone();
+        s.action(
+            "weather-temp",
+            i32::from(previous.weather_temp_unit != "fahrenheit"),
+        );
+        let weather = s.draft_extras.clone();
+        s.action("day-night", i32::from(!previous.auto_day_night_theme));
+        let daytime = s.draft_extras.clone();
+        s.action("dev-offline", i32::from(!previous.devices_show_offline));
+        s.action("undo", 0);
+        assert_eq!(s.draft_extras, daytime);
+        s.action("undo", 0);
+        assert_eq!(s.draft_extras, weather);
+        s.action("undo", 0);
+        assert_eq!(s.draft_extras, previous);
+        s.action("redo", 0);
+        assert_eq!(s.draft_extras, weather);
+
+        // 显式指定输出目录时才生成展示图。只用测试数据和不折射壁纸的纸张材质。
+        if let Some(dir) = std::env::var_os("LUMI_WIDGET_GALLERY") {
+            use layout::WidgetSizeClass::{Medium, Square};
+            s.displays.clear();
+            s.blocks.clear();
+            s.work = RECT::default();
+            s.full = RECT::default();
+            s.dpi = 192;
+            s.screen = [1152., 432.];
+            s.draft = DesktopWidgets {
+                enabled: true,
+                material: "paper".into(),
+                todos: [
+                    "整理旅行照片",
+                    "挑选周末的书",
+                    "给绿植浇水",
+                    "傍晚去湖边散步",
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, text)| layout::Todo {
+                    text: text.into(),
+                    done: i == 0,
+                })
+                .collect(),
+                ..Default::default()
+            };
+            for i in 0..layout::COUNT {
+                s.draft.toggle(i, false);
+            }
+            for (i, size, x, y) in [
+                (4, Square, 208., 216.),
+                (0, Medium, 576., 124.),
+                (2, Medium, 576., 308.),
+                (7, Square, 944., 216.),
+            ] {
+                s.draft.toggle(i, true);
+                let card = s.draft.card_mut(i);
+                card.material = "paper".into();
+                card.size_class = Some(size);
+                card.center = Some([(x * 10000. / 1152.) as i32, (y * 10000. / 432.) as i32]);
+            }
+            s.cpu_history = vec![18., 32., 26., 44., 37., 56., 35., 29., 41., 22., 24., 23.];
+            s.mem_history = vec![40., 43., 48., 41., 46., 48., 52., 47., 49., 46., 48., 48.];
+            ed.set_clean(true);
+            ed.set_selected(-1);
+            ed.set_satellite(true);
+            win.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                scale_factor: 2.,
+            });
+            win.set_size(PhysicalSize::new(2304, 864));
+            for mode in ["light", "dark"] {
+                s.draft.theme_mode = mode.into();
+                s.refresh(None);
+                let pixels = ed.window().take_snapshot().unwrap();
+                image::save_buffer(
+                    std::path::PathBuf::from(&dir).join(format!("desktop-widgets-{mode}.png")),
+                    pixels.as_bytes(),
+                    pixels.width(),
+                    pixels.height(),
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+            }
+        }
         ed.hide().unwrap();
     }
 
@@ -1830,7 +2266,7 @@ mod tests {
         };
 
         // 1) 进入桌面编辑时全部自动解锁，取消则不修改磁盘锁态
-        ctl.open_desktop(&ui, None).unwrap();
+        ctl.open_desktop(&ui, None, false).unwrap();
         let ed = ctl.desktop.borrow().as_ref().unwrap().editor.clone_strong();
         {
             let active = ctl.desktop.borrow();
@@ -1847,9 +2283,16 @@ mod tests {
         assert!(after_cancel.widgets.card(dup).locked);
 
         // 2) 编辑已锁组件的位置/缩放/静默态并保存：新位置生效、原锁态恢复；显式切换锁态则保留
-        ctl.open_desktop(&ui, None).unwrap();
+        ctl.open_desktop(&ui, None, false).unwrap();
         let ed = ctl.desktop.borrow().as_ref().unwrap().editor.clone_strong();
-        ed.invoke_place(0, 140., 90.);
+        ed.invoke_place(0, 140., 90., 0., 0.);
+        let moved = ctl.desktop.borrow().as_ref().unwrap().draft.clone();
+        let glass = ed.get_global_glass();
+        ed.invoke_action("global-glass".into(), (glass + 20) % 101);
+        ed.invoke_action("global-glass".into(), (glass + 30) % 101);
+        ed.invoke_action("undo".into(), 0);
+        assert_eq!(ed.get_global_glass(), glass);
+        assert_eq!(ctl.desktop.borrow().as_ref().unwrap().draft, moved);
         ed.invoke_resize(0, 120);
         ed.invoke_action("select".into(), 0);
         ed.invoke_action("card-ambient".into(), 1);
@@ -1866,6 +2309,22 @@ mod tests {
         assert!(!ed.get_tiles().row_data(0).unwrap().effective_ambient);
         ed.invoke_action("card-ambient".into(), 1);
         ed.invoke_action("lock".into(), 1);
+        ed.invoke_action("prompt".into(), 5);
+        assert!(
+            !ctl.desktop
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .reset_targets(5)
+                .contains(&1)
+        );
+        ed.invoke_action("prompt".into(), 0);
+        ed.invoke_action("duplicate".into(), 0);
+        ed.invoke_action("undo".into(), 0);
+        assert_eq!(
+            ctl.desktop.borrow().as_ref().unwrap().draft.slot_count(),
+            cfg.widgets.slot_count()
+        );
         ed.invoke_finish(true);
         wait();
         assert!(ctl.desktop.borrow().is_none());
@@ -1882,7 +2341,7 @@ mod tests {
         disk_latest.widgets.card_mut(0).locked = false;
         disk_latest.widgets.card_mut(1).locked = true;
         disk_latest.save(&path).unwrap();
-        ctl.open_desktop(&ui, None).unwrap();
+        ctl.open_desktop(&ui, None, false).unwrap();
         let ed = ctl.desktop.borrow().as_ref().unwrap().editor.clone_strong();
         ed.invoke_action("lock".into(), 0);
         ed.invoke_action("lock".into(), 1);
@@ -1892,6 +2351,98 @@ mod tests {
         let after_undo = AppConfig::load(&path).unwrap();
         assert!(after_undo.widgets.card(0).locked);
         assert!(after_undo.widgets.card(1).locked);
+
+        ui.hide().unwrap();
+        let _ = std::fs::remove_file(path.with_extension("widgets.lock"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn desktop_editor_preview_handoff_cancel_commit_and_saved_mode() {
+        let _win = super::super::tests::test_settings_window();
+        let ui = SettingsCenter::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.widgets.enabled = true;
+        cfg.widgets.clock_enabled = true;
+        cfg.widgets.material = "liquid_glass".into();
+        cfg.aesthetics.unified_material = "liquid_glass".into();
+        let path = std::env::temp_dir().join(format!(
+            "lumi-editor-p6-{}-{}.toml",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        cfg.save(&path).unwrap();
+        let ctl = Controller::new(cfg.clone(), path.clone(), MessageHost::new().unwrap());
+        ctl.bind_materials(&ui);
+        ctl.sync_theme(&ui);
+        ui.show().unwrap();
+        let s = ui.global::<Settings>();
+        let wait = || {
+            let start = Instant::now();
+            while s.get_form_busy() {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(20));
+                slint::platform::update_timers_and_animations();
+            }
+        };
+
+        // 发起主题预览（黑曜暗夜）
+        s.invoke_preview_theme(
+            "obsidian_midnight".into(),
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            false,
+            false,
+        );
+        assert!(s.get_material_dirty());
+
+        // 1) 选择“使用已应用方案”进入编辑：应保持原已应用材质，不带入预览。
+        ctl.open_desktop(&ui, None, false).unwrap();
+        {
+            let sess = ctl.desktop.borrow();
+            let sess = sess.as_ref().unwrap();
+            assert_eq!(sess.draft.material, "liquid_glass");
+            assert!(!sess.has_preview_theme_delta());
+        }
+        ctl.end_desktop(&ui, true);
+        assert!(s.get_material_dirty());
+
+        // 2) 选择“带入预览”进入编辑并取消：应保留进入前预览，磁盘不变。
+        ctl.open_desktop(&ui, None, true).unwrap();
+        {
+            let sess = ctl.desktop.borrow();
+            let sess = sess.as_ref().unwrap();
+            assert_eq!(sess.draft.material, "obsidian");
+            assert!(sess.has_preview_theme_delta());
+        }
+        let ed = ctl.desktop.borrow().as_ref().unwrap().editor.clone_strong();
+        ed.invoke_finish(false);
+        assert!(ctl.desktop.borrow().is_none());
+        assert!(s.get_material_dirty());
+        assert_eq!(
+            AppConfig::load(&path).unwrap().aesthetics.unified_material,
+            "liquid_glass"
+        );
+
+        // 3) 再次“带入预览”进入编辑并完成：应一次原子提交主题与布局，预览清零。
+        ctl.open_desktop(&ui, None, true).unwrap();
+        let ed = ctl.desktop.borrow().as_ref().unwrap().editor.clone_strong();
+        ed.invoke_resize(0, 112);
+        ed.invoke_finish(true);
+        wait();
+        assert!(ctl.desktop.borrow().is_none());
+        assert!(!s.get_material_dirty());
+        let saved = AppConfig::load(&path).unwrap();
+        assert_eq!(saved.aesthetics.unified_material, "obsidian");
+        assert_eq!(saved.widgets.material, "obsidian");
+        assert_eq!(saved.widgets.clock_scale, 112);
 
         ui.hide().unwrap();
         let _ = std::fs::remove_file(path.with_extension("widgets.lock"));

@@ -1,8 +1,11 @@
-//! 0 号组件：艺术时钟（支持 `minimal_poster` / `mechanical_flip` / `swiss_analog` / `editorial_serif`）。
+//! 0 号组件：艺术时钟（支持 `minimal_poster` / `mechanical_flip` / `swiss_analog` / `editorial_serif` / `digital`）。
 
 use std::f32::consts::TAU;
 
-use lumi_core::{config::DesktopWidgets, desktop_layout::WidgetSizeClass};
+use lumi_core::{
+    config::DesktopWidgets,
+    desktop_layout::{WidgetSizeClass, resolve_known_style_variant},
+};
 use windows::{
     Win32::{
         Foundation::SYSTEMTIME,
@@ -25,12 +28,21 @@ use crate::{
 
 pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, data: &Data) -> Result<()> {
     let now = data.local_time();
-    match ctx.style_variant {
+    match resolve_known_style_variant(0, ctx.style_variant) {
         "mechanical_flip" => draw_mechanical_flip(ctx, cfg, now),
         "swiss_analog" => draw_swiss_analog(ctx, cfg, now),
         "editorial_serif" => draw_editorial_serif(ctx, cfg, now),
+        "digital" => draw_digital(ctx, cfg, now),
         _ => draw_minimal_poster(ctx, cfg, now),
     }
+}
+
+fn format_hhmm(hour: u16, minute: u16) -> String {
+    format!("{:02}:{:02}", hour % 24, minute % 60)
+}
+
+fn format_hhmmss(hour: u16, minute: u16, second: u16) -> String {
+    format!("{:02}:{:02}:{:02}", hour % 24, minute % 60, second % 60)
 }
 
 fn weekday_cn(dow: u16) -> &'static str {
@@ -69,8 +81,8 @@ fn draw_minimal_poster(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, now: SYSTEMTIM
     let content = ctx.layout.content;
     let cw = (content.right - content.left).max(1.0);
     let ch = (content.bottom - content.top).max(1.0);
-    let hhmm = format!("{:02}:{:02}", now.wHour, now.wMinute);
-    let sec_str = format!("{:02}", now.wSecond);
+    let hhmm = format_hhmm(now.wHour, now.wMinute);
+    let sec_str = format!("{:02}", now.wSecond % 60);
 
     if ctx.size_class == WidgetSizeClass::Banner {
         // Banner：左侧大字时间，右侧日期与农历
@@ -440,9 +452,9 @@ fn draw_swiss_analog(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, now: SYSTEMTIME)
 
             let info_top = content.top + dial_h + 4.0;
             let hhmm = if cfg.clock_show_seconds {
-                format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond)
+                format_hhmmss(now.wHour, now.wMinute, now.wSecond)
             } else {
-                format!("{:02}:{:02}", now.wHour, now.wMinute)
+                format_hhmm(now.wHour, now.wMinute)
             };
             ctx.canvas.with_font_family(Some("mono_num"), || {
                 ctx.canvas.label(
@@ -495,9 +507,9 @@ fn draw_swiss_analog(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, now: SYSTEMTIME)
                 bottom: content.bottom,
             };
             let hhmm = if cfg.clock_show_seconds {
-                format!("{:02}:{:02}:{:02}", now.wHour, now.wMinute, now.wSecond)
+                format_hhmmss(now.wHour, now.wMinute, now.wSecond)
             } else {
-                format!("{:02}:{:02}", now.wHour, now.wMinute)
+                format_hhmm(now.wHour, now.wMinute)
             };
             let time_sz = match ctx.size_class {
                 WidgetSizeClass::Banner => (ch * 0.42).clamp(20.0, 30.0),
@@ -666,9 +678,9 @@ fn draw_editorial_serif(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, now: SYSTEMTI
     let content = ctx.layout.content;
     let cw = (content.right - content.left).max(1.0);
     let ch = (content.bottom - content.top).max(1.0);
-    let hhmm = format!("{:02}:{:02}", now.wHour, now.wMinute);
+    let hhmm = format_hhmm(now.wHour, now.wMinute);
     let display = if cfg.clock_show_seconds && ctx.size_class != WidgetSizeClass::Small {
-        format!("{hhmm}:{:02}", now.wSecond)
+        format_hhmmss(now.wHour, now.wMinute, now.wSecond)
     } else {
         hhmm
     };
@@ -790,4 +802,540 @@ fn draw_editorial_serif(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, now: SYSTEMTI
     }
 
     Ok(())
+}
+
+/// 七段数码管段码表：[a(上), b(右上), c(右下), d(下), e(左下), f(左上), g(中)]。
+const fn seven_seg_mask(ch: char) -> [bool; 7] {
+    match ch {
+        '0' => [true, true, true, true, true, true, false],
+        '1' => [false, true, true, false, false, false, false],
+        '2' => [true, true, false, true, true, false, true],
+        '3' => [true, true, true, true, false, false, true],
+        '4' => [false, true, true, false, false, true, true],
+        '5' => [true, false, true, true, false, true, true],
+        '6' => [true, false, true, true, true, true, true],
+        '7' => [true, true, true, false, false, false, false],
+        '8' => [true, true, true, true, true, true, true],
+        '9' => [true, true, true, true, false, true, true],
+        _ => [false; 7],
+    }
+}
+
+fn draw_seven_seg_digit(
+    ctx: &WidgetDrawCtx,
+    ch: char,
+    rect: D2D_RECT_F,
+    color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+) -> Result<()> {
+    let w = (rect.right - rect.left).max(1.0);
+    let h = (rect.bottom - rect.top).max(1.0);
+    let t = (w * 0.17).max(1.8).min(h * 0.12);
+    let r = (t * 0.48).max(0.8);
+    let gap = (t * 0.22).max(0.6);
+    let mid_y = rect.top + h * 0.5;
+    let mask = seven_seg_mask(ch);
+
+    let segs = [
+        // a (top horizontal)
+        D2D_RECT_F {
+            left: rect.left + t * 0.5 + gap,
+            top: rect.top,
+            right: rect.right - t * 0.5 - gap,
+            bottom: rect.top + t,
+        },
+        // b (top-right vertical)
+        D2D_RECT_F {
+            left: rect.right - t,
+            top: rect.top + t * 0.5 + gap,
+            right: rect.right,
+            bottom: mid_y - gap,
+        },
+        // c (bottom-right vertical)
+        D2D_RECT_F {
+            left: rect.right - t,
+            top: mid_y + gap,
+            right: rect.right,
+            bottom: rect.bottom - t * 0.5 - gap,
+        },
+        // d (bottom horizontal)
+        D2D_RECT_F {
+            left: rect.left + t * 0.5 + gap,
+            top: rect.bottom - t,
+            right: rect.right - t * 0.5 - gap,
+            bottom: rect.bottom,
+        },
+        // e (bottom-left vertical)
+        D2D_RECT_F {
+            left: rect.left,
+            top: mid_y + gap,
+            right: rect.left + t,
+            bottom: rect.bottom - t * 0.5 - gap,
+        },
+        // f (top-left vertical)
+        D2D_RECT_F {
+            left: rect.left,
+            top: rect.top + t * 0.5 + gap,
+            right: rect.left + t,
+            bottom: mid_y - gap,
+        },
+        // g (middle horizontal)
+        D2D_RECT_F {
+            left: rect.left + t * 0.5 + gap,
+            top: mid_y - t * 0.5,
+            right: rect.right - t * 0.5 - gap,
+            bottom: mid_y + t * 0.5,
+        },
+    ];
+
+    for (on, seg) in mask.into_iter().zip(segs) {
+        if on && seg.right > seg.left && seg.bottom > seg.top {
+            ctx.canvas.solid_round_rect(
+                D2D1_ROUNDED_RECT {
+                    rect: seg,
+                    radiusX: r,
+                    radiusY: r,
+                },
+                color,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn draw_seven_seg_pair(
+    ctx: &WidgetDrawCtx,
+    val: u16,
+    left: f32,
+    top: f32,
+    dw: f32,
+    dh: f32,
+    gap: f32,
+    color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+) -> Result<()> {
+    let s = format!("{:02}", val % 100);
+    let mut chars = s.chars();
+    let c0 = chars.next().unwrap_or('0');
+    let c1 = chars.next().unwrap_or('0');
+    draw_seven_seg_digit(
+        ctx,
+        c0,
+        D2D_RECT_F {
+            left,
+            top,
+            right: left + dw,
+            bottom: top + dh,
+        },
+        color,
+    )?;
+    draw_seven_seg_digit(
+        ctx,
+        c1,
+        D2D_RECT_F {
+            left: left + dw + gap,
+            top,
+            right: left + dw * 2.0 + gap,
+            bottom: top + dh,
+        },
+        color,
+    )
+}
+
+fn draw_digital_colon(
+    ctx: &WidgetDrawCtx,
+    cx: f32,
+    top: f32,
+    dh: f32,
+    dot_r: f32,
+    visible: bool,
+) -> Result<()> {
+    let alpha = if visible { 0.96 } else { 0.24 };
+    let color = if ctx.is_monochrome() {
+        ctx.ink(alpha)
+    } else {
+        ctx.accent_primary(alpha)
+    };
+    for y in [top + dh * 0.34, top + dh * 0.66] {
+        ctx.canvas.fill_circle(D2D_POINT_2F { x: cx, y }, dot_r, color)?;
+    }
+    Ok(())
+}
+
+fn draw_digital_hhmm(
+    ctx: &WidgetDrawCtx,
+    origin_x: f32,
+    top: f32,
+    dw: f32,
+    dh: f32,
+    digit_gap: f32,
+    colon_w: f32,
+    now: SYSTEMTIME,
+) -> Result<f32> {
+    let fg = ctx.ink(0.98);
+    // 仅在允许连续动效时按秒柔和闪烁冒号，默认保持静态清晰常亮。
+    let colon_on = !ctx.motion_allowed || now.wSecond % 2 == 0;
+    let dot_r = (dw * 0.11).clamp(1.8, 4.0);
+
+    draw_seven_seg_pair(ctx, now.wHour % 24, origin_x, top, dw, dh, digit_gap, fg)?;
+    let colon_x = origin_x + dw * 2.0 + digit_gap + colon_w * 0.5;
+    draw_digital_colon(ctx, colon_x, top, dh, dot_r, colon_on)?;
+    let mm_x = origin_x + dw * 2.0 + digit_gap + colon_w;
+    draw_seven_seg_pair(ctx, now.wMinute % 60, mm_x, top, dw, dh, digit_gap, fg)?;
+    Ok(mm_x + dw * 2.0 + digit_gap)
+}
+
+fn draw_digital(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, now: SYSTEMTIME) -> Result<()> {
+    let content = ctx.layout.content;
+    let cw = (content.right - content.left).max(1.0);
+    let ch = (content.bottom - content.top).max(1.0);
+    let accent = if ctx.is_monochrome() {
+        ctx.ink(0.86)
+    } else {
+        ctx.accent_primary(0.96)
+    };
+    let lunar = lunar_footer_text(i32::from(now.wYear), u32::from(now.wMonth), u32::from(now.wDay));
+    let sec_str = format!("{:02}", now.wSecond % 60);
+
+    match ctx.size_class {
+        WidgetSizeClass::Banner => {
+            let dh = (ch * 0.62).clamp(28.0, 42.0);
+            let dw = (dh * 0.56).clamp(16.0, 24.0);
+            let dgap = 4.0;
+            let cw_colon = 10.0;
+            let top = content.top + (ch - dh) * 0.5;
+            let end_x = draw_digital_hhmm(ctx, content.left, top, dw, dh, dgap, cw_colon, now)?;
+            if cfg.clock_show_seconds {
+                ctx.canvas.with_font_family(Some("mono_num"), || {
+                    ctx.canvas.label_left(
+                        &sec_str,
+                        D2D_RECT_F {
+                            left: end_x + 6.0,
+                            top: top + dh - 18.0,
+                            right: end_x + 32.0,
+                            bottom: top + dh,
+                        },
+                        13.0,
+                        accent,
+                    )
+                })?;
+            }
+            if cfg.clock_show_date {
+                let right_left = (end_x + if cfg.clock_show_seconds { 34.0 } else { 10.0 }).min(content.right - 20.0);
+                let date_r = D2D_RECT_F {
+                    left: right_left,
+                    top: content.top + ch * 0.18,
+                    right: content.right,
+                    bottom: content.top + ch * 0.54,
+                };
+                ctx.canvas.label_right(&format_date(now, true), date_r, 11.5, ctx.ink(0.90))?;
+                let sub = if lunar.is_empty() {
+                    "24H".to_string()
+                } else {
+                    format!("24H · {lunar}")
+                };
+                ctx.canvas.with_font_family(Some("mono_num"), || {
+                    ctx.canvas.label_right(
+                        &sub,
+                        D2D_RECT_F {
+                            left: right_left,
+                            top: date_r.bottom,
+                            right: content.right,
+                            bottom: content.bottom - ch * 0.14,
+                        },
+                        10.5,
+                        ctx.muted(),
+                    )
+                })?;
+            }
+        }
+        WidgetSizeClass::Small => {
+            ctx.canvas.with_font_family(Some("mono_num"), || {
+                ctx.canvas.label_left(
+                    "24H",
+                    D2D_RECT_F {
+                        left: content.left,
+                        top: content.top,
+                        right: content.left + 44.0,
+                        bottom: content.top + 18.0,
+                    },
+                    11.0,
+                    ctx.muted(),
+                )?;
+                if cfg.clock_show_seconds {
+                    ctx.canvas.label_right(
+                        &format!("{sec_str}s"),
+                        D2D_RECT_F {
+                            left: content.right - 44.0,
+                            top: content.top,
+                            right: content.right,
+                            bottom: content.top + 18.0,
+                        },
+                        11.0,
+                        accent,
+                    )?;
+                }
+                Ok(())
+            })?;
+
+            let dgap = 4.0;
+            let colon_w = 10.0;
+            let dw = ((cw - dgap * 2.0 - colon_w) / 4.0).clamp(18.0, 28.0);
+            let dh = (dw * 1.72).min((ch - 48.0).max(32.0));
+            let total_w = dw * 4.0 + dgap * 2.0 + colon_w;
+            let x0 = content.left + (cw - total_w) * 0.5;
+            let y0 = content.top + (ch - dh) * 0.5;
+            draw_digital_hhmm(ctx, x0, y0, dw, dh, dgap, colon_w, now)?;
+
+            if cfg.clock_show_date {
+                ctx.canvas.label_regular(
+                    &format_date(now, true),
+                    D2D_RECT_F {
+                        left: content.left,
+                        top: content.bottom - 18.0,
+                        right: content.right,
+                        bottom: content.bottom,
+                    },
+                    11.0,
+                    ctx.muted(),
+                )?;
+            }
+        }
+        WidgetSizeClass::Wide => {
+            let right_w = 106.0_f32.min(cw * 0.25);
+            let left_r = D2D_RECT_F {
+                right: content.right - right_w - 14.0,
+                ..content
+            };
+            let lw = (left_r.right - left_r.left).max(1.0);
+
+            // 顶部标签
+            let pill_r = D2D_RECT_F {
+                left: left_r.left,
+                top: left_r.top + 2.0,
+                right: left_r.left + 38.0,
+                bottom: left_r.top + 20.0,
+            };
+            draw_sub_card(ctx, pill_r, 5.0)?;
+            ctx.canvas.with_font_family(Some("mono_num"), || {
+                ctx.canvas.label("24H", pill_r, 10.5, accent)
+            })?;
+            if cfg.clock_show_date {
+                let meta = if lunar.is_empty() {
+                    format_date(now, false)
+                } else {
+                    format!("{} · {lunar}", format_date(now, true))
+                };
+                draw_smart_text(
+                    ctx,
+                    &meta,
+                    D2D_RECT_F {
+                        left: pill_r.right + 8.0,
+                        top: left_r.top + 2.0,
+                        right: left_r.right,
+                        bottom: left_r.top + 20.0,
+                    },
+                    11.5,
+                    false,
+                    1,
+                    ctx.muted(),
+                )?;
+            }
+
+            // 中部大型 7 段数码时间
+            let dgap = 8.0;
+            let colon_w = 18.0;
+            let sec_space = if cfg.clock_show_seconds { 62.0 } else { 0.0 };
+            let dw = ((lw - dgap * 2.0 - colon_w - sec_space) / 4.0).clamp(28.0, 52.0);
+            let dh = (dw * 1.72).min((ch - 54.0).max(52.0));
+            let top = left_r.top + (ch - dh) * 0.5;
+            let end_x = draw_digital_hhmm(ctx, left_r.left, top, dw, dh, dgap, colon_w, now)?;
+            if cfg.clock_show_seconds {
+                let s_dw = (dw * 0.48).clamp(16.0, 24.0);
+                let s_dh = s_dw * 1.72;
+                draw_seven_seg_pair(
+                    ctx,
+                    now.wSecond % 60,
+                    end_x + 12.0,
+                    top + dh - s_dh - 2.0,
+                    s_dw,
+                    s_dh,
+                    4.0,
+                    accent,
+                )?;
+            }
+
+            // 右侧竖向分割栏：星期指示 + 年份
+            let sep_x = left_r.right + 6.0;
+            ctx.canvas.stroke_line(
+                D2D_POINT_2F { x: sep_x, y: content.top + 10.0 },
+                D2D_POINT_2F { x: sep_x, y: content.bottom - 10.0 },
+                0.8,
+                ctx.hairline(),
+            )?;
+            let right_r = D2D_RECT_F {
+                left: sep_x + 12.0,
+                top: content.top + 10.0,
+                right: content.right,
+                bottom: content.bottom - 10.0,
+            };
+            ctx.canvas.with_font_family(Some("mono_num"), || {
+                ctx.canvas.label_right(
+                    &format!("{:04}", now.wYear),
+                    D2D_RECT_F {
+                        bottom: right_r.top + 18.0,
+                        ..right_r
+                    },
+                    12.0,
+                    ctx.ink(0.90),
+                )
+            })?;
+            let day_labels = ["日", "一", "二", "三", "四", "五", "六"];
+            let cur_dow = usize::from(now.wDayOfWeek % 7);
+            ctx.canvas.label_right(
+                &format!("周{}", day_labels[cur_dow]),
+                D2D_RECT_F {
+                    top: right_r.bottom - 34.0,
+                    bottom: right_r.bottom - 16.0,
+                    ..right_r
+                },
+                12.0,
+                accent,
+            )?;
+            ctx.canvas.with_font_family(Some("mono_num"), || {
+                ctx.canvas.label_right(
+                    &format!("{:02}/{:02}", now.wMonth, now.wDay),
+                    D2D_RECT_F {
+                        top: right_r.bottom - 16.0,
+                        bottom: right_r.bottom,
+                        ..right_r
+                    },
+                    11.5,
+                    ctx.muted(),
+                )
+            })?;
+        }
+        WidgetSizeClass::Square | WidgetSizeClass::Medium => {
+            // 顶部信息行
+            ctx.canvas.with_font_family(Some("mono_num"), || {
+                ctx.canvas.label_left(
+                    "DIGITAL · 24H",
+                    D2D_RECT_F {
+                        left: content.left,
+                        top: content.top,
+                        right: content.left + cw * 0.46,
+                        bottom: content.top + 18.0,
+                    },
+                    10.5,
+                    ctx.muted(),
+                )
+            })?;
+            if cfg.clock_show_date {
+                let meta = if lunar.is_empty() || ctx.size_class == WidgetSizeClass::Medium {
+                    format_date(now, true)
+                } else {
+                    format!("{} · {lunar}", format_date(now, true))
+                };
+                draw_smart_text(
+                    ctx,
+                    &meta,
+                    D2D_RECT_F {
+                        left: content.left + cw * 0.44,
+                        top: content.top,
+                        right: content.right,
+                        bottom: content.top + 18.0,
+                    },
+                    11.0,
+                    false,
+                    1,
+                    ctx.muted(),
+                )?;
+            }
+
+            // 中部 7 段数码管
+            let dgap = 6.0;
+            let colon_w = 14.0;
+            let sec_space = if cfg.clock_show_seconds && ctx.size_class == WidgetSizeClass::Medium {
+                48.0
+            } else {
+                0.0
+            };
+            let max_dw = ((cw - dgap * 2.0 - colon_w - sec_space) / 4.0).max(20.0);
+            let dh = (ch - 56.0).max(40.0).min(max_dw * 1.72);
+            let dw = (dh / 1.72).min(max_dw).clamp(20.0, 44.0);
+            let block_w = dw * 4.0 + dgap * 2.0 + colon_w + sec_space;
+            let x0 = content.left + (cw - block_w) * 0.5;
+            let y0 = content.top + (ch - dh) * 0.5;
+            let end_x = draw_digital_hhmm(ctx, x0, y0, dw, dh, dgap, colon_w, now)?;
+            if cfg.clock_show_seconds && ctx.size_class == WidgetSizeClass::Medium {
+                let s_dw = (dw * 0.48).clamp(14.0, 20.0);
+                let s_dh = s_dw * 1.72;
+                draw_seven_seg_pair(
+                    ctx,
+                    now.wSecond % 60,
+                    end_x + 8.0,
+                    y0 + dh - s_dh - 1.0,
+                    s_dw,
+                    s_dh,
+                    3.0,
+                    accent,
+                )?;
+            }
+
+            // 底部：Square 显示秒数大字，Medium 显示农历/年份
+            let foot_r = D2D_RECT_F {
+                left: content.left,
+                top: content.bottom - 18.0,
+                right: content.right,
+                bottom: content.bottom,
+            };
+            if cfg.clock_show_seconds && ctx.size_class == WidgetSizeClass::Square {
+                ctx.canvas.with_font_family(Some("mono_num"), || {
+                    ctx.canvas.label(&format!(":{sec_str}"), foot_r, 12.5, accent)
+                })?;
+            } else if !lunar.is_empty() {
+                ctx.canvas.label_regular(&lunar, foot_r, 11.0, ctx.muted())?;
+            } else {
+                ctx.canvas.with_font_family(Some("mono_num"), || {
+                    ctx.canvas.label_regular(&format!("{:04}", now.wYear), foot_r, 11.0, ctx.muted())
+                })?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_style_variant_resolution_and_fallback() {
+        assert_eq!(resolve_known_style_variant(0, "digital"), "digital");
+        assert_eq!(resolve_known_style_variant(0, "flip"), "mechanical_flip");
+        assert_eq!(resolve_known_style_variant(0, "swiss"), "swiss_analog");
+        assert_eq!(resolve_known_style_variant(0, "magazine"), "editorial_serif");
+        assert_eq!(
+            resolve_known_style_variant(0, "unknown_future_style"),
+            "minimal_poster"
+        );
+    }
+
+    #[test]
+    fn clock_rollover_0959_to_1000_and_2359_midnight() {
+        assert_eq!(format_hhmm(9, 59), "09:59");
+        assert_eq!(format_hhmm(10, 0), "10:00");
+        assert_eq!(format_hhmm(23, 59), "23:59");
+        assert_eq!(format_hhmm(0, 0), "00:00");
+        assert_eq!(format_hhmmss(23, 59, 59), "23:59:59");
+        assert_eq!(format_hhmmss(0, 0, 0), "00:00:00");
+        assert_eq!(format_hhmm(24, 60), "00:00");
+    }
+
+    #[test]
+    fn seven_segment_masks_cover_all_digits() {
+        assert_eq!(seven_seg_mask('8'), [true; 7]);
+        assert_eq!(seven_seg_mask('1'), [false, true, true, false, false, false, false]);
+        assert_eq!(seven_seg_mask('0')[6], false);
+        assert_eq!(seven_seg_mask('?'), [false; 7]);
+    }
 }

@@ -239,7 +239,10 @@ export global ChatState {
     in property <string> avatar-problem;
     callback avatar-action(bool, string);
     in property <[string]> emoji-names;
+    in property <[ChatPart]> draft-parts;
     callback insert-emoji(string, int, int) -> int;
+    callback draft-changed(string);
+    callback backspace-emoji(int, int) -> int;
     in property <image> island-face;
     in property <bool> has-island-face: false;
     in property <string> status-text: "随时在呢";
@@ -250,6 +253,8 @@ export global ChatState {
     in property <int> quote-id: -1;
     in property <string> quote-sender;
     in property <string> quote-text;
+    in property <string> quote-tip-sender;
+    in property <string> quote-tip-text;
     in-out property <string> toast-text;
     in property <int> toast-seq: 0;
     in property <bool> has-unread: false;
@@ -312,6 +317,8 @@ component ChatAvatar inherits Rectangle {
 export component CompanionChatView inherits Rectangle {
     private property <bool> info-open;
     private property <bool> emoji-open;
+    private property <int> emoji-anchor: -1;
+    private property <int> emoji-cursor: -1;
     in property <bool> embedded: false;
     in property <bool> docked: false;
     in property <float> chat-reveal: 1;
@@ -393,7 +400,10 @@ export component CompanionChatView inherits Rectangle {
     }
 
     private property <string> watch-draft: ChatState.draft;
-    changed watch-draft => { ChatState.preview = ""; }
+    changed watch-draft => {
+        ChatState.preview = "";
+        ChatState.draft-changed(ChatState.draft);
+    }
     private property <bool> watch-managing: ChatState.managing;
     changed watch-managing => {
         root.close-ctx();
@@ -1776,7 +1786,10 @@ export component CompanionChatView inherits Rectangle {
         // =====================================================================
         composer := Rectangle {
             visible: !ChatState.managing;
-            height: ChatState.managing ? 0px : root.docked ? 112px : root.composer-height;
+            private property <length> composer-extra-h:
+                ((ChatState.quote-text != "" || ChatState.quote-tip-text != "") ? 28px : 0px)
+                + (ChatState.draft-parts.length > 0 ? 28px : 0px);
+            height: ChatState.managing ? 0px : (root.docked ? 112px : root.composer-height) + self.composer-extra-h;
             background: root.composer-bg;
             border-radius: root.floating ? Theme.panel-radius : 0px;
             border-width: root.floating ? 1px : 0px;
@@ -1866,7 +1879,12 @@ export component CompanionChatView inherits Rectangle {
                             width: 28px; height: 26px;
                             label: "微信表情";
                             enabled: input.enabled;
-                            clicked => { root.emoji-open = true; root.close-ctx(); }
+                            clicked => {
+                                root.emoji-anchor = input.has-focus ? input.anchor-position-byte-offset : -1;
+                                root.emoji-cursor = input.has-focus ? input.cursor-position-byte-offset : -1;
+                                root.emoji-open = true;
+                                root.close-ctx();
+                            }
                             ChatEmoji { cell: 24; x: 6px; y: 5px; width: 16px; height: 16px; }
                         }
                     }
@@ -1890,7 +1908,7 @@ export component CompanionChatView inherits Rectangle {
                         background: root.surface-bg;
                         HorizontalLayout {
                             padding-left: 10px;
-                            padding-right: 8px;
+                            padding-right: 6px;
                             spacing: 6px;
                             Text { text: "引用:"; font-size: 11.5px; font-family: Theme.font-sans; font-weight: 500; color: root.accent-c; vertical-alignment: center; }
                             Text {
@@ -1901,14 +1919,140 @@ export component CompanionChatView inherits Rectangle {
                                 horizontal-stretch: 1;
                                 vertical-alignment: center;
                             }
+                            Rectangle {
+                                width: 20px;
+                                height: 20px;
+                                y: 3px;
+                                border-radius: 6px;
+                                background: quote-x-touch.has-hover ? root.hover-bg : transparent;
+                                IconDisplay {
+                                    x: 4px;
+                                    y: 4px;
+                                    size: 12px;
+                                    icon: IconSet.X;
+                                    stroke: root.fg-muted;
+                                    stroke-width: 1.8;
+                                }
+                                quote-x-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    accessible-role: button;
+                                    accessible-label: "取消引用";
+                                    clicked => { ChatState.action("clear-quote"); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Secondary Confirmation Quote Tip for Passive Island Bubbles
+                if ChatState.quote-text == "" && ChatState.quote-tip-text != "": HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Rectangle {
+                        height: 26px;
+                        border-radius: 9px;
+                        background: root.surface-bg;
+                        border-width: 1px;
+                        border-color: root.divider-bg;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 6px;
+                            spacing: 6px;
+                            Text { text: ChatState.quote-tip-sender + "刚说:"; font-size: 11px; font-family: Theme.font-sans; font-weight: 500; color: root.fg-muted; vertical-alignment: center; }
                             Text {
-                                text: "✕";
+                                text: ChatState.quote-tip-text;
+                                font-size: 11.5px; font-family: Theme.font-sans;
+                                color: root.fg-secondary;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                width: tip-ok.preferred-width + 14px;
+                                height: 20px;
+                                y: 3px;
+                                border-radius: 6px;
+                                background: tip-ok-touch.has-hover ? root.accent-c : root.hover-bg;
+                                tip-ok := Text {
+                                    text: "引用";
+                                    font-size: 11px; font-family: Theme.font-sans;
+                                    font-weight: 500;
+                                    color: tip-ok-touch.has-hover ? root.send-fg : root.accent-c;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                tip-ok-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    accessible-role: button;
+                                    accessible-label: "确认引用";
+                                    clicked => { ChatState.action("accept-quote-tip"); }
+                                }
+                            }
+                            Rectangle {
+                                width: 20px;
+                                height: 20px;
+                                y: 3px;
+                                border-radius: 6px;
+                                background: tip-x-touch.has-hover ? root.hover-bg : transparent;
+                                IconDisplay {
+                                    x: 4px;
+                                    y: 4px;
+                                    size: 12px;
+                                    icon: IconSet.X;
+                                    stroke: root.fg-muted;
+                                    stroke-width: 1.8;
+                                }
+                                tip-x-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    accessible-role: button;
+                                    accessible-label: "忽略";
+                                    clicked => { ChatState.action("dismiss-quote-tip"); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Live Draft Emoji Preview Strip
+                if ChatState.draft-parts.length > 0: HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Rectangle {
+                        height: 26px;
+                        border-radius: 9px;
+                        background: root.surface-bg;
+                        clip: true;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 6px;
+                            alignment: start;
+                            Text {
+                                text: "预览:";
                                 font-size: 11px; font-family: Theme.font-sans;
+                                font-weight: 500;
                                 color: root.fg-muted;
                                 vertical-alignment: center;
-                                TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { ChatState.action("clear-quote"); }
+                            }
+                            HorizontalLayout {
+                                spacing: 2px;
+                                alignment: start;
+                                horizontal-stretch: 1;
+                                for piece in ChatState.draft-parts: Rectangle {
+                                    width: piece.cell >= 0 ? 16px : draft-piece-txt.preferred-width;
+                                    height: 26px;
+                                    draft-piece-txt := Text {
+                                        text: piece.cell >= 0 ? "" : piece.text;
+                                        font-size: 12px; font-family: Theme.font-sans;
+                                        color: root.fg-secondary;
+                                        vertical-alignment: center;
+                                    }
+                                    if piece.cell >= 0: ChatEmoji {
+                                        y: 5px;
+                                        width: 16px;
+                                        height: 16px;
+                                        cell: piece.cell;
+                                    }
                                 }
                             }
                         }
@@ -1935,6 +2079,13 @@ export component CompanionChatView inherits Rectangle {
                         enabled: ChatState.ready && !ChatState.managing && !ChatState.pending && !root.confirming;
                         accessible-label: "输入消息";
                         key-pressed(event) => {
+                            if event.text == Key.Backspace && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                                let pos = ChatState.backspace-emoji(input.anchor-position-byte-offset, input.cursor-position-byte-offset);
+                                if pos >= 0 {
+                                    input.set-selection-offsets(pos, pos);
+                                    return accept;
+                                }
+                            }
                             if event.text == Key.Escape {
                                 if root.info-open || root.emoji-open { root.info-open = false; root.emoji-open = false; }
                                 else if root.ctx-open { root.close-ctx(); }
@@ -2082,8 +2233,8 @@ export component CompanionChatView inherits Rectangle {
                             mouse-cursor: pointer;
                             clicked => {
                                 root.emoji-open = false;
+                                let pos = ChatState.insert-emoji(name, root.emoji-anchor, root.emoji-cursor);
                                 input.focus();
-                                let pos = ChatState.insert-emoji(name, input.anchor-position-byte-offset, input.cursor-position-byte-offset);
                                 input.set-selection-offsets(pos, pos);
                             }
                         }

@@ -115,13 +115,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let host = Host::new()?;
     let _panels = crate::host::panels::PanelWindows::new();
     let path = AppConfig::path()?;
+    let welcome = crate::host::welcome::prepare(&path);
     if let Err(error) = lumi_plugin_host::migrate_legacy_configs(&path) {
         eprintln!("Unable to migrate legacy plugin configurations: {error}");
     }
     if let Err(error) = lumi_plugin_host::install_bundled_plugins(&path) {
         eprintln!("Unable to install bundled plugins: {error}");
     }
-    let mut config = AppConfig::initialize(&path).unwrap_or_else(|error| {
+    let loaded = AppConfig::initialize(&path);
+    let welcome = welcome.filter(|_| loaded.is_ok());
+    let mut config = loaded.unwrap_or_else(|error| {
         eprintln!("Unable to read Lumi configuration: {error}");
         AppConfig::default()
     });
@@ -250,8 +253,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         });
     }
 
+    let greeting = welcome.and_then(|pending| crate::host::welcome::launch(pending, events.thread));
     let mut message = MSG::default();
     loop {
+        if greeting.as_ref().is_some_and(|rx| rx.try_recv().is_ok())
+            && config.island.enabled && scene.visible && scene.overlays_allowed
+        {
+            let _ = scene.show_toast(host.0, &config.island, "以后我就在这里啦", "有事随时找我。".into());
+        }
         taskbar_feedback.sync(host.0, &taskbar, &config, &mut scene, &mut tray);
         if let Ok(new_version) = update_rx.try_recv() {
             available_update = Some(new_version.clone());

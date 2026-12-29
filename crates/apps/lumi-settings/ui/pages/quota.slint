@@ -348,8 +348,10 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
     }
 
     property <int> selected-provider: platform-picker.value;
+    property <int> gemini-account: 0;
     property <bool> show-connect-status: false;
     property <bool> can-connect: root.selected-provider >= 0 && !Settings.quota-connecting
+        && (root.selected-provider != 3 || root.gemini-account != 11 || root.endpoint-text != "")
         && (!root.needs-secret(root.selected-provider) || root.secret-text != "")
         && (!root.needs-endpoint(root.selected-provider) || root.endpoint-text != "");
     property <string> endpoint-text;
@@ -373,7 +375,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
 
     pure function endpoint-placeholder(idx: int) -> string {
         if idx == 1 { return "可选：agy.exe 绝对路径（留空自动查找）"; }
-        if idx == 3 { return "可选：Google 邮箱或账号序号（默认 0）"; }
+        if idx == 3 { return "完整 Google 邮箱"; }
         if idx == 4 { return "可选：cn 或 global（留空使用国内站）"; }
         if idx == 6 || idx == 7 { return "可选：cn 或 global（留空使用默认）"; }
         if idx == 11 { return "可选：https://www.codebuddy.cn 或 workbuddy.cn"; }
@@ -429,7 +431,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
             return "已登录 Codex CLI 时，可选择「Codex CLI」，无需复制凭据。\n手动连接请填写 ChatGPT 的 access_token，或仅含 access_token 和 account_id 的 JSON。请勿粘贴整个 auth.json 或 API Key。\n令牌失效后需重新连接。";
         }
         if idx == 3 {
-            return "1. 用浏览器打开 Gemini 用量页并登录；\n2. 按 F12 打开开发者工具 → Network（网络）→ 刷新页面；\n3. 点击任意发往 gemini.google.com 的请求 → Headers → Request Headers，复制 Cookie 的完整值（不含 Cookie: 前缀）粘贴到下方。";
+            return "1. 打开 Gemini 用量页，核对头像和额度。网址含 /u/2/ 时选择账号 2，否则可选默认账号。\n2. 仅使用自己的 Gemini 会话，填写 Cookie 后点击「验证并连接」。直接保存不会检查额度。请勿分享凭据或截图。\n3. 连接后 Lumi 独立刷新。登录失效时重新连接，切换 Google 账号顺序后请核对序号。";
         }
         if idx == 4 {
             return "1. 打开 Moonshot 开放平台控制台并登录；\n2. 在「API Key 管理」中新建并复制 sk-... 密钥；\n3. 接口地址留空，粘贴密钥并点击「验证并连接」。";
@@ -504,6 +506,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
                 label: "选择平台";
                 enabled: !Settings.quota-connecting;
                 selected(index) => {
+                    root.gemini-account = 0;
                     root.endpoint-text = "";
                     root.secret-text = "";
                     root.show-guide = false;
@@ -542,20 +545,56 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
                     accepted => { if root.can-connect { root.connect(true); } }
                 }
             }
+            if root.selected-provider == 3: VerticalLayout {
+                spacing: 4px;
+                Text { text: "Google 账号"; color: Theme.text-primary; font-size: 12px; font-family: Theme.font-sans; }
+                SettingSelect {
+                    label: "Google 账号";
+                    initial-index: 0;
+                    enabled: !Settings.quota-connecting;
+                    model: [
+                        { label: "默认账号", value: 0 },
+                        { label: "账号 0 · /u/0/", value: 1 },
+                        { label: "账号 1 · /u/1/", value: 2 },
+                        { label: "账号 2 · /u/2/", value: 3 },
+                        { label: "账号 3 · /u/3/", value: 4 },
+                        { label: "账号 4 · /u/4/", value: 5 },
+                        { label: "账号 5 · /u/5/", value: 6 },
+                        { label: "账号 6 · /u/6/", value: 7 },
+                        { label: "账号 7 · /u/7/", value: 8 },
+                        { label: "账号 8 · /u/8/", value: 9 },
+                        { label: "账号 9 · /u/9/", value: 10 },
+                        { label: "按邮箱指定", value: 11 }
+                    ];
+                    selected(value) => {
+                        root.gemini-account = value;
+                        root.endpoint-text = value > 0 && value <= 10 ? "" + (value - 1) : "";
+                        root.show-connect-status = false;
+                    }
+                }
+            }
             if root.selected-provider >= 0 && root.selected-provider != 19
-                && (root.needs-endpoint(root.selected-provider) || root.show-guide): VerticalLayout {
+                && (root.selected-provider == 3 ? root.gemini-account == 11 : root.needs-endpoint(root.selected-provider) || root.show-guide): VerticalLayout {
                 horizontal-stretch: 2;
                 spacing: 4px;
-                Text { text: root.selected-provider == 20 || root.selected-provider == 21 ? "Google Cloud 项目 ID" : root.selected-provider == 1 || root.selected-provider == 18 || root.selected-provider == 29 ? "CLI 路径（可选）" : root.selected-provider >= 22 && root.selected-provider <= 25 ? "缓存路径（可选）" : "接口地址 / 地区 / 路径"; color: Theme.text-primary; font-size: 12px; font-family: Theme.font-sans; }
+                Text { text: root.selected-provider == 3 ? "Google 邮箱" : root.selected-provider == 20 || root.selected-provider == 21 ? "Google Cloud 项目 ID" : root.selected-provider == 1 || root.selected-provider == 18 || root.selected-provider == 29 ? "CLI 路径（可选）" : root.selected-provider >= 22 && root.selected-provider <= 25 ? "缓存路径（可选）" : "接口地址 / 地区 / 路径"; color: Theme.text-primary; font-size: 12px; font-family: Theme.font-sans; }
                 SettingInput {
                     text <=> root.endpoint-text;
                     placeholder-text: root.endpoint-placeholder(root.selected-provider);
-                    input-label: "接口地址或路径";
+                    input-label: root.selected-provider == 3 ? "Google 邮箱" : "接口地址或路径";
                     clearable: true;
                     enabled: !Settings.quota-connecting && root.selected-provider >= 0;
                     accepted => { if root.can-connect { root.connect(true); } }
                 }
             }
+        }
+
+        if root.selected-provider == 3: Text {
+            text: "凭据保存在 Windows 凭据管理器。连接后可关闭浏览器，登录失效时需重新连接。";
+            color: Theme.text-secondary;
+            font-size: 12px;
+            font-family: Theme.font-sans;
+            wrap: word-wrap;
         }
 
         if root.needs-secret(root.selected-provider): VerticalLayout {
@@ -578,6 +617,10 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
                 enabled: root.selected-provider >= 0;
                 activated => { root.show-guide = !root.show-guide; }
             }
+            if root.selected-provider == 3: QuietButton {
+                label: "打开 Gemini 用量页 ↗";
+                activated => { Settings.action("open-url:" + root.guide-url(3)); }
+            }
             Rectangle { horizontal-stretch: 1; }
         }
 
@@ -599,7 +642,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
-                    if root.guide-url(root.selected-provider) != "": QuietButton {
+                    if root.selected-provider != 3 && root.guide-url(root.selected-provider) != "": QuietButton {
                         label: "打开获取页面 ↗";
                         activated => {
                             Settings.action("open-url:" + root.guide-url(root.selected-provider));
@@ -612,7 +655,7 @@ export component QuotaConnectionForm inherits SettingsDrawerForm {
                     font-size: 12px; font-family: Theme.font-sans;
                     wrap: word-wrap;
                 }
-                Text {
+                if root.selected-provider != 3: Text {
                     text: "密钥与 Cookie 仅加密存于 Windows 凭据管理器";
                     color: Theme.text-muted;
                     font-size: 11px; font-family: Theme.font-sans;

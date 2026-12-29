@@ -11,6 +11,7 @@ pub mod cards;
 pub mod icons;
 pub mod layout;
 mod material;
+pub mod motion;
 mod panels;
 pub mod primitives;
 
@@ -49,6 +50,8 @@ pub struct WidgetFrameState {
     pub glass_intensity: u32,
     /// 当前桌面是否挂载了动态壁纸（如 Wallpaper Engine），无法采样静态像素时启用保守双峰磨砂兜底。
     pub live_wallpaper: bool,
+    /// P5A 当前帧是否允许运行持续动效（由 `motion::MotionPolicy` 计算，默认 `false`）。
+    pub motion_allowed: bool,
 }
 
 impl Default for WidgetFrameState {
@@ -59,6 +62,7 @@ impl Default for WidgetFrameState {
             pointer_local: None,
             glass_intensity: 65,
             live_wallpaper: false,
+            motion_allowed: false,
         }
     }
 }
@@ -178,6 +182,113 @@ pub struct CompanionWidgetInfo {
     pub hint: String,
 }
 
+/// P5B 10 号组件：专注计时器只读快照。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FocusWidgetSnapshot {
+    pub task: String,
+    pub total_seconds: u32,
+    pub remaining_seconds: u32,
+    pub running: bool,
+    pub is_break: bool,
+}
+
+/// P5B 12 号组件：照片相框只读快照（仅携带用户选定范围内的元数据）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhotoWidgetSnapshot {
+    pub title: String,
+    pub caption: String,
+    pub exif: String,
+    pub index: usize,
+    pub total: usize,
+}
+
+/// P5B 13 号组件：音量混音台单应用会话只读快照。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MixerSessionSnapshot {
+    pub id: String,
+    pub app_name: String,
+    pub volume: f32,
+    pub muted: bool,
+}
+
+/// P5B 14 号组件：AI 额度看板单个周期限额圆环行（严禁包含密钥或完整账号信息）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AiQuotaRingRow {
+    pub name: String,
+    pub remaining_pct: u8,
+    pub reset_hint: String,
+    pub color_rgb: Option<[u8; 3]>,
+}
+
+/// P5B 14 号组件：AI 额度平台计费类型。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AiQuotaPlatformKind {
+    Rings {
+        rows: Vec<AiQuotaRingRow>,
+    },
+    Balance {
+        currency: String,
+        symbol: String,
+        total: String,
+        gift: String,
+        topup: String,
+        low_warning: bool,
+    },
+}
+
+impl Default for AiQuotaPlatformKind {
+    fn default() -> Self {
+        Self::Rings { rows: Vec::new() }
+    }
+}
+
+/// P5B 14 号组件：单个 AI 平台额度快照（严禁包含密钥或完整账号信息）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AiQuotaPlatformSnapshot {
+    pub label: String,
+    pub status: String,
+    pub kind: AiQuotaPlatformKind,
+}
+
+/// P5B 14 号组件：AI 额度看板只读快照（多平台可扩展）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AiQuotaWidgetSnapshot {
+    pub platforms: Vec<AiQuotaPlatformSnapshot>,
+    pub active_index: usize,
+    pub overview_mode: bool,
+}
+
+/// P5B 15 号组件：单件快递追踪只读快照（单号须已脱敏，不含取件码）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ParcelItemSnapshot {
+    pub carrier_short: String,
+    pub carrier: String,
+    pub item_title: String,
+    pub masked_code: String,
+    pub stage_label: String,
+    pub progress_pct: u8,
+    pub detail: String,
+    pub eta_hint: String,
+}
+
+/// P5B 15 号组件：快递追踪只读快照（多平台多件包裹）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ParcelWidgetSnapshot {
+    pub items: Vec<ParcelItemSnapshot>,
+    pub active_index: usize,
+    pub carrier_filter: String,
+    pub list_mode: bool,
+}
+
+/// P5B 17 号组件：邮件摘要只读快照（默认不包含正文）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MailWidgetSnapshot {
+    pub account_label: String,
+    pub unread_count: u32,
+    pub latest_subject: String,
+    pub authorized: bool,
+}
+
 /// 只引用宿主已经采集的快照。编辑面板无实时源时明确显示空态。
 #[derive(Default)]
 pub struct Data<'a> {
@@ -194,6 +305,12 @@ pub struct Data<'a> {
     pub weather: Option<&'a WeatherSnapshot>,
     pub devices: &'a [WirelessDevice],
     pub companion: Option<&'a CompanionWidgetInfo>,
+    pub focus: Option<&'a FocusWidgetSnapshot>,
+    pub photo: Option<&'a PhotoWidgetSnapshot>,
+    pub mixer_sessions: &'a [MixerSessionSnapshot],
+    pub ai_quota: Option<&'a AiQuotaWidgetSnapshot>,
+    pub parcel: Option<&'a ParcelWidgetSnapshot>,
+    pub mail: Option<&'a MailWidgetSnapshot>,
     pub now: Option<SYSTEMTIME>,
 }
 
@@ -262,6 +379,56 @@ pub fn draw_with_state_and_actions(
     draw_uncached(c, cfg, i, light, data, state)
 }
 
+/// 显式选择组件来源时不修改桌面共享的昼夜开关。空值和 follow 延续旧的组合规则。
+pub fn base_light(mode: &str, apps: bool, legacy: Option<bool>, hour: u16) -> bool {
+    match mode {
+        "apps" | "wallpaper" => apps,
+        "day-night" => (7..19).contains(&hour),
+        "light" => true,
+        "dark" => false,
+        _ => legacy.unwrap_or(apps),
+    }
+}
+
+/// 编辑器、运行时和独立歌词使用同一张按屏快照。固定单卡优先，黑曜材质始终深色。
+pub fn widget_light(
+    cfg: &DesktopWidgets,
+    i: usize,
+    fallback: bool,
+    viewport: Option<WallpaperViewport>,
+) -> bool {
+    if i >= cfg.slot_count() {
+        return fallback;
+    }
+    let card = cfg.card(i);
+    let material = if card.material == "follow" {
+        &cfg.material
+    } else {
+        &card.material
+    };
+    if material == "obsidian" {
+        return false;
+    }
+    if let Some(light) = cfg.resolved_theme_mode(i) {
+        return light;
+    }
+    let legacy = matches!(cfg.theme_mode.as_str(), "" | "follow") && cfg.adaptive_ink;
+    if (cfg.theme_mode == "wallpaper" || legacy)
+        && let Some(sample) =
+            viewport.and_then(|v| crate::wallpaper::sample_local_wallpaper(v, cfg.base_size(i)))
+    {
+        return crate::surface::resolve_surface_theme(
+            material,
+            crate::surface::ThemePolarity::Auto,
+            sample,
+            62,
+            None,
+        )
+        .is_light;
+    }
+    fallback
+}
+
 fn draw_uncached(
     c: &Canvas,
     cfg: &DesktopWidgets,
@@ -303,11 +470,8 @@ fn draw_card(
     let [w, h] = size_class.base_dimensions();
     let card = &cfg.cards[kind];
     let layout = layout::compute_card_layout(size_class, w, h);
-    let (resolved_light, resolved_adaptive) = match cfg.resolved_theme_mode(kind) {
-        Some(true) => (true, false),
-        Some(false) => (false, false),
-        None => (light, cfg.adaptive_ink),
-    };
+    let resolved_light = widget_light(cfg, kind, light, state.wallpaper);
+    let enhanced = cfg.adaptive_ink;
     // 9 号独立桌面歌词组件选择 `borderless` 构型时强制使用无界透明表面，其余构型继续跟随物理材质
     let surface_material = if kind == lumi_core::desktop_layout::LYRICS_WIDGET_INDEX
         && style_variant == "borderless"
@@ -320,18 +484,30 @@ fn draw_card(
         material: surface_material,
         alpha: card
             .opacity
-            .clamp(if resolved_adaptive { 68 } else { 10 }, 100) as f32
+            .clamp(if enhanced { 68 } else { 10 }, 100) as f32
             / 100.,
         hover: state.hover,
         wallpaper: state.wallpaper,
         pointer_local: state.pointer_local,
         glass_intensity: card.glass_intensity.unwrap_or(state.glass_intensity).min(100),
-        adaptive_ink: resolved_adaptive,
+        adaptive_ink: false,
         live_wallpaper: state.live_wallpaper,
     };
 
     let theme = draw_glass_card(c, layout.outer, layout.outer_radius, resolved_light, surface)?;
-    let shadow = theme.text_backdrop.map(TextShadow::from_backdrop);
+    // 对比度只增强文字衬底与透明度下限，不再反向决定整张卡的明暗。
+    let shadow = theme
+        .text_backdrop
+        .or_else(|| {
+            enhanced.then_some(crate::surface::SurfaceTextBackdrop {
+                rgb: if theme.is_light { [255; 3] } else { [0; 3] },
+                opacity: 0.50,
+                offset_y: 0.5,
+                spread: 0.75,
+                strong_drop_shadow: false,
+            })
+        })
+        .map(TextShadow::from_backdrop);
     let ctx = WidgetDrawCtx::new(
         c,
         theme,
@@ -344,7 +520,8 @@ fn draw_card(
         theme.is_light,
         state.hover,
         state.pointer_local,
-    );
+    )
+    .with_motion_allowed(state.motion_allowed);
     c.with_text_shadow(shadow, || cards::draw(kind, &ctx, cfg, data))?;
     Ok(ctx.take_actions())
 }
@@ -528,6 +705,394 @@ mod clock_tests {
                     );
                     assert!(initial == render(before));
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod desktop_theme_tests {
+    use super::*;
+
+    #[test]
+    fn sources_preserve_legacy_and_fixed_cards() {
+        assert!(!base_light("apps", false, Some(true), 12));
+        assert!(base_light("", false, Some(true), 12));
+        assert!(!base_light("day-night", true, None, 19));
+        assert!(base_light("day-night", false, None, 7));
+        let mut cfg = DesktopWidgets::default();
+        cfg.theme_mode = "wallpaper".into();
+        cfg.adaptive_ink = true;
+        cfg.card_mut(0).theme_mode = Some("light".into());
+        assert!(widget_light(&cfg, 0, false, None));
+        cfg.card_mut(0).theme_mode = None;
+        assert!(!widget_light(&cfg, 0, false, None));
+        cfg.card_mut(0).material = "obsidian".into();
+        assert!(!widget_light(&cfg, 0, true, None));
+    }
+}
+
+#[cfg(test)]
+mod p7_contact_sheet_tests {
+    use super::*;
+    use crate::offscreen::OffscreenSurface;
+    use lumi_core::desktop_layout::{CountdownItem, Todo, WidgetSizeClass};
+    use lumi_core::event::{MediaProgress, MediaSessionInfo, WeatherSnapshot, WirelessDevice};
+    use std::path::PathBuf;
+
+    fn blit_card(
+        sheet: &mut [u8],
+        sheet_w: usize,
+        dst_x: usize,
+        dst_y: usize,
+        card: &[u8],
+        card_w: usize,
+        card_h: usize,
+    ) {
+        for y in 0..card_h {
+            for x in 0..card_w {
+                let si = (y * card_w + x) * 4;
+                let di = ((dst_y + y) * sheet_w + (dst_x + x)) * 4;
+                let sa = card[si + 3] as f32 / 255.0;
+                if sa <= 0.0 {
+                    continue;
+                }
+                let inv = 1.0 - sa;
+                sheet[di] = (card[si] as f32 * sa + sheet[di] as f32 * inv).round() as u8;
+                sheet[di + 1] =
+                    (card[si + 1] as f32 * sa + sheet[di + 1] as f32 * inv).round() as u8;
+                sheet[di + 2] =
+                    (card[si + 2] as f32 * sa + sheet[di + 2] as f32 * inv).round() as u8;
+                sheet[di + 3] = 255;
+            }
+        }
+    }
+
+    fn save_sheet_png(path: &PathBuf, rgba_buf: &[u8], w: u32, h: u32) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let img = image::RgbaImage::from_raw(w, h, rgba_buf.to_vec()).unwrap();
+        img.save(path).unwrap();
+    }
+
+    #[test]
+    #[ignore = "需要 Direct3D 离屏绘制"]
+    fn p7_render_all_18_widgets_contact_sheets() {
+        let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("docs")
+            .join("plans")
+            .join("desktop-widgets")
+            .join("p7-native");
+
+        let card_w = 352usize;
+        let card_h = 168usize;
+        let pad = 24usize;
+        let cols = 2usize;
+
+        let now = SYSTEMTIME {
+            wYear: 2026,
+            wMonth: 12,
+            wDay: 30,
+            wDayOfWeek: 3,
+            wHour: 9,
+            wMinute: 59,
+            wSecond: 42,
+            ..Default::default()
+        };
+        let weather = WeatherSnapshot {
+            city: "呼伦贝尔海拉尔区".into(),
+            latitude: 49.21,
+            longitude: 119.77,
+            temp_c: -18.0,
+            feels_like_c: f32::NAN,
+            condition: "晴冷".into(),
+            humidity: 48,
+            wind_speed_kmh: 12.0,
+            wind_direction_deg: 315.0,
+            uv_index: 1.0,
+            aqi: Some(28),
+            pm2_5: Some(11.0),
+            sunrise: "07:45".into(),
+            sunset: "16:10".into(),
+            updated_at: "09:50".into(),
+            code: 0,
+            is_night: false,
+            slots: Vec::new(),
+            daily: Vec::new(),
+            error: None,
+        };
+        let media = MediaSessionInfo {
+            title: "夜曲 · 超长曲目标题截断回归测试版本".into(),
+            artist: "Lumi Studio".into(),
+            album: "Midnight Glass".into(),
+            is_playing: false,
+            ..Default::default()
+        };
+        let progress = MediaProgress {
+            position_seconds: 65.0,
+            duration_seconds: 215.0,
+            sampled_at: std::time::Instant::now(),
+        };
+        let devices = vec![
+            WirelessDevice {
+                id: "airpods".into(),
+                name: "AirPods Pro 2".into(),
+                kind: lumi_core::event::DeviceKind::Headset,
+                transport: lumi_core::event::DeviceTransport::Bluetooth,
+                online: true,
+                battery: Some(lumi_core::event::BatteryReading {
+                    percent: 82,
+                    charging: Some(false),
+                }),
+                left: Some(lumi_core::event::BatteryReading {
+                    percent: 85,
+                    charging: Some(false),
+                }),
+                right: Some(lumi_core::event::BatteryReading {
+                    percent: 74,
+                    charging: Some(false),
+                }),
+                case: Some(lumi_core::event::BatteryReading {
+                    percent: 90,
+                    charging: Some(false),
+                }),
+            },
+            WirelessDevice {
+                id: "mx3s".into(),
+                name: "MX Master 3S".into(),
+                kind: lumi_core::event::DeviceKind::Mouse,
+                transport: lumi_core::event::DeviceTransport::Bluetooth,
+                online: true,
+                battery: Some(lumi_core::event::BatteryReading {
+                    percent: 18,
+                    charging: Some(true),
+                }),
+                left: None,
+                right: None,
+                case: None,
+            },
+        ];
+        let companion = CompanionWidgetInfo {
+            persona: "微光".into(),
+            status: "随时在呢".into(),
+            message: "晚上好，今天的工作辛苦啦。".into(),
+            hint: "点击继续对话".into(),
+        };
+        let focus = FocusWidgetSnapshot {
+            task: "完成 P7 桌面组件综合回归验收".into(),
+            total_seconds: 1500,
+            remaining_seconds: 1458,
+            running: true,
+            is_break: false,
+        };
+        let photo = PhotoWidgetSnapshot {
+            title: "湖畔晨光".into(),
+            caption: "清晨 06:12 · 薄雾与微光".into(),
+            exif: "35mm · f/1.8 · 1/1250s · ISO 100 · Sony A7IV".into(),
+            index: 1,
+            total: 12,
+        };
+        let mixer = vec![
+            MixerSessionSnapshot {
+                id: "edge".into(),
+                app_name: "Microsoft Edge".into(),
+                volume: 0.72,
+                muted: false,
+            },
+            MixerSessionSnapshot {
+                id: "teams".into(),
+                app_name: "Teams 会议".into(),
+                volume: 1.0,
+                muted: false,
+            },
+            MixerSessionSnapshot {
+                id: "music".into(),
+                app_name: "Lumi Music".into(),
+                volume: 0.38,
+                muted: true,
+            },
+        ];
+        let ai_quota = AiQuotaWidgetSnapshot {
+            platforms: vec![
+                AiQuotaPlatformSnapshot {
+                    label: "Gemini".into(),
+                    status: "warning".into(),
+                    kind: AiQuotaPlatformKind::Rings {
+                        rows: vec![AiQuotaRingRow {
+                            name: "Gemini 5 小时".into(),
+                            remaining_pct: 6,
+                            reset_hint: "04:00 重置".into(),
+                            color_rgb: None,
+                        }],
+                    },
+                },
+                AiQuotaPlatformSnapshot {
+                    label: "DeepSeek".into(),
+                    status: "ok".into(),
+                    kind: AiQuotaPlatformKind::Balance {
+                        currency: "CNY".into(),
+                        symbol: "¥".into(),
+                        total: "9.16".into(),
+                        gift: "0.00".into(),
+                        topup: "9.16".into(),
+                        low_warning: false,
+                    },
+                },
+            ],
+            active_index: 0,
+            overview_mode: false,
+        };
+        let parcel = ParcelWidgetSnapshot {
+            items: vec![
+                ParcelItemSnapshot {
+                    carrier_short: "顺丰".into(),
+                    carrier: "顺丰速运".into(),
+                    item_title: "机械键盘 PBT 键帽套装".into(),
+                    masked_code: "SF1234567890123".into(),
+                    stage_label: "派送中".into(),
+                    progress_pct: 82,
+                    detail: "杭州西湖网点派送中".into(),
+                    eta_hint: "今日 18:00 前".into(),
+                },
+                ParcelItemSnapshot {
+                    carrier_short: "顺丰".into(),
+                    carrier: "顺丰速运".into(),
+                    item_title: "Mac mini M4 Pro 编织电源线".into(),
+                    masked_code: "SF****9102".into(),
+                    stage_label: "干线中".into(),
+                    progress_pct: 45,
+                    detail: "上海虹桥转运中心发出".into(),
+                    eta_hint: "明日 10:00 前".into(),
+                },
+            ],
+            active_index: 0,
+            carrier_filter: "all".into(),
+            list_mode: false,
+        };
+        let mail = MailWidgetSnapshot {
+            account_label: "工作邮箱".into(),
+            unread_count: 128,
+            latest_subject: "关于 Q1 桌面体验评审会议纪要与后续排期确认".into(),
+            authorized: true,
+        };
+        let cpu_hist = [18.0, 24.0, 31.0, 42.0, 37.0, 55.0, 48.0, 41.0];
+        let mem_hist = [62.0, 62.0, 63.0, 64.0, 64.0, 65.0, 66.0, 66.0];
+
+        let mut cfg = DesktopWidgets {
+            clock_show_seconds: true,
+            clock_show_date: true,
+            countdown_items: vec![CountdownItem {
+                title: "年度发布日里程碑".into(),
+                target_date: "2030-07-04".into(),
+            }],
+            countdown_active_index: 0,
+            todos: vec![
+                Todo {
+                    text: "核对多屏 DPI 与明暗跟随规则".into(),
+                    done: false,
+                },
+                Todo {
+                    text: "完成 18 类组件原生截图自检".into(),
+                    done: true,
+                },
+            ],
+            note_text: "灵感记录\n1. 先精修默认体验，再开放自由创作。\n2. 动效默认关闭并遵循系统减少动画。".into(),
+            photo_dir: r"C:\Pictures\Lakes".into(),
+            water_ml: 1250,
+            water_goal_ml: 2000,
+            water_date: "2026-12-30".into(),
+            focus_minutes: 25,
+            focus_task: "完成 P7 综合验收".into(),
+            material: "solid".into(),
+            ..Default::default()
+        };
+        cfg.cards[0].style_variant = Some("digital".into());
+        cfg.cards[1].style_variant = Some("disc".into());
+        cfg.cards[2].style_variant = Some("sparkline".into());
+        cfg.cards[3].style_variant = Some("ticket_stamp".into());
+        cfg.cards[4].style_variant = Some("week_strip".into());
+        cfg.cards[5].style_variant = Some("dual_metric".into());
+        cfg.cards[6].style_variant = Some("lowest_bar".into());
+        cfg.cards[7].style_variant = Some("progress_ring".into());
+        cfg.cards[9].style_variant = Some("split".into());
+        cfg.cards[10].style_variant = Some("flip".into());
+        cfg.cards[11].style_variant = Some("paper".into());
+        cfg.cards[12].style_variant = Some("polaroid".into());
+        for kind in 0..lumi_core::desktop_layout::COUNT {
+            cfg.cards[kind].size_class = Some(WidgetSizeClass::Medium);
+        }
+
+        let data = Data {
+            media: Some(&media),
+            media_progress: Some(progress),
+            cpu: 41.0,
+            mem: 66.0,
+            gpu: Some(29.0),
+            cpu_history: &cpu_hist,
+            mem_history: &mem_hist,
+            weather: Some(&weather),
+            devices: &devices,
+            companion: Some(&companion),
+            focus: Some(&focus),
+            photo: Some(&photo),
+            mixer_sessions: &mixer,
+            ai_quota: Some(&ai_quota),
+            parcel: Some(&parcel),
+            mail: Some(&mail),
+            now: Some(now),
+            ..Default::default()
+        };
+
+        let surface = OffscreenSurface::new(card_w as u32, card_h as u32).unwrap();
+        let groups: &[(&str, &[usize])] = &[
+            ("core", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
+            ("extended", &[10, 11, 12, 13, 14, 15, 16, 17]),
+        ];
+
+        for (group_name, kinds) in groups {
+            let rows = kinds.len().div_ceil(cols);
+            let sheet_w = cols * card_w + (cols + 1) * pad;
+            let sheet_h = rows * card_h + (rows + 1) * pad;
+            for light in [true, false] {
+                let bg = if light {
+                    [236u8, 240, 246, 255]
+                } else {
+                    [18u8, 22, 32, 255]
+                };
+                let mut sheet = vec![0u8; sheet_w * sheet_h * 4];
+                for px in sheet.chunks_exact_mut(4) {
+                    px.copy_from_slice(&bg);
+                }
+                for (idx, &kind) in kinds.iter().enumerate() {
+                    let mut card_buf = vec![0u8; card_w * card_h * 4];
+                    surface
+                        .draw_rgba(96, &mut card_buf, |canvas| {
+                            draw(canvas, &cfg, kind, light, &data)
+                        })
+                        .unwrap();
+                    assert!(
+                        card_buf.chunks_exact(4).any(|p| p[3] > 0),
+                        "widget {kind} rendered empty in light={light}"
+                    );
+                    let r = idx / cols;
+                    let c = idx % cols;
+                    blit_card(
+                        &mut sheet,
+                        sheet_w,
+                        pad + c * (card_w + pad),
+                        pad + r * (card_h + pad),
+                        &card_buf,
+                        card_w,
+                        card_h,
+                    );
+                }
+                let tone = if light { "light" } else { "dark" };
+                let path = out_dir.join(format!("{group_name}-{tone}.png"));
+                save_sheet_png(&path, &sheet, sheet_w as u32, sheet_h as u32);
             }
         }
     }

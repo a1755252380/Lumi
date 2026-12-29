@@ -179,20 +179,23 @@ pub fn open_panel(title: PCWSTR, argument: &str) {
         }
         return;
     }
-    let exe = if is_settings_panel_arg(argument) {
+    if let Err(error) = spawn_panel(argument) {
+        eprintln!("Unable to launch Lumi {argument}: {error}");
+    }
+}
+
+pub(super) fn spawn_panel(argument: &str) -> std::io::Result<std::process::Child> {
+    let exe = if argument == "--welcome" || is_settings_panel_arg(argument) {
         settings_exe()
     } else {
         std::env::current_exe()
     };
-    match exe.and_then(|exe| Command::new(exe).arg(argument).spawn()) {
-        Ok(child) => {
-            let job = PANEL_JOB.get();
-            if !job.is_invalid()
-                && let Err(error) = unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle().cast())) }
-            {
-                eprintln!("Unable to attach panel to the Lumi process job: {error}");
-            }
-        }
-        Err(error) => eprintln!("Unable to launch Lumi {argument}: {error}"),
+    let child = Command::new(exe?).arg(argument).spawn()?;
+    let job = PANEL_JOB.get();
+    if !job.is_invalid()
+        && let Err(error) = unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle().cast())) }
+    {
+        eprintln!("Unable to attach panel to the Lumi process job: {error}");
     }
+    Ok(child)
 }

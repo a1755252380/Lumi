@@ -1,6 +1,9 @@
-//! 1 号组件：音乐唱片（支持 `vinyl` / `frosted_album` / `lyric_focus`、实时频谱与 `music.prev` / `music.toggle` / `music.next` 桌面直操）。
+//! 1 号组件：音乐唱片（支持 `vinyl` / `frosted_album` / `disc` / `lyric_focus`、实时频谱与 `music.prev` / `music.toggle` / `music.next` 桌面直操）。
 
-use lumi_core::{config::DesktopWidgets, desktop_layout::WidgetSizeClass};
+use lumi_core::{
+    config::DesktopWidgets,
+    desktop_layout::{WidgetSizeClass, resolve_known_style_variant},
+};
 use windows::{
     Win32::Graphics::Direct2D::{
         Common::{D2D_POINT_2F, D2D_RECT_F},
@@ -20,6 +23,29 @@ use crate::widgets::{
     rgba,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArtworkShape {
+    Vinyl,
+    FrostedRounded,
+    CircularDisc,
+}
+
+fn effective_spin_rad(playing: bool, motion_allowed: bool, spin_rad: f32) -> f32 {
+    if playing && motion_allowed && spin_rad.is_finite() {
+        spin_rad
+    } else {
+        0.0
+    }
+}
+
+fn format_playback_time(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return "00:00".to_string();
+    }
+    let total = seconds.floor() as u64;
+    format!("{:02}:{:02}", total / 60, total % 60)
+}
+
 pub fn draw(ctx: &WidgetDrawCtx, _cfg: &DesktopWidgets, data: &Data) -> Result<()> {
     let media = data.media;
     let has_media = media.is_some_and(|m| !m.title.trim().is_empty());
@@ -36,10 +62,11 @@ pub fn draw(ctx: &WidgetDrawCtx, _cfg: &DesktopWidgets, data: &Data) -> Result<(
         return draw_empty_state(ctx);
     }
 
-    match ctx.style_variant {
+    match resolve_known_style_variant(1, ctx.style_variant) {
         "lyric_focus" => draw_lyric_focus(ctx, data, accent, playing),
-        "frosted_album" => draw_album_or_vinyl(ctx, data, accent, playing, false),
-        _ => draw_album_or_vinyl(ctx, data, accent, playing, true),
+        "frosted_album" => draw_album_or_vinyl(ctx, data, accent, playing, ArtworkShape::FrostedRounded),
+        "disc" => draw_album_or_vinyl(ctx, data, accent, playing, ArtworkShape::CircularDisc),
+        _ => draw_album_or_vinyl(ctx, data, accent, playing, ArtworkShape::Vinyl),
     }
 }
 
@@ -123,24 +150,38 @@ fn draw_album_or_vinyl(
     data: &Data,
     accent: [u8; 3],
     playing: bool,
-    as_vinyl: bool,
+    shape: ArtworkShape,
 ) -> Result<()> {
     let media = data.media;
-    let title = media.map_or("", |m| m.title.as_str());
+    let title = media.map_or("", |m| m.title.trim());
     let artist = media
         .map(|m| {
-            if m.artist.is_empty() {
-                if m.album.is_empty() {
-                    "正在播放"
+            let a = m.artist.trim();
+            if a.is_empty() {
+                let alb = m.album.trim();
+                if alb.is_empty() {
+                    if playing { "正在播放" } else { "已暂停" }
                 } else {
-                    m.album.as_str()
+                    alb
                 }
             } else {
-                m.artist.as_str()
+                a
             }
         })
         .unwrap_or("正在播放");
     let progress = data.media_progress.map_or(0.0, |p| p.fraction(playing));
+    let spin_rad = effective_spin_rad(playing, ctx.motion_allowed, data.media_spin_rad);
+    let time_label = data
+        .media_progress
+        .filter(|p| p.duration_seconds.is_finite() && p.duration_seconds > 0.0)
+        .map(|p| {
+            let pos = (p.duration_seconds * progress as f64).clamp(0.0, p.duration_seconds);
+            format!(
+                "{} / {}",
+                format_playback_time(pos),
+                format_playback_time(p.duration_seconds)
+            )
+        });
     let content = ctx.layout.content;
     let ch = (content.bottom - content.top).max(1.0);
 
@@ -153,7 +194,7 @@ fn draw_album_or_vinyl(
             right: content.left + art_d,
             bottom: content.top + art_d,
         };
-        draw_artwork_visual(ctx, art_r, media, accent, data.media_spin_rad, playing, as_vinyl)?;
+        draw_artwork_visual(ctx, art_r, media, accent, spin_rad, playing, shape)?;
 
         let btn_sz = 30.0;
         let btn_r = D2D_RECT_F {
@@ -204,10 +245,11 @@ fn draw_album_or_vinyl(
             right: (content.left + content.right + art_d) * 0.5,
             bottom: content.top + 4.0 + art_d,
         };
-        draw_artwork_visual(ctx, art_r, media, accent, data.media_spin_rad, playing, as_vinyl)?;
+        draw_artwork_visual(ctx, art_r, media, accent, spin_rad, playing, shape)?;
 
         let text_top = art_r.bottom + 12.0;
-        ctx.canvas.label(
+        draw_smart_text(
+            ctx,
             title,
             D2D_RECT_F {
                 left: content.left,
@@ -216,9 +258,12 @@ fn draw_album_or_vinyl(
                 bottom: text_top + 22.0,
             },
             15.0,
+            true,
+            1,
             ctx.ink(0.98),
         )?;
-        ctx.canvas.label_regular(
+        draw_smart_text(
+            ctx,
             artist,
             D2D_RECT_F {
                 left: content.left,
@@ -227,16 +272,33 @@ fn draw_album_or_vinyl(
                 bottom: text_top + 40.0,
             },
             12.0,
+            false,
+            1,
             ctx.muted(),
         )?;
 
         let meter_r = D2D_RECT_F {
             left: content.left + 8.0,
-            top: content.bottom - 46.0,
+            top: content.bottom - 52.0,
             right: content.right - 8.0,
-            bottom: content.bottom - 41.0,
+            bottom: content.bottom - 47.0,
         };
         draw_linear_meter(ctx, meter_r, progress, accent)?;
+        if let Some(ref tl) = time_label {
+            ctx.canvas.with_font_family(Some("mono_num"), || {
+                ctx.canvas.label_regular(
+                    tl,
+                    D2D_RECT_F {
+                        left: meter_r.left,
+                        top: meter_r.bottom + 1.0,
+                        right: meter_r.right,
+                        bottom: meter_r.bottom + 15.0,
+                    },
+                    10.5,
+                    ctx.muted(),
+                )
+            })?;
+        }
 
         let btn_sz = 30.0;
         let gap = 14.0;
@@ -261,7 +323,7 @@ fn draw_album_or_vinyl(
         right: left_col.left + art_d,
         bottom: art_y + art_d,
     };
-    draw_artwork_visual(ctx, art_r, media, accent, data.media_spin_rad, playing, as_vinyl)?;
+    draw_artwork_visual(ctx, art_r, media, accent, spin_rad, playing, shape)?;
 
     let title_sz = if ctx.size_class == WidgetSizeClass::Wide { 16.0 } else { 14.0 };
     let title_r = D2D_RECT_F {
@@ -295,10 +357,10 @@ fn draw_album_or_vinyl(
 
     draw_transport_row(ctx, right_col.left, row_y, btn_sz, gap, playing)?;
 
-    // 右下角微频谱（播放中且空间充足时展示）
+    // 右下角微频谱（播放中、允许动效且空间充足时展示），否则在空间充足时显示真实时长
     let controls_right = right_col.left + btn_sz * 3.0 + gap * 2.0;
     let spec_w = right_col.right - controls_right - 12.0;
-    if playing && spec_w >= 44.0 {
+    if playing && ctx.motion_allowed && spec_w >= 44.0 {
         let spec_r = D2D_RECT_F {
             left: right_col.right - spec_w.min(72.0),
             top: row_y + 4.0,
@@ -306,6 +368,22 @@ fn draw_album_or_vinyl(
             bottom: right_col.bottom - 3.0,
         };
         draw_micro_spectrum(ctx, spec_r, &data.spectrum, accent)?;
+    } else if spec_w >= 68.0
+        && let Some(ref tl) = time_label
+    {
+        ctx.canvas.with_font_family(Some("mono_num"), || {
+            ctx.canvas.label_right(
+                tl,
+                D2D_RECT_F {
+                    left: controls_right + 8.0,
+                    top: row_y + 4.0,
+                    right: right_col.right,
+                    bottom: right_col.bottom - 2.0,
+                },
+                10.5,
+                ctx.muted(),
+            )
+        })?;
     }
 
     Ok(())
@@ -335,7 +413,8 @@ fn draw_lyric_focus(
         right: content.left + head_h,
         bottom: content.top + head_h,
     };
-    draw_artwork_visual(ctx, mini_r, media, accent, data.media_spin_rad, playing, true)?;
+    let spin_rad = effective_spin_rad(playing, ctx.motion_allowed, data.media_spin_rad);
+    draw_artwork_visual(ctx, mini_r, media, accent, spin_rad, playing, ArtworkShape::Vinyl)?;
     let meta = if artist.is_empty() {
         title.to_string()
     } else {
@@ -425,7 +504,7 @@ fn draw_artwork_visual(
     accent: [u8; 3],
     spin_rad: f32,
     playing: bool,
-    as_vinyl: bool,
+    shape: ArtworkShape,
 ) -> Result<()> {
     let cx = (rect.left + rect.right) * 0.5;
     let cy = (rect.top + rect.bottom) * 0.5;
@@ -442,7 +521,7 @@ fn draw_artwork_visual(
         );
     }
 
-    if as_vinyl {
+    if shape == ArtworkShape::Vinyl {
         return draw_vinyl_artwork_bitmap(
             ctx,
             D2D_POINT_2F { x: cx, y: cy },
@@ -453,10 +532,18 @@ fn draw_artwork_visual(
         );
     }
 
-    // frosted_album：圆角封面
-    let r = (radius * 0.34).clamp(6.0, 14.0);
-    if let Some(art) = media.and_then(|m| m.artwork.as_ref())
-        && let Ok(bmp) = ctx.canvas.artwork_bitmap(art) {
+    // `disc`：圆形封面（随播控旋转，无黑胶沟槽）；`frosted_album`：圆角方形封面。
+    let is_disc = shape == ArtworkShape::CircularDisc;
+    let r = if is_disc {
+        radius
+    } else {
+        (radius * 0.34).clamp(6.0, 14.0)
+    };
+    let center = D2D_POINT_2F { x: cx, y: cy };
+    let draw_inner = || -> Result<()> {
+        if let Some(art) = media.and_then(|m| m.artwork.as_ref())
+            && let Ok(bmp) = ctx.canvas.artwork_bitmap(art)
+        {
             ctx.canvas.rounded_bitmap(&bmp, rect, r, 1.0)?;
             ctx.canvas.stroke_round_rect(
                 D2D1_ROUNDED_RECT {
@@ -469,8 +556,27 @@ fn draw_artwork_visual(
             )?;
             return Ok(());
         }
-    draw_sub_card(ctx, rect, r)?;
-    draw_vector_icon(ctx.canvas, VectorIcon::Disc, inset(rect, radius * 0.35), ctx.muted(), None, 1.5)
+        draw_sub_card(ctx, rect, r)?;
+        draw_vector_icon(ctx.canvas, VectorIcon::Disc, inset(rect, radius * 0.35), ctx.muted(), None, 1.5)
+    };
+
+    if is_disc && spin_rad.abs() > 0.0001 {
+        ctx.canvas.with_rotation(cx, cy, spin_rad.to_degrees(), draw_inner)?;
+    } else {
+        draw_inner()?;
+    }
+
+    if is_disc && radius >= 18.0 {
+        ctx.canvas.stroke_arc(
+            center,
+            radius * 0.88,
+            -135.0,
+            65.0,
+            1.4,
+            rgba([255, 255, 255], if ctx.light { 0.36 } else { 0.22 }),
+        )?;
+    }
+    Ok(())
 }
 
 fn draw_transport_row(
@@ -596,5 +702,31 @@ fn inset(r: D2D_RECT_F, d: f32) -> D2D_RECT_F {
         top: r.top + d,
         right: r.right - d,
         bottom: r.bottom - d,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn music_style_variant_resolution_and_fallback() {
+        assert_eq!(resolve_known_style_variant(1, "disc"), "disc");
+        assert_eq!(resolve_known_style_variant(1, "vinyl"), "vinyl");
+        assert_eq!(resolve_known_style_variant(1, "frosted_album"), "frosted_album");
+        assert_eq!(resolve_known_style_variant(1, "lyric_focus"), "lyric_focus");
+        assert_eq!(resolve_known_style_variant(1, "unknown"), "frosted_album");
+    }
+
+    #[test]
+    fn music_spin_and_time_formatting() {
+        assert_eq!(effective_spin_rad(true, true, 1.25), 1.25);
+        assert_eq!(effective_spin_rad(true, false, 1.25), 0.0);
+        assert_eq!(effective_spin_rad(false, true, 1.25), 0.0);
+        assert_eq!(effective_spin_rad(true, true, f32::NAN), 0.0);
+        assert_eq!(format_playback_time(98.7), "01:38");
+        assert_eq!(format_playback_time(225.0), "03:45");
+        assert_eq!(format_playback_time(-5.0), "00:00");
+        assert_eq!(format_playback_time(f64::NAN), "00:00");
     }
 }

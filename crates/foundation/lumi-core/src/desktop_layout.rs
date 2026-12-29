@@ -11,9 +11,19 @@ use windows::{
 
 mod instances;
 pub use instances::*;
-pub const COUNT: usize = 10;
+pub const CORE_COUNT: usize = 10;
+pub const COUNT: usize = 18;
 pub const COMPANION_WIDGET_INDEX: usize = 8;
 pub const LYRICS_WIDGET_INDEX: usize = 9;
+pub const FOCUS_WIDGET_INDEX: usize = 10;
+pub const NOTE_WIDGET_INDEX: usize = 11;
+pub const PHOTO_WIDGET_INDEX: usize = 12;
+pub const MIXER_WIDGET_INDEX: usize = 13;
+pub const AIQUOTA_WIDGET_INDEX: usize = 14;
+pub const PARCEL_WIDGET_INDEX: usize = 15;
+pub const WATER_WIDGET_INDEX: usize = 16;
+pub const MAIL_WIDGET_INDEX: usize = 17;
+
 pub const NAMES: [&str; COUNT] = [
     "艺术时钟",
     "音乐唱片",
@@ -25,9 +35,127 @@ pub const NAMES: [&str; COUNT] = [
     "待办事项",
     "陪伴聊天",
     "桌面歌词",
+    "专注计时器",
+    "桌面便签",
+    "照片相框",
+    "音量混音台",
+    "AI 额度看板",
+    "快递追踪",
+    "饮水记录",
+    "邮件摘要",
 ];
 
-/// 兼容旧配置中 8 项 cards 数组，自动用默认卡片补齐新增槽位。
+/// 桌面组件稳定类型枚举（与 `0..COUNT` 索引一一对应）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetKind {
+    Clock,
+    Music,
+    Hardware,
+    Countdown,
+    Calendar,
+    Weather,
+    Battery,
+    Todo,
+    Companion,
+    Lyrics,
+    Focus,
+    Note,
+    Photo,
+    Mixer,
+    Aiquota,
+    Parcel,
+    Water,
+    Mail,
+}
+
+impl WidgetKind {
+    pub const ALL: [Self; COUNT] = [
+        Self::Clock,
+        Self::Music,
+        Self::Hardware,
+        Self::Countdown,
+        Self::Calendar,
+        Self::Weather,
+        Self::Battery,
+        Self::Todo,
+        Self::Companion,
+        Self::Lyrics,
+        Self::Focus,
+        Self::Note,
+        Self::Photo,
+        Self::Mixer,
+        Self::Aiquota,
+        Self::Parcel,
+        Self::Water,
+        Self::Mail,
+    ];
+
+    pub const fn as_index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn from_index(index: usize) -> Option<Self> {
+        if index < COUNT {
+            Some(Self::ALL[index])
+        } else {
+            None
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Clock => "clock",
+            Self::Music => "music",
+            Self::Hardware => "hardware",
+            Self::Countdown => "countdown",
+            Self::Calendar => "calendar",
+            Self::Weather => "weather",
+            Self::Battery => "battery",
+            Self::Todo => "todo",
+            Self::Companion => "companion",
+            Self::Lyrics => "lyrics",
+            Self::Focus => "focus",
+            Self::Note => "note",
+            Self::Photo => "photo",
+            Self::Mixer => "mixer",
+            Self::Aiquota => "aiquota",
+            Self::Parcel => "parcel",
+            Self::Water => "water",
+            Self::Mail => "mail",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "clock" => Some(Self::Clock),
+            "music" => Some(Self::Music),
+            "hardware" => Some(Self::Hardware),
+            "countdown" => Some(Self::Countdown),
+            "calendar" => Some(Self::Calendar),
+            "weather" => Some(Self::Weather),
+            "battery" | "peripherals" => Some(Self::Battery),
+            "todo" => Some(Self::Todo),
+            "companion" | "chat" => Some(Self::Companion),
+            "lyrics" => Some(Self::Lyrics),
+            "focus" => Some(Self::Focus),
+            "note" => Some(Self::Note),
+            "photo" => Some(Self::Photo),
+            "mixer" => Some(Self::Mixer),
+            "aiquota" | "ai_quota" => Some(Self::Aiquota),
+            "parcel" => Some(Self::Parcel),
+            "water" => Some(Self::Water),
+            "mail" => Some(Self::Mail),
+            _ => None,
+        }
+    }
+
+    pub const fn is_extended(self) -> bool {
+        self.as_index() >= CORE_COUNT
+    }
+}
+
+/// 兼容旧配置中 8 项或 10 项 cards 数组，自动用默认卡片补齐新增槽位。
 pub fn deserialize_cards<'de, D>(deserializer: D) -> Result<[Card; COUNT], D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -120,6 +248,14 @@ pub const fn default_size_class(kind: usize) -> WidgetSizeClass {
         7 => WidgetSizeClass::Medium,
         8 => WidgetSizeClass::Small,
         9 => WidgetSizeClass::Medium,
+        10 => WidgetSizeClass::Medium,
+        11 => WidgetSizeClass::Small,
+        12 => WidgetSizeClass::Small,
+        13 => WidgetSizeClass::Medium,
+        14 => WidgetSizeClass::Medium,
+        15 => WidgetSizeClass::Medium,
+        16 => WidgetSizeClass::Small,
+        17 => WidgetSizeClass::Medium,
         _ => WidgetSizeClass::Medium,
     }
 }
@@ -135,9 +271,17 @@ pub const fn supported_size_classes(kind: usize) -> &'static [WidgetSizeClass] {
         4 => &[Small, Square],
         5 => &[Small, Medium, Square],
         6 => &[Small, Medium],
-        7 => &[Medium, Square],
+        7 => &[Small, Medium, Square],
         8 => &[Small, Medium],
         9 => &[Small, Medium, Square, Wide, Banner],
+        10 => &[Banner, Small, Medium],
+        11 => &[Small, Medium, Square],
+        12 => &[Small, Medium, Square],
+        13 => &[Small, Medium],
+        14 => &[Small, Medium, Square],
+        15 => &[Small, Medium, Square],
+        16 => &[Small, Medium],
+        17 => &[Small, Medium],
         _ => &[Medium],
     }
 }
@@ -155,7 +299,66 @@ pub const fn default_style_variant(kind: usize) -> &'static str {
         7 => "clean_list",
         8 => "persona_card",
         9 => "card",
+        10 => "ring",
+        11 => "paper",
+        12 => "fullbleed",
+        13 => "bars",
+        14 => "default",
+        15 => "default",
+        16 => "default",
+        17 => "default",
         _ => "default",
+    }
+}
+
+/// 将已知样式变体 ID 规范化为渲染器可识别的稳定标识；未知样式安全回退到默认样式，绝不改写用户已保存字段。
+pub fn resolve_known_style_variant(kind: usize, raw: &str) -> &'static str {
+    let key = raw.trim();
+    match (kind, key) {
+        (0, "minimal_poster" | "minimal") => "minimal_poster",
+        (0, "mechanical_flip" | "flip") => "mechanical_flip",
+        (0, "swiss_analog" | "swiss") => "swiss_analog",
+        (0, "editorial_serif" | "magazine") => "editorial_serif",
+        (0, "digital") => "digital",
+        (1, "vinyl") => "vinyl",
+        (1, "frosted_album") => "frosted_album",
+        (1, "lyric_focus") => "lyric_focus",
+        (1, "disc") => "disc",
+        (2, "sparkline") => "sparkline",
+        (2, "precision_gauge" | "precision_gauges" | "gauge") => "precision_gauge",
+        (3, "milestone") => "milestone",
+        (3, "days_badge") => "days_badge",
+        (3, "ticket_stamp") => "ticket_stamp",
+        (4, "tear_page") => "tear_page",
+        (4, "week_strip") => "week_strip",
+        (4, "month_ring") => "month_ring",
+        (5, "solar_arc") => "solar_arc",
+        (5, "temp_badge") => "temp_badge",
+        (5, "dual_metric") => "dual_metric",
+        (5, "silhouette") => "silhouette",
+        (6, "device_rack") => "device_rack",
+        (6, "lowest_bar") => "lowest_bar",
+        (6, "power_rings") => "power_rings",
+        (7, "clean_list") => "clean_list",
+        (7, "focus_first") => "focus_first",
+        (7, "progress_ring") => "progress_ring",
+        (8, "persona_card") => "persona_card",
+        (9, "card" | "fluid") => "card",
+        (9, "split") => "split",
+        (9, "vinyl") => "vinyl",
+        (9, "borderless") => "borderless",
+        (9, "orbit" | "startrail") => "orbit",
+        (9, "ticket") => "ticket",
+        (9, "cassette") => "cassette",
+        (10, "ring") => "ring",
+        (10, "flip") => "flip",
+        (11, "paper") => "paper",
+        (11, "minimal") => "minimal",
+        (12, "fullbleed") => "fullbleed",
+        (12, "polaroid") => "polaroid",
+        (13, "bars") => "bars",
+        (14..=17, "default") => "default",
+        _ => default_style_variant(kind),
     }
 }
 
@@ -188,7 +391,7 @@ pub struct CountdownItem {
     pub target_date: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Card {
     pub locked: bool,
     pub scale: u32,
@@ -215,6 +418,9 @@ pub struct Card {
     /// 单卡片静默环境态覆写：`None` 跟随全局 `DesktopWidgets.ambient`，`Some(true)` 单独开启，`Some(false)` 单独关闭。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ambient: Option<bool>,
+    /// 单卡片持续动效覆写：`None` 跟随全局 `DesktopWidgets.motion_enabled`（默认关闭）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_enabled: Option<bool>,
 }
 impl Default for Card {
     fn default() -> Self {
@@ -231,6 +437,7 @@ impl Default for Card {
             glass_intensity: None,
             theme_mode: None,
             ambient: None,
+            motion_enabled: None,
         }
     }
 }
@@ -247,6 +454,14 @@ impl DesktopWidgets {
             self.todo_enabled,
             self.companion_enabled,
             self.lyrics_widget_enabled,
+            self.focus_enabled,
+            self.note_enabled,
+            self.photo_enabled,
+            self.mixer_enabled,
+            self.aiquota_enabled,
+            self.parcel_enabled,
+            self.water_enabled,
+            self.mail_enabled,
         ]
     }
     pub fn toggle(&mut self, i: usize, on: bool) {
@@ -261,6 +476,14 @@ impl DesktopWidgets {
             7 => &mut self.todo_enabled,
             8 => &mut self.companion_enabled,
             9 => &mut self.lyrics_widget_enabled,
+            10 => &mut self.focus_enabled,
+            11 => &mut self.note_enabled,
+            12 => &mut self.photo_enabled,
+            13 => &mut self.mixer_enabled,
+            14 => &mut self.aiquota_enabled,
+            15 => &mut self.parcel_enabled,
+            16 => &mut self.water_enabled,
+            17 => &mut self.mail_enabled,
             _ => return,
         };
         *field = on;
@@ -329,6 +552,17 @@ impl DesktopWidgets {
             .unwrap_or(self.ambient)
     }
 
+    /// 返回槽位 `i` 当前是否允许持续动效：系统开启减少动画时强制返回 `false`，其余情况遵循单卡覆写→全局开关（默认关闭）。
+    pub fn effective_motion_enabled(&self, i: usize, system_reduced_motion: bool) -> bool {
+        if system_reduced_motion {
+            return false;
+        }
+        (i < self.slot_count())
+            .then(|| self.card(i).motion_enabled)
+            .flatten()
+            .unwrap_or(self.motion_enabled)
+    }
+
     /// 返回槽位 `i` 强制明暗模式：`Some(true)` 强制白色，`Some(false)` 强制暗色，`None` 跟随系统/昼夜/壁纸自适应。
     pub fn resolved_theme_mode(&self, i: usize) -> Option<bool> {
         let card_mode = (i < self.slot_count())
@@ -382,7 +616,15 @@ impl DesktopWidgets {
             6 => [12, 48],
             7 => [88, 78],
             8 => [12, 82],
-            _ => [50, 74],
+            9 => [50, 74],
+            10 => [50, 44],
+            11 => [24, 62],
+            12 => [76, 44],
+            13 => [30, 82],
+            14 => [70, 82],
+            15 => [76, 62],
+            16 => [16, 30],
+            _ => [84, 30],
         }
         .map(|n| n.min(100) as f32 / 100.)
     }

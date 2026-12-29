@@ -6,6 +6,7 @@ mod ipc;
 mod models;
 mod native_view;
 mod ocr;
+mod ocr_rapid;
 mod storage_paths;
 mod translate;
 
@@ -50,12 +51,15 @@ enum WorkerCommand {
         engine: OnlineEngine,
     },
     DownloadModel(OfflineModelId),
+    DownloadRapidOcr,
     CancelDownload,
     DeleteModel(OfflineModelId),
+    DeleteRapidOcr,
     ToggleModel {
         id: OfflineModelId,
         enabled: bool,
     },
+    ToggleRapidOcr(bool),
     UnloadOfflineNow,
     NativeMount(bool),
     RefreshNativePanel,
@@ -124,6 +128,7 @@ struct UiRuntime {
     ipc_tx: Sender<IpcCommand>,
     worker_tx: Sender<WorkerCommand>,
     native_coord: Arc<Mutex<NativeCoordinator>>,
+    rapid_ocr: Arc<Mutex<ocr_rapid::RapidOcrManager>>,
 }
 
 fn create_runtime(
@@ -131,6 +136,7 @@ fn create_runtime(
     ipc_tx: Sender<IpcCommand>,
     worker_tx: Sender<WorkerCommand>,
     native_coord: Arc<Mutex<NativeCoordinator>>,
+    rapid_ocr: Arc<Mutex<ocr_rapid::RapidOcrManager>>,
 ) -> Rc<UiRuntime> {
     Rc::new(UiRuntime {
         standalone: RefCell::new(None),
@@ -157,6 +163,7 @@ fn create_runtime(
         ipc_tx,
         worker_tx,
         native_coord,
+        rapid_ocr,
     })
 }
 
@@ -172,12 +179,14 @@ fn main() -> io::Result<()> {
         .map(|g| g.active_offline)
         .unwrap_or(OfflineModelId::None);
     let native_coord = Arc::new(Mutex::new(NativeCoordinator::new(initial_offline)));
+    let rapid_ocr = Arc::new(Mutex::new(ocr_rapid::RapidOcrManager::new()));
     let ui_started = Arc::new(AtomicBool::new(false));
 
     // 启动纯 Rust 后台工作线程（Headless 状态即可响应 native-panel 模型下载、切换与删除）
     let worker_shared = shared.clone();
     let worker_ipc_tx = ipc_tx.clone();
     let worker_coord = native_coord.clone();
+    let worker_rapid_ocr = rapid_ocr.clone();
     let worker_ui_started = ui_started.clone();
     let worker_handle = std::thread::Builder::new()
         .name("translate-worker".into())
@@ -187,6 +196,7 @@ fn main() -> io::Result<()> {
                 worker_rx,
                 worker_ipc_tx,
                 worker_coord,
+                worker_rapid_ocr,
                 worker_ui_started,
             );
         })?;
@@ -229,7 +239,7 @@ fn main() -> io::Result<()> {
     // =========================================================================
     // Phase 2: 首次需要展示独立浮窗或截图选区时，进入 Slint 事件循环
     // =========================================================================
-    let runtime = create_runtime(shared, ipc_tx, worker_tx.clone(), native_coord);
+    let runtime = create_runtime(shared, ipc_tx, worker_tx.clone(), native_coord, rapid_ocr);
 
     UI_RUNTIME.with(|cell| {
         *cell.borrow_mut() = Some(runtime.clone());
@@ -276,14 +286,23 @@ fn dispatch_native_action(worker_tx: &Sender<WorkerCommand>, act: NativePanelAct
         NativePanelAction::DownloadModel(id) => {
             let _ = worker_tx.send(WorkerCommand::DownloadModel(id));
         }
+        NativePanelAction::DownloadRapidOcr => {
+            let _ = worker_tx.send(WorkerCommand::DownloadRapidOcr);
+        }
         NativePanelAction::CancelDownload => {
             let _ = worker_tx.send(WorkerCommand::CancelDownload);
         }
         NativePanelAction::DeleteModel(id) => {
             let _ = worker_tx.send(WorkerCommand::DeleteModel(id));
         }
+        NativePanelAction::DeleteRapidOcr => {
+            let _ = worker_tx.send(WorkerCommand::DeleteRapidOcr);
+        }
         NativePanelAction::ToggleModel { id, enabled } => {
             let _ = worker_tx.send(WorkerCommand::ToggleModel { id, enabled });
+        }
+        NativePanelAction::ToggleRapidOcr(enabled) => {
+            let _ = worker_tx.send(WorkerCommand::ToggleRapidOcr(enabled));
         }
         NativePanelAction::OpenStandalone => {}
     }
@@ -308,6 +327,7 @@ fn run_worker_loop(
     rx: Receiver<WorkerCommand>,
     ipc_tx: Sender<IpcCommand>,
     coord: Arc<Mutex<NativeCoordinator>>,
+    rapid_ocr: Arc<Mutex<ocr_rapid::RapidOcrManager>>,
     ui_started: Arc<AtomicBool>,
 ) {
     // 等待 IPC 线程完成 dirs 初始化
@@ -324,11 +344,14 @@ fn run_worker_loop(
 
     if let Some(ref d) = dirs {
         let active = models::load_active_model(d);
+        let rapid_enabled = models::load_rapid_ocr_enabled(d);
         if let Ok(mut g) = shared.write() {
             g.active_offline = active;
+            g.rapid_ocr_enabled = rapid_enabled;
         }
         if let Ok(mut c) = coord.lock() {
             c.snapshot.active_offline = active;
+            c.snapshot.rapid_ocr_enabled = rapid_enabled;
         }
     }
 
@@ -342,9 +365,19 @@ fn run_worker_loop(
                     .read()
                     .map(|g| g.config.offline_idle_secs)
                     .unwrap_or(90);
-                if router.reap_offline_if_idle(idle_secs) {
+                let reaped_trans = router.reap_offline_if_idle(idle_secs);
+                let reaped_ocr = rapid_ocr
+                    .lock()
+                    .map(|mut m| m.reap_if_idle(idle_secs))
+                    .unwrap_or(false);
+                if reaped_trans || reaped_ocr {
                     if let Ok(mut c) = coord.lock() {
-                        c.snapshot.offline_loaded = false;
+                        if reaped_trans {
+                            c.snapshot.offline_loaded = false;
+                        }
+                        if reaped_ocr {
+                            c.snapshot.rapid_ocr_loaded = false;
+                        }
                         c.push_if_mounted(&shared, &ipc_tx, None);
                     }
                     notify_ui_models_changed(&ui_started, None);
@@ -362,12 +395,17 @@ fn run_worker_loop(
                     }
                 }
                 router.unload_offline_now();
+                if let Ok(mut m) = rapid_ocr.lock() {
+                    m.unload_now();
+                }
                 break;
             }
             WorkerCommand::NativeMount(active) => {
                 if let Ok(mut c) = coord.lock() {
                     c.mounted = active;
                     c.snapshot.offline_loaded = router.is_offline_loaded();
+                    c.snapshot.rapid_ocr_loaded =
+                        rapid_ocr.lock().map(|m| m.is_loaded()).unwrap_or(false);
                     if active {
                         c.push_if_mounted(&shared, &ipc_tx, None);
                     }
@@ -376,12 +414,17 @@ fn run_worker_loop(
             WorkerCommand::RefreshNativePanel => {
                 if let Some(ref d) = dirs {
                     let active = models::load_active_model(d);
+                    let rapid_enabled = models::load_rapid_ocr_enabled(d);
                     if let Ok(mut g) = shared.write() {
                         g.active_offline = active;
+                        g.rapid_ocr_enabled = rapid_enabled;
                     }
                     if let Ok(mut c) = coord.lock() {
                         c.snapshot.active_offline = active;
+                        c.snapshot.rapid_ocr_enabled = rapid_enabled;
                         c.snapshot.offline_loaded = router.is_offline_loaded();
+                        c.snapshot.rapid_ocr_loaded =
+                            rapid_ocr.lock().map(|m| m.is_loaded()).unwrap_or(false);
                         c.push_if_mounted(&shared, &ipc_tx, Some("已刷新模型状态"));
                     }
                 }
@@ -389,11 +432,130 @@ fn run_worker_loop(
             }
             WorkerCommand::UnloadOfflineNow => {
                 router.unload_offline_now();
+                if let Ok(mut m) = rapid_ocr.lock() {
+                    m.unload_now();
+                }
                 if let Ok(mut c) = coord.lock() {
                     c.snapshot.offline_loaded = false;
+                    c.snapshot.rapid_ocr_loaded = false;
                     c.push_if_mounted(&shared, &ipc_tx, Some("已手动释放离线模型内存"));
                 }
                 notify_ui_models_changed(&ui_started, Some("已手动释放离线模型内存".into()));
+            }
+            WorkerCommand::ToggleRapidOcr(enabled) => {
+                let Some(ref d) = dirs else { continue };
+                match models::save_rapid_ocr_enabled(d, enabled) {
+                    Ok(()) => {
+                        if let Ok(mut g) = shared.write() {
+                            g.rapid_ocr_enabled = enabled;
+                        }
+                        if !enabled {
+                            if let Ok(mut m) = rapid_ocr.lock() {
+                                m.unload_now();
+                            }
+                        }
+                        let msg = if enabled {
+                            "已启用 RapidOCR PP-OCRv4 高精度 OCR".to_string()
+                        } else {
+                            "已切回 Windows 原生 OCR".to_string()
+                        };
+                        if let Ok(mut c) = coord.lock() {
+                            c.snapshot.rapid_ocr_enabled = enabled;
+                            c.snapshot.rapid_ocr_loaded =
+                                rapid_ocr.lock().map(|m| m.is_loaded()).unwrap_or(false);
+                            c.push_if_mounted(&shared, &ipc_tx, Some(&msg));
+                        }
+                        notify_ui_models_changed(&ui_started, Some(msg));
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        if let Ok(mut c) = coord.lock() {
+                            c.push_if_mounted(&shared, &ipc_tx, Some(&msg));
+                        }
+                        notify_ui_models_changed(&ui_started, Some(msg));
+                    }
+                }
+            }
+            WorkerCommand::DeleteRapidOcr => {
+                if let Ok(mut m) = rapid_ocr.lock() {
+                    m.unload_now();
+                }
+                let res = dirs
+                    .as_ref()
+                    .map(models::delete_rapid_ocr)
+                    .unwrap_or(Ok(()));
+                if let Ok(mut g) = shared.write() {
+                    g.rapid_ocr_enabled = false;
+                }
+                let msg = if res.is_ok() {
+                    "已删除 RapidOCR 高精 OCR 模型".to_string()
+                } else {
+                    "删除 OCR 模型失败".to_string()
+                };
+                if let Ok(mut c) = coord.lock() {
+                    c.snapshot.rapid_ocr_enabled = false;
+                    c.snapshot.rapid_ocr_loaded = false;
+                    c.push_if_mounted(&shared, &ipc_tx, Some(&msg));
+                }
+                notify_ui_models_changed(&ui_started, Some(msg));
+            }
+            WorkerCommand::DownloadRapidOcr => {
+                let Some(d) = dirs.clone() else { continue };
+                if models::is_rapid_ocr_installed(&d) {
+                    continue;
+                }
+                let cancel = Arc::new(AtomicBool::new(false));
+                {
+                    let Ok(mut c) = coord.lock() else { continue };
+                    if c.snapshot.downloading.is_some() || c.snapshot.downloading_rapid_ocr.is_some() {
+                        c.push_if_mounted(&shared, &ipc_tx, Some("已有模型正在下载中"));
+                        continue;
+                    }
+                    c.active_cancel = Some(cancel.clone());
+                    c.snapshot.downloading_rapid_ocr = Some(0.01);
+                    c.push_if_mounted(&shared, &ipc_tx, Some("开始下载 RapidOCR PP-OCRv4..."));
+                }
+                notify_ui_models_changed(&ui_started, None);
+
+                let dl_shared = shared.clone();
+                let dl_ipc = ipc_tx.clone();
+                let dl_coord = coord.clone();
+                let dl_ui = ui_started.clone();
+                let _ = std::thread::Builder::new()
+                    .name("ocr-model-downloader".into())
+                    .spawn(move || {
+                        let mut last_bucket: i32 = -1;
+                        let res = models::download_rapid_ocr(&d, cancel, |pct| {
+                            let bucket = (pct * 20.0) as i32;
+                            if bucket != last_bucket {
+                                last_bucket = bucket;
+                                if let Ok(mut c) = dl_coord.lock() {
+                                    c.snapshot.downloading_rapid_ocr = Some(pct);
+                                    c.push_if_mounted(&dl_shared, &dl_ipc, None);
+                                }
+                                notify_ui_models_changed(&dl_ui, None);
+                            }
+                        });
+                        let msg = match res {
+                            Ok(()) => {
+                                let _ = models::save_rapid_ocr_enabled(&d, true);
+                                if let Ok(mut g) = dl_shared.write() {
+                                    g.rapid_ocr_enabled = true;
+                                }
+                                if let Ok(mut c) = dl_coord.lock() {
+                                    c.snapshot.rapid_ocr_enabled = true;
+                                }
+                                "RapidOCR PP-OCRv4 校验通过并已启用".to_string()
+                            }
+                            Err(e) => format!("OCR 模型下载未完成：{e}"),
+                        };
+                        if let Ok(mut c) = dl_coord.lock() {
+                            c.snapshot.downloading_rapid_ocr = None;
+                            c.active_cancel = None;
+                            c.push_if_mounted(&dl_shared, &dl_ipc, Some(&msg));
+                        }
+                        notify_ui_models_changed(&dl_ui, Some(msg));
+                    });
             }
             WorkerCommand::CancelDownload => {
                 if let Ok(c) = coord.lock() {
@@ -469,7 +631,7 @@ fn run_worker_loop(
                 let cancel = Arc::new(AtomicBool::new(false));
                 {
                     let Ok(mut c) = coord.lock() else { continue };
-                    if c.snapshot.downloading.is_some() {
+                    if c.snapshot.downloading.is_some() || c.snapshot.downloading_rapid_ocr.is_some() {
                         c.push_if_mounted(&shared, &ipc_tx, Some("已有模型正在下载中"));
                         continue;
                     }
@@ -849,6 +1011,17 @@ fn ensure_standalone(rt: &Rc<UiRuntime>) -> StandaloneWindow {
     let rt_weak = Rc::downgrade(rt);
     win.on_toggle_offline_model(move |slug| {
         if let Some(rt) = rt_weak.upgrade() {
+            if slug.as_str() == models::RAPID_OCR_SLUG {
+                let current = rt
+                    .shared
+                    .read()
+                    .map(|g| g.rapid_ocr_enabled)
+                    .unwrap_or(false);
+                let _ = rt
+                    .worker_tx
+                    .send(WorkerCommand::ToggleRapidOcr(!current));
+                return;
+            }
             let Some(id) = OfflineModelId::from_slug(slug.as_str()) else {
                 return;
             };
@@ -867,6 +1040,10 @@ fn ensure_standalone(rt: &Rc<UiRuntime>) -> StandaloneWindow {
     let rt_weak = Rc::downgrade(rt);
     win.on_download_model(move |slug| {
         if let Some(rt) = rt_weak.upgrade() {
+            if slug.as_str() == models::RAPID_OCR_SLUG {
+                let _ = rt.worker_tx.send(WorkerCommand::DownloadRapidOcr);
+                return;
+            }
             if let Some(id) = OfflineModelId::from_slug(slug.as_str()) {
                 let _ = rt.worker_tx.send(WorkerCommand::DownloadModel(id));
             }
@@ -883,6 +1060,10 @@ fn ensure_standalone(rt: &Rc<UiRuntime>) -> StandaloneWindow {
     let rt_weak = Rc::downgrade(rt);
     win.on_delete_model(move |slug| {
         if let Some(rt) = rt_weak.upgrade() {
+            if slug.as_str() == models::RAPID_OCR_SLUG {
+                let _ = rt.worker_tx.send(WorkerCommand::DeleteRapidOcr);
+                return;
+            }
             if let Some(id) = OfflineModelId::from_slug(slug.as_str()) {
                 let _ = rt.worker_tx.send(WorkerCommand::DeleteModel(id));
             }
@@ -990,6 +1171,36 @@ fn set_overlay_bounds_for_rect(
     }
 }
 
+/// 遮罩绘制的是整张桌面截图，系统的窗口缩放会让它和真实桌面短暂错位。
+/// 属性只属于当前遮罩 HWND，不改变其他窗口和 Windows 的全局动画设置。
+#[cfg(windows)]
+fn disable_overlay_transitions(overlay: &OverlayWindow) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::{
+        Foundation::{BOOL, HWND},
+        Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED},
+    };
+
+    let provider = overlay.window().window_handle();
+    let Ok(handle) = provider.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+        return false;
+    };
+    let disabled = BOOL(1);
+    // 在窗口所属线程内同步调用，句柄和 BOOL 在调用期间均有效。
+    unsafe {
+        DwmSetWindowAttribute(
+            HWND(raw.hwnd.get() as *mut _),
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            std::ptr::from_ref(&disabled).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        )
+        .is_ok()
+    }
+}
+
 fn show_overlay(rt: &Rc<UiRuntime>, frame: CapturedFrame) {
     let origin = slint::PhysicalPosition::new(frame.origin_x, frame.origin_y);
     let size = slint::PhysicalSize::new(frame.width, frame.height);
@@ -1061,15 +1272,64 @@ fn show_overlay(rt: &Rc<UiRuntime>, frame: CapturedFrame) {
         let rt_weak = Rc::downgrade(rt);
         created.on_action_ocr(move || {
             if let Some(rt) = rt_weak.upgrade() {
-                let text = rt
-                    .last_crop
-                    .borrow()
-                    .as_ref()
-                    .and_then(|c| ocr::recognize(c).ok())
-                    .map(|o| o.text)
-                    .unwrap_or_default();
+                let Some(crop) = rt.last_crop.borrow().clone() else {
+                    show_desktop_toast(&rt, "请先框选区域", true);
+                    return;
+                };
+                rt.restore_panel.set(false);
                 release_overlay_resources(&rt);
-                open_standalone(&rt, true, Some(text));
+                let win = ensure_standalone(&rt);
+                win.set_mode_ocr(true);
+                win.set_ocr_expand_trans(false);
+                win.set_source_text("".into());
+                win.set_status_text("正在识别文字...".into());
+                win.set_status_level(2);
+                refresh_model_list(&rt);
+                let _ = win.show();
+
+                let (dirs, rapid_enabled) = rt
+                    .shared
+                    .read()
+                    .map(|g| (g.dirs.clone(), g.rapid_ocr_enabled))
+                    .unwrap_or((None, false));
+                let rapid_ocr = rt.rapid_ocr.clone();
+                let _ = std::thread::Builder::new()
+                    .name("snap-ocr".into())
+                    .spawn(move || {
+                        let res = ocr::recognize_auto(&crop, dirs.as_ref(), rapid_enabled, &rapid_ocr);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with_ui_runtime(|rt| {
+                                let Some(ref w) = *rt.standalone.borrow() else {
+                                    return;
+                                };
+                                match res {
+                                    Ok(outcome) if !outcome.text.trim().is_empty() => {
+                                        let is_zh = ocr::contains_cjk(&outcome.text);
+                                        w.set_zh_to_en(is_zh);
+                                        w.set_source_text(outcome.text.into());
+                                        w.set_status_text(
+                                            format!(
+                                                "{} · {}ms · 可直接复制或按需翻译",
+                                                outcome.engine_label, outcome.latency_ms
+                                            )
+                                            .into(),
+                                        );
+                                        w.set_status_level(0);
+                                    }
+                                    Ok(_) => {
+                                        w.set_status_text(
+                                            "未识别到文字，请扩大选区或确保文字清晰".into(),
+                                        );
+                                        w.set_status_level(1);
+                                    }
+                                    Err(e) => {
+                                        w.set_status_text(format!("OCR 识别失败：{e}").into());
+                                        w.set_status_level(1);
+                                    }
+                                }
+                            });
+                        });
+                    });
             }
         });
 
@@ -1246,8 +1506,15 @@ fn show_overlay(rt: &Rc<UiRuntime>, frame: CapturedFrame) {
     ov.set_reply_open(false);
     ov.window().set_position(origin);
     ov.window().set_size(size);
+    // 每次显示都重新获取句柄，兼容隐藏后重建窗口和首次 show 才创建 HWND 的后端。
+    #[cfg(windows)]
+    let configured = disable_overlay_transitions(&ov);
     if ov.show().is_err() {
         return capture_failed(rt);
+    }
+    #[cfg(windows)]
+    if !configured {
+        disable_overlay_transitions(&ov);
     }
     ov.window().set_position(origin);
     ov.window().set_size(size);
@@ -1362,6 +1629,8 @@ fn show_desktop_toast(rt: &Rc<UiRuntime>, msg: &str, is_error: bool) {
 fn release_overlay_resources(rt: &UiRuntime) {
     rt.reply_debounce_timer.stop();
     if let Some(ref ov) = *rt.overlay.borrow() {
+        // 先隐藏再清空画面，避免退出时显示已撤销选区的中间帧。
+        let _ = ov.hide();
         ov.set_has_selection(false);
         ov.set_show_toolbar(false);
         ov.set_show_popup(false);
@@ -1369,7 +1638,6 @@ fn release_overlay_resources(rt: &UiRuntime) {
         ov.set_show_ocr_editor(false);
         ov.set_reply_open(false);
         ov.set_screen_image(Image::default());
-        let _ = ov.hide();
     }
     if rt.restore_panel.replace(false) {
         if let Some(win) = rt.standalone.borrow().as_ref() {
@@ -1385,39 +1653,11 @@ fn run_snap_translate(rt: &UiRuntime) {
     let Some(crop) = rt.last_crop.borrow().clone() else {
         return;
     };
-    let outcome = match ocr::recognize(&crop) {
-        Ok(o) => o,
-        Err(e) => {
-            if let Some(ref ov) = *rt.overlay.borrow() {
-                ov.set_show_toolbar(false);
-                ov.set_show_inplace(false);
-                ov.set_show_popup(true);
-                ov.set_translated_text("".into());
-                ov.set_status_text(format!("OCR 识别失败：{e}").into());
-            }
-            return;
-        }
-    };
-    if outcome.text.trim().is_empty() {
-        if let Some(ref ov) = *rt.overlay.borrow() {
-            ov.set_show_toolbar(false);
-            ov.set_show_inplace(false);
-            ov.set_show_popup(true);
-            ov.set_ocr_text("".into());
-            ov.set_translated_text("".into());
-            ov.set_status_text("未识别到文字，可点击「改原文」手动输入".into());
-        }
-        return;
-    }
-    let src_is_zh = ocr::contains_cjk(&outcome.text);
-    *rt.snap_src_is_zh.borrow_mut() = src_is_zh;
-
     if let Some(ref ov) = *rt.overlay.borrow() {
         ov.set_show_toolbar(false);
-        ov.set_ocr_text(outcome.text.clone().into());
-        ov.set_translated_text("翻译中...".into());
-        ov.set_lang_badge(if src_is_zh { "ZH → EN" } else { "EN → ZH" }.into());
-        ov.set_status_text(format!("WinRT OCR · {}ms · 翻译中...", outcome.latency_ms).into());
+        ov.set_ocr_text("".into());
+        ov.set_translated_text("正在识别文字...".into());
+        ov.set_status_text("WinRT OCR 识别中...".into());
 
         let prefer_inplace = rt
             .shared
@@ -1429,12 +1669,68 @@ fn run_snap_translate(rt: &UiRuntime) {
         ov.set_show_popup(!use_inplace);
     }
 
-    let _ = rt.worker_tx.send(WorkerCommand::Translate {
-        target: "snap".into(),
-        text: outcome.text,
-        src_is_zh,
-        engine: *rt.active_engine.borrow(),
-    });
+    let (dirs, rapid_enabled) = rt
+        .shared
+        .read()
+        .map(|g| (g.dirs.clone(), g.rapid_ocr_enabled))
+        .unwrap_or((None, false));
+    let rapid_ocr = rt.rapid_ocr.clone();
+    let _ = std::thread::Builder::new()
+        .name("snap-ocr-translate".into())
+        .spawn(move || {
+            let res = ocr::recognize_auto(&crop, dirs.as_ref(), rapid_enabled, &rapid_ocr);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_ui_runtime(|rt| {
+                    let is_visible = rt
+                        .overlay
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|w| w.window().is_visible());
+                    if !is_visible {
+                        return;
+                    }
+                    let outcome = match res {
+                        Ok(o) => o,
+                        Err(e) => {
+                            if let Some(ref ov) = *rt.overlay.borrow() {
+                                ov.set_show_inplace(false);
+                                ov.set_show_popup(true);
+                                ov.set_translated_text("".into());
+                                ov.set_status_text(format!("OCR 识别失败：{e}").into());
+                            }
+                            return;
+                        }
+                    };
+                    if outcome.text.trim().is_empty() {
+                        if let Some(ref ov) = *rt.overlay.borrow() {
+                            ov.set_show_inplace(false);
+                            ov.set_show_popup(true);
+                            ov.set_ocr_text("".into());
+                            ov.set_translated_text("".into());
+                            ov.set_status_text("未识别到文字，可点击编辑图标手动输入".into());
+                        }
+                        return;
+                    }
+                    let src_is_zh = ocr::contains_cjk(&outcome.text);
+                    *rt.snap_src_is_zh.borrow_mut() = src_is_zh;
+                    if let Some(ref ov) = *rt.overlay.borrow() {
+                        ov.set_ocr_text(outcome.text.clone().into());
+                        ov.set_translated_text("翻译中...".into());
+                        ov.set_lang_badge(if src_is_zh { "ZH → EN" } else { "EN → ZH" }.into());
+                        ov.set_status_text(
+                            format!("{} · {}ms · 翻译中...", outcome.engine_label, outcome.latency_ms)
+                                .into(),
+                        );
+                    }
+                    let _ = rt.worker_tx.send(WorkerCommand::Translate {
+                        target: "snap".into(),
+                        text: outcome.text,
+                        src_is_zh,
+                        engine: *rt.active_engine.borrow(),
+                    });
+                });
+            });
+        });
 }
 
 fn open_pinned_window(rt: &Rc<UiRuntime>, crop: CapturedFrame) {
@@ -1654,44 +1950,64 @@ fn refresh_model_list(rt: &UiRuntime) {
     let Some(ref w) = *rt.standalone.borrow() else {
         return;
     };
-    let (dirs, active_offline) = rt
+    let (dirs, active_offline, rapid_enabled) = rt
         .shared
         .read()
-        .map(|g| (g.dirs.clone(), g.active_offline))
-        .unwrap_or((None, OfflineModelId::None));
-    let (loaded, downloading) = rt
+        .map(|g| (g.dirs.clone(), g.active_offline, g.rapid_ocr_enabled))
+        .unwrap_or((None, OfflineModelId::None, false));
+    let (loaded, rapid_loaded, downloading, dl_rapid) = rt
         .native_coord
         .lock()
-        .map(|c| (c.snapshot.offline_loaded, c.snapshot.downloading.clone()))
-        .unwrap_or((false, None));
-
-    let items: Vec<OfflineModelItem> = models::MODEL_SPECS
-        .iter()
-        .map(|spec| {
-            let installed = dirs
-                .as_ref()
-                .map(|d| models::is_installed(d, spec.id))
-                .unwrap_or(false);
-            let dl_pct = downloading
-                .as_ref()
-                .filter(|d| d.model_id == spec.id)
-                .map(|d| d.progress);
-            OfflineModelItem {
-                id: SharedString::from(spec.slug),
-                title: SharedString::from(spec.title),
-                size_label: SharedString::from(spec.size_label),
-                tier_label: SharedString::from(spec.tier_label),
-                installed,
-                active: installed && active_offline == spec.id,
-                downloading: dl_pct.is_some(),
-                progress: dl_pct.unwrap_or(0.0),
-                loaded: loaded && active_offline == spec.id,
-            }
+        .map(|c| {
+            (
+                c.snapshot.offline_loaded,
+                c.snapshot.rapid_ocr_loaded,
+                c.snapshot.downloading.clone(),
+                c.snapshot.downloading_rapid_ocr,
+            )
         })
-        .collect();
+        .unwrap_or((false, false, None, None));
+
+    let rapid_installed = dirs
+        .as_ref()
+        .map(models::is_rapid_ocr_installed)
+        .unwrap_or(false);
+    let mut items = Vec::with_capacity(models::MODEL_SPECS.len() + 1);
+    items.push(OfflineModelItem {
+        id: SharedString::from(models::RAPID_OCR_SLUG),
+        title: SharedString::from(models::RAPID_OCR_TITLE),
+        size_label: SharedString::from(models::RAPID_OCR_SIZE_LABEL),
+        tier_label: SharedString::from(models::RAPID_OCR_TIER_LABEL),
+        installed: rapid_installed,
+        active: rapid_installed && rapid_enabled,
+        downloading: dl_rapid.is_some(),
+        progress: dl_rapid.unwrap_or(0.0),
+        loaded: rapid_loaded && rapid_enabled,
+    });
+    for spec in models::MODEL_SPECS {
+        let installed = dirs
+            .as_ref()
+            .map(|d| models::is_installed(d, spec.id))
+            .unwrap_or(false);
+        let dl_pct = downloading
+            .as_ref()
+            .filter(|d| d.model_id == spec.id)
+            .map(|d| d.progress);
+        items.push(OfflineModelItem {
+            id: SharedString::from(spec.slug),
+            title: SharedString::from(spec.title),
+            size_label: SharedString::from(spec.size_label),
+            tier_label: SharedString::from(spec.tier_label),
+            installed,
+            active: installed && active_offline == spec.id,
+            downloading: dl_pct.is_some(),
+            progress: dl_pct.unwrap_or(0.0),
+            loaded: loaded && active_offline == spec.id,
+        });
+    }
     w.set_offline_models(ModelRc::new(VecModel::from(items)));
     w.set_offline_idle_hint(
-        if loaded {
+        if loaded || rapid_loaded {
             "离线模型运行中（闲置自动释放）"
         } else {
             "离线模型未加载 (0 MB)"
@@ -1722,6 +2038,7 @@ mod tests {
             mpsc::channel().0,
             mpsc::channel().0,
             Arc::new(Mutex::new(NativeCoordinator::new(OfflineModelId::None))),
+            Arc::new(Mutex::new(ocr_rapid::RapidOcrManager::new())),
         );
         for _ in 0..2 {
             show_overlay(&rt, CapturedFrame {

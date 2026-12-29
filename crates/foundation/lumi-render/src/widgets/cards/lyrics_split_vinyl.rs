@@ -5,7 +5,10 @@
 //! 可选侧栏底部播控与进度条，以及无媒体占位；并通过 `content_rect` 向宿主
 //! 报告留给 `lumi-lyrics::LyricsEngine` 的安全歌词绘制区域。
 
-use lumi_core::{config::DesktopWidgets, desktop_layout::WidgetSizeClass};
+use lumi_core::{
+    config::DesktopWidgets,
+    desktop_layout::{WidgetSizeClass, resolve_known_style_variant},
+};
 use windows::{
     Win32::Graphics::Direct2D::{
         Common::{D2D_POINT_2F, D2D_RECT_F},
@@ -178,12 +181,18 @@ pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, data: &Data) -> Result<()
             .unwrap_or(ctx.theme.accent.primary)
     };
     let show_controls = cfg.lyrics_widget_show_controls;
-    let is_vinyl = ctx.style_variant == "vinyl";
+    let resolved = resolve_known_style_variant(9, ctx.style_variant);
+    let is_vinyl = resolved == "vinyl";
+    let spin_rad = if playing && ctx.motion_allowed && data.media_spin_rad.is_finite() {
+        data.media_spin_rad
+    } else {
+        0.0
+    };
     let geo = compute_geometry(
         ctx.size_class,
         ctx.width,
         ctx.height,
-        ctx.style_variant,
+        resolved,
         show_controls,
     );
 
@@ -193,7 +202,7 @@ pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, data: &Data) -> Result<()
             geo.side,
             media,
             accent,
-            data.media_spin_rad,
+            spin_rad,
             playing,
             is_vinyl,
             has_media,
@@ -206,7 +215,7 @@ pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, data: &Data) -> Result<()
             geo.disc_max,
             media,
             accent,
-            data.media_spin_rad,
+            spin_rad,
             playing,
             is_vinyl,
             has_media,

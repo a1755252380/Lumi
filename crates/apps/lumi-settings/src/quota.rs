@@ -138,6 +138,23 @@ impl QuotaPreview {
         let endpoint = endpoint.trim();
         let secret = secret.trim();
         let label = label.trim();
+        if spec.id == "gemini_web" {
+            // 账号选择会写入普通配置，避免将误贴到邮箱栏的会话信息当作账号保存。
+            let slot = endpoint.len() == 1 && endpoint.as_bytes()[0].is_ascii_digit();
+            let email = endpoint.is_ascii() && endpoint.len() <= 254
+                && !endpoint.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control() || b"=;:".contains(&b))
+                && endpoint.split_once('@').is_some_and(|(user, domain)| {
+                    !user.is_empty() && !domain.is_empty() && !domain.contains('@')
+                });
+            if !endpoint.is_empty() && !slot && !email {
+                return Err("请选择 Google 账号或填写完整邮箱，Cookie 只填在登录栏".into());
+            }
+            if secret.is_empty() || secret.len() > 32768 || !secret.bytes().all(|b| (32..127).contains(&b))
+                || !secret.contains('=')
+            {
+                return Err("请填写一行有效的 Gemini 登录 Cookie，勿粘贴整段请求".into());
+            }
+        }
         if spec.needs_endpoint && endpoint.is_empty() {
             return Err(
                 if matches!(spec.id, "antigravity_oauth" | "gemini_code_assist") {
@@ -150,7 +167,9 @@ impl QuotaPreview {
         if spec.needs_secret && secret.is_empty() {
             return Err("请输入 API Key、Token 或 Cookie".into());
         }
-        let account_label = if label.is_empty() {
+        let account_label = if label.is_empty() && spec.id == "gemini_web" && endpoint.len() == 1 {
+            format!("{} · 账号 {endpoint}", spec.label)
+        } else if label.is_empty() {
             spec.label.to_owned()
         } else {
             label.to_owned()
@@ -613,6 +632,19 @@ fn number(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_rejects_misplaced_secrets_before_writing_or_querying() {
+        let index = PROVIDERS.iter().position(|spec| spec.id == "gemini_web").unwrap();
+        let mut preview = QuotaPreview::default();
+        for verify in [false, true] {
+            for (account, header) in [("SID=fixture", "SID=fixture"), ("10", "SID=fixture"),
+                ("1", "SID=fixture\nOther: value"), ("", "not-a-header")] {
+                assert!(preview.start_connect(index, "", account, header, verify, 0).is_err());
+                assert!(preview.connecting.is_none());
+            }
+        }
+    }
 
     #[test]
     fn codex_cli_can_be_saved_without_capturing_any_credential() {

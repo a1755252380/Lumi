@@ -96,9 +96,9 @@ impl Controller {
             let mut profile = {
                 let state = ctl.state.borrow();
                 let ai = &state.file.config.island.bubble_ai;
-                ai.active_profile()
+                ai.profile_for(&id)
             };
-            if ctl.state.borrow().file.config.island.bubble_ai.preset().id != id
+            if !lumi_core::config::BUBBLE_AI_PRESETS.iter().any(|p| p.id == id)
                 || profile.api_key != s.get_saved_api_key().as_str()
                 || profile.model != s.get_saved_model().as_str()
                 || profile.base_url != s.get_saved_url().as_str() {
@@ -175,6 +175,14 @@ impl Controller {
                     if matches!(form, Form::Desktop | Form::WidgetSwitch) {
                         s.set_form_error(Default::default());
                         if matches!(form, Form::Desktop) {
+                            if ctl
+                                .desktop
+                                .borrow()
+                                .as_ref()
+                                .is_some_and(|sess| sess.has_preview_theme_delta())
+                            {
+                                ctl.material_pending.take();
+                            }
                             ctl.end_desktop(&ui, false);
                         } else {
                             ctl.render(&ui);
@@ -219,6 +227,15 @@ impl Controller {
                     ctl.status(&ui, "已保存");
                 }
                 if matches!(form, Form::Desktop) {
+                    let applied_preview = ctl
+                        .desktop
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|sess| sess.has_preview_theme_delta());
+                    if applied_preview {
+                        ctl.finish_material(&ui);
+                        ctl.render(&ui);
+                    }
                     ctl.end_desktop(&ui, true);
                     return;
                 }
@@ -324,6 +341,19 @@ fn isolated_channel_draft_round_trip_and_window_sizes() {
             .model,
         "demo-model"
     );
+    let original = s.get_channel_id();
+    s.invoke_bubble_ai_select_provider("deepseek".into());
+    assert_eq!(s.get_channel_id(), "deepseek");
+    s.set_bubble_ai_model_input("other-model".into());
+    s.invoke_save_channel();
+    wait();
+    let saved = AppConfig::load(&path).unwrap().island.bubble_ai;
+    assert_eq!(saved.provider, original.as_str());
+    assert_eq!(saved.profile_for("deepseek").model, "other-model");
+    s.invoke_toggle_default_model("deepseek".into());
+    assert_eq!(ctl.state.borrow().file.config.island.bubble_ai.provider, "deepseek");
+    s.invoke_toggle_default_model("deepseek".into());
+    assert!(ctl.state.borrow().file.config.island.bubble_ai.provider.is_empty());
     ui.hide().unwrap();
     fs::remove_file(&path).unwrap();
     let _ = fs::remove_dir(&dir);

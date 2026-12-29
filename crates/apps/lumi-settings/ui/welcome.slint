@@ -1,0 +1,329 @@
+import { Theme, QuietButton } from "@aether-ui";
+import { IconDisplay, IconSet } from "@lucide";
+import { Settings } from "settings.slint";
+
+component Caption inherits Text {
+    font-family: Theme.font-sans;
+    font-size: Theme.heading-size;
+    color: Theme.text-secondary;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+component Mark inherits Image {
+    source: @image-url("../../../../assets/icons/lumi-mascot-color.svg");
+    image-fit: contain;
+}
+
+component Dots inherits Rectangle {
+    background: #191925;
+    border-radius: self.height / 2;
+    drop-shadow-blur: Theme.section-gap;
+    drop-shadow-color: Theme.accent-glow;
+    in property <length> gaze;
+    in property <bool> blink;
+    for tint[i] in [#65ecf4, #b7a1ff, #ffc9a4]: Rectangle {
+        width: parent.height * 0.23;
+        height: root.blink ? self.width*0.15 : self.width;
+        animate height { duration: 75ms; }
+        border-radius: self.width / 2;
+        x: (parent.width - self.width)/2 + (i - 1) * self.width * 1.75 + root.gaze;
+        y: (parent.height - self.height)/2;
+        background: tint;
+        drop-shadow-color: tint.transparentize(0.55);
+        drop-shadow-blur: self.width;
+    }
+}
+
+component Apps inherits Rectangle {
+    in property <bool> side;
+    in property <length> unit: 28px;
+    for tint[i] in [#448bdd,#ed7889,#9066d9,#22b7a8]: Rectangle {
+        width: root.unit; height: self.width;
+        border-radius: self.width / 4;
+        x: (parent.width - self.width)/2 + (root.side ? 0px : (i - 1.5)*self.width*1.25);
+        y: (parent.height - self.height)/2 + (root.side ? (i - 1.5)*self.width*1.25 : 0px);
+        background: tint;
+        IconDisplay {
+            x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+            icon: [IconSet.Sparkles, IconSet.Check, IconSet.Music, IconSet.Image][i];
+            size: root.unit*0.62; stroke: white;
+        }
+    }
+}
+
+component Sample inherits Rectangle {
+    in property <int> feature;
+    in property <int> choice;
+    in property <bool> mini;
+    background: mini ? transparent : @linear-gradient(145deg, Theme.tones[0], Theme.tones[5], Theme.tones[4]);
+    border-radius: Theme.panel-radius;
+    clip: true;
+    if !root.mini: Rectangle {
+        x: -parent.width * 0.12; y: parent.height * 0.6;
+        width: parent.width*1.25; height: parent.height;
+        border-radius: parent.height/2;
+        background: Theme.tones[2].transparentize(0.45);
+    }
+    if root.feature == 0 && root.mini: Dots { width: 98px; height: 38px; x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; }
+    if root.feature == 1: Rectangle {
+        width: root.mini ? 112px : 188px; height: root.mini ? 44px : 118px;
+        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+        border-radius: Theme.card-radius; background: Theme.bg-card;
+        Caption {
+            color: Theme.text-primary; font-weight: 600;
+            font-size: root.mini ? Theme.heading-size : Theme.heading-size + 3px;
+            text: root.mini ? "10:24　周二" : ["10:24\n12 月 29 日　星期二", "今天的待办\n✓　整理相册\n○　给绿植浇水","离新年还有\n3 天\n2027 年 1 月 1 日"][root.choice];
+        }
+    }
+    if root.feature == 2 || root.feature == 4: Rectangle {
+        property <bool> side: root.feature == 2 && !root.mini && root.choice != 0;
+        width: self.side ? 44px : root.feature == 4 ? parent.width : 158px;
+        height: self.side ? 156px : 42px;
+        x: !self.side ? (parent.width - self.width)/2 : root.choice == 1 ? 10px : parent.width - self.width - 10px;
+        y: self.side || root.mini ? (parent.height - self.height)/2 : parent.height - self.height - (root.feature == 4 ? 0px : 10px);
+        border-radius: root.feature == 2 ? Theme.card-radius : 0px;
+        background: root.feature == 2 || root.mini ? Theme.bg-card.transparentize(0.24) :
+            [Colors.transparent, Theme.bg-card.transparentize(0.55), Theme.bg-sidebar.transparentize(0.12)][root.choice];
+        Apps { side: parent.side; unit: root.mini && root.feature == 4 ? 18px : 28px; }
+        if root.feature == 4 && !root.mini: Caption { x: parent.width - 80px; width: 72px; text: "10:24"; color: Theme.text-primary; }
+    }
+    if root.feature == 3: HorizontalLayout {
+        alignment: center; spacing: Theme.item-gap;
+        Mark { width: root.mini ? 40px : 64px; }
+        Rectangle {
+            width: root.mini ? 76px : 326px; height: root.mini ? 34px : 60px;
+            y: (parent.height - self.height)/2; background: Theme.bg-card; border-radius: Theme.card-radius;
+            Caption { font-size: Theme.body-size; color: Theme.text-primary;
+                text: root.mini ? "你好呀！" : ["辛苦啦。想说说今天最累的那件事吗？","电量告急！先给自己充五分钟电吧。","先喝口水，休息五分钟。"][root.choice]; }
+        }
+    }
+    if root.feature == 5: Rectangle {
+        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+        width: root.mini ? 120px : 190px; height: root.mini ? 40px : 120px;
+        border-radius: Theme.card-radius; background: Theme.bg-card;
+        Caption { color: Theme.accent-text; font-weight: 600;
+            text: root.mini ? "译　 序　 星" : ["Take a break.\n休息一下吧。","开机启动顺序\n01　日历\n02　音乐播放器","太阳\n今日牌面"][root.choice]; }
+    }
+}
+
+// 和设置中心共用原生离屏帧，输入必须映射到 720 × 300 的同一画布。
+component LiveIsland inherits Rectangle {
+    Image { width: parent.width; height: parent.height; source: Settings.island-preview-image; image-fit: fill; }
+    TouchArea {
+        property <float> u: self.mouse-x / max(1px,self.width);
+        property <float> v: self.mouse-y / max(1px,self.height);
+        moved => { Settings.island-preview-input("move", self.u, self.v); }
+        changed has-hover => { Settings.island-preview-input(self.has-hover ? "move" : "leave", self.u, self.v); }
+        clicked => { Settings.island-preview-input("click", self.u, self.v); }
+        scroll-event(event) => {
+            Settings.island-preview-input(event.delta-y > 0px ? "wheel-up" : "wheel-down", self.u, self.v);
+            return accept;
+        }
+    }
+    if Settings.island-preview-error != "": QuietButton {
+        x: (parent.width - self.width)/2; y: parent.height/2;
+        label: "预览加载失败，重试"; activated => { Settings.island-preview-input("retry",0,0); }
+    }
+}
+
+export component WelcomeWindow inherits Window {
+    title: "初见微光 · Lumi";
+    icon: @image-url("../../../../assets/icons/lumi-mascot-color.svg");
+    no-frame: true;
+    preferred-width: 960px; preferred-height: 640px;
+    min-width: 680px; min-height: 540px;
+    background: Theme.dark-mode ? @linear-gradient(130deg,#133954,#211e36,#403364)
+        : @linear-gradient(130deg,#c3eeff,#f6f7ff,#e2d4ff,#ffdecc);
+    in-out property <int> step;
+    in-out property <int> feature: -1;
+    in-out property <int> choice;
+    in-out property <bool> opened;
+    in-out property <bool> switched;
+    in-out property <bool> found;
+    in-out property <bool> folded;
+    in-out property <bool> menu;
+    in-out property <bool> manual;
+    in-out property <bool> greeting: true;
+    in-out property <bool> reduced;
+    in-out property <int> demo-phase;
+    callback drag();
+    callback finish(bool);
+    callback explore(int);
+    callback pick(int);
+    callback visit(int);
+    private property <[string]> names: ["灵动岛","桌面组件","Dock 栏","AI 陪伴","任务栏","扩展中心"];
+    private property <[string]> descriptions: ["切换黑色、玻璃和流光外观","预览时钟、待办和倒数日","试试把启动栏放在屏幕侧边","听听同一句话的三种回应","对比透明、毛玻璃和亚克力","体验翻译、开机管理和抽牌"];
+    private property <int> idx: max(0, feature);
+    private property <[string]> prompts: ["选一种灵动岛外观","看看桌面上能放些什么","把常用应用放在哪一边？","如果你说「今天有点累」","对比同一张壁纸下的任务栏","看看扩展能帮你做什么"];
+    private property <[string]> options: ["经典黑","透明玻璃","极简流光","时钟","待办","倒数日","底部","左侧","右侧","温柔","俏皮","简洁","全透明","毛玻璃","亚克力","译影","序曲","星语"];
+    private property <[string]> locations: ["灵动岛 / 外观与布局","桌面组件工作室","桌面美学 / Dock 栏","智脑 / 人格管理","桌面美学 / 任务栏","扩展中心"];
+    private property <[string]> hints: ["深色底衬托三点表情。","让壁纸的颜色透过岛体。","在灵动岛底部加一道渐变光带。","抬眼就能看到时间和日期。","把今天要做的事放在手边。","让重要的日子一直看得见。","常用应用在屏幕下方横向排列。","靠左竖排，给底部留出空间。","靠右竖排，常用应用就在手边。","先听你说，再给你一点鼓励。","用轻松的语气接住你的话。","用短句给出一个小建议。","壁纸延伸到屏幕底部。","淡化图标后的壁纸细节。","增加底色，让图标更容易看清。","框选屏幕文字，查看翻译。","整理开机启动的应用和顺序。","抽一张塔罗牌，看看今天的提示。"];
+    private property <length> stage: min(648px, (self.height - 324px)*2.4);
+    private property <length> mid: self.height/2;
+    private property <duration> motion: reduced ? 0ms : Theme.standard-motion;
+    TouchArea { height: 68px; pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag(); } } }
+    if root.step != 4: HorizontalLayout {
+        x: 26px; y: 16px; height: 40px; width: parent.width - 52px; spacing: Theme.item-gap;
+        Mark { width: 42px; }
+        Caption { text: "Lumi"; font-size: Theme.title-size; font-weight: 700; color: Theme.text-primary; horizontal-alignment: left; horizontal-stretch: 1; }
+        QuietButton { label: Theme.dark-mode ? "浅色" : "深色"; activated => {
+            Theme.dark-mode = !Theme.dark-mode;
+            if root.step == 1 || root.feature == 0 { Settings.island-preview-input("retry",0,0); }
+        } }
+        QuietButton { label: "跳过引导"; activated => { root.finish(true); } }
+    }
+    Rectangle {
+        visible: root.step == 0 || root.step == 4;
+        y: root.step == 4 ? 8px : root.mid - 120px; height: 80px;
+        animate y { duration: root.reduced ? 0ms : 600ms; easing: ease-in-out; }
+        for offset in [-1,1]: Caption {
+            visible: root.step == 0;
+            x: parent.width/2 + offset*165px - 16px; y: 20px + offset*18px;
+            width: 32px; height: 32px; IconDisplay { icon: IconSet.Sparkles; size: 24px; stroke: parent.color; }
+            color: offset == 1 ? Theme.tones[4] : Theme.accent-primary;
+        }
+        Dots { width: 196px; height: 76px; x: (parent.width - self.width)/2;
+            y: root.reduced || root.step != 0 ? 0px : 5px*Math.sin(360deg * (mod(animation-tick(),4s)/4s));
+            blink: !root.reduced && root.step == 0 && mod(animation-tick(),5s) > 4850ms;
+            gaze: look.has-hover ? (look.mouse-x - look.width/2)*0.02 : 0px;
+        }
+        look := TouchArea {}
+        if root.greeting && root.step == 0: Rectangle {
+            x: parent.width/2 + 46px; y: -48px; width: 150px; height: 38px;
+            background: Theme.bg-card.transparentize(0.2); border-radius: Theme.panel-radius;
+            Caption { text: "终于见到你啦！"; font-size: Theme.body-size; }
+        }
+    }
+    if root.step < 4: Caption {
+        y: root.step == 0 ? root.mid + 34px : 65px; height: 56px;
+        text: root.feature >= 0 ? root.names[root.idx] : ["你好，我是微光","我住在屏幕上方","随时都能找到我","接下来，想玩点什么？"][min(3,root.step)];
+        font-size: root.step == 0 ? Theme.title-size*2 : Theme.title-size*1.42;
+        color: Theme.text-primary; font-weight: 700;
+    }
+    if root.step < 4: Caption {
+        y: root.step == 0 ? root.mid + 94px : 120px; height: 32px;
+        text: root.feature >= 0 ? root.prompts[root.idx] : ["让你的桌面，多一点温度。","把鼠标移到灵动岛上，再点击岛内页签切换功能。","右键点击任务栏里的微光图标，选择「打开设置…」。","点开卡片试一试。预览不会更改你的桌面。"][min(3,root.step)];
+    }
+    if root.step == 1: Rectangle {
+        x: (parent.width - self.width)/2; y: 162px; width: root.stage; height: self.width / 2.4;
+        background: Theme.bg-card.transparentize(0.4); border-radius: Theme.panel-radius;
+        LiveIsland {}
+        if !Settings.island-preview-open && Settings.island-preview-error == "": Caption {
+            y: 60px; height: 36px; text: "↑　试着靠近我"; font-size: Theme.body-size;
+        }
+        HorizontalLayout {
+            y: parent.height + 8px; height: 34px; alignment: center; spacing: Theme.section-gap;
+            Caption { text: root.opened ? "已展开灵动岛" : "等待展开"; color: root.opened ? Theme.accent-text : Theme.text-secondary; }
+            Caption { text: root.switched ? "已切换功能" : "等待切换"; color: root.switched ? Theme.accent-text : Theme.text-secondary; }
+            QuietButton { label: Settings.island-preview-open ? "切换功能" : "展开"; activated => { Settings.island-preview-input("demo",0,0); } }
+        }
+    }
+    if root.step == 2: Rectangle {
+        width: root.stage; height: self.width/2.4; x: (parent.width - self.width)/2; y: 162px;
+        border-radius: Theme.panel-radius; background: @linear-gradient(135deg,Theme.tones[0],Theme.tones[5]);
+        Caption { x: 28px; y: 20px; width: 120px; height: 52px; font-size: Theme.title-size*1.5; text: "10:24"; color: Theme.bg-card; }
+        Rectangle { y: parent.height - 50px; height: 50px; background: Theme.bg-card.transparentize(0.15);
+            Apps {}
+            QuietButton { x: parent.width - 184px; y: 8px; width: 60px; height: 34px; label: "隐藏项"; activated => { root.manual = true; root.menu = false; root.folded = !root.folded; } }
+            Caption { x: parent.width - 74px; width: 70px; text: "10:24"; }
+        }
+        tr := Rectangle {
+            width: 40px; height: 40px; x: parent.width - (root.folded ? 170px : 118px);
+            y: parent.height - (root.folded ? 98px : 45px); background: Theme.bg-card;
+            border-radius: Theme.control-radius; border-width: tray-key.has-focus ? 3px : 2px; border-color: Theme.accent-primary;
+            Mark { width: parent.width; height: parent.height; }
+            accessible-role: button;
+            accessible-label: "微光托盘图标";
+            accessible-action-default => { root.manual = true; root.menu = true; root.found = false; }
+            tray-key := FocusScope {
+                key-pressed(event) => {
+                    if event.text == Key.Return || event.text == " " {
+                        root.manual = true; root.menu = true; root.found = false;
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                pointer-event(e) => { if e.kind == PointerEventKind.up { root.manual = true; root.found = false; root.menu = true; } }
+            }
+        }
+        if root.menu: QuietButton {
+            x: tr.x - 96px; y: tr.y - 44px; width: 144px; height: 38px;
+            label: "打开设置…"; activated => { root.manual = true; root.found = true; root.menu = false; }
+        }
+        if !root.manual && !root.reduced: IconDisplay {
+            x: tr.x + (root.demo-phase == 0 ? -112px : 26px); y: tr.y + (root.demo-phase == 2 ? -32px : 22px);
+            size: 18px; icon: IconSet.MousePointer2; stroke: Theme.text-primary;
+            animate x, y { duration: 650ms; }
+        }
+        if root.found: Rectangle {
+            width: 240px; height: 100px; x: (parent.width - self.width)/2; y: 22px;
+            background: Theme.bg-card; border-radius: Theme.card-radius;
+            Caption { text: "微光 · 设置中心\n灵动岛 / 外观与布局"; }
+        }
+        Caption { y: parent.height + 12px; height: 32px;
+            text: root.found ? "找到设置了！在偏好 / 数据与维护中可以重看引导。" : "没看到微光？点一下任务栏的「隐藏项」，看看隐藏的图标。"; }
+    }
+    if root.step == 3 && root.feature < 0: Rectangle {
+        width: min(780px,parent.width - 48px); x: (parent.width - self.width)/2;
+        y: 164px; height: min(328px,root.height - 266px);
+        for name[i] in root.names: Rectangle {
+            x: mod(i,3) * (parent.width + Theme.item-gap)/3; y: floor(i/3)*(parent.height + Theme.item-gap)/2;
+            width: (parent.width - 2*Theme.item-gap)/3; height: (parent.height - Theme.item-gap)/2;
+            background: hit.has-hover ? Theme.bg-card : Theme.bg-card.transparentize(0.27);
+            border-radius: Theme.panel-radius; border-width: key.has-focus ? 2px : 1px; border-color: hit.has-hover || key.has-focus ? Theme.accent-primary : Theme.bg-card;
+            animate background { duration: root.motion; }
+            Sample { mini: true; feature: i; y: 0px; height: parent.height*0.54; }
+            Caption { text: name; y: parent.height*0.54; height: 25px; font-weight: 600; color: Theme.text-primary; }
+            Caption { text: root.descriptions[i]; y: parent.height*0.54 + 26px; height: 23px; font-size: Theme.body-size; }
+            accessible-role: button;
+            accessible-label: name;
+            accessible-action-default => { root.explore(i); }
+            key := FocusScope {
+                key-pressed(event) => {
+                    if event.text == Key.Return || event.text == " " {
+                        if !event.repeat { root.explore(i); }
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            hit := TouchArea { mouse-cursor: pointer; clicked => { root.explore(i); } }
+        }
+    }
+    if root.feature >= 0: Rectangle {
+        x: (parent.width - self.width)/2; y: 160px;
+        width: min(600px,(root.height - 374px)*2.4); height: self.width/2.4;
+        Sample { feature: root.idx; choice: root.choice; }
+        if root.feature == 0: LiveIsland {}
+        HorizontalLayout {
+            y: parent.height + 10px; height: 34px; alignment: center; spacing: Theme.item-gap;
+            for j in 3: QuietButton { label: root.options[root.idx*3+j]; emphasized: root.choice == j; activated => { root.pick(j); } }
+        }
+        Caption { y: parent.height + 46px; height: 26px; text: root.hints[root.idx*3+root.choice]; color: Theme.text-primary; }
+        Caption { y: parent.height + 72px; height: 24px; text: "模拟体验　·　设置入口　" + root.locations[root.idx]; font-size: Theme.body-size; }
+    }
+    if root.step < 4: Rectangle {
+        y: parent.height - 80px; height: 48px;
+        if root.step > 0: QuietButton {
+            x: 34px; width: 128px; height: 40px;
+            label: root.feature >= 0 ? "←　继续探索" : "←　上一步";
+            activated => { if root.feature >= 0 { root.explore(-1); } else { root.visit(root.step - 1); } }
+        }
+        if root.feature < 0: HorizontalLayout {
+            width: 70px; x: (parent.width - self.width)/2; y: root.step == 0 ? 42px : 16px;
+            spacing: 7px; height: 7px;
+            for j in 4: Rectangle { width: root.step == j ? 24px : 7px; border-radius: 4px;
+                background: root.step == j ? Theme.accent-text : Theme.text-secondary.transparentize(0.65); }
+        }
+        QuietButton {
+            x: root.step == 0 ? (parent.width - self.width)/2 : parent.width - self.width - 34px;
+            y: root.step == 0 ? -20px : 0px; width: 154px; height: 44px;
+            label: root.step == 0 ? "认识一下　→" : root.step == 3 ? "开始使用　→" : "下一步　→"; emphasized: true;
+            activated => { if root.step == 3 { root.finish(false); } else { root.visit(root.step+1); } }
+        }
+    }
+}

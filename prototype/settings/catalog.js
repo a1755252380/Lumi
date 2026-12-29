@@ -1,5 +1,5 @@
 const currentSettings = typeof document !== "undefined" && document.body?.hasAttribute("data-current");
-const prototypeVersion = currentSettings ? "3.2.4" : "1.8.0";
+const prototypeVersion = currentSettings ? "3.2.6" : "1.8.0";
 const groups = [
   [
     "灵动岛",

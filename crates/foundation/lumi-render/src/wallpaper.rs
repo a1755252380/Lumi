@@ -25,6 +25,9 @@ use windows::{
 };
 
 use crate::canvas::Canvas;
+#[path = "wallpaper_monitor.rs"]
+mod monitor;
+pub use monitor::{MonitorScope, monitor_generation, monitor_scope};
 
 /// 卡片在显示器完整屏幕坐标系（DIP）中的采样视口。
 #[derive(Clone, Copy, Debug)]
@@ -62,7 +65,6 @@ struct GlobalState {
     last_check: Option<Instant>,
     key: Option<WallpaperKey>,
     baked: Option<Arc<BakedWallpaper>>,
-    next_gen: u64,
     live_check: Option<(Instant, bool)>,
 }
 
@@ -74,7 +76,6 @@ fn state() -> &'static Mutex<GlobalState> {
             last_check: None,
             key: None,
             baked: None,
-            next_gen: 1,
             live_check: None,
         })
     })
@@ -194,22 +195,34 @@ pub(crate) fn fill_refracted_wallpaper_geometry(
 }
 
 /// 只有无界组件也需要采样时，后台预热现有壁纸缓存。轮询仅比较代次，不在 UI 线程解码。
-pub fn contrast_generation(size:[f32;2])->u64{
-    static LOADING:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+pub fn contrast_generation(size: [f32; 2]) -> u64 {
+    if let Some(image) = monitor::active() {
+        return image.map_or(0, |b| b.generation);
+    }
+    static LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     use std::sync::atomic::Ordering;
-    let Ok(cache)=state().try_lock() else{return LOADING_GENERATION};
-    let generation=cache.baked.as_ref().map_or(0,|b|b.generation);
-    let stale=cache.last_check.is_none_or(|t|t.elapsed()>=Duration::from_secs(5));
+    let Ok(cache) = state().try_lock() else {
+        return LOADING_GENERATION;
+    };
+    let generation = cache.baked.as_ref().map_or(0, |b| b.generation);
+    let stale = cache
+        .last_check
+        .is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
     drop(cache);
-    if stale && !LOADING.swap(true,Ordering::AcqRel){
-        let result=std::thread::Builder::new().name("lumi-widget-wallpaper".into()).spawn(move||{
-            let _=acquire_baked(size);
-            LOADING.store(false,Ordering::Release);
-        });
-        if result.is_err(){LOADING.store(false,Ordering::Release);}
+    if stale && !LOADING.swap(true, Ordering::AcqRel) {
+        let result = std::thread::Builder::new()
+            .name("lumi-widget-wallpaper".into())
+            .spawn(move || {
+                let _ = acquire_baked(size);
+                LOADING.store(false, Ordering::Release);
+            });
+        if result.is_err() {
+            LOADING.store(false, Ordering::Release);
+        }
     }
     generation
 }
+
 pub const LOADING_GENERATION:u64=u64::MAX;
 
 /// 采样卡片正下方 9×9 局部壁纸网格，返回中位数/P10/P90 WCAG 亮度、高频纹理复杂度、综合干扰度与环境主色。
@@ -217,7 +230,10 @@ pub fn sample_local_wallpaper(
     vp: WallpaperViewport,
     dimensions: [f32; 2],
 ) -> Option<crate::surface::LocalWallpaperSample> {
-    let image = Arc::clone(state().lock().ok()?.baked.as_ref()?);
+    let image = match monitor::active() {
+        Some(image) => image?,
+        None => Arc::clone(state().lock().ok()?.baked.as_ref()?),
+    };
     Some(sample_local_from_baked(&image, vp, dimensions))
 }
 
@@ -303,6 +319,9 @@ fn sample_local_from_baked(
 }
 
 fn acquire_baked(monitor_size: [f32; 2]) -> Option<Arc<BakedWallpaper>> {
+    if let Some(image) = monitor::active() {
+        return image;
+    }
     let aspect = (monitor_size[0] / monitor_size[1].max(1.0)).clamp(0.5, 4.0);
     let aspect_q = (aspect * 100.0).round() as u32;
     let now = Instant::now();
@@ -318,17 +337,7 @@ fn acquire_baked(monitor_size: [f32; 2]) -> Option<Arc<BakedWallpaper>> {
         }
     }
 
-    let path = query_wallpaper_path();
-    let meta = (!path.is_empty()).then(|| std::fs::metadata(&path).ok()).flatten();
-    let modified = meta.as_ref().and_then(|m| m.modified().ok());
-    let len = meta.as_ref().map_or(0, |m| m.len());
-    let key = WallpaperKey {
-        path: path.clone(),
-        modified,
-        len,
-        aspect_q,
-    };
-
+    let key = wallpaper_key(query_wallpaper_path(), monitor_size);
     {
         let mut guard = state().lock().ok()?;
         guard.last_check = Some(now);
@@ -337,16 +346,35 @@ fn acquire_baked(monitor_size: [f32; 2]) -> Option<Arc<BakedWallpaper>> {
         }
     }
 
+    let baked = bake(&key, monitor_size);
+    let mut guard = state().lock().ok()?;
+    guard.key = Some(key);
+    guard.baked = baked.clone();
+    baked
+}
+
+fn wallpaper_key(path: String, monitor_size: [f32; 2]) -> WallpaperKey {
+    let aspect_q =
+        ((monitor_size[0] / monitor_size[1].max(1.)).clamp(0.5, 4.) * 100.).round() as u32;
+
+    let meta = (!path.is_empty())
+        .then(|| std::fs::metadata(&path).ok())
+        .flatten();
+    let modified = meta.as_ref().and_then(|m| m.modified().ok());
+    let len = meta.as_ref().map_or(0, |m| m.len());
+    WallpaperKey {
+        path,
+        modified,
+        len,
+        aspect_q,
+    }
+}
+
+fn bake(key: &WallpaperKey, monitor_size: [f32; 2]) -> Option<Arc<BakedWallpaper>> {
+    let aspect = (monitor_size[0] / monitor_size[1].max(1.0)).clamp(0.5, 4.0);
     let tex_w = 480u32;
     let tex_h = ((tex_w as f32 / aspect).round() as u32).clamp(180, 540);
-    let Some(base_rgb) = load_scaled_wallpaper_rgb(&path, tex_w, tex_h) else {
-        if let Ok(mut guard) = state().lock() {
-            guard.key = Some(key);
-            guard.baked = None;
-        }
-        return None;
-    };
-
+    let base_rgb = load_scaled_wallpaper_rgb(&key.path, tex_w, tex_h)?;
     let scale_ratio = tex_w as f32 / monitor_size[0].max(640.0);
     // 严格对齐原型 CSS：
     // glass: blur(18px) saturate(165% dark / 175% light)
@@ -364,17 +392,15 @@ fn acquire_baked(monitor_size: [f32; 2]) -> Option<Arc<BakedWallpaper>> {
         saturate_to_bgra(&blurred_mica, 1.20),
     ];
 
-    let mut guard = state().lock().ok()?;
-    let generation = guard.next_gen;
-    guard.next_gen = guard.next_gen.wrapping_add(1).max(1);
+    // 多屏设备纹理与旧全局缓存共用代号空间，避免同版本误命中。
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let generation = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let arc = Arc::new(BakedWallpaper {
         generation,
         width: tex_w,
         height: tex_h,
         variants,
     });
-    guard.key = Some(key);
-    guard.baked = Some(Arc::clone(&arc));
     Some(arc)
 }
 

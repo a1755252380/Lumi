@@ -248,6 +248,8 @@ pub struct DesktopWidgetsModule {
     config: DesktopWidgets,
     particles_mode: String,
     glass_intensity: u32,
+    widget_light: bool,
+    app_light: bool,
     light_override: Option<bool>,
     monitors: Vec<Monitor>,
     last_bounds: Option<Instant>,
@@ -296,6 +298,18 @@ pub struct DesktopWidgetsModule {
     last_particle_frame: Option<Instant>,
     time_sample: Option<(Instant, [u16; 6])>,
     particles: Vec<Particle>,
+    focus_running: bool,
+    focus_remaining_secs: u32,
+    focus_last_tick: Option<Instant>,
+    focus_is_break: bool,
+    ai_quota_platforms: Vec<widgets::AiQuotaPlatformSnapshot>,
+    ai_quota_active_idx: [usize; desktop_layout::CAPACITY],
+    ai_quota_overview: [bool; desktop_layout::CAPACITY],
+    parcel_items: Vec<widgets::ParcelItemSnapshot>,
+    parcel_active_idx: [usize; desktop_layout::CAPACITY],
+    parcel_carrier_filter: [String; desktop_layout::CAPACITY],
+    parcel_list_mode: [bool; desktop_layout::CAPACITY],
+    mail: Option<widgets::MailWidgetSnapshot>,
     dirty: bool,
 }
 
@@ -421,6 +435,8 @@ impl Default for DesktopWidgetsModule {
             config: DesktopWidgets::default(),
             particles_mode: "off".into(),
             glass_intensity: 65,
+            widget_light: false,
+            app_light: theme::is_apps_light_theme(),
             light_override: None,
             monitors: Vec::new(),
             last_bounds: None,
@@ -434,7 +450,7 @@ impl Default for DesktopWidgetsModule {
             },
             editing: false,
             fullscreen: false,
-            motion: Default::default(),
+            motion: [Motion::default(); desktop_layout::CAPACITY],
             chrome_alpha: [0.0; desktop_layout::CAPACITY],
             chrome_hover: [ChromeHover::default(); desktop_layout::CAPACITY],
             hovered_hit: None,
@@ -474,6 +490,18 @@ impl Default for DesktopWidgetsModule {
             last_particle_frame: None,
             time_sample: None,
             particles: Vec::new(),
+            focus_running: false,
+            focus_remaining_secs: 25 * 60,
+            focus_last_tick: None,
+            focus_is_break: false,
+            ai_quota_platforms: Vec::new(),
+            ai_quota_active_idx: [0; desktop_layout::CAPACITY],
+            ai_quota_overview: [false; desktop_layout::CAPACITY],
+            parcel_items: Vec::new(),
+            parcel_active_idx: [0; desktop_layout::CAPACITY],
+            parcel_carrier_filter: std::array::from_fn(|_| "all".to_string()),
+            parcel_list_mode: [false; desktop_layout::CAPACITY],
+            mail: None,
             dirty: false,
         }
     }
@@ -533,7 +561,7 @@ impl DesktopWidgetsModule {
 
     fn teardown(&mut self) {
         self.cancel_gesture();
-        self.motion = Default::default();
+        self.motion = [Motion::default(); desktop_layout::CAPACITY];
         self.chrome_alpha = [0.0; desktop_layout::CAPACITY];
         self.chrome_hover = [ChromeHover::default(); desktop_layout::CAPACITY];
         self.hovered_hit = None;
@@ -569,6 +597,11 @@ impl DesktopWidgetsModule {
             return;
         }
         self.last_bounds = Some(now);
+        // 沿用显示器轮询，不增加常驻计时器。静态卡片在系统切换和睡眠恢复后同样失效。
+        self.app_light = theme::is_apps_light_theme();
+        let next = widgets::base_light(&self.config.theme_mode, self.app_light, self.light_override, unsafe { GetLocalTime() }.wHour);
+        self.dirty |= self.widget_light != next;
+        self.widget_light = next;
         let editing = desktop_layout::editing();
         if editing != self.editing {
             self.editing = editing;
@@ -684,7 +717,7 @@ impl DesktopWidgetsModule {
                         particle_target: particle_mon_idx == Some(m_idx),
                         blocks,
                         layout_size: None,
-                        positions: Default::default(),
+                        positions: [Area::default(); desktop_layout::CAPACITY],
                         action_hits: Vec::new(),
                         hit_regions: Vec::new(),
                         passthrough: false,
@@ -1056,11 +1089,176 @@ impl DesktopWidgetsModule {
                 }
             }
             "companion.open_chat" => ctx.emit(LumiEvent::OpenCompanionChat),
+            "focus.toggle" => {
+                if self.focus_remaining_secs == 0 {
+                    let mins = self.config.focus_minutes.max(1);
+                    self.focus_remaining_secs = mins.saturating_mul(60);
+                }
+                self.focus_running = !self.focus_running;
+                self.focus_last_tick = self.focus_running.then(Instant::now);
+                self.dirty = true;
+                self.render();
+            }
+            id if id.starts_with("focus.preset:") => {
+                if let Ok(mins) = id["focus.preset:".len()..].parse::<u32>()
+                    && matches!(mins, 15 | 25 | 45)
+                {
+                    self.config.focus_minutes = mins;
+                    if !self.focus_running {
+                        self.focus_remaining_secs = mins.saturating_mul(60);
+                        self.focus_is_break = false;
+                    }
+                    self.dirty = true;
+                    self.render();
+                    self.persist_config(ctx);
+                }
+            }
+            "water.add_250" => {
+                let today = {
+                    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+                    format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+                };
+                if self.config.water_date != today {
+                    self.config.water_ml = 0;
+                    self.config.water_date = today;
+                }
+                self.config.water_ml = self.config.water_ml.saturating_add(250);
+                self.dirty = true;
+                self.render();
+                self.persist_config(ctx);
+            }
             id if id.starts_with("lyrics.seek:") => {
                 if self.lyrics_clock.can_seek && let Ok(ms) = id["lyrics.seek:".len()..].parse::<u64>() {
                     ctx.emit(LumiEvent::MediaControl(MediaControlCommand::Seek(
                         self.lyrics_clock.target(ms as f64 / 1000.0, self.lyrics_prefs.offset_ms),
                     )));
+                }
+            }
+            "aiquota.cycle" => {
+                let len = self.ai_quota_platforms.len();
+                if slot < desktop_layout::CAPACITY && len > 0 {
+                    self.ai_quota_active_idx[slot] = (self.ai_quota_active_idx[slot] + 1) % len;
+                    self.ai_quota_overview[slot] = false;
+                    self.dirty = true;
+                    self.render();
+                }
+            }
+            "aiquota.toggle_overview" => {
+                if slot < desktop_layout::CAPACITY {
+                    self.ai_quota_overview[slot] = !self.ai_quota_overview[slot];
+                    self.dirty = true;
+                    self.render();
+                }
+            }
+            "aiquota.prev" | "aiquota.next" => {
+                let len = self.ai_quota_platforms.len();
+                if slot < desktop_layout::CAPACITY && len > 0 {
+                    let cur = self.ai_quota_active_idx[slot] % len;
+                    self.ai_quota_active_idx[slot] = if action_id == "aiquota.next" {
+                        (cur + 1) % len
+                    } else {
+                        (cur + len - 1) % len
+                    };
+                    self.ai_quota_overview[slot] = false;
+                    self.dirty = true;
+                    self.render();
+                }
+            }
+            id if id.starts_with("aiquota.select:") => {
+                let len = self.ai_quota_platforms.len();
+                if slot < desktop_layout::CAPACITY
+                    && let Ok(idx) = id["aiquota.select:".len()..].parse::<usize>()
+                    && idx < len
+                {
+                    self.ai_quota_active_idx[slot] = idx;
+                    self.ai_quota_overview[slot] = false;
+                    self.dirty = true;
+                    self.render();
+                }
+            }
+            "parcel.cycle" => {
+                let len = self.parcel_items.len();
+                if slot < desktop_layout::CAPACITY && len > 0 {
+                    self.parcel_active_idx[slot] = (self.parcel_active_idx[slot] + 1) % len;
+                    self.parcel_list_mode[slot] = false;
+                    self.dirty = true;
+                    self.render();
+                }
+            }
+            "parcel.toggle_list" => {
+                if slot < desktop_layout::CAPACITY {
+                    self.parcel_list_mode[slot] = !self.parcel_list_mode[slot];
+                    self.dirty = true;
+                    self.render();
+                }
+            }
+            id if id.starts_with("parcel.select:") => {
+                let len = self.parcel_items.len();
+                if slot < desktop_layout::CAPACITY
+                    && let Ok(idx) = id["parcel.select:".len()..].parse::<usize>()
+                    && idx < len
+                {
+                    self.parcel_active_idx[slot] = idx;
+                    self.parcel_list_mode[slot] = false;
+                    self.dirty = true;
+                    self.render();
+                }
+            }
+            id if id.starts_with("parcel.carrier_cycle:") => {
+                let target = &id["parcel.carrier_cycle:".len()..];
+                if slot < desktop_layout::CAPACITY && !self.parcel_items.is_empty() {
+                    let group: Vec<usize> = self
+                        .parcel_items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| p.carrier_short == target)
+                        .map(|(i, _)| i)
+                        .collect();
+                    if !group.is_empty() {
+                        let cur = self.parcel_active_idx[slot];
+                        let next = match group.iter().position(|&i| i == cur) {
+                            Some(pos) => group[(pos + 1) % group.len()],
+                            None => group[0],
+                        };
+                        self.parcel_active_idx[slot] = next;
+                        self.parcel_list_mode[slot] = false;
+                        self.dirty = true;
+                        self.render();
+                    }
+                }
+            }
+            "parcel.same_carrier_prev" | "parcel.same_carrier_next" => {
+                let len = self.parcel_items.len();
+                if slot < desktop_layout::CAPACITY && len > 0 {
+                    let cur = self.parcel_active_idx[slot] % len;
+                    let cur_short = &self.parcel_items[cur].carrier_short;
+                    let group: Vec<usize> = self
+                        .parcel_items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| &p.carrier_short == cur_short)
+                        .map(|(i, _)| i)
+                        .collect();
+                    if !group.is_empty() {
+                        let pos = group.iter().position(|&i| i == cur).unwrap_or(0);
+                        let g_len = group.len();
+                        self.parcel_active_idx[slot] = if action_id == "parcel.same_carrier_next" {
+                            group[(pos + 1) % g_len]
+                        } else {
+                            group[(pos + g_len - 1) % g_len]
+                        };
+                        self.parcel_list_mode[slot] = false;
+                        self.dirty = true;
+                        self.render();
+                    }
+                }
+            }
+            id if id.starts_with("parcel.filter:") => {
+                let short = &id["parcel.filter:".len()..];
+                if slot < desktop_layout::CAPACITY {
+                    self.parcel_carrier_filter[slot] = short.to_string();
+                    self.dirty = true;
+                    self.render();
                 }
             }
             _ => {}
@@ -1342,9 +1540,8 @@ impl DesktopWidgetsModule {
             self.recompute_layouts();
         }
 
-        let light = self
-            .light_override
-            .unwrap_or_else(theme::is_apps_light_theme);
+        let light = self.light_override.unwrap_or(self.app_light);
+        let widget_light = widgets::base_light(&self.config.theme_mode, self.app_light, self.light_override, unsafe { GetLocalTime() }.wHour);
         let weather = self.weather.as_ref();
         let devices = &self.devices;
         let companion = &self.companion;
@@ -1412,6 +1609,22 @@ impl DesktopWidgetsModule {
         };
         let glass_intensity = self.glass_intensity;
         let hover_pointer = self.hover_pointer;
+        let system_reduced_motion = widgets::motion::system_prefers_reduced_motion();
+        let focus_snapshot = widgets::FocusWidgetSnapshot {
+            task: self.config.focus_task.clone(),
+            total_seconds: self.config.focus_minutes.max(1).saturating_mul(60),
+            remaining_seconds: self.focus_remaining_secs,
+            running: self.focus_running,
+            is_break: self.focus_is_break,
+        };
+        let ai_quota_platforms = &self.ai_quota_platforms;
+        let ai_quota_active_idx = self.ai_quota_active_idx;
+        let ai_quota_overview = self.ai_quota_overview;
+        let parcel_items = &self.parcel_items;
+        let parcel_active_idx = self.parcel_active_idx;
+        let parcel_carrier_filter = &self.parcel_carrier_filter;
+        let parcel_list_mode = self.parcel_list_mode;
+        let mail_ref = self.mail.as_ref();
         let visible = !self.editing && !(self.fullscreen && self.config.fullscreen_pause);
 
         let Some(device) = self.device.as_ref() else {
@@ -1429,6 +1642,7 @@ impl DesktopWidgetsModule {
                 canvas_item.work
             };
             let dpi = canvas_item.window.dpi();
+            let _scope = lumi_render::wallpaper::monitor_scope(monitor_full, canvas_item.dpi);
             let dip_factor = 96.0 / dpi.max(1) as f32;
             let monitor_size = [
                 ((monitor_full.right - monitor_full.left) as f32 * dip_factor).max(1.0),
@@ -1459,6 +1673,21 @@ impl DesktopWidgetsModule {
                         if area.w <= 0.0 || area.h <= 0.0 {
                             continue;
                         }
+                        let ai_quota_snap = (cfg.kind(i) == desktop_layout::AIQUOTA_WIDGET_INDEX
+                            && !ai_quota_platforms.is_empty())
+                        .then(|| widgets::AiQuotaWidgetSnapshot {
+                            platforms: ai_quota_platforms.clone(),
+                            active_index: ai_quota_active_idx[i] % ai_quota_platforms.len(),
+                            overview_mode: ai_quota_overview[i],
+                        });
+                        let parcel_snap = (cfg.kind(i) == desktop_layout::PARCEL_WIDGET_INDEX
+                            && !parcel_items.is_empty())
+                        .then(|| widgets::ParcelWidgetSnapshot {
+                            items: parcel_items.clone(),
+                            active_index: parcel_active_idx[i] % parcel_items.len(),
+                            carrier_filter: parcel_carrier_filter[i].clone(),
+                            list_mode: parcel_list_mode[i],
+                        });
                         let data = widgets::Data {
                             media,
                             media_progress,
@@ -1473,7 +1702,12 @@ impl DesktopWidgetsModule {
                             weather,
                             devices,
                             companion: Some(companion),
+                            focus: Some(&focus_snapshot),
+                            ai_quota: ai_quota_snap.as_ref(),
+                            parcel: parcel_snap.as_ref(),
+                            mail: mail_ref,
                             now: None,
+                            ..Default::default()
                         };
                         let [w, h] = cfg.base_size(i);
                         let is_active_op = dragging_idx == Some(i) || resizing_idx == Some(i);
@@ -1514,13 +1748,23 @@ impl DesktopWidgetsModule {
                                 (py - origin[1]) / scale,
                             ])
                         });
+                        let motion_allowed = widgets::motion::MotionPolicy {
+                            user_enabled: cfg.effective_motion_enabled(i, system_reduced_motion),
+                            system_reduced_motion,
+                            visible,
+                            fullscreen_paused: self.fullscreen && self.config.fullscreen_pause,
+                            editor_active: self.editing,
+                        }
+                        .allows_motion();
                         let frame_state = widgets::WidgetFrameState {
                             hover: hover_val,
                             wallpaper,
                             pointer_local,
                             glass_intensity,
                             live_wallpaper,
+                            motion_allowed,
                         };
+                        let light = widget_light;
                         let mut card_actions = Vec::new();
                         canvas.with_translation(origin[0], origin[1], || {
                             canvas.with_jelly_transform(0., 0., scale, scale, 0., 0., || {
@@ -1556,10 +1800,7 @@ impl DesktopWidgetsModule {
                                         let duration_secs = media_progress
                                             .map(|p| p.duration_seconds as f32)
                                             .filter(|d| d.is_finite() && *d > 0.0);
-                                        let resolved_light = match cfg.resolved_theme_mode(i) {
-                                            Some(v) => v,
-                                            None => light,
-                                        };
+                                        let resolved_light = widgets::widget_light(&cfg, i, light, wallpaper);
                                         if lyrics_ref.is_none() {
                                             let status = if !playing { "播放已暂停" }
                                                 else if lyrics_elapsed_secs < 4.0 { "正在匹配歌词…" }
@@ -1724,7 +1965,7 @@ impl FeatureModule for DesktopWidgetsModule {
             self.hover_pointer = None;
             self.chrome_alpha.fill(0.);
             self.chrome_hover = [ChromeHover::default(); desktop_layout::CAPACITY];
-            self.motion = Default::default();
+            self.motion = [Motion::default(); desktop_layout::CAPACITY];
         }
         self.config = config.widgets.clone();
         if config.widgets.lyrics_widget_style != "fluid" || !config.widgets.enabled {
@@ -1882,8 +2123,39 @@ impl FeatureModule for DesktopWidgetsModule {
                 self.weather_code = Some(weather.code);
                 self.dirty = true;
             }
+            LumiEvent::QuotaUpdated(snaps) => {
+                self.ai_quota_platforms = build_ai_quota_platforms(snaps);
+                let len = self.ai_quota_platforms.len();
+                for idx in &mut self.ai_quota_active_idx {
+                    *idx = if len == 0 { 0 } else { *idx % len };
+                }
+                self.dirty |= self.config.enabled && self.config.shows(desktop_layout::AIQUOTA_WIDGET_INDEX);
+            }
+            LumiEvent::MailboxUpdated(preview) => {
+                let account_label = preview
+                    .accounts
+                    .get(preview.account_index)
+                    .cloned()
+                    .unwrap_or_default();
+                let unread_count = preview.entries.len() as u32;
+                let latest_subject = preview
+                    .entries
+                    .first()
+                    .map(|e| e.subject.clone())
+                    .unwrap_or_default();
+                self.mail = Some(widgets::MailWidgetSnapshot {
+                    account_label,
+                    unread_count,
+                    latest_subject,
+                    authorized: !preview.unavailable,
+                });
+                self.dirty |= self.config.enabled && self.config.shows(desktop_layout::MAIL_WIDGET_INDEX);
+            }
             LumiEvent::WallpaperThemeChanged(light) => {
                 self.light_override = *light;
+                if light.is_none() {
+                    self.app_light = theme::is_apps_light_theme();
+                }
                 self.dirty = true;
             }
             LumiEvent::CompanionStatus {
@@ -2252,8 +2524,9 @@ impl FeatureModule for DesktopWidgetsModule {
                 self.dirty = true;
             }
             if !live_wallpaper {
-                let current =
-                    lumi_render::wallpaper::contrast_generation(self.canvases[0].screen_dip());
+                let current = self.canvases.iter().fold(0u64, |v, c| {
+                    v.rotate_left(7) ^ lumi_render::wallpaper::monitor_generation(c.full, c.dpi)
+                });
                 if current != lumi_render::wallpaper::LOADING_GENERATION
                     && current != self.wallpaper_generation
                 {
@@ -2924,4 +3197,234 @@ mod tests {
         assert!(module.canvases.is_empty() && module.device.is_none());
         assert!(!unsafe { IsWindow(hwnd) }.as_bool());
     }
+
+    #[test]
+    fn builds_multi_platform_ai_quota_snapshots() {
+        use lumi_core::event::{QuotaBalanceDetails, QuotaSnapshot, QuotaStatus};
+
+        let snaps = vec![
+            QuotaSnapshot {
+                provider: "antigravity".into(),
+                source_account: "Work".into(),
+                account_label: "Work · Claude/GPT 本周".into(),
+                used: 50.0,
+                limit: 100.0,
+                unit: "%".into(),
+                reset_at: Some("01-03 05:01".into()),
+                window_seconds: Some(604_800),
+                balance_details: None,
+                status: QuotaStatus::Ok,
+                accent_rgb: Some([78, 139, 255]),
+            },
+            QuotaSnapshot {
+                provider: "antigravity".into(),
+                source_account: "Work".into(),
+                account_label: "Work · Gemini 5 小时".into(),
+                used: 23.0,
+                limit: 100.0,
+                unit: "%".into(),
+                reset_at: Some("12-30 06:41".into()),
+                window_seconds: Some(18_000),
+                balance_details: None,
+                status: QuotaStatus::Ok,
+                accent_rgb: None,
+            },
+            QuotaSnapshot {
+                provider: "deepseek".into(),
+                source_account: "DeepSeek".into(),
+                account_label: "DeepSeek".into(),
+                used: 9.16,
+                limit: 0.0,
+                unit: "CNY".into(),
+                reset_at: None,
+                window_seconds: None,
+                balance_details: Some(QuotaBalanceDetails {
+                    granted: Some(0.0),
+                    topped_up: Some(9.16),
+                }),
+                status: QuotaStatus::Ok,
+                accent_rgb: None,
+            },
+        ];
+
+        let platforms = build_ai_quota_platforms(&snaps);
+        assert_eq!(platforms.len(), 2);
+        assert_eq!(platforms[0].label, "Work");
+        match &platforms[0].kind {
+            widgets::AiQuotaPlatformKind::Rings { rows } => {
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0].name, "Claude/GPT 本周");
+                assert_eq!(rows[0].remaining_pct, 50);
+                assert_eq!(rows[1].name, "Gemini 5 小时");
+                assert_eq!(rows[1].remaining_pct, 77);
+            }
+            _ => panic!("expected rings"),
+        }
+        assert_eq!(platforms[1].label, "DeepSeek");
+        match &platforms[1].kind {
+            widgets::AiQuotaPlatformKind::Balance {
+                currency,
+                symbol,
+                total,
+                gift,
+                topup,
+                low_warning,
+            } => {
+                assert_eq!(currency, "CNY");
+                assert_eq!(symbol, "¥");
+                assert_eq!(total, "9.16");
+                assert_eq!(gift, "0.00");
+                assert_eq!(topup, "9.16");
+                assert!(!low_warning);
+            }
+            _ => panic!("expected balance"),
+        }
+    }
+}
+
+/// 将宿主 `QuotaSnapshot` 列表按 `(provider, source_account)` 聚合为桌面组件多平台快照。
+/// 自动区分周期限额圆环与金额计费余额，并剥离疑似敏感字符串。
+fn build_ai_quota_platforms(
+    snaps: &[lumi_core::event::QuotaSnapshot],
+) -> Vec<widgets::AiQuotaPlatformSnapshot> {
+    use lumi_core::event::QuotaStatus;
+
+    let mut groups: Vec<(String, String, Vec<&lumi_core::event::QuotaSnapshot>)> = Vec::new();
+    for item in snaps {
+        if let Some((_, _, list)) = groups
+            .iter_mut()
+            .find(|(p, a, _)| p == &item.provider && a == &item.source_account)
+        {
+            list.push(item);
+        } else {
+            groups.push((
+                item.provider.clone(),
+                item.source_account.clone(),
+                vec![item],
+            ));
+        }
+    }
+
+    let safe_label = |provider: &str, account: &str| -> String {
+        let candidate = if !account.trim().is_empty() {
+            account.trim()
+        } else {
+            provider.trim()
+        };
+        let lower = candidate.to_ascii_lowercase();
+        if candidate.is_empty()
+            || lower.contains('@')
+            || lower.contains("sk-")
+            || lower.contains("token")
+            || lower.contains("secret")
+        {
+            if provider.trim().is_empty() {
+                "AI 平台".to_string()
+            } else {
+                provider.trim().to_string()
+            }
+        } else {
+            candidate.to_string()
+        }
+    };
+
+    groups
+        .into_iter()
+        .map(|(provider, account, items)| {
+            let lead = items[0];
+            let label = safe_label(&provider, &account);
+            let prov_lower = provider.trim().to_ascii_lowercase();
+            let is_balance = lead.balance_details.is_some()
+                || matches!(prov_lower.as_str(), "deepseek" | "kimi" | "moonshot")
+                || (lead.limit <= 0.0 && !lead.unit.trim().is_empty() && lead.unit.trim() != "%");
+
+            let status = if items.iter().any(|q| matches!(q.status, QuotaStatus::Error(_))) {
+                "error"
+            } else if items.iter().any(|q| matches!(q.status, QuotaStatus::Exhausted)) {
+                "warning"
+            } else if items.iter().any(|q| matches!(q.status, QuotaStatus::Warning)) {
+                "warning"
+            } else {
+                "ok"
+            };
+
+            let kind = if is_balance {
+                let raw_unit = lead.unit.trim();
+                let currency = if raw_unit.is_empty() || raw_unit == "余额" {
+                    "CNY".to_string()
+                } else {
+                    raw_unit.to_string()
+                };
+                let symbol = match currency.to_ascii_uppercase().as_str() {
+                    "CNY" | "RMB" => "¥".to_string(),
+                    "USD" => "$".to_string(),
+                    _ => "".to_string(),
+                };
+                let total_val = if lead.used.is_finite() {
+                    lead.used.max(0.0)
+                } else {
+                    0.0
+                };
+                let details = lead.balance_details;
+                let gift_val = details.and_then(|d| d.granted).filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
+                let topup_val = details
+                    .and_then(|d| d.topped_up)
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(total_val)
+                    .max(0.0);
+                let low_warning = matches!(lead.status, QuotaStatus::Warning | QuotaStatus::Exhausted)
+                    || total_val <= 2.0;
+                widgets::AiQuotaPlatformKind::Balance {
+                    currency,
+                    symbol,
+                    total: format!("{total_val:.2}"),
+                    gift: format!("{gift_val:.2}"),
+                    topup: format!("{topup_val:.2}"),
+                    low_warning,
+                }
+            } else {
+                let mut rows = Vec::new();
+                for item in items {
+                    if !item.limit.is_finite() || !item.used.is_finite() || item.limit <= 0.0 {
+                        continue;
+                    }
+                    let remaining_pct = (((item.limit - item.used) / item.limit) * 100.0)
+                        .clamp(0.0, 100.0)
+                        .round() as u8;
+                    let name = item
+                        .account_label
+                        .strip_prefix(&item.source_account)
+                        .and_then(|rest| rest.strip_prefix(" · "))
+                        .unwrap_or(&item.account_label)
+                        .trim();
+                    let row_name = if name.is_empty() {
+                        label.clone()
+                    } else {
+                        name.to_string()
+                    };
+                    rows.push(widgets::AiQuotaRingRow {
+                        name: row_name,
+                        remaining_pct,
+                        reset_hint: item
+                            .reset_at
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("—")
+                            .to_string(),
+                        color_rgb: item.accent_rgb,
+                    });
+                    if rows.len() == 4 {
+                        break;
+                    }
+                }
+                widgets::AiQuotaPlatformKind::Rings { rows }
+            };
+
+            widgets::AiQuotaPlatformSnapshot {
+                label,
+                status: status.to_string(),
+                kind,
+            }
+        })
+        .collect()
 }

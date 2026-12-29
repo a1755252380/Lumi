@@ -484,7 +484,7 @@ component HudMaterialGrid inherits VerticalLayout {
         for item in [
             { name: "金属", key: 8 },
             { name: "暖纸", key: 9 },
-            { name: "黑曜", key: 10 },
+            { name: "黑曜·深色", key: 10 },
             { name: "无界", key: 11 },
         ]: HudPillBtn {
             horizontal-stretch: 1;
@@ -502,7 +502,7 @@ component HudMaterialGrid inherits VerticalLayout {
             { name: "云母", key: 7 },
             { name: "金属", key: 8 },
             { name: "暖纸", key: 9 },
-            { name: "黑曜", key: 10 },
+            { name: "黑曜·深色", key: 10 },
             { name: "无界", key: 11 },
         ]: HudPillBtn {
             label: item.name;
@@ -618,12 +618,12 @@ component WidgetInspectorBody inherits Rectangle {
                     }
                     HorizontalLayout {
                         height: 26px; vertical-stretch: 0;
-                        HudText { text: "昼夜自动深浅切换"; horizontal-stretch: 1; }
-                        HudToggle { y: (parent.height - self.height) / 2; label: "昼夜自动深浅切换"; checked: root.day-night; toggled(v) => { root.action("day-night", v ? 1 : 0); } }
+                        HudText { text: "桌面共享昼夜切换"; horizontal-stretch: 1; }
+                        HudToggle { y: (parent.height - self.height) / 2; label: "桌面共享昼夜切换"; checked: root.day-night; toggled(v) => { root.action("day-night", v ? 1 : 0); } }
                     }
-                    HudText { text: "全局组件色调"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
+                    HudText { text: "全局组件色调 · 应用指 Windows 应用模式"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                     HudSegmented {
-                        options: ["跟随", "白色", "暗色"];
+                        options: ["应用", "浅色", "深色", "壁纸", "昼夜"];
                         current: root.global-theme-mode;
                         choose(idx) => { root.action("global-theme", idx); }
                     }
@@ -665,7 +665,7 @@ component WidgetInspectorBody inherits Rectangle {
                         }
                         HudText { text: "外观色调"; color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; }
                         HudSegmented {
-                            options: ["跟随", "白色", "暗色"];
+                            options: ["跟随全局", "固定浅色", "固定深色"];
                             current: root.card-theme-mode;
                             choose(idx) => { root.action("card-theme", idx); }
                         }
@@ -1122,10 +1122,10 @@ export component WidgetPanelWindow inherits Window {
     callback resize-panel(float);
     changed dark => {
         Theme.dark-mode = root.dark;
-        if root.hud-mode == 0 { Hud.dark-mode = root.dark; }
+        if root.hud-mode == 0 { root.hud-dark = root.dark; Hud.dark-mode = root.dark; }
     }
     changed hud-dark => { Hud.dark-mode = root.hud-dark; }
-    changed hud-mode => { Hud.dark-mode = root.hud-mode == 0 ? root.dark : root.hud-mode == 2; }
+    changed hud-mode => { root.hud-dark = root.hud-mode == 0 ? root.dark : root.hud-mode == 2; Hud.dark-mode = root.hud-dark; }
     changed accent => { Theme.accent-index = root.accent; }
     forward-focus: keys;
     keys := FocusScope {
@@ -1383,32 +1383,60 @@ export component DesktopEditor inherits Window {
     in property <bool> can-redo;
     in-out property <bool> clean: false;
     private property <bool> guides: false;
-    private property <bool> confirm-reset: false;
+    // 所有屏共用退出与重置提示，遮罩期间阻止其他窗口继续修改草稿。
+    in property <int> prompt;
+    in property <int> reset-count;
+    in property <bool> local-inspector;
+    private property <length> dock-offset-x;
+    private property <length> dock-offset-y;
+    private property <length> dock-x: clamp((root.width - self.dock-w) / 2 + self.dock-offset-x, 4px, max(4px, root.width - self.dock-w - 4px));
+    private property <bool> adding;
     private property <bool> show-materials: false;
     private property <string> dock-tip: "";
     private property <length> panel-width: 396px;
-    private property <int> gesture: -1;
+    in-out property <int> gesture: -1;
+    in property <bool> satellite;
+    in property <DesktopTile> ghost;
+    changed gesture => { if root.gesture < 0 { root.drag-preview(-1, 0, 0, 0, 0); } }
     private property <bool> panel-left: root.selected >= 0 && root.selected < root.tiles.length && root.tiles[root.selected].left * 1px > root.width / 2;
     private property <length> dock-w: min(root.width - 28px, 788px);
     private property <length> dock-h: 108px;
-    private property <length> dock-y: root.height - self.dock-h - 16px;
+    private property <length> dock-y: clamp(root.height - self.dock-h - 16px + self.dock-offset-y, 4px, max(4px, root.height - self.dock-h - 4px));
+    private property <bool> panel-below: !root.satellite && root.dock-y < (root.height - root.dock-h) / 2;
+    private property <length> panel-top: self.panel-below ? root.dock-y + root.dock-h + 12px : 16px;
     callback action(string, int);
-    callback place(int, float, float);
+    callback place(int, float, float, float, float);
+    callback drag-preview(int, float, float, float, float);
     callback resize(int, int);
     callback finish(bool);
-    changed clean => { root.action("preview", -1); }
+    changed clean => { if !root.satellite { root.action("preview", -1); } }
     changed dark => {
         Theme.dark-mode = root.dark;
-        if root.hud-mode == 0 { Hud.dark-mode = root.dark; }
+        if root.hud-mode == 0 { root.hud-dark = root.dark; Hud.dark-mode = root.dark; }
     }
     changed hud-dark => { Hud.dark-mode = root.hud-dark; }
-    changed hud-mode => { Hud.dark-mode = root.hud-mode == 0 ? root.dark : root.hud-mode == 2; }
+    changed hud-mode => { root.hud-dark = root.hud-mode == 0 ? root.dark : root.hud-mode == 2; Hud.dark-mode = root.hud-dark; }
     changed accent => { Theme.accent-index = root.accent; }
+    changed prompt => { keys.focus(); }
     forward-focus: keys;
     keys := FocusScope {
+        changed has-focus => { if !self.has-focus { root.gesture = -1; } }
         key-pressed(event) => {
+            if root.prompt != 0 {
+                if event.text == Key.Escape { root.action("prompt", 0); }
+                return accept;
+            }
+            if root.gesture >= 0 {
+                if event.text == Key.Escape { root.gesture = -1; }
+                return accept;
+            }
             if root.trial {
                 if event.text == Key.Escape { root.action("discard-plan", 0); }
+                return accept;
+            }
+            if root.selected >= 0 && !root.clean && (event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                root.action(event.text == Key.LeftArrow || event.text == Key.RightArrow ? "move-x" : "move-y",
+                    (event.text == Key.LeftArrow || event.text == Key.UpArrow ? -1 : 1) * (event.modifiers.shift ? 10 : 1));
                 return accept;
             }
             if event.modifiers.control && (event.text == "z" || event.text == "Z") {
@@ -1418,15 +1446,14 @@ export component DesktopEditor inherits Window {
                 root.action("redo", 0); return accept;
             }
             if event.text == Key.Escape && !root.busy {
-                if root.gesture >= 0 { root.gesture = -1; }
-                else if root.show-materials { root.show-materials = false; }
-                else if root.clean { root.clean = false; }
+                if root.show-materials { root.show-materials = false; }
+                else if root.clean { root.action("set-clean", 0); }
                 else if root.selected != -1 { root.action("select", -1); }
-                else { root.finish(false); }
+                else { root.action("request-close", 0); }
                 return accept;
             }
             if (event.text == "h" || event.text == "H") && root.selected < 0 {
-                root.clean = !root.clean;
+                root.action("set-clean", root.clean ? 0 : 1);
                 return accept;
             }
             return reject;
@@ -1492,7 +1519,7 @@ export component DesktopEditor inherits Window {
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.right { root.action("select", i); }
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                    root.gesture = i;
+                    keys.focus(); root.gesture = i;
                     self.start-x = self.mouse-x; self.start-y = self.mouse-y;
                 }
                 if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.gesture == i && !tile.locked {
@@ -1502,7 +1529,7 @@ export component DesktopEditor inherits Window {
                         cycle-delay.running = true;
                     }
                     if abs(parent.dx) + abs(parent.dy) > 2px {
-                        root.place(i, parent.x / 1px, parent.y / 1px);
+                        root.place(i, parent.x / 1px, parent.y / 1px, self.start-x / 1px, self.start-y / 1px);
                     }
                     parent.dx = 0px; parent.dy = 0px;
                 }
@@ -1512,6 +1539,7 @@ export component DesktopEditor inherits Window {
                 if self.pressed && root.gesture == i && !tile.locked {
                     parent.dx = parent.dx + self.mouse-x - self.start-x;
                     parent.dy = parent.dy + self.mouse-y - self.start-y;
+                    root.drag-preview(i, parent.x / 1px, parent.y / 1px, self.start-x / 1px, self.start-y / 1px);
                 }
             }
             double-clicked => { cycle-delay.running = false; root.action("select", i); }
@@ -1579,7 +1607,7 @@ export component DesktopEditor inherits Window {
             }
             private property <length> start;
             pointer-event(e) => {
-                if e.kind == PointerEventKind.down { root.gesture = i; self.start = self.mouse-x + self.mouse-y; }
+                if e.kind == PointerEventKind.down { keys.focus(); root.gesture = i; self.start = self.mouse-x + self.mouse-y; }
                 if e.kind == PointerEventKind.up && root.gesture == i { root.resize(i, round(tile.scale * parent.factor)); parent.factor = 1; root.gesture = -1; }
                 if e.kind == PointerEventKind.cancel { parent.factor = 1; root.gesture = -1; }
             }
@@ -1592,8 +1620,18 @@ export component DesktopEditor inherits Window {
         }
     }
 
+    // 目标屏只绘制跨屏预览，捕获与键盘焦点留在源窗口。
+    if root.ghost.active: Image {
+        source: root.ghost.image;
+        x: (root.ghost.left - root.ghost.pad-x) * 1px;
+        y: (root.ghost.top - root.ghost.pad-top) * 1px;
+        width: (root.ghost.wide + 2 * root.ghost.pad-x) * 1px;
+        height: (root.ghost.tall + root.ghost.pad-top + root.ghost.pad-bottom) * 1px;
+        image-fit: fill;
+    }
+
     // 布局预览模式底部胶囊
-    if root.trial: HudCard {
+    if !root.satellite && root.trial: HudCard {
         pill: true;
         x: (root.width - self.width) / 2;
         y: root.height - self.height - 18px;
@@ -1608,7 +1646,7 @@ export component DesktopEditor inherits Window {
     }
 
     // 纯净预览模式底部返回胶囊
-    if root.clean: HudCard {
+    if !root.satellite && root.clean: HudCard {
         pill: true;
         x: (root.width - self.width) / 2;
         y: root.height - self.height - 18px;
@@ -1623,8 +1661,8 @@ export component DesktopEditor inherits Window {
     // 底部控制坞上方按需弹出的全局材质条（7 套规范物理材质 + 全部跟随 + 全局色调 + 全局玻璃感）
     if !root.clean && !root.trial && root.show-materials: HudCard {
         radius: 16px;
-        x: (root.width - self.width) / 2;
-        y: root.dock-y - self.height - 10px;
+        x: clamp(root.dock-x + (root.dock-w - self.width) / 2, 0px, max(0px, root.width - self.width));
+        y: root.panel-below ? root.dock-y + root.dock-h + 10px : root.dock-y - self.height - 10px;
         width: min(root.width - 28px, max(440px, mat-bar.preferred-width));
         height: 134px;
         VerticalLayout {
@@ -1641,7 +1679,7 @@ export component DesktopEditor inherits Window {
                 }
                 Rectangle { width: 1px; height: 18px; y: 6px; horizontal-stretch: 0; background: Hud.line; }
                 HudPillBtn {
-                    label: "全部跟随";
+                    label: "材质全部跟随";
                     font-size: 11px;
                     activated => { root.action("follow-all", 0); root.show-materials = false; }
                 }
@@ -1653,7 +1691,7 @@ export component DesktopEditor inherits Window {
                 HudText { text: "全局色调"; color: Hud.secondary; font-size: 11px; font-family: Theme.font-sans; horizontal-stretch: 0; width: 52px; }
                 HudSegmented {
                     horizontal-stretch: 1;
-                    options: ["跟随", "白色", "暗色"];
+                    options: ["Windows 应用", "浅色", "深色", "壁纸", "昼夜"];
                     current: root.global-theme-mode;
                     choose(idx) => { root.action("global-theme", idx); }
                 }
@@ -1671,8 +1709,8 @@ export component DesktopEditor inherits Window {
     // 底部悬停小提示气泡
     if !root.clean && !root.trial && !root.show-materials && root.error-message == "" && root.dock-tip != "": Rectangle {
         property <length> bubble-w: max(84px, tip-label.preferred-width + 22px);
-        x: (root.width - self.bubble-w) / 2;
-        y: root.dock-y - self.height - 10px;
+        x: clamp(root.dock-x + (root.dock-w - self.bubble-w) / 2, 0px, max(0px, root.width - self.bubble-w));
+        y: root.panel-below ? root.dock-y + root.dock-h + 10px : root.dock-y - self.height - 10px;
         width: self.bubble-w;
         height: 26px;
         border-radius: 8px;
@@ -1695,8 +1733,8 @@ export component DesktopEditor inherits Window {
     // 自动消失的状态/错误提示浮层（位于底坞上方）
     if root.error-message != "": HudCard {
         radius: 12px;
-        x: (root.width - self.width) / 2;
-        y: root.dock-y - self.height - 10px;
+        x: clamp(root.dock-x + (root.dock-w - self.width) / 2, 0px, max(0px, root.width - self.width));
+        y: root.panel-below ? root.dock-y + root.dock-h + 10px : root.dock-y - self.height - 10px;
         width: min(root.width - 32px, 440px);
         height: 36px;
         HudText {
@@ -1710,12 +1748,37 @@ export component DesktopEditor inherits Window {
     }
 
     // 底部居中统一悬浮控制坞（完全复刻图 1 的双层深色玻璃 HUD 风格）
-    if !root.clean && !root.trial: HudCard {
+    if !root.satellite && !root.clean && !root.trial: HudCard {
         radius: 20px;
-        x: (root.width - root.dock-w) / 2;
+        x: root.dock-x;
         y: root.dock-y;
         width: root.dock-w;
         height: root.dock-h;
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: 3px;
+            width: 44px; height: 3px; border-radius: 2px;
+            background: grip.has-hover || grip.pressed ? Hud.accent : Hud.muted;
+        }
+        grip := TouchArea {
+            x: 0px; y: 0px; height: 10px; width: 100%; mouse-cursor: move;
+            z: 2;
+            private property <length> start-x;
+            private property <length> start-y;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    self.start-x = self.mouse-x; self.start-y = self.mouse-y;
+                    keys.focus();
+                }
+            }
+            moved => {
+                if self.pressed {
+                    root.dock-offset-x = clamp(root.dock-x + self.mouse-x - self.start-x, 4px, max(4px, root.width - root.dock-w - 4px)) - (root.width - root.dock-w) / 2;
+                    root.dock-offset-y = clamp(root.dock-y + self.mouse-y - self.start-y, 4px, max(4px, root.height - root.dock-h - 4px)) - (root.height - root.dock-h - 16px);
+                }
+            }
+            double-clicked => { root.dock-offset-x = 0px; root.dock-offset-y = 0px; }
+            changed has-hover => { root.dock-tip = self.has-hover ? "拖动工具栏 · 双击归位" : ""; }
+        }
 
         VerticalLayout {
             padding-left: 12px;
@@ -1737,7 +1800,7 @@ export component DesktopEditor inherits Window {
                     border-width: 1px;
                     border-color: Hud.line;
                     clip: true;
-                    property <length> tile-w: max(54px, (self.width - 8px - 24px) / 9);
+                    property <length> tile-w: max(25px, (self.width - 8px - 27px) / 10);
                     for item[i] in [
                         { icon: "clock", name: "时钟" },
                         { icon: "music", name: "音乐" },
@@ -1748,6 +1811,7 @@ export component DesktopEditor inherits Window {
                         { icon: "battery", name: "电量" },
                         { icon: "todo", name: "待办" },
                         { icon: "companion", name: "陪伴" },
+                        { icon: "music", name: "歌词" },
                     ]: Rectangle {
                         x: 4px + i * (parent.tile-w + 3px);
                         y: 4px;
@@ -1845,32 +1909,27 @@ export component DesktopEditor inherits Window {
                 vertical-stretch: 0;
                 spacing: 6px;
                 HudPillBtn {
-                    icon: "layout";
-                    label: "桌面布局";
-                    emphasized: root.selected == -3;
-                    activated => { root.action("select", root.selected == -3 ? -1 : -3); }
+                    label: "添加";
+                    emphasized: root.selected == -3 && root.adding;
+                    activated => { root.adding = !self.emphasized; root.action("select", root.adding ? -3 : -1); }
                 }
                 HudPillBtn {
-                    icon: "sliders";
-                    label: "桌面选项";
+                    icon: root.width > 740px ? "layout" : "";
+                    label: "布局";
+                    emphasized: root.selected == -3 && !root.adding;
+                    activated => { root.action("select", self.emphasized ? -1 : -3); root.adding = false; }
+                }
+                HudPillBtn {
+                    icon: root.width > 740px ? "sliders" : "";
+                    label: "全局";
                     emphasized: root.selected == -2;
                     activated => { root.action("select", root.selected == -2 ? -1 : -2); }
                 }
                 if root.screens.length > 2: Rectangle { width: 1px; height: 16px; y: 7px; horizontal-stretch: 0; background: Hud.line; }
-                if root.screens.length > 2: HorizontalLayout {
-                    horizontal-stretch: 0;
-                    spacing: 0px;
-                    for screen[i] in root.screens: HorizontalLayout {
-                        visible: i > 0;
-                        horizontal-stretch: 0;
-                        padding-left: i > 1 ? 4px : 0px;
-                        if i > 0: HudPillBtn {
-                            label: "屏 " + i;
-                            font-size: 11px;
-                            emphasized: root.view-screen == i;
-                            activated => { root.action("view", i); }
-                        }
-                    }
+                if root.screens.length > 2: HudPillBtn {
+                    label: "当前屏 " + root.view-screen;
+                    activated => { root.action("view", root.view-screen + 1 >= root.screens.length ? 1 : root.view-screen + 1); }
+                    hover-changed(on) => { root.dock-tip = on ? "切换布局与位置重置的目标屏幕" : ""; }
                 }
                 Rectangle { width: 1px; height: 16px; y: 7px; horizontal-stretch: 0; background: Hud.line; }
                 HudIconBtn {
@@ -1889,20 +1948,14 @@ export component DesktopEditor inherits Window {
                 }
                 HudIconBtn {
                     icon: "reset";
-                    danger: root.confirm-reset;
-                    hint: "重置位置与大小";
-                    fire => {
-                        if root.confirm-reset { root.action("reset", 0); }
-                        root.confirm-reset = !root.confirm-reset;
-                    }
-                    hover-changed(on) => {
-                        root.dock-tip = on ? (root.confirm-reset ? "再次点击确认重置全部布局" : "重置全部位置与大小") : "";
-                    }
+                    hint: "重置组件位置";
+                    fire => { root.action("prompt", 2); }
+                    hover-changed(on) => { root.dock-tip = on ? "选择重置位置的范围" : ""; }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 HudPillBtn {
                     label: "取消";
-                    activated => { root.finish(false); }
+                    activated => { root.action("request-close", 0); }
                 }
                 HudPillBtn {
                     label: root.busy ? "保存中…" : "完成";
@@ -1915,13 +1968,13 @@ export component DesktopEditor inherits Window {
     }
 
     // 侧边属性/布局抽屉（自适应内容高度，图 1 深色玻璃 HUD 风格）
-    if root.selected != -1 && !root.clean && !root.trial: HudCard {
+    if root.local-inspector && root.selected != -1 && !root.clean && !root.trial: HudCard {
         radius: 20px;
         x: root.panel-left ? 16px : root.width - self.width - 16px;
         width: clamp(root.panel-width, 340px, min(540px, root.width - 32px));
-        y: 16px;
+        y: root.panel-top;
         height: min(
-            max(220px, root.dock-y - 28px),
+            max(120px, root.satellite || root.panel-below ? root.height - self.y - 12px : root.dock-y - 28px),
             root.selected == -2 ? 520px
             : root.selected == -3 ? (300px + root.tiles.length * 42px + root.plans.length * 44px)
             : (root.selected == 7 ? (720px + root.tasks.length * 38px) : 760px),
@@ -1947,13 +2000,19 @@ export component DesktopEditor inherits Window {
                     }
                 }
                 HudText {
-                    text: root.selected == -3 ? "桌面布局"
+                    text: root.selected == -3 ? (root.adding ? "添加组件" : root.view-screen > 0 ? "桌面布局 · 屏 " + root.view-screen : "桌面布局")
                         : root.selected == -2 ? "桌面选项"
                         : root.selected < root.tiles.length ? root.tiles[root.selected].title
                         : "组件属性";
                     font-weight: 600;
                     font-size: 13.5px;
                     horizontal-stretch: 1;
+                }
+                if root.selected >= 0: HudIconBtn {
+                    icon: "reset";
+                    hint: "重置此组件的位置";
+                    enabled: !root.tiles[root.selected].locked;
+                    fire => { root.action("prompt", 3); }
                 }
                 if root.selected >= 0: HudIconBtn {
                     icon: "copy";
@@ -1982,30 +2041,30 @@ export component DesktopEditor inherits Window {
                     padding-bottom: 8px;
 
                     // 显示增强
-                    HudSection {
+                    if !root.adding: HudSection {
                         VerticalLayout {
                             alignment: start;
                             padding: 12px;
                             spacing: 6px;
                             HorizontalLayout {
                                 height: 26px; vertical-stretch: 0;
-                                HudText { text: "根据壁纸增强文字对比度"; horizontal-stretch: 1; }
+                                HudText { text: "增强文字对比度"; horizontal-stretch: 1; }
                                 HudToggle {
                                     y: (parent.height - self.height) / 2;
-                                    label: "壁纸适配";
+                                    label: "增强文字对比度";
                                     checked: root.adaptive;
                                     toggled(on) => { root.action("adaptive", on ? 1 : 0); }
                                 }
                             }
                             HudText {
-                                text: "自动采样卡片正下方壁纸亮度，保障复杂壁纸下的可读性。";
+                                text: "增强文字衬底和最低不透明度，保留组件色调。";
                                 color: Hud.muted; font-size: 11px; font-family: Theme.font-sans; wrap: word-wrap;
                             }
                         }
                     }
 
                     // 我的布局 · 限本屏
-                    HudSection {
+                    if !root.adding: HudSection {
                         VerticalLayout {
                             alignment: start;
                             padding: 12px;
@@ -2067,7 +2126,7 @@ export component DesktopEditor inherits Window {
                             alignment: start;
                             padding: 12px;
                             spacing: 6px;
-                            HudText { text: "组件实例 · 内容保留，可随时恢复"; font-weight: 600; color: Hud.secondary; font-size: 11px; font-family: Theme.font-sans; }
+                            HudText { text: root.adding ? "添加组件，或复制已有组件" : "组件实例 · 内容保留，可随时恢复"; font-weight: 600; color: Hud.secondary; font-size: 11px; font-family: Theme.font-sans; }
                             for tile[i] in root.tiles: Rectangle {
                                 height: 36px;
                                 vertical-stretch: 0;
@@ -2097,8 +2156,8 @@ export component DesktopEditor inherits Window {
                                         y: (parent.height - self.height) / 2;
                                         height: 24px;
                                         font-size: 10.5px;
-                                        label: "复制";
-                                        activated => { root.action("duplicate", i); }
+                                        label: root.adding && !tile.active ? "添加" : "复制";
+                                        activated => { root.action(root.adding && !tile.active ? "toggle" : "duplicate", i); }
                                     }
                                     VerticalLayout {
                                         alignment: center;
@@ -2205,6 +2264,37 @@ export component DesktopEditor inherits Window {
                 background: edge-drag.has-hover || edge-drag.pressed ? Hud.accent : Hud.muted;
                 opacity: edge-drag.has-hover || edge-drag.pressed ? 0.9 : 0.35;
                 animate opacity { duration: Hud.fade; }
+            }
+        }
+    }
+    if root.prompt != 0: Rectangle {
+        background: Hud.surface.with-alpha(0.48);
+        TouchArea {}
+        HudCard {
+            width: min(396px, root.width - 28px);
+            height: 146px; radius: 18px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            VerticalLayout {
+                padding: 18px; spacing: 10px;
+                HudText {
+                    text: root.prompt == 1 ? "保存所有屏幕的更改？" : root.prompt == 2 ? "选择重置位置的范围" : "重置" + (root.prompt == 3 ? "当前组件" : root.prompt == 4 ? "屏 " + root.view-screen : "所有屏幕") + "的位置？";
+                    font-size: 15px; font-weight: 600;
+                }
+                HudText {
+                    text: root.prompt == 1 ? "放弃后，将恢复进入编辑前的布局与设置。" : root.prompt == 2 ? "跳过锁定项，保留尺寸、外观和屏幕归属。" : "影响 " + root.reset-count + " 项，保留锁定项、尺寸、外观和屏幕归属。";
+                    color: Hud.secondary; font-size: 11px;
+                }
+                HorizontalLayout {
+                    spacing: 6px; alignment: end;
+                    HudPillBtn { label: root.prompt == 1 ? "继续编辑" : "取消"; activated => { root.action("prompt", 0); } }
+                    if root.prompt == 1: HudPillBtn { label: "放弃"; danger: true; activated => { root.finish(false); } }
+                    if root.prompt == 1: HudPillBtn { label: "保存"; primary: true; activated => { root.action("prompt", 0); root.finish(true); } }
+                    if root.prompt == 2: HudPillBtn { label: "单组件"; enabled: root.selected >= 0; activated => { root.action("prompt", 3); } }
+                    if root.prompt == 2: HudPillBtn { label: "屏 " + root.view-screen; activated => { root.action("prompt", 4); } }
+                    if root.prompt == 2: HudPillBtn { label: "全部屏幕"; activated => { root.action("prompt", 5); } }
+                    if root.prompt >= 3: HudPillBtn { label: "重置位置"; enabled: root.reset-count > 0; primary: true; activated => { root.action("reset", root.prompt); } }
+                }
             }
         }
     }

@@ -54,6 +54,7 @@ pub struct SharedHostState {
     pub config: SnapTranslateConfig,
     pub config_revision: u64,
     pub active_offline: OfflineModelId,
+    pub rapid_ocr_enabled: bool,
     pub surface: SurfaceStyle,
     pub dirs: Option<PluginDirs>,
 }
@@ -64,6 +65,7 @@ impl Default for SharedHostState {
             config: SnapTranslateConfig::default(),
             config_revision: 0,
             active_offline: OfflineModelId::None,
+            rapid_ocr_enabled: false,
             surface: SurfaceStyle::default(),
             dirs: None,
         }
@@ -200,11 +202,13 @@ fn run_ipc_loop(
         .unwrap_or_default();
     let initial_rev = client.snapshot.config.revision;
     let active_offline = models::load_active_model(&dirs);
+    let rapid_ocr_enabled = models::load_rapid_ocr_enabled(&dirs);
 
     if let Ok(mut guard) = shared.write() {
         guard.config = initial_cfg;
         guard.config_revision = initial_rev;
         guard.active_offline = active_offline;
+        guard.rapid_ocr_enabled = rapid_ocr_enabled;
         guard.dirs = Some(dirs.clone());
     }
 

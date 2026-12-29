@@ -282,10 +282,13 @@ pub(crate) fn merge(
     Ok(out)
 }
 
+// 独立浮窗只编辑组件，桌面编辑事务还要原子恢复手动锁态与关联设置。
+type Snapshot = (DesktopWidgets, Vec<bool>, Option<WidgetExtras>);
+
 #[derive(Default)]
 pub(crate) struct History {
-    past: Vec<(DesktopWidgets, Vec<bool>)>,
-    future: Vec<(DesktopWidgets, Vec<bool>)>,
+    past: Vec<Snapshot>,
+    future: Vec<Snapshot>,
     group: Option<(String, usize, Instant)>,
 }
 
@@ -304,19 +307,21 @@ impl History {
         key: &str,
         index: usize,
     ) {
-        self.record_with_locks(old, Vec::new(), new, &[], key, index);
+        self.record_state((old, Vec::new(), None), (new, &[], None), key, index);
     }
 
-    pub(crate) fn record_with_locks(
+    pub(crate) fn end_group(&mut self) {
+        self.group = None;
+    }
+
+    pub(crate) fn record_state(
         &mut self,
-        old: DesktopWidgets,
-        old_locks: Vec<bool>,
-        new: &DesktopWidgets,
-        new_locks: &[bool],
+        old: Snapshot,
+        new: (&DesktopWidgets, &[bool], Option<&WidgetExtras>),
         key: &str,
         index: usize,
     ) {
-        if old == *new && old_locks.as_slice() == new_locks {
+        if old.0 == *new.0 && old.1.as_slice() == new.1 && old.2.as_ref() == new.2 {
             return;
         }
         let continuous = matches!(key, "opacity" | "resize" | "event" | "glass" | "card-glass" | "global-glass" | "dev-low");
@@ -328,7 +333,7 @@ impl History {
             if self.past.len() == 40 {
                 self.past.remove(0);
             }
-            self.past.push((old, old_locks));
+            self.past.push(old);
         }
         self.future.clear();
         self.group = continuous.then(|| (key.into(), index, Instant::now()));
@@ -336,13 +341,14 @@ impl History {
 
     pub(crate) fn step(&mut self, current: &mut DesktopWidgets, redo: bool) {
         let mut locks = Vec::new();
-        self.step_with_locks(current, &mut locks, redo);
+        self.step_state(current, &mut locks, None, redo);
     }
 
-    pub(crate) fn step_with_locks(
+    pub(crate) fn step_state(
         &mut self,
         current: &mut DesktopWidgets,
         current_locks: &mut Vec<bool>,
+        extras: Option<&mut WidgetExtras>,
         redo: bool,
     ) {
         self.group = None;
@@ -351,10 +357,11 @@ impl History {
         } else {
             (&mut self.past, &mut self.future)
         };
-        if let Some((next, next_locks)) = from.pop() {
+        if let Some((next, next_locks, next_extras)) = from.pop() {
             to.push((
                 std::mem::replace(current, next),
                 std::mem::replace(current_locks, next_locks),
+                extras.zip(next_extras).map(|(dst, src)| std::mem::replace(dst, src)),
             ));
         }
     }
@@ -499,6 +506,28 @@ pub(crate) fn theme_mode_key(idx: i32) -> Option<&'static str> {
     }
 }
 
+/// 显式来源与旧版空值分开，首次打开不得把历史昼夜或壁纸组合覆盖为应用模式。
+pub(crate) fn global_theme_index(cfg: &DesktopWidgets, day_night: bool) -> i32 {
+    match cfg.theme_mode.as_str() {
+        "apps" => 0,
+        "wallpaper" => 3,
+        "day-night" => 4,
+        "" | "follow" if cfg.adaptive_ink => 3,
+        "" | "follow" if day_night => 4,
+        raw => theme_mode_index(Some(raw)),
+    }
+}
+
+pub(crate) fn global_theme_key(index: i32) -> &'static str {
+    match index {
+        1 => "light",
+        2 => "dark",
+        3 => "wallpaper",
+        4 => "day-night",
+        _ => "apps",
+    }
+}
+
 /// 单卡片静默环境态三态映射：`0` = 跟随全局，`1` = 开启，`2` = 关闭。
 pub(crate) fn ambient_mode_index(mode: Option<bool>) -> i32 {
     match mode {
@@ -568,15 +597,43 @@ pub(crate) fn style_variant_options(kind: usize) -> &'static [(&'static str, &'s
             ("mechanical_flip", "机械翻页"),
             ("swiss_analog", "瑞士表盘"),
             ("editorial_serif", "杂志衬线"),
+            ("digital", "数码时钟"),
         ],
         1 => &[
             ("vinyl", "黑胶唱片"),
             ("frosted_album", "磨砂封面"),
             ("lyric_focus", "歌词焦点"),
+            ("disc", "圆形封面"),
         ],
         2 => &[
             ("sparkline", "微趋势曲线"),
             ("precision_gauge", "精密仪表"),
+        ],
+        3 => &[
+            ("milestone", "仪式感排版"),
+            ("days_badge", "剩余天数角标"),
+            ("ticket_stamp", "票根日戳"),
+        ],
+        4 => &[
+            ("tear_page", "纸感排版"),
+            ("week_strip", "横向周历"),
+            ("month_ring", "环形月历"),
+        ],
+        5 => &[
+            ("solar_arc", "精修标准"),
+            ("temp_badge", "温度角标"),
+            ("dual_metric", "当前与体感双栏"),
+            ("silhouette", "天气剪影窗"),
+        ],
+        6 => &[
+            ("device_rack", "精修标准"),
+            ("lowest_bar", "最低电量优先条"),
+            ("power_rings", "同心电量环"),
+        ],
+        7 => &[
+            ("clean_list", "轻量清单"),
+            ("focus_first", "首项专注"),
+            ("progress_ring", "完成比例圆盘"),
         ],
         9 => &[
             ("card", "流体方卡"),
@@ -587,6 +644,23 @@ pub(crate) fn style_variant_options(kind: usize) -> &'static [(&'static str, &'s
             ("ticket", "票根"),
             ("cassette", "磁带"),
         ],
+        10 => &[
+            ("ring", "极简圆环"),
+            ("flip", "数字倒计时"),
+        ],
+        11 => &[
+            ("paper", "纸感便签"),
+            ("minimal", "极简纯字"),
+        ],
+        12 => &[
+            ("fullbleed", "无边画框"),
+            ("polaroid", "留白拍立得"),
+        ],
+        13 => &[("bars", "极简滑条")],
+        14 => &[("default", "精修标准")],
+        15 => &[("default", "物流路线")],
+        16 => &[("default", "水位刻度")],
+        17 => &[("default", "收件箱摘要")],
         _ => &[],
     }
 }
@@ -678,6 +752,14 @@ pub(crate) fn widget_hint_text(kind: usize) -> &'static str {
         9 => "每张卡片可单独选择外观。歌词效果和播控栏应用到所有歌词卡片。",
         7 => "支持桌面直接点击勾选完成或隐藏已完成项，增删条目实时同步。",
         8 => "自动跟随当前激活人格与灵动岛状态，切换主题包保留开关与位置。",
+        10 => "本地专注计时器，支持开始、暂停、续计与休息切换；切屏不重置。",
+        11 => "独立保存的桌面便签，多实例互不覆盖；导出主题时自动排除正文。",
+        12 => "仅访问用户选定相册目录，隐藏时自动暂停轮播。",
+        13 => "按应用会话调整音量与静音，无音频会话时保持空态。",
+        14 => "只读显示所选渠道剩余额度与重置时间，不展示账号或密钥。",
+        15 => "脱敏展示物流节点，隐藏完整单号与取件码。",
+        16 => "按日记录饮水量并支持自定义目标，提醒可关闭。",
+        17 => "按邮箱汇总未读数与摘要，默认隐藏邮件正文。",
         _ => "调整规格、样式、材质与位置后将即时应用到桌面组件。",
     }
 }

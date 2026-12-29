@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; connect-src 'none'; style-src 'self' 'unsafe-inline'; object-src 'none'"
+  />
+  <title>Lumi · 桌面编辑 P1–P3</title>
+  <link rel="stylesheet" href="../widgets-p0/studio.css" />
+  <link rel="stylesheet" href="review.css" />
+  <header>
+    <img src="../../../assets/icons/lumi-mascot-color.svg" width="38" alt="" />
+    <h1>桌面组件</h1>
+    <span>P1–P3 · 离线评审</span>
+    <div class="space"></div>
+    <select id="mode" aria-label="工具栏方案">
+      <option>主屏停靠 · 可拖动</option>
+      <option>按屏唤起 · 右键空白处</option>
+    </select>
+    <button id="apps">应用浅色</button><button id="wall">交换壁纸</button
+    ><button id="day">白天</button><button id="panel">面板深色</button>
+  </header>
+  <main>
+    <section>
+      <select id="layout" aria-label="屏幕排列">
+        <option>副屏在左 · 125% / 100%</option>
+        <option>副屏在右 · 100% / 150%</option>
+        <option>副屏在上 · 150% / 125%</option>
+        <option>副屏在下 · 100% / 125%</option>
+        <option>左侧竖屏 · 125% / 150%</option>
+      </select>
+      <button id="swap">交换主副屏</button><button id="plug">断开 B 屏</button>
+      <div class="space"></div>
+      <span id="status" role="status"></span>
+    </section>
+
+    <div id="stage">
+      <div id="world"></div>
+      <nav id="tools" aria-label="桌面工具栏">
+        <button
+          id="handle"
+          aria-label="拖动工具栏"
+          title="拖动或用方向键移动，双击归位"
+        >
+          ⠿
+        </button>
+        <button id="add">添加</button><button id="arrange">布局</button
+        ><button id="undo">撤销</button><button id="redo">重做</button>
+        <button id="leave">取消</button><button id="save">完成</button>
+      </nav>
+      <aside id="inspect">
+        <div>
+          <strong id="name"></strong
+          ><button id="fold" aria-label="收起属性">×</button>
+        </div>
+        <label
+          >单卡色调<select id="tone">
+            <option>跟随全局</option>
+            <option>固定浅色</option>
+            <option>固定深色</option>
+          </select></label
+        >
+        <label
+          >材质<select id="material">
+            <option>磨砂玻璃</option>
+            <option>黑曜石 · 固定深色</option>
+          </select></label
+        >
+        <div>
+          <button id="lock"></button><button id="copy">复制</button
+          ><button id="reset">重置</button>
+        </div>
+        <details>
+          <summary>样式与效果预演</summary>
+          <div class="previews">
+            <button id="plain"><b></b>经典</button
+            ><button id="style"><b></b>衬线</button>
+          </div>
+          <div>
+            <button id="effect">柔光</button
+            ><button id="restore">恢复默认</button>
+          </div>
+        </details>
+      </aside>
+    </div>
+    <section>
+      <strong>全局</strong>
+      <select id="source" aria-label="全局色调">
+        <option>跟随 Windows 应用</option>
+        <option>跟随所在屏壁纸</option>
+        <option>按昼夜</option>
+        <option>固定浅色</option>
+        <option>固定深色</option>
+      </select>
+      <label
+        >玻璃强度 <input id="glass" type="range" min="0" max="100"
+      /></label>
+      <label><input id="ink" type="checkbox" />增强文字对比度</label>
+      <div class="space"></div>
+      <button id="restart">模拟重启</button>
+    </section>
+    <p>
+      <span id="detail"></span>　·　点击组件展开属性，方向键微调，Esc
+      逐层返回。模拟重启仅恢复本页保存点。
+    </p>
+  </main>
+  <dialog id="dialog">
+    <form method="dialog">
+      <h2 id="title"></h2>
+      <p id="description"></p>
+      <div id="actions"></div>
+    </form>
+  </dialog>
+  <script src="defaults.js"></script>
+  <script src="../widgets-p0/studio.js"></script>
+  <script src="review.js"></script>
+</html>

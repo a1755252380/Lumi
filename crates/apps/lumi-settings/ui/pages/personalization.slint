@@ -391,7 +391,15 @@ export component ThemeCenterPage inherits HorizontalLayout {
         + (Settings.widget-switches[6] ? 1 : 0)
         + (Settings.widget-switches[7] ? 1 : 0)
         + (Settings.widget-switches[8] ? 1 : 0)
-        + (Settings.widget-switches[9] ? 1 : 0);
+        + (Settings.widget-switches[9] ? 1 : 0)
+        + (Settings.widget-switches[10] ? 1 : 0)
+        + (Settings.widget-switches[11] ? 1 : 0)
+        + (Settings.widget-switches[12] ? 1 : 0)
+        + (Settings.widget-switches[13] ? 1 : 0)
+        + (Settings.widget-switches[14] ? 1 : 0)
+        + (Settings.widget-switches[15] ? 1 : 0)
+        + (Settings.widget-switches[16] ? 1 : 0)
+        + (Settings.widget-switches[17] ? 1 : 0);
     private property <[OptionItem]> scene-options: [
         { label: "桌面", enabled: true },
         { label: "设置窗口", enabled: true },
@@ -570,7 +578,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                         base: root.current.base;
 
                         // 微氛围粒子示意点
-                        if root.scope-atmosphere: Rectangle {
+                        if Settings.preview-atmosphere-on: Rectangle {
                             width: parent.width;
                             height: parent.height;
                             Rectangle { x: parent.width * 0.18; y: parent.height * 0.28; width: 4px; height: 4px; border-radius: 2px; background: #FFFFFFB8; }
@@ -580,8 +588,8 @@ export component ThemeCenterPage inherits HorizontalLayout {
                             Rectangle { x: parent.width * 0.26; y: parent.height * 0.52; width: 3px; height: 3px; border-radius: 1.5px; background: #FFF4D673; }
                         }
 
-                        // 左上角桌面图标示意块（随“同步隐藏桌面图标”显隐）
-                        if !root.scope-hide-icons: VerticalLayout {
+                        // 左上角桌面图标示意块（随计算后的预览结果显隐）
+                        if !Settings.preview-hide-desktop-icons: VerticalLayout {
                             x: 16px;
                             y: 20px;
                             width: 22px;
@@ -597,6 +605,27 @@ export component ThemeCenterPage inherits HorizontalLayout {
                         }
 
                         // 模拟灵动岛
+                        Rectangle {
+                            x: parent.width - self.width - 10px;
+                            y: 10px;
+                            width: demo-badge-text.preferred-width + 12px;
+                            height: 20px;
+                            border-radius: 10px;
+                            background: #0F172A66;
+                            border-width: 1px;
+                            border-color: #FFFFFF38;
+                            demo-badge-text := Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "效果示意";
+                                color: #FFFFFFE0;
+                                font-size: Theme.hint-size;
+                                font-family: Theme.font-sans;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
                         Rectangle {
                             x: (parent.width - self.width) / 2;
                             y: 14px;
@@ -796,7 +825,17 @@ export component ThemeCenterPage inherits HorizontalLayout {
                     QuietButton {
                         label: "恢复该主题默认";
                         height: 28px;
-                        activated => { Settings.material-action("reset"); }
+                        activated => {
+                            Settings.confirm(
+                                "theme-reset",
+                                "恢复「" + root.current.label + "」默认",
+                                "将按当前勾选范围恢复默认（外观 " + root.appearance-count + "/7"
+                                    + (root.scope-layout ? " + 推荐布局" : "")
+                                    + (root.scope-hide-icons ? " + 隐藏图标" : "")
+                                    + "），不重置勾选项，且保留私人待办与账号，支持单步撤销。",
+                                -1
+                            );
+                        }
                     }
                 }
                 if Settings.material-dirty: VerticalLayout {
@@ -871,7 +910,17 @@ export component ThemeCenterPage inherits HorizontalLayout {
                     if root.is-active-modified && !Settings.material-dirty: QuietButton {
                         label: "恢复该主题默认";
                         height: 28px;
-                        activated => { Settings.material-action("reset"); }
+                        activated => {
+                            Settings.confirm(
+                                "theme-reset",
+                                "恢复「" + root.current.label + "」默认",
+                                "将按当前勾选范围恢复默认（外观 " + root.appearance-count + "/7"
+                                    + (root.scope-layout ? " + 推荐布局" : "")
+                                    + (root.scope-hide-icons ? " + 隐藏图标" : "")
+                                    + "），不重置勾选项，且保留私人待办与账号，支持单步撤销。",
+                                -1
+                            );
+                        }
                     }
                     if Settings.material-dirty: QuietButton {
                         label: "应用主题";
@@ -1222,13 +1271,13 @@ export component ThemeCenterPage inherits HorizontalLayout {
                         enabled: !Settings.form-busy;
                         label: "桌面小组件";
                         checked: Settings.widgets-enabled;
-                        changed(on) => { Settings.toggle-quick-widget(10, on); }
+                        changed(on) => { Settings.toggle-quick-widget(18, on); }
                     }
                 }
                 VerticalLayout {
                     alignment: center;
                     StatusPill {
-                        label: "已启用 " + root.enabled-widgets-count + " / 10";
+                        label: "已启用 " + root.enabled-widgets-count + " / 18";
                         neutral: true;
                     }
                 }
@@ -1245,7 +1294,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                         enabled: Settings.widgets-enabled && !Settings.form-busy;
                         label: "静默环境态";
                         checked: Settings.widgets-ambient;
-                        changed(on) => { Settings.toggle-quick-widget(11, on); }
+                        changed(on) => { Settings.toggle-quick-widget(19, on); }
                     }
                 }
                 VerticalLayout {
@@ -1256,7 +1305,18 @@ export component ThemeCenterPage inherits HorizontalLayout {
                         width: 96px;
                         height: 30px;
                         enabled: Settings.widgets-enabled && !Settings.form-busy;
-                        activated => { Settings.edit-desktop(); }
+                        activated => {
+                            if Settings.material-dirty {
+                                Settings.confirm(
+                                    "theme-edit-desktop",
+                                    "进入桌面编辑",
+                                    "当前正在预览「" + root.display-title + "」。可选择带入预览样式进入（取消时恢复预览，完成时一次提交），或仅使用当前已应用方案。",
+                                    -1
+                                );
+                            } else {
+                                Settings.edit-desktop();
+                            }
+                        }
                     }
                 }
             }
@@ -1281,13 +1341,13 @@ export component ThemeCenterPage inherits HorizontalLayout {
                             enabled: !Settings.form-busy;
                             label: "桌面小组件";
                             checked: Settings.widgets-enabled;
-                            changed(on) => { Settings.toggle-quick-widget(10, on); }
+                            changed(on) => { Settings.toggle-quick-widget(18, on); }
                         }
                     }
                     VerticalLayout {
                         alignment: center;
                         StatusPill {
-                            label: "已启用 " + root.enabled-widgets-count + " / 10";
+                            label: "已启用 " + root.enabled-widgets-count + " / 18";
                             neutral: true;
                         }
                     }
@@ -1307,7 +1367,7 @@ export component ThemeCenterPage inherits HorizontalLayout {
                             enabled: Settings.widgets-enabled && !Settings.form-busy;
                             label: "静默环境态";
                             checked: Settings.widgets-ambient;
-                            changed(on) => { Settings.toggle-quick-widget(11, on); }
+                            changed(on) => { Settings.toggle-quick-widget(19, on); }
                         }
                     }
                     Rectangle { horizontal-stretch: 1; }
@@ -1317,7 +1377,18 @@ export component ThemeCenterPage inherits HorizontalLayout {
                         width: 96px;
                         height: 30px;
                         enabled: Settings.widgets-enabled && !Settings.form-busy;
-                        activated => { Settings.edit-desktop(); }
+                        activated => {
+                            if Settings.material-dirty {
+                                Settings.confirm(
+                                    "theme-edit-desktop",
+                                    "进入桌面编辑",
+                                    "当前正在预览「" + root.display-title + "」。可选择带入预览样式进入（取消时恢复预览，完成时一次提交），或仅使用当前已应用方案。",
+                                    -1
+                                );
+                            } else {
+                                Settings.edit-desktop();
+                            }
+                        }
                     }
                 }
             }
@@ -1328,13 +1399,13 @@ export component ThemeCenterPage inherits HorizontalLayout {
                 padding-bottom: 16px;
                 spacing: 10px;
                 opacity: Settings.widgets-enabled ? 1 : 0.48;
-                for line in [0, 1, 2, 3]: widget-row := HorizontalLayout {
+                for line in [0, 1, 2, 3, 4, 5]: widget-row := HorizontalLayout {
                     spacing: 10px;
                     for col in [0, 1, 2]: wide-cell := Rectangle {
                         property <int> idx: line * 3 + col;
                         width: (widget-row.width - 2 * widget-row.spacing) / 3;
                         height: 50px;
-                        if wide-cell.idx < 10: WidgetTile {
+                        if wide-cell.idx < 18: WidgetTile {
                             width: parent.width;
                             height: parent.height;
                             idx: wide-cell.idx;
@@ -1352,13 +1423,13 @@ export component ThemeCenterPage inherits HorizontalLayout {
                 padding-bottom: 16px;
                 spacing: 10px;
                 opacity: Settings.widgets-enabled ? 1 : 0.48;
-                for line in [0, 1, 2, 3, 4]: narrow-row := HorizontalLayout {
+                for line in [0, 1, 2, 3, 4, 5, 6, 7, 8]: narrow-row := HorizontalLayout {
                     spacing: 10px;
                     for col in [0, 1]: cell := Rectangle {
                         property <int> idx: line * 2 + col;
                         width: (narrow-row.width - narrow-row.spacing) / 2;
                         height: 50px;
-                        if cell.idx < 10: WidgetTile {
+                        if cell.idx < 18: WidgetTile {
                             width: parent.width;
                             height: parent.height;
                             idx: cell.idx;

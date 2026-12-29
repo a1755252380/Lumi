@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  />
+  <title>微光 · 桌面组件精修</title
+  ><link rel="stylesheet" href="readings.css" /><link
+    rel="stylesheet"
+    href="review.css"
+  />
+  <main>
+    <header>
+      <a href="../../index.html">‹ 微光原型</a
+      ><span>P4　/　首批已确认 · 第二批待评审</span>
+    </header>
+    <h1>桌面组件精修</h1>
+    <nav aria-label="组件"></nav>
+    <section>
+      <label>尺寸<select id="size"></select></label>
+      <label>场景<select id="state"></select></label>
+      <label
+        >外观<select id="theme">
+          <option>浅色</option>
+          <option>深色</option>
+        </select></label
+      >
+      <label
+        >壁纸<select id="wall">
+          <option>暮色</option>
+          <option>高对比</option>
+        </select></label
+      >
+      <label><input type="checkbox" id="bare" />无边界</label>
+      <label id="sec"
+        ><input type="checkbox" id="seconds" checked />显示秒</label
+      >
+      <button id="step">下一秒</button>
+    </section>
+    <p id="hint"></p>
+    <div id="list"></div>
+    <footer>
+      两侧共用离线示例。左侧按现有绘制逻辑模拟，字体、材质和图标以 Windows
+      实机为准。页面不会保存设置或控制播放器。
+    </footer>
+  </main>
+  <script src="../widgets-v3/cards.js"></script>
+  <script src="readings.js"></script>
+  <script src="review.js"></script>
+</html>

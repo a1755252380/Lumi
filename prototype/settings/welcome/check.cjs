@@ -41,6 +41,17 @@ fs.mkdirSync(out,{recursive:true});
         const label=await card.locator("strong").innerText();
         await card.click();
         assert.equal(await page.innerText("h1"),label);
+        const hints=new Set();
+        for(const option of await page.locator("#options button").all()){
+          await option.click();
+          assert.equal(await option.getAttribute("aria-pressed"),"true");
+          hints.add(await page.innerText("#explain"));
+        }
+        assert.equal(hints.size,3);
+        await shot("trial-"+label);
+        await page.click("#return");
+        await card.click();
+        assert.equal(await page.getAttribute("#scene","data-variant"),"2");
         await page.click("#return");
       }
       await page.click("#theme");

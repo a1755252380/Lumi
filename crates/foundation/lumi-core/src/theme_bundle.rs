@@ -1380,16 +1380,18 @@ pub fn apply_bundle_scoped(config: &mut AppConfig, bundle: &ThemeBundle, scope: 
             }
             config.widgets.toggle(slot.kind, true);
             let card = &mut config.widgets.cards[slot.kind];
-            card.material = "follow".into();
-            card.glass_intensity = None;
-            card.theme_mode = None;
-            card.size_class = slot.size_class;
-            if let Some(ref variant) = slot.style_variant {
-                card.style_variant = Some(variant.clone());
-                if slot.kind == 0 {
-                    config.widgets.clock_style = legacy_clock_style_for_variant(variant).into();
+            if scope.widget {
+                card.material = "follow".into();
+                card.glass_intensity = None;
+                card.theme_mode = None;
+                if let Some(ref variant) = slot.style_variant {
+                    card.style_variant = Some(variant.clone());
+                    if slot.kind == 0 {
+                        config.widgets.clock_style = legacy_clock_style_for_variant(variant).into();
+                    }
                 }
             }
+            card.size_class = slot.size_class;
             card.center = Some(slot.center);
             let clamped_scale = slot.scale.clamp(60, 180);
             card.scale = clamped_scale;
@@ -1517,11 +1519,30 @@ pub fn export_bundle(config: &AppConfig, name: &str, description: &str) -> Theme
             custom_theme: None,
             ..config.aesthetics.clone()
         },
-        // 布局模板不包含用户的私人待办与倒数日记录。
+        // 布局模板不包含用户的私人待办、倒数日、便签、相册路径、饮水记录与专注任务。
         widgets: DesktopWidgets {
             todos: Vec::new(),
             countdown_items: Vec::new(),
             countdown_active_index: 0,
+            countdown_title: "专注当下".into(),
+            countdown_target_date: String::new(),
+            focus_task: String::new(),
+            note_text: String::new(),
+            photo_dir: String::new(),
+            water_ml: 0,
+            water_date: String::new(),
+            instances: config
+                .widgets
+                .instances
+                .iter()
+                .map(|inst| crate::desktop_layout::Instance {
+                    todos: Vec::new(),
+                    title: String::new(),
+                    target: String::new(),
+                    note_text: String::new(),
+                    ..inst.clone()
+                })
+                .collect(),
             ..config.widgets.clone()
         },
         island_material_skin: config.island.material_skin.clone(),
@@ -1841,5 +1862,113 @@ mod tests {
 
         config.aesthetics.ambient_particles = "sakura".into();
         assert!(is_active_preset_modified(&config));
+    }
+
+    #[test]
+    fn apply_layout_without_widget_scope_preserves_card_style_and_material() {
+        let mut config = AppConfig::default();
+        config.widgets.cards[0].material = "obsidian".into();
+        config.widgets.cards[0].theme_mode = Some("dark".into());
+        config.widgets.cards[0].glass_intensity = Some(42);
+        config.widgets.cards[0].style_variant = Some("digital".into());
+
+        let scope = ThemeApplyScope {
+            app: false,
+            island: false,
+            dock: false,
+            widget: false,
+            atmosphere: false,
+            taskbar_appearance: false,
+            apply_layout: true,
+            apply_hide_desktop_icons: false,
+        };
+        apply_preset_scoped(&mut config, "liquid_glass_light", scope).unwrap();
+        assert_eq!(config.widgets.cards[0].material, "obsidian");
+        assert_eq!(config.widgets.cards[0].theme_mode.as_deref(), Some("dark"));
+        assert_eq!(config.widgets.cards[0].glass_intensity, Some(42));
+        assert_eq!(
+            config.widgets.cards[0].style_variant.as_deref(),
+            Some("digital")
+        );
+    }
+
+    #[test]
+    fn export_bundle_strips_private_p5b_fields_and_instances() {
+        let mut config = AppConfig::default();
+        config.widgets.todos.push(crate::desktop_layout::Todo {
+            text: "私密待办".into(),
+            done: false,
+        });
+        config.widgets.countdown_title = "私人纪念日".into();
+        config.widgets.countdown_target_date = "2027-05-01".into();
+        config.widgets.focus_task = "写季度总结".into();
+        config.widgets.note_text = "私密便签正文".into();
+        config.widgets.photo_dir = r"C:\Users\me\Pictures\Private".into();
+        config.widgets.water_ml = 1250;
+        config.widgets.water_date = "2026-12-30".into();
+        let dup = config.widgets.duplicate(11).unwrap();
+        config.widgets.instances[dup - COUNT].note_text = "副本私密正文".into();
+
+        let exported = export_bundle(&config, "公开方案", "");
+        assert!(exported.widgets.todos.is_empty());
+        assert_eq!(exported.widgets.countdown_title, "专注当下");
+        assert!(exported.widgets.countdown_target_date.is_empty());
+        assert!(exported.widgets.focus_task.is_empty());
+        assert!(exported.widgets.note_text.is_empty());
+        assert!(exported.widgets.photo_dir.is_empty());
+        assert_eq!(exported.widgets.water_ml, 0);
+        assert!(exported.widgets.water_date.is_empty());
+        assert!(exported.widgets.instances[0].note_text.is_empty());
+    }
+
+    #[test]
+    fn all_builtin_presets_apply_cleanly_without_mutating_companion_style() {
+        let presets = builtin_presets();
+        assert_eq!(presets.len(), 8);
+        for preset in presets {
+            let mut config = AppConfig::default();
+            config.widgets.cards[crate::desktop_layout::COMPANION_WIDGET_INDEX].style_variant =
+                Some("persona_card".into());
+            apply_bundle_scoped(&mut config, &preset, ThemeApplyScope::default());
+            assert_eq!(
+                config.widgets.cards[crate::desktop_layout::COMPANION_WIDGET_INDEX]
+                    .style_variant
+                    .as_deref(),
+                Some("persona_card")
+            );
+        }
+    }
+
+    #[test]
+    fn official_presets_leave_ambient_off_and_cover_light_dark_borderless() {
+        let presets = builtin_presets();
+        for preset in &presets {
+            assert!(
+                !preset.widgets.ambient,
+                "preset {} should not auto-enable ambient mode",
+                preset.id
+            );
+            if let Some(ref overrides) = preset.widget_overrides {
+                assert!(
+                    !overrides.ambient,
+                    "preset {} widget_overrides should not auto-enable ambient",
+                    preset.id
+                );
+            }
+        }
+        let by_id = |id: &str| presets.iter().find(|p| p.id == id).unwrap();
+        let light = by_id("liquid_glass_light");
+        assert_eq!(light.theme_mode, "light");
+        assert_eq!(light.resolved_unified_material(), "liquid_glass");
+        assert!(!light.recommended_layout.is_empty());
+
+        let dark = by_id("obsidian_midnight");
+        assert_eq!(dark.theme_mode, "dark");
+        assert_eq!(dark.resolved_unified_material(), "obsidian");
+        assert!(!dark.recommended_layout.is_empty());
+
+        let borderless = by_id("editorial_borderless");
+        assert_eq!(borderless.resolved_unified_material(), "borderless");
+        assert!(!borderless.recommended_layout.is_empty());
     }
 }

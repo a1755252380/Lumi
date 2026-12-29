@@ -512,6 +512,7 @@
         const p = getProvider(m.providerId);
         return `
           <div class="model-card ${m.isDefault ? "is-default" : ""}" data-model-uid="${escapeHtml(m.uid)}">
+            <button type="button" class="model-toggle" data-model-action="default" data-uid="${escapeHtml(m.uid)}" aria-label="${escapeHtml(m.model)} 作为默认模型" aria-pressed="${m.isDefault}"></button>
             <div class="model-card-head">
               <div class="model-card-brand">
                 <div class="provider-badge sm ${p.badgeClass}">${escapeHtml(p.short)}</div>
@@ -528,11 +529,6 @@
             </div>
             <div class="model-card-foot">
               <button type="button" class="quiet-btn compact" data-model-action="test" data-uid="${escapeHtml(m.uid)}">测试</button>
-              ${
-                !m.isDefault
-                  ? `<button type="button" class="quiet-btn compact" data-model-action="default" data-uid="${escapeHtml(m.uid)}">设为默认</button>`
-                  : ""
-              }
               <button type="button" class="quiet-btn compact" data-model-action="edit" data-uid="${escapeHtml(m.uid)}">配置</button>
               <button type="button" class="quiet-btn compact danger-ghost" data-model-action="delete" data-uid="${escapeHtml(m.uid)}" aria-label="移除 ${escapeHtml(m.model)}">移除</button>
             </div>
@@ -935,22 +931,19 @@
           showToast(`${target.model} 连接正常 · ${target.latency}ms`);
         }, 300);
       } else if (modelAction === "default") {
+        const cancel = m.isDefault;
         state.models.forEach((item) => {
-          item.isDefault = item.uid === uid;
+          item.isDefault = !cancel && item.uid === uid;
         });
         renderConfiguredModels();
         renderRoutingDropdowns();
-        showToast(`已将 ${m.model} 设为默认渠道`);
+        showToast(cancel ? "已取消默认模型" : `已将 ${m.model} 设为默认渠道`);
       } else if (modelAction === "edit") {
         openModelModal(uid);
       } else if (modelAction === "delete") {
         const idx = state.models.findIndex((item) => item.uid === uid);
-        const wasDefault = state.models[idx].isDefault;
         const removed = state.models[idx].model;
         state.models.splice(idx, 1);
-        if (wasDefault && state.models.length > 0) {
-          state.models[0].isDefault = true;
-        }
         renderConfiguredModels();
         renderRoutingDropdowns();
         renderPlugins();

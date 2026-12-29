@@ -43,6 +43,8 @@ pub struct WidgetDrawCtx<'a, 'b> {
     pub light: bool,
     pub hover: f32,
     pub pointer_local: Option<[f32; 2]>,
+    /// 当前帧是否允许运行持续动效（由 `motion::MotionPolicy` 计算，默认 `false`）。
+    pub motion_allowed: bool,
     pub actions: RefCell<Vec<ActionHit>>,
 }
 
@@ -73,8 +75,14 @@ impl<'a, 'b> WidgetDrawCtx<'a, 'b> {
             light,
             hover,
             pointer_local,
+            motion_allowed: false,
             actions: RefCell::new(Vec::new()),
         }
+    }
+
+    pub fn with_motion_allowed(mut self, motion_allowed: bool) -> Self {
+        self.motion_allowed = motion_allowed;
+        self
     }
 
     /// 登记一个卡片内部可直操热区（已锁定卡片上仍可点击）。

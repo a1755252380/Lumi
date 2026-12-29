@@ -599,6 +599,7 @@ function general() {
       return list(...range(7, 12));
     case 3:
       return (
+        (currentSettings ? card(row("初见微光", '<a href="welcome/index.html" target="_blank" rel="noopener">重新体验引导</a>')) : "") +
         card(row("软件版本与在线更新　v" + prototypeVersion, actions(["检查更新", "update"], ["发布页", "external"]))) +
         list(13, 14, 15, 16) +
         card(row("完全重置所有 Dock 容器", button("重置 Dock", "resetDock", "danger")))

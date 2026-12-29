@@ -1,0 +1,174 @@
+#stage {
+  height: max(480px, 100vh - 314px);
+}
+nav,
+aside,
+dialog {
+  background: #172134f5;
+  color: white;
+  border: 1px solid #ffffff38;
+  border-radius: 16px;
+  box-shadow: 0 12px 36px #09122b45;
+  padding: 12px;
+}
+nav,
+aside {
+  position: absolute;
+  z-index: 4;
+}
+nav,
+aside div,
+#actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+nav {
+  width: max-content;
+  max-width: calc(100% - 16px);
+  padding: 8px;
+  z-index: 5;
+}
+aside {
+  width: min(264px, 95%);
+  max-height: calc(100% - 92px);
+  overflow: auto;
+}
+aside label,
+summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 12px 0;
+  gap: 6px;
+  font-size: 13px;
+}
+summary {
+  cursor: pointer;
+  margin-bottom: 0;
+}
+aside details[open] summary {
+  margin-bottom: 8px;
+}
+aside button,
+nav button,
+dialog button,
+aside select {
+  color: inherit;
+  background: #8595b533;
+  border-color: transparent;
+  font-size: 13px;
+  padding: 7px 10px;
+}
+aside option {
+  background: white;
+  color: var(--ink);
+}
+aside button:hover:enabled,
+nav button:hover:enabled,
+dialog button:hover:enabled {
+  background: #8297c966;
+}
+#handle {
+  cursor: grab;
+  font-size: 17px;
+  touch-action: none;
+}
+#save {
+  background: #819bff;
+  color: #101c38;
+  font-weight: 600;
+}
+#fold {
+  background: transparent;
+  font-size: 18px;
+  padding: 0 5px;
+}
+.light-panel :is(nav, aside) {
+  background: #ffffffef;
+  color: var(--ink);
+}
+.screen.night {
+  background-image:
+    linear-gradient(#111d4d99, #0c1235bf), url(../widgets-v3/scene.svg);
+}
+.card {
+  background: rgb(250 251 255 / var(--opacity));
+  backdrop-filter: blur(14px);
+}
+.card.dark {
+  background: rgb(17 26 47 / var(--opacity));
+}
+.card.ink {
+  font-weight: 600;
+  text-shadow: 0 0 6px #ffffff70;
+}
+.card.dark.ink {
+  text-shadow: 0 0 8px #000;
+}
+.card.glow {
+  box-shadow: 0 0 55px 14px #8cf5ffb0;
+}
+.card.serif b {
+  font-family: Georgia, serif;
+}
+dialog {
+  width: min(440px, 92vw);
+  padding: 24px;
+}
+dialog::backdrop {
+  background: #0d142a77;
+}
+dialog h2 {
+  margin: 0;
+  font-size: 19px;
+}
+dialog p {
+  color: #d1d9ed;
+  margin: 16px 0 24px;
+}
+[hidden] {
+  display: none;
+}
+input {
+  vertical-align: middle;
+  accent-color: var(--accent);
+}
+@media (max-width: 950px) {
+  header,
+  section {
+    padding: 9px;
+    gap: 6px;
+  }
+  main {
+    margin: 8px;
+  }
+  aside {
+    width: 230px;
+  }
+  nav {
+    gap: 3px;
+  }
+  nav button {
+    padding: 6px;
+  }
+  #stage {
+    height: 520px;
+  }
+}
+
+.previews button {
+  flex: 1;
+}
+.previews button[aria-pressed="true"] {
+  border-color: #819bff;
+}
+.previews b {
+  display: block;
+  font-size: 20px;
+}
+#style b {
+  font-family: Georgia, serif;
+}

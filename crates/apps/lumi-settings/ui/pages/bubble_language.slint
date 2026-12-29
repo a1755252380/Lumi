@@ -616,6 +616,12 @@ component ConfiguredModelsCard inherits FieldCard {
                 border-width: item.is-default ? 1.5px : 1px;
                 border-color: item.is-default ? Theme.accent-primary : Theme.border-subtle;
 
+                // 放在内容下层，让三个操作按钮优先处理点击。
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Settings.toggle-default-model(item.provider-id); }
+                }
+
                 VerticalLayout {
                     padding: 12px;
                     spacing: 8px;
@@ -690,11 +696,6 @@ component ConfiguredModelsCard inherits FieldCard {
                             label: "测试";
                             height: 26px;
                             activated => { Settings.ai-model-test(item.provider-id); }
-                        }
-                        if !item.is-default: QuietButton {
-                            label: "设为默认";
-                            height: 26px;
-                            activated => { Settings.request-provider(item.provider-id); }
                         }
                         QuietButton {
                             label: "配置";

@@ -157,36 +157,9 @@ fn query(source: &QuotaSource, cancelled: &dyn Fn() -> bool) -> Result<Vec<Quota
     let result = (|| {
         let key = std::str::from_utf8(&bytes).map_err(|_| "凭据格式无效")?;
         match kind {
-            Kind::Gemini => {
-                let url = gemini::request_url(endpoint.unwrap_or("0"))?;
-                let cookie = gemini::cookie(key)?;
-                let resp = request_status(
-                    &url,
-                    None,
-                    &[
-                        ("Cookie", cookie),
-                        ("Referer", "https://gemini.google.com/usage"),
-                    ],
-                    cancelled,
-                )?;
-                match resp.status {
-                    200..=299 => gemini::decode_response(source, &resp.body),
-                    300..=399 => {
-                        let loc = resp.location.as_deref().unwrap_or("");
-                        if loc.contains("google.com/sorry") {
-                            Err("Google 需要浏览器人机验证，请先在浏览器打开 gemini.google.com/usage 完成验证".into())
-                        } else if loc.contains("accounts.google.com") {
-                            Err(gemini::LOGIN_ERROR.into())
-                        } else {
-                            Err(gemini::LOGIN_ERROR.into())
-                        }
-                    }
-                    401 | 403 => Err(gemini::LOGIN_ERROR.into()),
-                    429 => Err("Gemini 额度查询频率受限，请稍后重试".into()),
-                    500..=599 => Err("Gemini 服务暂不可用".into()),
-                    _ => Err("Gemini 额度接口请求失败".into()),
-                }
-            }
+            Kind::Gemini => gemini::query(source, key, |url, headers| {
+                request_status(url, None, headers, cancelled)
+            }),
             Kind::Doubao => {
                 let url = checked_url(default)?;
                 let response = request_json(

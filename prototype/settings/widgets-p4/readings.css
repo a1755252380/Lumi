@@ -1,0 +1,271 @@
+.sensor {
+  text-align: center;
+  flex: 1;
+  min-width: 0;
+}
+.sensor b,
+.leaf b,
+.remaining b {
+  display: block;
+  font-size: 26px;
+  line-height: 1.16;
+}
+.sensor small {
+  font-size: 11px;
+}
+.sensor b small {
+  display: inline;
+  font-size: 0.7em;
+}
+.sensor svg,
+.device svg {
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  color: var(--accent);
+}
+.sensor svg {
+  width: 100%;
+  height: 44px;
+  margin: 4px auto;
+}
+.fine .sensor b {
+  font-size: 30px;
+  letter-spacing: -0.03em;
+}
+.fine .sensor b small {
+  font-size: 15px;
+  margin-left: 2px;
+  color: var(--accent);
+}
+.宽卡 .sensor svg {
+  height: 70px;
+}
+.宽卡 .sensor b {
+  font-size: 40px;
+}
+.小卡 .sensor {
+  width: 100%;
+  flex: none;
+}
+.小卡:is(.sparkline, .precision_gauge) > small {
+  font-size: 11px;
+}
+.device_rack.中卡 {
+  flex-direction: column;
+  gap: 6px;
+}
+.device {
+  display: grid;
+  width: 100%;
+  align-items: center;
+  grid-template-columns: 26px 48px 1fr 60px;
+  gap: 7px;
+  min-height: 36px;
+}
+.device svg {
+  width: 23px;
+}
+.device b {
+  grid-column: 4;
+  text-align: right;
+}
+.charge {
+  grid-area: 1/3;
+  height: 5px;
+  background: var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.charge i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.fine .low {
+  --accent: #ac371f;
+}
+.dark .fine .low {
+  --accent: #ffb29e;
+}
+.fine .device b,
+.device small {
+  color: var(--accent);
+}
+.device small {
+  font-size: 11px;
+}
+.中卡 .device small {
+  grid-area: 1/3;
+  transform: translateY(-13px);
+}
+.fine .device b {
+  font-size: 17px;
+}
+.小卡.device_rack {
+  flex-direction: row;
+  align-items: start;
+  padding-top: 22px;
+}
+.小卡 .device {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.小卡 .charge {
+  width: 80%;
+}
+.小卡 .device b {
+  font-size: 16px;
+}
+.leaf,
+.month {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+.leaf {
+  flex-wrap: wrap;
+  text-align: center;
+  font-size: 13px;
+}
+.leaf b,
+.leaf small {
+  width: 100%;
+}
+.leaf b {
+  font-size: 60px;
+}
+.fine .leaf b {
+  font-size: 68px;
+  color: var(--accent);
+}
+.month b {
+  margin-right: auto;
+  font-size: 17px;
+}
+.month button {
+  background: transparent;
+  padding: 0;
+  width: 32px;
+  height: 32px;
+  font-size: 16px;
+}
+.month button:hover {
+  background: var(--line);
+}
+.week,
+.days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  width: 100%;
+  place-items: center;
+}
+.days {
+  grid-template-rows: repeat(6, 1fr);
+  height: 236px;
+}
+.days span {
+  width: 30px;
+  text-align: center;
+  line-height: 30px;
+}
+.today {
+  border-radius: 50%;
+  background: var(--line);
+  font-weight: 700;
+}
+.fine .today {
+  background: var(--accent);
+  color: white;
+  text-shadow: none;
+}
+.dark .fine .today {
+  color: #17233b;
+}
+.fine .week {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+}
+.fine .week small {
+  font-size: 12px;
+}
+.fine .month b {
+  font-size: 20px;
+}
+.event,
+.others {
+  min-width: 0;
+  text-align: center;
+}
+.event {
+  width: 100%;
+}
+.中卡 .event {
+  width: 54%;
+}
+.others {
+  flex: 1;
+  font-size: 13px;
+}
+.others small {
+  font-size: 11px;
+  margin-top: 10px;
+}
+.方卡 .others {
+  flex: none;
+  width: 100%;
+  border-top: 1px solid var(--line);
+  padding: 22px 0;
+}
+.remaining {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 4px;
+  margin: 8px auto;
+}
+.remaining b {
+  font-size: 48px;
+}
+.fine .remaining {
+  color: var(--accent);
+}
+.fine .remaining b {
+  font-size: 46px;
+  letter-spacing: -0.04em;
+}
+.fine .remaining span {
+  font-size: 12px;
+}
+.fine .remaining span:only-child {
+  font-size: 36px;
+  font-weight: 600;
+}
+.fine .event .cut {
+  font-weight: 600;
+}
+.fine .event small {
+  font-size: 12px;
+}
+.fine .event:has(b:nth-child(2)) .remaining b {
+  font-size: 40px;
+}
+.方卡.milestone {
+  gap: 30px;
+}
+.方卡.milestone .remaining b {
+  font-size: 76px;
+}
+.方卡.milestone .event .cut {
+  font-size: 18px;
+}
+.小卡.milestone .remaining b {
+  font-size: 36px;
+}
+.empty {
+  font-size: 13px;
+  text-align: center;
+}

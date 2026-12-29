@@ -4,12 +4,12 @@ const face = '<span class="face" aria-hidden="true"><i></i><i></i><i></i></span>
 const logo = '<img alt="" src="../../../assets/icons/lumi-mascot-color.svg">';
 const apps = '<span class="apps"><i>✦</i><i>✓</i><i>♫</i><i>◒</i></span>';
 const features = [
-  ["灵动岛", "换个喜欢的外观", "灵动岛 / 外观与布局", face],
-  ["桌面组件", "把时钟放到桌面", "桌面组件工作室", '<span class="clock">10:24</span><span class="date">周二<br>29</span>'],
-  ["Dock 栏", "让常用应用触手可及", "桌面美学 / Dock 栏", apps],
-  ["AI 陪伴", "认识不同性格的微光", "智脑 / 人格管理", logo+'<span class="hello">你好呀！</span>'],
-  ["任务栏", "试试透明材质", "桌面美学 / 任务栏", '<span class="bar">'+apps+'</span>'],
-  ["扩展中心", "发现更多实用工具", "扩展中心", '<span class="plugins"><i>译</i><i>☀</i><i>✧</i></span>']
+  ["灵动岛", "切换黑色、玻璃和流光外观", "灵动岛 / 外观与布局", face],
+  ["桌面组件", "预览时钟、待办和倒数日", "桌面组件工作室", '<span class="clock">10:24</span><span class="date">周二<br>29</span>'],
+  ["Dock 栏", "试试把启动栏放在屏幕侧边", "桌面美学 / Dock 栏", apps],
+  ["AI 陪伴", "听听同一句话的三种回应", "智脑 / 人格管理", logo+'<span class="hello">你好呀！</span>'],
+  ["任务栏", "对比透明、毛玻璃和亚克力", "桌面美学 / 任务栏", '<span class="bar">'+apps+'</span>'],
+  ["扩展中心", "体验翻译、开机管理和抽牌", "扩展中心", '<span class="plugins"><i>译</i><i>☀</i><i>✧</i></span>']
 ];
 const preview = i => '<span class="art a'+i+'">'+features[i][3]+'</span>';
 let step = 0, opened = false, switched = false, found = false;
@@ -41,6 +41,7 @@ function show(n, skipped=false) {
   const title = (h,p) => '<h1 tabindex="-1">'+h+'</h1><p>'+p+'</p>';
   if(n===0) {
     opened = switched = found = false;
+    choices.fill(0);
     section.innerHTML = '<div class="sky"><div class="orbit"><b>✦</b><b>✧</b><b>✦</b><b>✦</b></div>'+face+
       '<span class="bubble">终于见到你啦！</span></div>'+title("你好，我是微光","让你的桌面，多一点温度。");
     section.onpointermove = e => {
@@ -59,7 +60,7 @@ function show(n, skipped=false) {
       '<div id="menu" hidden><button id="settings">打开设置…</button></div><span class="cursor"></span></div><p id="tip" role="status"></p>';
     tray();
   } else if(n===3) {
-    section.innerHTML = title("接下来，想玩点什么？","选一项前往设置，或直接开始使用。")+
+    section.innerHTML = title("接下来，想玩点什么？","点开卡片试一试。预览不会更改你的桌面。")+
       '<div class="grid">'+features.map(([name,desc],i)=>'<button>'+preview(i)+'<strong>'+name+'</strong><small>'+desc+'</small></button>').join("")+'</div>';
     section.querySelectorAll("button").forEach((button,i)=>button.onclick=()=>settings(i));
   } else {
@@ -152,16 +153,55 @@ function tray() {
   if(!found && !matchMedia("(prefers-reduced-motion: reduce)").matches) demo();
 }
 
-// 仅模拟设置落点，不读取配置、调用宿主或记录用户选择。
+// 选择仅在本轮引导内保留，不读取配置，也不调用模型、插件或桌面服务。
+const choices = features.map(()=>0);
+const trials = [
+  ["选一种灵动岛外观", ["经典黑","透明玻璃","极简流光"],
+    ["深色底衬托三点表情。","让壁纸的颜色透过岛体。","收成一道细光，少占一点屏幕。"],
+    () => face],
+  ["看看桌面上能放些什么", ["时钟","待办","倒数日"],
+    ["抬眼就能看到时间和日期。","把今天要做的事放在手边。","让重要的日子一直看得见。"],
+    j => '<div class="widget">'+['<b>10:24</b>12 月 29 日　星期二','<strong>今天的待办</strong><s>✓　整理相册</s>○　给绿植浇水','离新年还有<b>3 天</b>2027 年 1 月 1 日'][j]+'</div>'],
+  ["把常用应用放在哪一边？", ["底部","左侧","右侧"],
+    ["应用横向排列，适合从下方启动。","靠左竖排，给窗口底部留出空间。","靠右竖排，常用应用就在手边。"],
+    () => '<div class="paper"></div>'+apps],
+  ["如果你说「今天有点累」", ["温柔","俏皮","简洁"],
+    ["先听你说，再给你一点鼓励。","用轻松的语气接住你的话。","用短句给出一个小建议。"],
+    j => '<div class="reply">'+logo+'<span>'+["辛苦啦。想说说今天最累的那件事吗？","电量告急！先给自己充五分钟电吧。","先喝口水，休息五分钟。"][j]+'</span></div>'],
+  ["对比同一张壁纸下的任务栏", ["全透明","毛玻璃","亚克力"],
+    ["壁纸直接延伸到屏幕底部。","模糊图标背后的壁纸细节。","增加底色，让图标更容易看清。"],
+    () => '<div class="systemBar">'+apps+'<small>10:24</small></div>'],
+  ["看看扩展能帮你做什么", ["译影","序曲","星语"],
+    ["框选屏幕文字，查看翻译。","整理开机启动的应用和顺序。","抽一张塔罗牌，看看今天的提示。"],
+    j => ['<div class="widget"><span lang="en">Take a break.</span><strong>休息一下吧。</strong></div>',
+      '<div class="widget"><strong>开机启动顺序</strong>01　日历<br>02　音乐播放器</div>',
+      '<div class="tarot">☀<strong>太阳</strong></div>'][j]]
+];
+
 function settings(i) {
   main.dataset.step="settings";
   $("skip").hidden=true;
-  $("page").innerHTML='<section><p>微光 · 设置中心　/　模拟预览</p>'+preview(i)+
-    '<h1 tabindex="-1">'+features[i][0]+'</h1><p>'+features[i][2]+'</p><div><button id="return">←　继续探索</button>'+
-    '<button id="finish" class="primary">返回桌面</button></div><button id="review">重新体验引导</button></section>';
-  $("return").onclick=()=>show(3);
+  const [prompt,labels,hints,render] = trials[i];
+  $("page").innerHTML='<section class="trial"><h1 tabindex="-1">'+features[i][0]+'</h1><p>'+prompt+'</p>'+
+    '<div id="scene" class="scene'+i+'"></div><div id="options" role="group" aria-label="'+prompt+'">'+
+    labels.map(label=>'<button>'+label+'</button>').join("")+'</div>'+
+    '<div id="explain" role="status"></div><small>模拟体验　·　设置入口　'+features[i][2]+'</small>'+
+    '<div class="actions"><button id="return">←　继续探索</button><button id="finish" class="primary">开始使用</button></div></section>';
+  const buttons = [...$("options").children];
+  function select(j) {
+    choices[i]=j;
+    buttons.forEach((b,k)=>b.setAttribute("aria-pressed",k===j));
+    $("scene").dataset.variant=j;
+    $("scene").innerHTML=render(j);
+    $("explain").textContent=hints[j];
+  }
+  buttons.forEach((b,j)=>b.onclick=()=>select(j));
+  select(choices[i]);
+  $("return").onclick=()=>{
+    show(3);
+    document.querySelectorAll(".grid button")[i].focus({preventScroll:true});
+  };
   $("finish").onclick=()=>show(4);
-  $("review").onclick=()=>show(0);
   document.querySelector("h1").focus();
 }
 show(0);

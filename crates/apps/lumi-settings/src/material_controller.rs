@@ -76,12 +76,12 @@ impl Controller {
                 "apply" | "reset" | "custom" => {
                     let saved = ctl.state.borrow().file.config.clone();
                     if action == "reset" {
+                        let scope = ctl.material_draft.borrow().scope;
                         ctl.material_draft.replace(Draft {
                             preset: Some(saved.aesthetics.active_theme_preset.clone()),
+                            scope,
                             ..Default::default()
                         });
-                    }
-                    if action == "reset" {
                         ctl.sync_theme(&ui);
                     }
                     let mut next = ctl.material_draft.borrow().preview(&saved);
@@ -268,6 +268,11 @@ impl Controller {
         };
         s.set_desktop_index(desktop(saved));
         s.set_preview_desktop_index(desktop(&preview));
+        s.set_preview_hide_desktop_icons(preview.aesthetics.hide_desktop_icons);
+        s.set_preview_atmosphere_on(
+            !preview.aesthetics.ambient_particles.is_empty()
+                && preview.aesthetics.ambient_particles != "off",
+        );
         s.set_source_index(index(materials::effective(&preview)));
         let display = if dirty && s.get_comparing() {
             saved
@@ -572,5 +577,128 @@ fn custom_background_photo_persists_and_clears() {
             .settings_background_image
             .is_empty()
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(test)]
+#[test]
+fn theme_preview_computed_flags_reset_keeps_scope_invalid_import_and_undo_preserves_todos() {
+    let _window = super::tests::test_settings_window();
+    let ui = SettingsCenter::new().unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "lumi-p6-theme-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    let mut base = AppConfig::initialize(&path).unwrap();
+    base.aesthetics.active_theme_preset = "liquid_glass_light".into();
+    base.widgets.material = "liquid_glass".into();
+    base.save(&path).unwrap();
+
+    let ctl = Controller::new(base.clone(), path.clone(), MessageHost::new().unwrap());
+    ctl.bind_materials(&ui);
+    ctl.sync_theme(&ui);
+    let s = ui.global::<Settings>();
+    let wait = || {
+        let start = Instant::now();
+        while s.get_form_busy() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+
+    // 1) 预览图标显隐与粒子状态来自计算后的预览结果，而不是勾选框本身。
+    s.invoke_preview_theme(
+        "macos_studio".into(),
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+    );
+    assert!(!s.get_preview_hide_desktop_icons());
+    assert!(!s.get_preview_atmosphere_on());
+
+    s.invoke_preview_theme(
+        "macos_studio".into(),
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        true,
+    );
+    assert!(s.get_preview_hide_desktop_icons());
+
+    s.invoke_preview_theme(
+        "obsidian_midnight".into(),
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+    );
+    assert!(s.get_preview_atmosphere_on());
+
+    // 2) 应用后修改无关字段（待办），撤销不应覆盖待办。
+    s.invoke_material_action("apply".into());
+    wait();
+    assert!(s.get_theme_can_undo());
+    {
+        let mut st = ctl.state.borrow_mut();
+        st.file.config.widgets.todos.push(lumi_core::desktop_layout::Todo {
+            text: "保留的待办".into(),
+            done: false,
+        });
+        st.file.config.save(&path).unwrap();
+    }
+    s.invoke_material_action("undo".into());
+    wait();
+    let after_undo = AppConfig::load(&path).unwrap();
+    assert_eq!(after_undo.widgets.todos.len(), 1);
+    assert_eq!(after_undo.widgets.todos[0].text, "保留的待办");
+
+    // 3) 恢复主题默认不静默重置用户已勾选的 scope。
+    s.invoke_preview_theme(
+        "obsidian_midnight".into(),
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        true,
+        true,
+    );
+    s.invoke_material_action("reset".into());
+    wait();
+    let kept_scope = ctl.material_draft.borrow().scope;
+    assert!(kept_scope.apply_layout);
+    assert!(kept_scope.apply_hide_desktop_icons);
+    assert!(!kept_scope.island);
+
+    // 4) 非法主题包加载失败，不覆盖当前已应用配置。
+    let bad_bundle = dir.join("broken.lumitheme");
+    std::fs::write(&bad_bundle, "{invalid").unwrap();
+    assert!(themes::load_bundle_file(&bad_bundle).is_err());
+    assert_eq!(
+        AppConfig::load(&path).unwrap().widgets.todos[0].text,
+        "保留的待办"
+    );
+
     let _ = std::fs::remove_dir_all(dir);
 }

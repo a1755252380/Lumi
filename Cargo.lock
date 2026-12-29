@@ -4608,13 +4608,15 @@ dependencies = [
 
 [[package]]
 name = "plugin-snap-translate"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "aether-ui",
  "ct2rs",
  "hex",
  "image",
  "lumi-sdk",
+ "ort",
+ "raw-window-handle",
  "reqwest",
  "rfd",
  "serde",

@@ -211,7 +211,7 @@ impl PanelState {
             cfg.card(idx).monitor.as_deref(),
         ));
         let cur_extras = widget_edit::WidgetExtras::from_config(&self.config);
-        ui.set_global_theme_mode(widget_edit::theme_mode_index(Some(&cfg.theme_mode)));
+        ui.set_global_theme_mode(widget_edit::global_theme_index(cfg, cur_extras.auto_day_night_theme));
         ui.set_global_glass(cur_extras.glass_blur_strength as i32);
         ui.set_day_night(cur_extras.auto_day_night_theme);
         ui.set_weather_auto_ip(
@@ -499,7 +499,7 @@ impl PanelState {
                 cfg.card_mut(i).ambient = widget_edit::ambient_mode_value(n);
             }
             "global-theme" => {
-                cfg.theme_mode = widget_edit::theme_mode_key(n).unwrap_or_default().to_owned();
+                cfg.theme_mode = widget_edit::global_theme_key(n).into();
             }
             "card-glass" => cfg.card_mut(i).glass_intensity = Some(n.clamp(0, 100) as u32),
             "glass-reset" => cfg.card_mut(i).glass_intensity = None,

@@ -1006,7 +1006,17 @@ body.dark .icon-emerald, body.surface-obsidian .icon-emerald { color: #6ee7b7; }
 .app-frame[data-vp="860x610"] .model-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
+.model-toggle {
+  position: absolute;
+  inset: 0;
+  border: none;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.model-card-foot button { position: relative; }
 .model-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: space-between;

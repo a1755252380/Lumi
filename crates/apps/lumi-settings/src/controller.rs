@@ -2160,19 +2160,31 @@ impl Controller {
         self.sync_bubble_ai(ui);
     }
 
+    // 编辑、拉取和测试使用临时渠道副本，只有卡片点击才写入默认渠道。
+    fn editor_ai(&self, ui: &SettingsCenter) -> lumi_core::config::BubbleAi {
+        let mut ai = self.state.borrow().file.config.island.bubble_ai.clone();
+        ai.ensure_migrated();
+        let id = ui.global::<Settings>().get_channel_id();
+        if lumi_core::config::BUBBLE_AI_PRESETS.iter().any(|p| p.id == id.as_str()) {
+            ai.provider = id.to_string();
+        }
+        ai
+    }
+
     fn sync_bubble_ai(&self, ui: &SettingsCenter) {
+        let editor = self.editor_ai(ui);
         let state = self.state.borrow();
         let bubble_ai = &state.file.config.island.bubble_ai;
         persona::sync(ui, state.file.config.personas());
         services::sync(ui, &state.file.config.island);
         ui.global::<Settings>().set_share_persona(state.file.config.plugins.share_persona_binding);
-        let profile = bubble_ai.active_profile();
-        let preset = bubble_ai.preset();
+        let profile = editor.active_profile();
+        let preset = editor.preset();
         let settings = ui.global::<Settings>();
 
         sync_vec_model(
             settings.get_bubble_ai_providers(),
-            crate::bubble_ai_tools::provider_rows(bubble_ai),
+            crate::bubble_ai_tools::provider_rows(&editor),
             |next| settings.set_bubble_ai_providers(next),
         );
         sync_vec_model(
@@ -2200,7 +2212,7 @@ impl Controller {
                 settings.set_bubble_ai_model_input(profile.model.as_str().into());
             }
 
-            let (items, selected, custom_open) = crate::bubble_ai_tools::model_dropdown_items(bubble_ai);
+            let (items, selected, custom_open) = crate::bubble_ai_tools::model_dropdown_items(&editor);
             let slint_items: Vec<slint::SharedString> = items.into_iter().map(Into::into).collect();
             sync_vec_model(settings.get_bubble_ai_models(), slint_items, |next| {
                 settings.set_bubble_ai_models(next);
@@ -2251,16 +2263,28 @@ impl Controller {
         let weak = ui.as_weak();
         settings.on_bubble_ai_select_provider(move |provider_id| {
             let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
-            let mut next = ctl.state.borrow().file.config.island.bubble_ai.clone();
-            next.ensure_migrated();
-            let id = provider_id.as_str().trim().to_owned();
-            if next.provider == id {
-                return;
-            }
-            next.provider = id;
             let settings = ui.global::<Settings>();
+            settings.set_channel_id(provider_id);
             settings.set_bubble_ai_status("".into());
             settings.set_bubble_ai_custom_model_open(false);
+            ctl.sync_bubble_ai(&ui);
+        });
+
+        let ctl = Rc::downgrade(self);
+        let weak = ui.as_weak();
+        settings.on_toggle_default_model(move |provider_id| {
+            let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
+            let mut next = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            next.ensure_migrated();
+            let id = provider_id.as_str();
+            if !next.profiles.contains_key(id) {
+                return;
+            }
+            if next.provider.eq_ignore_ascii_case(id) {
+                next.provider.clear();
+            } else {
+                next.provider = id.to_owned();
+            }
             ctl.apply(&ui, Change::BubbleAi(next));
         });
 
@@ -2270,7 +2294,7 @@ impl Controller {
             let (Some(ctl), Some(ui), Ok(index)) = (ctl.upgrade(), weak.upgrade(), usize::try_from(index)) else {
                 return;
             };
-            let next = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            let next = ctl.editor_ai(&ui);
             let settings = ui.global::<Settings>();
             match crate::bubble_ai_tools::model_selection_for_index(&next, index) {
                 crate::bubble_ai_tools::ModelSelection::Value(value) => {
@@ -2312,7 +2336,7 @@ impl Controller {
             {
                 return;
             }
-            let bubble_ai = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            let bubble_ai = ctl.editor_ai(&ui);
             let provider_id = bubble_ai.preset().id.to_owned();
             settings.set_bubble_ai_fetching_models(true);
             settings.set_bubble_ai_status("正在拉取当前渠道可用模型列表…".into());
@@ -2347,7 +2371,7 @@ impl Controller {
         let weak = ui.as_weak();
         settings.on_bubble_ai_open_models_doc(move || {
             let (Some(ctl), Some(ui)) = (ctl.upgrade(), weak.upgrade()) else { return };
-            let url = ctl.state.borrow().file.config.island.bubble_ai.preset().models_doc_url;
+            let url = ctl.editor_ai(&ui).preset().models_doc_url;
             if !native::open_url(url) {
                 ctl.status(&ui, "未能打开浏览器，请检查系统默认浏览器设置");
             }
@@ -2365,7 +2389,7 @@ impl Controller {
             {
                 return;
             }
-            let bubble_ai = ctl.state.borrow().file.config.island.bubble_ai.clone();
+            let bubble_ai = ctl.editor_ai(&ui);
             let active_id = bubble_ai.preset().id.to_owned();
             settings.set_bubble_ai_testing(true);
             settings.set_bubble_ai_status("正在检查渠道配置…".into());
@@ -2472,13 +2496,8 @@ impl Controller {
             next.ensure_migrated();
             next.profiles.remove(&id);
             ctl.ai_model_latencies.borrow_mut().remove(&id);
-            if next.provider == id {
-                if let Some(preset) = lumi_core::config::BUBBLE_AI_PRESETS
-                    .iter()
-                    .find(|p| next.has_configured_key(p.id))
-                {
-                    next.provider = preset.id.to_owned();
-                }
+            if next.provider.eq_ignore_ascii_case(&id) {
+                next.provider.clear();
             }
             ctl.apply(&ui, Change::BubbleAi(next));
             ctl.status(&ui, "已移除渠道配置");

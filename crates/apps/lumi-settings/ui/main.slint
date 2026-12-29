@@ -6,6 +6,7 @@ import {
     JellySegment, JellyToggle, QuietButton, TitleTabBar, VisualCard, HotkeyRecorder,
     OptionItem, TooltipHost, TooltipOverlay, Card as FieldCard, Drawer as SettingsDrawer
 } from "@aether-ui";
+export { WelcomeWindow } from "welcome.slint";
 export { DesktopEditor, WidgetPanelWindow, DesktopTile, EditorTask } from "pages/widget_editor.slint";
 export { CompanionChat, ChatLine, ChatPart, MemoryRow, ChatState } from "chat.slint";
 import { CompanionChatView } from "chat.slint";
@@ -753,6 +754,9 @@ export component SettingsCenter inherits Window {
         else if command == "quota-remove" { Settings.remove-quota-account(index); }
         else if command == "ext-uninstall" { Extensions.request("store_uninstall", target); }
         else if command == "ext-reset" { Extensions.request("reset_settings", target); }
+        else if command == "theme-reset" { Settings.material-action("reset"); }
+        else if command == "theme-export" { Settings.export-theme-bundle(); }
+        else if command == "theme-edit-desktop" { Settings.edit-desktop-mode(true); }
         else if command != "" { Settings.action(command); }
     }
 
@@ -1354,7 +1358,14 @@ export component SettingsCenter inherits Window {
                         QuietButton {
                             label: "导出方案";
                             width: self.min-width; height: 28px;
-                            activated => { Settings.export-theme-bundle(); }
+                            activated => {
+                                Settings.confirm(
+                                    "theme-export",
+                                    "导出当前已应用的桌面方案",
+                                    "来源：当前已保存的桌面配置（不含未应用的预览）。\n包含项：外观配色、灵动岛、Dock、任务栏外观、桌面组件样式与构图。\n已自动排除：私人待办、倒数日、便签正文、相册路径、饮水与专注记录、邮箱账号、API 密钥及设备标识。",
+                                    -1
+                                );
+                            }
                         }
                     }
                     if root.page == 17 && root.section == 1: VerticalLayout {
@@ -1568,6 +1579,10 @@ export component SettingsCenter inherits Window {
                         VerticalLayout {
                             padding: Theme.row-inset;
                             spacing: 10px;
+                            HorizontalLayout {
+                                Text { text: "初见微光"; color: Theme.text-primary; font-size: Theme.body-size; vertical-alignment: center; horizontal-stretch: 1; }
+                                QuietButton { label: "重新体验引导"; activated => { Settings.replay-welcome(); } }
+                            }
                             HorizontalLayout {
                                 spacing: 10px;
                                 VerticalLayout {

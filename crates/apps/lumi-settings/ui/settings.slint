@@ -308,6 +308,7 @@ export global Settings {
     in property <[bool]> widget-switches;
     in property <[string]> widget-names;
     callback edit-desktop();
+    callback edit-desktop-mode(bool);
     in property <bool> osd-takeover-enabled;
     in property <int> dock;
     in-out property <int> dock-tab;
@@ -460,6 +461,8 @@ export global Settings {
     in property <string> import-name;
     in property <int> desktop-index;
     in property <int> preview-desktop-index;
+    in property <bool> preview-hide-desktop-icons;
+    in property <bool> preview-atmosphere-on;
     in property <int> source-index;
     in property <int> saved-surface;
     in-out property <bool> comparing;
@@ -490,6 +493,7 @@ export global Settings {
     callback refresh-mail();
     callback save-mail-rules(string, string);
     callback check-app-update();
+    callback replay-welcome();
     callback install-app-update();
     callback open-app-release();
     in-out property <string> persona-name;
@@ -717,6 +721,7 @@ export global Settings {
     in property <string> bubble-ai-pool-summary;
     in property <[BubblePoolRow]> bubble-ai-pool-rows;
     callback bubble-ai-select-provider(string);
+    callback toggle-default-model(string);
     callback bubble-ai-select-model(int);
     callback bubble-ai-fetch-models();
     callback bubble-ai-cache-models(string, string);

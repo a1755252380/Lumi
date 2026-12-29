@@ -39,6 +39,15 @@ pub const MODEL_SPECS: &[OfflineModelSpec] = &[
     },
 ];
 
+pub const RAPID_OCR_SLUG: &str = "rapidocr-ppocrv4";
+pub const RAPID_OCR_TITLE: &str = "RapidOCR PP-OCRv4 (ONNX) 高精 OCR";
+pub const RAPID_OCR_SIZE_LABEL: &str = "~15.6 MB";
+pub const RAPID_OCR_TIER_LABEL: &str = "中英混排高精度 · 微信级效果";
+pub const RAPID_OCR_REQUIRED_FILES: &[&str] = &[
+    "ch_PP-OCRv4_det_infer.onnx",
+    "ch_PP-OCRv4_rec_infer.onnx",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstalledModelMeta {
     pub slug: String,
@@ -51,6 +60,11 @@ struct OfflineSelectionFile {
     active_model: OfflineModelId,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct OcrSelectionFile {
+    rapid_ocr_enabled: bool,
+}
+
 pub fn spec_for(id: OfflineModelId) -> Option<&'static OfflineModelSpec> {
     MODEL_SPECS.iter().find(|s| s.id == id)
 }
@@ -59,19 +73,64 @@ pub fn model_dir(dirs: &PluginDirs, id: OfflineModelId) -> Option<PathBuf> {
     id.dir_name().map(|name| dirs.models_dir.join(name))
 }
 
+pub fn rapid_ocr_dir(dirs: &PluginDirs) -> PathBuf {
+    dirs.models_dir.join(RAPID_OCR_SLUG)
+}
+
+fn is_slug_installed(dirs: &PluginDirs, slug: &str, required_files: &[&str]) -> bool {
+    let dir = dirs.models_dir.join(slug);
+    if !dir.join("installed.json").is_file() {
+        return false;
+    }
+    required_files.iter().all(|rel| dir.join(rel).is_file())
+}
+
+pub fn is_rapid_ocr_installed(dirs: &PluginDirs) -> bool {
+    is_slug_installed(dirs, RAPID_OCR_SLUG, RAPID_OCR_REQUIRED_FILES)
+}
+
+pub fn load_rapid_ocr_enabled(dirs: &PluginDirs) -> bool {
+    let path = dirs.data_dir.join("ocr_state.json");
+    let enabled = fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<OcrSelectionFile>(&b).ok())
+        .map(|s| s.rapid_ocr_enabled)
+        .unwrap_or(false);
+    enabled && is_rapid_ocr_installed(dirs)
+}
+
+pub fn save_rapid_ocr_enabled(dirs: &PluginDirs, enabled: bool) -> io::Result<()> {
+    if enabled && !is_rapid_ocr_installed(dirs) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "RapidOCR 模型尚未下载，请先下载后再启用",
+        ));
+    }
+    let path = dirs.data_dir.join("ocr_state.json");
+    let tmp = dirs.data_dir.join("ocr_state.json.tmp");
+    let payload = serde_json::to_vec_pretty(&OcrSelectionFile {
+        rapid_ocr_enabled: enabled,
+    })
+    .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+    fs::write(&tmp, payload)?;
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+pub fn delete_rapid_ocr(dirs: &PluginDirs) -> io::Result<()> {
+    let dir = rapid_ocr_dir(dirs);
+    if dir.exists() {
+        fs::remove_dir_all(dir)?;
+    }
+    let _ = save_rapid_ocr_enabled(dirs, false);
+    Ok(())
+}
+
 pub fn is_installed(dirs: &PluginDirs, id: OfflineModelId) -> bool {
     let Some(spec) = spec_for(id) else {
         return false;
     };
-    let Some(dir) = model_dir(dirs, id) else {
-        return false;
-    };
-    if !dir.join("installed.json").is_file() {
-        return false;
-    }
-    spec.required_files
-        .iter()
-        .all(|rel| dir.join(rel).is_file())
+    is_slug_installed(dirs, spec.slug, spec.required_files)
 }
 
 /// 读取用户已选中的离线兜底模型；若该模型未下载则强制回落为 None
@@ -170,11 +229,11 @@ struct ModelFile {
     sha256: String,
 }
 
-fn repositories(spec: &OfflineModelSpec) -> io::Result<Vec<Repository>> {
+fn repositories_for_slug(slug: &str) -> io::Result<Vec<Repository>> {
     let mut catalog: std::collections::HashMap<String, Vec<Repository>> =
         serde_json::from_str(include_str!("model_files.json"))?;
     catalog
-        .remove(spec.slug)
+        .remove(slug)
         .ok_or_else(|| io::Error::other("缺少模型文件清单"))
 }
 
@@ -189,17 +248,41 @@ pub fn download_and_install(
     dirs: &PluginDirs,
     id: OfflineModelId,
     cancel: Arc<AtomicBool>,
-    mut on_progress: impl FnMut(f32),
+    on_progress: impl FnMut(f32),
 ) -> io::Result<()> {
     let spec = spec_for(id).ok_or_else(|| io::Error::other("未知模型"))?;
-    let repos = repositories(spec)?;
+    download_slug_and_install(dirs, spec.slug, spec.required_files, cancel, on_progress)
+}
+
+pub fn download_rapid_ocr(
+    dirs: &PluginDirs,
+    cancel: Arc<AtomicBool>,
+    on_progress: impl FnMut(f32),
+) -> io::Result<()> {
+    download_slug_and_install(
+        dirs,
+        RAPID_OCR_SLUG,
+        RAPID_OCR_REQUIRED_FILES,
+        cancel,
+        on_progress,
+    )
+}
+
+fn download_slug_and_install(
+    dirs: &PluginDirs,
+    slug: &str,
+    required_files: &[&str],
+    cancel: Arc<AtomicBool>,
+    mut on_progress: impl FnMut(f32),
+) -> io::Result<()> {
+    let repos = repositories_for_slug(slug)?;
     let total: u64 = repos
         .iter()
         .flat_map(|repo| &repo.files)
         .map(|file| file.size)
         .sum();
-    let target = dirs.models_dir.join(spec.slug);
-    if is_installed(dirs, id) {
+    let target = dirs.models_dir.join(slug);
+    if is_slug_installed(dirs, slug, required_files) {
         return Ok(());
     }
     if target.exists() {
@@ -269,7 +352,7 @@ pub fn download_and_install(
         }
     }
     let meta = InstalledModelMeta {
-        slug: spec.slug.to_string(),
+        slug: slug.to_string(),
         sha256: hex::encode(digest.finalize()),
         installed_unix_secs: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -327,7 +410,7 @@ mod tests {
     #[test]
     fn catalog_covers_both_translation_directions() {
         for spec in MODEL_SPECS {
-            let repos = repositories(spec).unwrap();
+            let repos = repositories_for_slug(spec.slug).unwrap();
             let folders: Vec<_> = repos.iter().map(|r| r.folder.as_str()).collect();
             if spec.id == OfflineModelId::OpusMtInt8 {
                 assert_eq!(folders, ["en-zh", "zh-en"]);
@@ -341,6 +424,19 @@ mod tests {
                     assert!(file.size > 0);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn rapid_ocr_catalog_entry_is_valid() {
+        let repos = repositories_for_slug(RAPID_OCR_SLUG).unwrap();
+        assert_eq!(repos.len(), 1);
+        for req in RAPID_OCR_REQUIRED_FILES {
+            assert!(repos[0].files.iter().any(|f| f.name == *req));
+        }
+        for file in &repos[0].files {
+            assert_eq!(hex::decode(&file.sha256).unwrap().len(), 32);
+            assert!(file.size > 0);
         }
     }
 }

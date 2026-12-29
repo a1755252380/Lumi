@@ -89,6 +89,9 @@ const url = pathToFileURL(path.resolve(__dirname, "../ai-v2.html")).href;
     const addedCard = page.locator("#configured-models-list .model-card").nth(3);
     await addedCard.locator('[data-model-action="default"]').click();
     assert.ok((await addedCard.innerText()).includes("默认"));
+    await addedCard.locator(".model-toggle").click();
+    assert.equal(await page.locator(".model-card.is-default").count(), 0);
+    await addedCard.locator(".model-toggle").click();
     await addedCard.locator('[data-model-action="delete"]').click();
     assert.equal(await page.locator("#configured-models-list .model-card").count(), 3);
 

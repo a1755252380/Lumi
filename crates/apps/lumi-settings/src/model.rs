@@ -56,6 +56,7 @@ pub enum Change {
     DesktopEdit {
         widgets: Box<lumi_core::config::DesktopWidgets>,
         extras: Option<Box<(crate::widget_edit::WidgetExtras, crate::widget_edit::WidgetExtras)>>,
+        theme_delta: Option<materials::Delta>,
     },
     ToggleQuickWidget { kind: usize, on: bool },
     DailyCountdown {
@@ -216,7 +217,10 @@ impl Edit {
                 config.general.settings_theme = THEMES[mode].into();
                 config.general.settings_accent = SETTINGS_ACCENTS[accent].into();
             }
-            Change::DesktopEdit { ref widgets, ref extras } => {
+            Change::DesktopEdit { ref widgets, ref extras, ref theme_delta } => {
+                if let Some(delta) = theme_delta {
+                    delta.apply(config);
+                }
                 config.widgets.clone_from(widgets);
                 if let Some(pair) = extras.as_deref() {
                     let _ = crate::widget_edit::merge_extras(&pair.0, &pair.1, config);
@@ -432,9 +436,12 @@ impl ConfigFile {
                     .edits
                     .iter()
                     .find_map(|e| match &e.change {
-                        Change::DesktopEdit { widgets, extras } => Some((widgets, extras)),
+                        Change::DesktopEdit { widgets, extras, theme_delta } => {
+                            Some((widgets, extras, theme_delta))
+                        }
                         _ => None,
                     });
+                let pending_theme_delta = desktop_edit.and_then(|(_, _, d)| d.clone());
                 let merged_widgets = if desktop_edit.is_some() {
                     Some(crate::widget_edit::merge(
                         &self.persisted.widgets,
@@ -444,17 +451,30 @@ impl ConfigFile {
                 } else {
                     None
                 };
-                let pending_extras = desktop_edit.and_then(|(_, ex)| ex.as_deref().cloned());
-                if self.edits.iter().any(|edit| matches!(edit.change, Change::Material(_))) {
+                let pending_extras = desktop_edit.and_then(|(_, ex, _)| ex.as_deref().cloned());
+                if self.edits.iter().any(|edit| matches!(edit.change, Change::Material(_)))
+                    || pending_theme_delta.is_some()
+                {
                     let mut latest = disk.clone();
                     for edit in &self.edits {
-                        if let Change::Material(delta) = &edit.change && !delta.matches(&latest) {
-                            return Err("主题相关设置已被修改，请刷新后重试".into());
+                        match &edit.change {
+                            Change::Material(delta) if !delta.matches(&latest) => {
+                                return Err("主题相关设置已被修改，请刷新后重试".into());
+                            }
+                            Change::DesktopEdit { theme_delta: Some(delta), .. }
+                                if !delta.matches(&latest) =>
+                            {
+                                return Err("主题相关设置已被修改，请刷新后重试".into());
+                            }
+                            _ => {}
                         }
                         edit.apply(&mut latest);
                     }
                 }
                 let changed = self.accept_external(disk);
+                if let Some(delta) = pending_theme_delta {
+                    delta.apply(&mut self.config);
+                }
                 if let Some(merged) = merged_widgets {
                     self.config.widgets = merged;
                 }

@@ -2,19 +2,25 @@
 
 用 Edge 打开[原型导航](index.html)。四个常用入口直接可见，专项预览、基线与历史方案按用途折叠。所有数据只用于模拟，请勿填写真实凭据。
 
-## 版本清单 · 2026-12-29
+## 版本清单 · 2026-12-30
 
 | 入口 | 状态与核对范围 | 参考来源 |
 | --- | --- | --- |
-| [初见微光](settings/welcome/index.html) | P0 待确认 · 四步引导、模拟桌面与设置重看，刷新重置 | 灵动岛悬停、托盘菜单与设置导航。所有跳转均为页内演示 |
+| [初见微光](settings/welcome/index.html) | 已确认 · 从偏好 → 数据与维护重看，四步引导和六项体验 | [正式窗口](../crates/apps/lumi-settings/ui/welcome.slint) 复用原生岛体绘制，HTML 仅示意交互。运行 `node prototype/settings/welcome/check.cjs` 验证 |
 | [插件快捷键](settings/plugin-hotkeys.html) | 已确认 · 双入口同步模拟 | 插件清单与快捷键页 |
+| [默认模型](settings/model-default.html) | 已确认，已同步智脑原型 · 点击整卡切换，再点取消。其他按钮仅模拟反馈，未绑定实际请求路由 | [AI 调度](../crates/apps/lumi-settings/ui/pages/bubble_language.slint) |
 | [渠道与额度 · 纯 Logo](settings/provider-logo.html) | 正式界面已接入。渠道切换与紧凑弹窗，模拟数据 | [AI 调度](../crates/apps/lumi-settings/ui/pages/bubble_language.slint)、[额度](../crates/apps/lumi-settings/ui/pages/quota.slint) |
+| [Gemini 网页订阅](settings/gemini-connect.html) | 手动连接。模拟默认账号、序号、邮箱选择及失败重试，禁止输入凭据 | [额度](../crates/apps/lumi-settings/ui/pages/quota.slint) |
 | [轻语 · 记忆设置](settings/chat-memory.html) | 已确认 420ms 展开动效。高级设置使用 Collapse，模拟开关与摘要，工作台「浮层与弹窗」可单独试用 | [聊天界面](../crates/apps/lumi-settings/ui/chat.slint) |
 | [轻语 · 信息与微信表情](settings/chat-v2.html) | 已确认。记忆旁的信息入口、双头像、灵动岛模拟与微信组件 110 个表情 | [聊天界面](../crates/apps/lumi-settings/ui/chat.slint) |
 | [设置中心](settings/index.html) | P1 主原型。核对七组导航、标题栏、页码与分区，增加轻语、桌面歌词、插件快捷键示例 | [导航](../crates/apps/lumi-settings/ui/main.slint)、[字段](../crates/apps/lumi-settings/src/pages.rs)、[初始页](../crates/apps/lumi-settings/src/controller.rs) |
 | [Aether UI](aether-ui/index.html) | 组件工作台，单独维护 | [说明](aether-ui/README.md) |
 | [桌面歌词](lyrics/index.html) | 独立演示，歌词设置在桌面美学中 | [说明](lyrics/README.md) |
 | [桌面组件工作室](settings/widgets-v3/index.html) | 主原型和独立演示共用 V3。旧版基线使用 V2 | [说明](settings/widgets-v3/README.md) |
+| [桌面组件 · Stitch](stitch_lumi_windows_desktop_widgets/code.html) | P4 / P5B 当前评审稿 · 10 类现有、8 类扩展，引用联网资源 | [离线截图](stitch_lumi_windows_desktop_widgets/screen.png) |
+| [桌面组件精修 P4 旧稿](settings/widgets-p4/index.html) | 首批方向已确认，第二批草稿留档 | [范围与验证](settings/widgets-p4/README.md) |
+| [桌面编辑 P1–P3](settings/widgets-p3/index.html) | 已确认主屏停靠可拖动工具栏、随屏属性、明暗来源、退出确认和分范围重置。按屏右键仅作比较 | [兼容性与测试](settings/widgets-p3/README.md) |
+| [多屏编辑 P0](settings/widgets-p0/index.html) | 已确认，双屏拖放、混合缩放和断屏恢复。仅使用内存数据 | [测试与边界](settings/widgets-p0/README.md) |
 | [原始导航基线](settings/baseline/index.html) | 六组 24 项，默认主题中心，复用公共脚本 | 整套原始文件可在 Git 版本 056112362a3d455320f69dcc8b71d8d3b6d933bb 的 prototype/settings 查阅 |
 
 ## 维护与归档

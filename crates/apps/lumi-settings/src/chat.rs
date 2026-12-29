@@ -168,6 +168,7 @@ struct Session {
     cutoff: usize,
     dismissed_suggestions: HashSet<String>,
     pending_quote: Option<(i32, String, String)>,
+    pending_quote_tip: Option<(String, String)>,
     burst_queue: Vec<(String, String)>, // (display_q, wire_q)
     // 连发只允许带入已预览过的档案摘要；工作线程发送前再次核查撤销和删除。
     confirmed_archive: HashSet<String>,
@@ -195,6 +196,7 @@ impl Session {
         self.cutoff = 0;
         self.dismissed_suggestions.clear();
         self.pending_quote = None;
+        self.pending_quote_tip = None;
         self.burst_queue.clear();
         self.confirmed_archive.clear();
         self.burst_seq = self.burst_seq.wrapping_add(1);
@@ -343,6 +345,13 @@ fn sync_quote_strip<H: ChatHost>(ui: &H, s: &Session) {
     } else {
         ui.chat().set_quote_sender(Default::default());
         ui.chat().set_quote_text(Default::default());
+    }
+    if let Some((sender, text)) = &s.pending_quote_tip {
+        ui.chat().set_quote_tip_sender(sender.as_str().into());
+        ui.chat().set_quote_tip_text(text.as_str().into());
+    } else {
+        ui.chat().set_quote_tip_sender(Default::default());
+        ui.chat().set_quote_tip_text(Default::default());
     }
 }
 
@@ -1252,6 +1261,18 @@ fn action_with_archive<H: ChatHost>(
             sync_quote_strip(ui, &s);
             return;
         }
+        "accept-quote-tip" => {
+            if let Some((sender, text)) = s.pending_quote_tip.take() {
+                s.pending_quote = Some((0, sender, text));
+                sync_quote_strip(ui, &s);
+            }
+            return;
+        }
+        "dismiss-quote-tip" => {
+            s.pending_quote_tip = None;
+            sync_quote_strip(ui, &s);
+            return;
+        }
         "open-ai-settings" => {
             drop(s);
             ui.open_ai_settings();
@@ -1740,6 +1761,65 @@ fn msg_action<H: ChatHost>(ui: &H, state: &Shared, cmd: &str, id: i32) {
     }
 }
 
+fn apply_island_bubble_entry(
+    s: &mut Session,
+    prefs: &lumi_core::config::CompanionPreferences,
+    entry: lumi_core::bubble_chat_bridge::BubbleChatEntry,
+) -> (bool, bool) {
+    use lumi_core::config::BubbleChatSyncMode;
+    s.bubble_sync_seq = s.bubble_sync_seq.max(entry.seq);
+    if !prefs.chat_sync_enabled {
+        return (false, false);
+    }
+    let mut lines_changed = false;
+    let mut quote_changed = false;
+    let should_stream = prefs.chat_sync_mode == BubbleChatSyncMode::Stream
+        || (prefs.chat_sync_mode == BubbleChatSyncMode::Both && entry.high_value);
+    let wants_quote = prefs.chat_sync_mode == BubbleChatSyncMode::Quote
+        || (prefs.chat_sync_mode == BubbleChatSyncMode::Both && !entry.high_value);
+    if should_stream {
+        // 未回复时最多保留末尾 2 条灵动岛主动消息，防止长时间未读时刷屏。
+        let trailing_unread = s
+            .timeline
+            .iter()
+            .rev()
+            .take_while(|it| it.from_bubble)
+            .count();
+        if trailing_unread >= 2 {
+            let remove_idx = s.timeline.len() - trailing_unread;
+            s.timeline.remove(remove_idx);
+        }
+        if !s
+            .timeline
+            .last()
+            .is_some_and(|it| it.from_bubble && it.body == entry.text)
+        {
+            let bid = s.alloc_id();
+            s.timeline.push(TimelineItem {
+                id: bid,
+                kind: "msg",
+                mine: false,
+                body: entry.text.clone(),
+                quote: None,
+                reedit_text: String::new(),
+                from_bubble: true,
+            });
+            lines_changed = true;
+        }
+    }
+    if entry.force_open {
+        // 只有从灵动岛主动点击气泡进入才自动挂入引用。
+        s.pending_quote = Some((0, "灵动岛".into(), entry.text));
+        s.pending_quote_tip = None;
+        quote_changed = true;
+    } else if wants_quote {
+        // 在轻语聊天中被动收到的气泡改为二次确认小提示，避免打断当前发送。
+        s.pending_quote_tip = Some(("灵动岛".into(), entry.text));
+        quote_changed = true;
+    }
+    (lines_changed, quote_changed)
+}
+
 fn sync_island_bubbles<H: ChatHost>(ui: &H, state: &Shared) {
     if !ui.chat().get_ready() {
         return;
@@ -1767,50 +1847,9 @@ fn sync_island_bubbles<H: ChatHost>(ui: &H, state: &Shared) {
     let mut lines_changed = false;
     let mut quote_changed = false;
     for entry in entries {
-        s.bubble_sync_seq = s.bubble_sync_seq.max(entry.seq);
-        if !prefs.chat_sync_enabled {
-            continue;
-        }
-        use lumi_core::config::BubbleChatSyncMode;
-        let should_stream = prefs.chat_sync_mode == BubbleChatSyncMode::Stream
-            || (prefs.chat_sync_mode == BubbleChatSyncMode::Both && entry.high_value);
-        let should_quote = entry.force_open
-            || prefs.chat_sync_mode == BubbleChatSyncMode::Quote
-            || (prefs.chat_sync_mode == BubbleChatSyncMode::Both && !entry.high_value);
-        if should_stream {
-            // 未回复时最多保留末尾 2 条灵动岛主动消息，防止长时间未读时刷屏。
-            let trailing_unread = s
-                .timeline
-                .iter()
-                .rev()
-                .take_while(|it| it.from_bubble)
-                .count();
-            if trailing_unread >= 2 {
-                let remove_idx = s.timeline.len() - trailing_unread;
-                s.timeline.remove(remove_idx);
-            }
-            if !s
-                .timeline
-                .last()
-                .is_some_and(|it| it.from_bubble && it.body == entry.text)
-            {
-                let bid = s.alloc_id();
-                s.timeline.push(TimelineItem {
-                    id: bid,
-                    kind: "msg",
-                    mine: false,
-                    body: entry.text.clone(),
-                    quote: None,
-                    reedit_text: String::new(),
-                    from_bubble: true,
-                });
-                lines_changed = true;
-            }
-        }
-        if should_quote {
-            s.pending_quote = Some((0, "灵动岛".into(), entry.text));
-            quote_changed = true;
-        }
+        let (lc, qc) = apply_island_bubble_entry(&mut s, &prefs, entry);
+        lines_changed |= lc;
+        quote_changed |= qc;
     }
     if lines_changed {
         s.recompute_search();
@@ -2234,5 +2273,69 @@ mod tests {
         assert_eq!(ui.chat().get_lines().row_count(), 6);
         action(&ui, &session, "reset");
         assert!(ui.chat().get_draft().is_empty() && ui.chat().get_lines().row_count() == 0);
+
+        // 被动灵动岛气泡仅提示二次确认，点击确认后才转为正式引用；点击灵动岛进入才自动引用。
+        let mut prefs = lumi_core::config::CompanionPreferences::default();
+        prefs.chat_sync_enabled = true;
+        prefs.chat_sync_mode = lumi_core::config::BubbleChatSyncMode::Quote;
+        let passive = lumi_core::bubble_chat_bridge::BubbleChatEntry {
+            seq: 1,
+            persona_id: "p1".into(),
+            text: "切切切，眼花啦".into(),
+            high_value: false,
+            force_open: false,
+            created_epoch: 0,
+            scene_hint: String::new(),
+        };
+        {
+            let mut s = session.lock().unwrap();
+            let (_, qc) = apply_island_bubble_entry(&mut s, &prefs, passive);
+            assert!(qc);
+            assert!(s.pending_quote.is_none());
+            assert_eq!(s.pending_quote_tip.as_ref().map(|t| t.1.as_str()), Some("切切切，眼花啦"));
+            sync_quote_strip(&ui, &s);
+        }
+        assert_eq!(ui.chat().get_quote_text(), "");
+        assert_eq!(ui.chat().get_quote_tip_text(), "切切切，眼花啦");
+        action(&ui, &session, "dismiss-quote-tip");
+        assert_eq!(ui.chat().get_quote_tip_text(), "");
+        assert_eq!(ui.chat().get_quote_text(), "");
+
+        let passive2 = lumi_core::bubble_chat_bridge::BubbleChatEntry {
+            seq: 2,
+            persona_id: "p1".into(),
+            text: "再来一条".into(),
+            high_value: false,
+            force_open: false,
+            created_epoch: 0,
+            scene_hint: String::new(),
+        };
+        {
+            let mut s = session.lock().unwrap();
+            apply_island_bubble_entry(&mut s, &prefs, passive2);
+            sync_quote_strip(&ui, &s);
+        }
+        action(&ui, &session, "accept-quote-tip");
+        assert_eq!(ui.chat().get_quote_tip_text(), "");
+        assert_eq!(ui.chat().get_quote_text(), "再来一条");
+
+        let clicked = lumi_core::bubble_chat_bridge::BubbleChatEntry {
+            seq: 3,
+            persona_id: "p1".into(),
+            text: "点击气泡进入".into(),
+            high_value: false,
+            force_open: true,
+            created_epoch: 0,
+            scene_hint: String::new(),
+        };
+        {
+            let mut s = session.lock().unwrap();
+            s.pending_quote_tip = Some(("灵动岛".into(), "旧提示".into()));
+            apply_island_bubble_entry(&mut s, &prefs, clicked);
+            assert!(s.pending_quote_tip.is_none());
+            sync_quote_strip(&ui, &s);
+        }
+        assert_eq!(ui.chat().get_quote_text(), "点击气泡进入");
+        assert_eq!(ui.chat().get_quote_tip_text(), "");
     }
 }

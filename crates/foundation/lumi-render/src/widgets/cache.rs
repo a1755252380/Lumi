@@ -21,14 +21,78 @@ struct Entry {
     dpi: [f32; 2],
     light: bool,
     glass_intensity: u32,
+    motion_allowed: bool,
     generation: u64,
     time: [u16; 6],
     calendar_month_offset: i32,
     metrics: [f32; 2],
     history_digest: u64,
+    ext_digest: u64,
     weather: Option<WeatherSnapshot>,
     devices: Vec<WirelessDevice>,
     companion: Option<CompanionWidgetInfo>,
+}
+
+fn hash_ext_data(kind: usize, data: &Data) -> u64 {
+    use std::hash::{Hash, Hasher};
+    if kind < 10 {
+        return 0;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match kind {
+        10 => {
+            if let Some(f) = data.focus {
+                true.hash(&mut h);
+                f.task.hash(&mut h);
+                f.total_seconds.hash(&mut h);
+                f.remaining_seconds.hash(&mut h);
+                f.running.hash(&mut h);
+                f.is_break.hash(&mut h);
+            }
+        }
+        12 => {
+            if let Some(p) = data.photo {
+                true.hash(&mut h);
+                p.title.hash(&mut h);
+                p.caption.hash(&mut h);
+                p.exif.hash(&mut h);
+                p.index.hash(&mut h);
+                p.total.hash(&mut h);
+            }
+        }
+        13 => {
+            data.mixer_sessions.len().hash(&mut h);
+            for s in data.mixer_sessions {
+                s.id.hash(&mut h);
+                s.app_name.hash(&mut h);
+                s.volume.to_bits().hash(&mut h);
+                s.muted.hash(&mut h);
+            }
+        }
+        14 => {
+            if let Some(q) = data.ai_quota {
+                true.hash(&mut h);
+                q.hash(&mut h);
+            }
+        }
+        15 => {
+            if let Some(p) = data.parcel {
+                true.hash(&mut h);
+                p.hash(&mut h);
+            }
+        }
+        17 => {
+            if let Some(m) = data.mail {
+                true.hash(&mut h);
+                m.account_label.hash(&mut h);
+                m.unread_count.hash(&mut h);
+                m.latest_subject.hash(&mut h);
+                m.authorized.hash(&mut h);
+            }
+        }
+        _ => {}
+    }
+    h.finish()
 }
 
 fn hash_history(cpu_history: &[f32], mem_history: &[f32], gpu: Option<f32>) -> u64 {
@@ -89,7 +153,7 @@ pub(super) fn replay(
             other => other,
         },
     );
-    let generation = if cfg.adaptive_ink
+    let generation = if cfg.adaptive_ink || cfg.theme_mode == "wallpaper"
         || matches!(material, "liquid_glass" | "acrylic" | "mica" | "obsidian")
     {
         crate::wallpaper::contrast_generation(view.monitor_size)
@@ -127,16 +191,19 @@ pub(super) fn replay(
     } else {
         0
     };
+    let ext_digest = hash_ext_data(kind, data);
     cache.slots.resize_with(cfg.slot_count(), || None);
     let hit = cache.slots[slot].as_ref().is_some_and(|entry| {
         entry.light == light
             && entry.glass_intensity == state.glass_intensity
+            && entry.motion_allowed == state.motion_allowed
             && entry.dpi == dpi
             && entry.generation == generation
             && entry.view.card_origin == view.card_origin
             && entry.view.card_scale == view.card_scale
             && entry.view.monitor_size == view.monitor_size
             && entry.time == time
+            && entry.ext_digest == ext_digest
             && match kind {
                 2 => {
                     entry.metrics == [data.cpu, data.mem]
@@ -163,6 +230,7 @@ pub(super) fn replay(
             view,
             light,
             glass_intensity: state.glass_intensity,
+            motion_allowed: state.motion_allowed,
             generation,
             time,
             calendar_month_offset: if kind == 4 {
@@ -172,6 +240,7 @@ pub(super) fn replay(
             },
             metrics: [data.cpu, data.mem],
             history_digest,
+            ext_digest,
             weather: if kind == 5 {
                 data.weather.cloned()
             } else {

@@ -9,6 +9,7 @@ pub mod monitor;
 #[cfg(debug_assertions)]
 pub(crate) mod resources;
 pub mod panels;
+pub(crate) mod welcome;
 pub mod slint_loop;
 pub mod tray;
 pub mod window;

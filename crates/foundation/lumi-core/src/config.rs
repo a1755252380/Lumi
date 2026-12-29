@@ -187,7 +187,7 @@ impl Default for DesktopAesthetics {
 
 /// 自由桌面小组件画布配置（挂载在 WorkerW 桌面层，零 WebView 开销，按需加载）。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct DesktopWidgets {
     /// 桌面小组件总开关（默认关闭，按需创建桌面渲染层）。
     pub enabled: bool,
@@ -257,8 +257,43 @@ pub struct DesktopWidgets {
     pub theme_mode: String,
     /// 静默时降低卡片不透明度，指针靠近恢复；旧配置保持清晰。
     pub ambient: bool,
+    /// P5A 新增持续动效全局开关（默认关闭，遵循系统减少动画偏好）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub motion_enabled: bool,
     pub avoid: bool,
     pub todos: Vec<crate::desktop_layout::Todo>,
+    // P5B 8 类扩展组件开关（默认全部关闭，按需加载）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub focus_enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note_enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub photo_enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mixer_enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aiquota_enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parcel_enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub water_enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mail_enabled: bool,
+    // P5B 本地状态字段（默认空/标准值，旧配置无损读取；导出主题时排除私人内容）
+    #[serde(default = "default_focus_minutes", skip_serializing_if = "is_default_focus_minutes")]
+    pub focus_minutes: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub focus_task: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note_text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub photo_dir: String,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub water_ml: u32,
+    #[serde(default = "default_water_goal_ml", skip_serializing_if = "is_default_water_goal_ml")]
+    pub water_goal_ml: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub water_date: String,
 }
 
 impl Default for DesktopWidgets {
@@ -300,14 +335,46 @@ impl Default for DesktopWidgets {
             material: "glass".into(),
             theme_mode: String::new(),
             ambient: false,
+            motion_enabled: false,
             avoid: true,
             todos: Vec::new(),
+            focus_enabled: false,
+            note_enabled: false,
+            photo_enabled: false,
+            mixer_enabled: false,
+            aiquota_enabled: false,
+            parcel_enabled: false,
+            water_enabled: false,
+            mail_enabled: false,
+            focus_minutes: default_focus_minutes(),
+            focus_task: String::new(),
+            note_text: String::new(),
+            photo_dir: String::new(),
+            water_ml: 0,
+            water_goal_ml: default_water_goal_ml(),
+            water_date: String::new(),
         }
     }
 }
 
 fn is_zero_usize(v: &usize) -> bool {
     *v == 0
+}
+
+fn default_focus_minutes() -> u32 {
+    25
+}
+
+fn is_default_focus_minutes(v: &u32) -> bool {
+    *v == default_focus_minutes()
+}
+
+fn default_water_goal_ml() -> u32 {
+    2000
+}
+
+fn is_default_water_goal_ml(v: &u32) -> bool {
+    *v == default_water_goal_ml()
 }
 
 impl DesktopWidgets {
@@ -1172,6 +1239,9 @@ impl BubbleAi {
             AiTask::Persona => &self.routes.persona,
         };
         if id.is_empty() {
+            if self.provider.trim().is_empty() {
+                return Err("请在 AI 调度选择默认模型或为该任务指定渠道");
+            }
             return Ok(self.clone());
         }
         if !BUBBLE_AI_PRESETS.iter().any(|p| p.id == id) || !self.has_configured_key(id) {
@@ -1196,7 +1266,7 @@ impl BubbleAi {
 
     /// 缓存隔离只使用非密钥信息的摘要，不把密钥或地址写入桶名。
     pub fn pool_identity(&self, skill: &str) -> String {
-        let id = if self.routes.refill.is_empty() { self.preset().id } else { &self.routes.refill };
+        let id = if self.routes.refill.is_empty() { self.provider.as_str() } else { &self.routes.refill };
         let profile = self.profiles.get(id);
         let legacy = self.profiles.is_empty() && id == self.preset().id;
         let model = profile.map_or(if legacy { self.model.as_str() } else { "" }, |p| &p.model);
@@ -1262,6 +1332,9 @@ impl BubbleAi {
     }
 
     pub fn resolved_base_url(&self) -> &str {
+        if self.provider.trim().is_empty() {
+            return "";
+        }
         let id = self.preset().id;
         if let Some(profile) = self.profiles.get(id) {
             let custom = profile.base_url.trim();
@@ -1278,6 +1351,9 @@ impl BubbleAi {
     }
 
     pub fn resolved_model(&self) -> &str {
+        if self.provider.trim().is_empty() {
+            return "";
+        }
         let id = self.preset().id;
         if let Some(profile) = self.profiles.get(id) {
             let custom = profile.model.trim();
@@ -1295,6 +1371,9 @@ impl BubbleAi {
 
     /// 优先使用当前渠道独立配置的 API Key，留空时回退读取 Windows 凭据管理器中的 `bubble_ai_api_key`。
     pub fn resolved_api_key(&self) -> Option<String> {
+        if self.provider.trim().is_empty() {
+            return None;
+        }
         let active_key = self.active_profile().api_key;
         let trimmed = active_key.trim();
         if !trimmed.is_empty() {
@@ -3904,6 +3983,20 @@ pause_fullscreen = false
         assert!(!config.devices.enabled);
         assert!(!toml::to_string_pretty(&config).unwrap().contains("[pet]"));
         assert!(AppConfig::parse("[typo]\nenabled = true").is_err());
+    }
+
+    #[test]
+    fn cleared_default_survives_reload_and_keeps_explicit_routes() {
+        let mut ai = BubbleAi::default();
+        ai.active_profile_mut().api_key = "mock".into();
+        ai.routes.live = ai.provider.clone();
+        ai.provider.clear();
+        let ai: BubbleAi = serde_json::from_str(&serde_json::to_string(&ai).unwrap()).unwrap();
+        assert!(ai.for_task(AiTask::Refill).is_err());
+        assert!(ai.resolved_api_key().is_none());
+        assert!(ai.resolved_base_url().is_empty());
+        assert!(ai.resolved_model().is_empty());
+        assert!(ai.is_task_configured(AiTask::Live));
     }
 
     #[test]

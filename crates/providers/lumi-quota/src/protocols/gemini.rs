@@ -12,7 +12,9 @@ const PARSE_ERROR: &str = "Gemini 额度接口已变化，暂时无法读取";
 /// 定位响应节点中的 getUsageInfo，优先识别新版嵌套容器，其次兼容旧版路径。
 fn located_usage(viewer: &Value) -> Option<(bool, &Value)> {
     let fields = viewer.as_object()?;
-    if let Some(limits) = fields.get("if_can_see_usage_limits").and_then(Value::as_object)
+    if let Some(limits) = fields
+        .get("if_can_see_usage_limits")
+        .and_then(Value::as_object)
         && let Some(rpcs) = limits.get("rpcs").and_then(Value::as_object)
         && let Some(value) = rpcs.get("getUsageInfo")
     {
@@ -37,9 +39,7 @@ fn denied_null_container_error(entry: &Value) -> Option<&'static str> {
         .iter()
         .filter(|error| {
             error["path"].as_array().is_some_and(|path| {
-                path.len() >= 2
-                    && path[0] == "viewer"
-                    && path[1] == "if_can_see_usage_limits"
+                path.len() >= 2 && path[0] == "viewer" && path[1] == "if_can_see_usage_limits"
             })
         })
         .collect();
@@ -57,7 +57,11 @@ fn denied_null_container_error(entry: &Value) -> Option<&'static str> {
             _ => return None,
         }
     }
-    Some(if has_login { LOGIN_ERROR } else { PERMISSION_ERROR })
+    Some(if has_login {
+        LOGIN_ERROR
+    } else {
+        PERMISSION_ERROR
+    })
 }
 
 fn parse(value: &Value) -> Result<Vec<Window>, String> {
@@ -74,7 +78,13 @@ fn parse(value: &Value) -> Result<Vec<Window>, String> {
     let entry = viewer_entries
         .iter()
         .copied()
-        .find(|e| located_usage(&e["data"]["viewer"]).is_some())
+        .find(|e| located_usage(&e["data"]["viewer"]).is_some_and(|(_, v)| v.is_object()))
+        .or_else(|| {
+            viewer_entries
+                .iter()
+                .copied()
+                .find(|e| located_usage(&e["data"]["viewer"]).is_some())
+        })
         .or_else(|| {
             viewer_entries
                 .iter()
@@ -156,7 +166,7 @@ fn parse(value: &Value) -> Result<Vec<Window>, String> {
     Ok(windows)
 }
 fn decode(raw: &str) -> Result<Vec<Window>, String> {
-    let raw = raw.trim_start();
+    let raw = raw.trim_start_matches('\u{feff}').trim_start();
     let raw = raw.strip_prefix(")]}'").unwrap_or(raw).trim_start();
     if raw.starts_with('<') {
         return Err(LOGIN_ERROR.into());
@@ -183,12 +193,19 @@ pub(crate) fn request_url(account: &str) -> Result<url::Url, String> {
         "includeUsageLimits": true
     })
     .to_string();
-    let (base, authuser) = if trimmed.is_empty() || trimmed == "0" {
+    // 默认账号和明确选择的 /u/0 分开处理，指定账号时不能回退到其他槽位。
+    let (base, authuser) = if trimmed.is_empty() {
         (format!("{ENDPOINT_BASE}{QUERY_SUFFIX}"), None)
     } else if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        if trimmed.len() != 1 {
+            return Err("Google 账号序号应为 0 到 9，也可填写账号邮箱".into());
+        }
         (format!("{ENDPOINT_BASE}/u/{trimmed}{QUERY_SUFFIX}"), None)
     } else {
-        (format!("{ENDPOINT_BASE}{QUERY_SUFFIX}"), Some(email(trimmed)?))
+        (
+            format!("{ENDPOINT_BASE}{QUERY_SUFFIX}"),
+            Some(email(trimmed)?),
+        )
     };
     let mut url = url::Url::parse(&base).expect("Gemini quota URL");
     {
@@ -203,10 +220,52 @@ pub(crate) fn request_url(account: &str) -> Result<url::Url, String> {
     Ok(url)
 }
 
-pub(crate) fn decode_response(
+/// 仅向固定的 Gemini 域名发起一次只读请求。不得跟随重定向转发会话，
+/// 也不得在指定账号失败时自动尝试其他账号。
+pub(crate) fn query(
     source: &QuotaSource,
-    raw: &[u8],
+    key: &str,
+    send: impl FnOnce(
+        &url::Url,
+        &[(&str, &str)],
+    ) -> Result<crate::api_providers::HttpResponse, &'static str>,
 ) -> Result<Vec<QuotaSnapshot>, String> {
+    let url = request_url(source.endpoint.as_deref().unwrap_or_default())?;
+    let resp = send(
+        &url,
+        &[
+            ("Cookie", cookie(key)?),
+            ("Referer", "https://gemini.google.com/usage"),
+        ],
+    )?;
+    match resp.status {
+        200 => decode_response(source, &resp.body),
+        300..=399 => {
+            let location = resp
+                .location
+                .as_deref()
+                .and_then(|s| url::Url::parse(s).ok());
+            match location.as_ref().and_then(url::Url::host_str) {
+                Some("google.com" | "www.google.com")
+                    if location
+                        .as_ref()
+                        .is_some_and(|v| v.path().starts_with("/sorry")) =>
+                {
+                    Err("Google 需要浏览器验证，请打开 Gemini 用量页完成验证后重试".into())
+                }
+                Some("accounts.google.com") => Err(LOGIN_ERROR.into()),
+                _ => Err("Gemini 返回重定向，请在用量页确认账号序号和登录状态".into()),
+            }
+        }
+        401 => Err(LOGIN_ERROR.into()),
+        403 => Err(PERMISSION_ERROR.into()),
+        429 => Err("Gemini 额度查询频率受限，请稍后重试".into()),
+        500..=599 => Err("Gemini 服务暂不可用".into()),
+        _ => Err(format!("Gemini 额度接口请求失败（HTTP {}）", resp.status)),
+    }
+}
+
+fn decode_response(source: &QuotaSource, raw: &[u8]) -> Result<Vec<QuotaSnapshot>, String> {
     Ok(decode(std::str::from_utf8(raw).map_err(|_| PARSE_ERROR)?)?
         .into_iter()
         .map(|window| window.into_snapshot(source, [66, 133, 244]))
@@ -216,8 +275,9 @@ pub(crate) fn decode_response(
 pub(crate) fn cookie(raw: &str) -> Result<&str, String> {
     let raw = raw.trim();
     let raw = raw
-        .strip_prefix("Cookie:")
-        .or_else(|| raw.strip_prefix("cookie:"))
+        .split_once(':')
+        .filter(|(header, _)| header.eq_ignore_ascii_case("cookie"))
+        .map(|(_, value)| value)
         .unwrap_or(raw)
         .trim();
     if raw.is_empty()
@@ -242,6 +302,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn manual_query_keeps_the_selected_account_and_handles_http_failures() {
+        let source = QuotaSource {
+            provider: "gemini_web".into(),
+            account_label: "fixture".into(),
+            endpoint: Some("6".into()),
+            credential: None,
+            accent_rgb: None,
+        };
+        let run = |status, location: &str| {
+            query(&source, "Cookie: SID=fixture", |url, headers| {
+                assert_eq!(url.origin().ascii_serialization(), ENDPOINT_BASE);
+                assert!(url.path().starts_with("/u/6/"));
+                assert!(!url.as_str().contains("fixture"));
+                assert_eq!(headers[0], ("Cookie", "SID=fixture"));
+                Ok(crate::api_providers::HttpResponse {
+                status,
+                location: Some(location.into()),
+                grpc_status: None,
+                grpc_message: None,
+                body: json!([{"data":{"viewer":{"if_can_see_usage_limits":{"rpcs":{"getUsageInfo":{"pools":[
+                    {"poolType":"GXU_WEEKLY","percentageUsed":0.25}
+                ]}}}}}}]).to_string().into_bytes(),
+            })
+            })
+        };
+        let rows = run(200, "").unwrap();
+        assert_eq!(rows[0].used, 25.0);
+        assert_eq!(rows[0].window_seconds, Some(604800));
+        assert_eq!(
+            run(302, "https://accounts.google.com/").unwrap_err(),
+            LOGIN_ERROR
+        );
+        assert!(
+            run(302, "https://www.google.com/sorry/")
+                .unwrap_err()
+                .contains("浏览器验证")
+        );
+        assert_eq!(run(401, "").unwrap_err(), LOGIN_ERROR);
+        assert_eq!(run(403, "").unwrap_err(), PERMISSION_ERROR);
+        assert!(run(429, "").unwrap_err().contains("频率受限"));
+        assert!(run(503, "").unwrap_err().contains("暂不可用"));
+        assert!(
+            query(&source, "invalid", |_, _| panic!(
+                "invalid input must stay local"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn web_usage_preserves_the_reported_subscription_windows() {
         let response = json!([{"data":{"viewer":{"rpcs":{"getUsageInfo":{"pools":[
             {"poolType":"GXU_WEEKLY","percentageUsed":0.25,"gxu":{"windowRefreshesAt":"2027-02-01T00:00:00Z"}}
@@ -262,7 +372,9 @@ mod tests {
 
     #[test]
     fn request_url_uses_u_prefix_and_include_usage_limits() {
-        let default_url = request_url("0").unwrap();
+        let default_url = request_url("").unwrap();
+        assert!(request_url("0").unwrap().path().starts_with("/u/0/"));
+        assert!(request_url("10").is_err());
         assert!(!default_url.path().contains("/u/"));
         assert!(!default_url.query_pairs().any(|(k, _)| k == "authuser"));
         let vars: Value = serde_json::from_str(
@@ -303,31 +415,62 @@ mod tests {
             "data":{"viewer":{"if_can_see_usage_limits":null}},
             "errors":[{"path":["viewer","if_can_see_usage_limits"],"extensions":{"status":{"code":7}}}]
         }]);
-        assert_eq!(decode(&denied_container.to_string()).unwrap_err(), PERMISSION_ERROR);
+        assert_eq!(
+            decode(&denied_container.to_string()).unwrap_err(),
+            PERMISSION_ERROR
+        );
 
         let expired_container = json!([{
             "data":{"viewer":{"if_can_see_usage_limits":null}},
             "errors":[{"path":["viewer","if_can_see_usage_limits"],"extensions":{"status":{"code":16}}}]
         }]);
-        assert_eq!(decode(&expired_container.to_string()).unwrap_err(), LOGIN_ERROR);
+        assert_eq!(
+            decode(&expired_container.to_string()).unwrap_err(),
+            LOGIN_ERROR
+        );
 
         let denied_nested = json!([{
             "data":{"viewer":{"if_can_see_usage_limits":{"rpcs":{"getUsageInfo":null}}}},
             "errors":[{"path":["viewer","if_can_see_usage_limits","rpcs","getUsageInfo"],"extensions":{"status":{"code":7}}}]
         }]);
-        assert_eq!(decode(&denied_nested.to_string()).unwrap_err(), PERMISSION_ERROR);
+        assert_eq!(
+            decode(&denied_nested.to_string()).unwrap_err(),
+            PERMISSION_ERROR
+        );
 
         let expired_legacy = json!([{
             "data":{"viewer":{"rpcs":{"getUsageInfo":null}}},
             "errors":[{"path":["viewer","rpcs","getUsageInfo"],"extensions":{"status":{"code":16}}}]
         }]);
-        assert_eq!(decode(&expired_legacy.to_string()).unwrap_err(), LOGIN_ERROR);
+        assert_eq!(
+            decode(&expired_legacy.to_string()).unwrap_err(),
+            LOGIN_ERROR
+        );
+    }
+
+    #[test]
+    fn later_measured_fragment_beats_null_placeholder() {
+        let body = json!([
+            {"data":{"viewer":{"rpcs":{"getUsageInfo":null}}}},
+            {"data":{"viewer":{"rpcs":{"getUsageInfo":{"pools":[
+                {"poolType":"GXU_WEEKLY","percentageUsed":0.4}
+            ]}}}}}
+        ]);
+        assert_eq!(
+            decode(&format!("\u{feff}{body}")).unwrap()[0].remaining,
+            60.0
+        );
+        assert_eq!(cookie("COOKIE: SID=fixture").unwrap(), "SID=fixture");
+        assert!(cookie("SID=fixture\r\nOther: invalid").is_err());
     }
 
     #[test]
     fn empty_pools_and_html_responses_return_distinct_errors() {
         let empty = json!([{"data":{"viewer":{"if_can_see_usage_limits":{"rpcs":{"getUsageInfo":{"pools":[]}}}}}}]);
         assert!(decode(&empty.to_string()).unwrap_err().contains("暂未提供"));
-        assert_eq!(decode("<html><body>Sign in</body></html>").unwrap_err(), LOGIN_ERROR);
+        assert_eq!(
+            decode("<html><body>Sign in</body></html>").unwrap_err(),
+            LOGIN_ERROR
+        );
     }
 }

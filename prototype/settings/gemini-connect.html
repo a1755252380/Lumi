@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gemini 网页订阅 · 连接预览</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(120deg,#cbe9ff,#d4dafa);min-height:100vh;color:#0e2544;font:14px/1.6 "Microsoft YaHei UI",sans-serif;padding:5vh 12px}
+main{max-width:490px;margin:auto;border-radius:18px;background:#f4f8ff;padding:24px;box-shadow:0 12px 45px #2036641a}
+h1{font-size:18px;margin:0}p,small,details{color:#536680;font-size:13px}footer{display:flex;gap:8px;margin:18px 0}button,select,input{background:#ffffffbf;border:1px solid #d4dfed;border-radius:9px;padding:9px 12px;font:inherit;color:inherit}
+button,summary{cursor:pointer}button:hover{border-color:#7490bf}#verify{color:white;background:#385e99}footer button{flex:1}[hidden]{display:none}label{display:block;margin:14px 0}input,select{display:block;width:100%;margin-top:5px}
+details{border-block:1px solid #d4dfed;padding:12px 0}summary{color:#385e99}output{display:block;color:#235a54}footer{margin-bottom:0}aside{text-align:center;margin-top:18px}
+</style>
+<main>
+<h1>连接 Gemini 网页订阅</h1>
+<p>查看 5 小时和每周额度，账号分别保存。</p>
+<label>账号别名（可选）<input placeholder="例如：工作账号" disabled></label>
+<label>Google 账号<select id="account"><option>默认账号</option><option>账号 0 · /u/0/</option><option>账号 1 · /u/1/</option><option>账号 2 · /u/2/</option><option>账号 3 · /u/3/</option><option>账号 4 · /u/4/</option><option>账号 5 · /u/5/</option><option>账号 6 · /u/6/</option><option>账号 7 · /u/7/</option><option>账号 8 · /u/8/</option><option>账号 9 · /u/9/</option><option>按邮箱指定</option></select></label>
+<label id="email" hidden>Google 邮箱<input disabled placeholder="仅模拟邮箱输入"></label>
+<label>登录 Cookie<input disabled placeholder="预览不接收真实凭据"></label>
+<p>凭据保存在 Windows 凭据管理器。连接后可关闭浏览器，登录失效时需重新连接。</p>
+<button id="usage">打开 Gemini 用量页 ↗</button>
+<details><summary>连接帮助</summary><p>1. 打开用量页，核对头像。网址含 /u/2/ 时选择账号 2，否则可选默认账号。<br>2. 仅在正式客户端填写自己的 Gemini Cookie，点击「验证并连接」。直接保存不会检查额度。<br>3. 每个账号单独添加。Google 账号顺序变化后请重新核对。</p></details>
+<p><output aria-live="polite"></output></p>
+<footer><button id="save">直接保存</button><button id="verify">验证并连接</button></footer>
+</main>
+<aside><small>隔离原型 · 不访问浏览器、网络或凭据</small><br><select style="width:auto;display:inline" id="scene"><option>正常</option><option>登录失效</option><option>频率受限</option></select></aside>
+<script>
+const get=id=>document.getElementById(id), say=text=>document.querySelector('output').value=text
+get('account').onchange=()=>{get('email').hidden=get('account').selectedIndex!==11;say('')}
+get('scene').onchange=()=>say('')
+get('usage').onclick=()=>say('模拟打开 Gemini 用量页，请确认登录账号。')
+get('save').onclick=()=>say('已模拟保存，尚未验证。')
+get('verify').onclick=()=>say(['已连接 · 5 小时剩余 76% · 本周剩余 61%','登录已失效，请重新连接。','请求频率受限，请稍后重试。'][get('scene').selectedIndex])
+</script></html>
