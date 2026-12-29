@@ -1,3 +1,4 @@
+import { IconDisplay, IconSet } from "@lucide";
 import { SnapTheme } from "surface_tokens.slint";
 
 export component PinnedWindow inherits Window {
@@ -15,7 +16,7 @@ export component PinnedWindow inherits Window {
     in-out property <image> pinned-image;
     in-out property <string> size-label: "0 × 0";
     callback request-close();
-    callback request-drag();
+    callback request-drag(float, float);
 
     Rectangle {
         width: 100%;
@@ -31,29 +32,51 @@ export component PinnedWindow inherits Window {
             Rectangle {
                 height: 28px;
                 background: SnapTheme.surface-elevated;
-                TouchArea { moved => { root.request-drag(); } }
+                TouchArea {
+                    moved => {
+                        if self.pressed {
+                            root.request-drag(
+                                (self.mouse-x - self.pressed-x) / 1px,
+                                (self.mouse-y - self.pressed-y) / 1px
+                            );
+                        }
+                    }
+                }
                 HorizontalLayout {
                     padding-left: 10px;
                     padding-right: 8px;
                     alignment: space-between;
-                    Text {
-                        text: "📌 " + root.size-label;
-                        font-size: 11px;
-                        font-weight: 600;
-                        color: SnapTheme.accent;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        spacing: 5px;
+                        alignment: start;
+                        VerticalLayout {
+                            alignment: center;
+                            IconDisplay {
+                                icon: IconSet.Pin;
+                                size: 12px;
+                                stroke: SnapTheme.accent;
+                            }
+                        }
+                        Text {
+                            text: root.size-label;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: SnapTheme.accent;
+                            vertical-alignment: center;
+                        }
                     }
                     Rectangle {
                         width: 22px;
                         height: 22px;
+                        y: 3px;
                         border-radius: 11px;
                         background: close-ta.has-hover ? #f43f5e26 : transparent;
-                        Text {
-                            text: "✕";
-                            font-size: 11px;
-                            color: close-ta.has-hover ? SnapTheme.danger : SnapTheme.text-secondary;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        IconDisplay {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            icon: IconSet.X;
+                            size: 12px;
+                            stroke: close-ta.has-hover ? SnapTheme.danger : SnapTheme.text-secondary;
                         }
                         close-ta := TouchArea {
                             mouse-cursor: pointer;

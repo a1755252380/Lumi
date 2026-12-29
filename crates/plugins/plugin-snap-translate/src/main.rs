@@ -108,6 +108,7 @@ struct UiRuntime {
     standalone: RefCell<Option<StandaloneWindow>>,
     overlay: RefCell<Option<OverlayWindow>>,
     pinned: RefCell<Option<PinnedWindow>>,
+    toast_win: RefCell<Option<ToastWindow>>,
     capturing: std::cell::Cell<bool>,
     restore_panel: std::cell::Cell<bool>,
     last_frame: RefCell<Option<CapturedFrame>>,
@@ -116,6 +117,7 @@ struct UiRuntime {
     snap_src_is_zh: RefCell<bool>,
     ai_stream_bufs: RefCell<HashMap<String, String>>,
     toast_timer: Timer,
+    overlay_toast_timer: Timer,
     debounce_timer: Timer,
     reply_debounce_timer: Timer,
     shared: Arc<RwLock<SharedHostState>>,
@@ -134,6 +136,7 @@ fn create_runtime(
         standalone: RefCell::new(None),
         overlay: RefCell::new(None),
         pinned: RefCell::new(None),
+        toast_win: RefCell::new(None),
         capturing: Default::default(),
         restore_panel: Default::default(),
         last_frame: RefCell::new(None),
@@ -147,6 +150,7 @@ fn create_runtime(
         snap_src_is_zh: RefCell::new(false),
         ai_stream_bufs: RefCell::new(HashMap::new()),
         toast_timer: Timer::default(),
+        overlay_toast_timer: Timer::default(),
         debounce_timer: Timer::default(),
         reply_debounce_timer: Timer::default(),
         shared: shared.clone(),
@@ -157,6 +161,7 @@ fn create_runtime(
 }
 
 fn main() -> io::Result<()> {
+    capture::enable_per_monitor_dpi_awareness();
     let shared = Arc::new(RwLock::new(SharedHostState::default()));
     let (event_tx, event_rx) = mpsc::channel::<HostEvent>();
     let (ipc_tx, ipc_handle) = ipc::spawn_ipc_thread(shared.clone(), event_tx)?;
@@ -587,6 +592,10 @@ fn run_worker_loop(
 fn handle_host_event(rt: &Rc<UiRuntime>, ev: HostEvent) {
     match ev {
         HostEvent::Shutdown => {
+            rt.overlay_toast_timer.stop();
+            if let Some(ref tw) = *rt.toast_win.borrow() {
+                let _ = tw.hide();
+            }
             release_overlay_resources(rt);
             let _ = slint::quit_event_loop();
         }
@@ -950,6 +959,37 @@ fn capture_failed(rt: &Rc<UiRuntime>) {
     let _ = win.show();
 }
 
+fn set_overlay_bounds_for_rect(
+    ov: &OverlayWindow,
+    frame: &CapturedFrame,
+    mon: Option<capture::ScreenRect>,
+    ov_w: Option<i32>,
+    ov_h: Option<i32>,
+) {
+    if let Some(m) = mon.filter(|m| m.width > 0 && m.height > 0 && frame.width > 0 && frame.height > 0) {
+        let rel_x = (m.x - frame.origin_x).clamp(0, frame.width as i32);
+        let rel_y = (m.y - frame.origin_y).clamp(0, frame.height as i32);
+        let rel_w = m.width.min(frame.width as i32 - rel_x);
+        let rel_h = m.height.min(frame.height as i32 - rel_y);
+        let (sx, sy) = match (ov_w, ov_h) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => (w as f32 / frame.width as f32, h as f32 / frame.height as f32),
+            _ => {
+                let scale = ov.window().scale_factor().max(1.0);
+                (1.0 / scale, 1.0 / scale)
+            }
+        };
+        ov.set_bound_x(rel_x as f32 * sx);
+        ov.set_bound_y(rel_y as f32 * sy);
+        ov.set_bound_w(rel_w as f32 * sx);
+        ov.set_bound_h(rel_h as f32 * sy);
+    } else {
+        ov.set_bound_x(0.0);
+        ov.set_bound_y(0.0);
+        ov.set_bound_w(0.0);
+        ov.set_bound_h(0.0);
+    }
+}
+
 fn show_overlay(rt: &Rc<UiRuntime>, frame: CapturedFrame) {
     let origin = slint::PhysicalPosition::new(frame.origin_x, frame.origin_y);
     let size = slint::PhysicalSize::new(frame.width, frame.height);
@@ -984,17 +1024,36 @@ fn show_overlay(rt: &Rc<UiRuntime>, frame: CapturedFrame) {
         });
 
         let rt_weak = Rc::downgrade(rt);
-        created.on_selection_finished(move |x, y, w, h| {
+        created.on_selection_finished(move |x, y, w, h, ov_w, ov_h| {
             if let Some(rt) = rt_weak.upgrade() {
-                // 选区是相对虚拟桌面左上角的逻辑坐标，截图按物理像素存储。
-                let scale = rt.overlay.borrow().as_ref().map_or(1.0, |ov| ov.window().scale_factor());
-                let px = |v: i32| (v as f32 * scale).round() as i32;
-                let (x, y, w, h) = (px(x), px(y), px(x + w) - px(x), px(y + h) - px(y));
-                let cropped = rt
-                    .last_frame
-                    .borrow()
-                    .as_ref()
-                    .and_then(|f| f.crop(x, y, w.max(1) as u32, h.max(1) as u32));
+                // 按选区在覆盖窗逻辑尺寸中的比例映射到冻结物理帧，避免跨屏混合 DPI 漂移。
+                let mut sel_mon = None;
+                let cropped = rt.last_frame.borrow().as_ref().and_then(|f| {
+                    let (px, py, pw, ph) = if ov_w > 0 && ov_h > 0 {
+                        let sx = f.width as f32 / ov_w as f32;
+                        let sy = f.height as f32 / ov_h as f32;
+                        let x0 = (x as f32 * sx).round() as i32;
+                        let y0 = (y as f32 * sy).round() as i32;
+                        let x1 = ((x + w) as f32 * sx).round() as i32;
+                        let y1 = ((y + h) as f32 * sy).round() as i32;
+                        (x0, y0, x1 - x0, y1 - y0)
+                    } else {
+                        let scale = rt
+                            .overlay
+                            .borrow()
+                            .as_ref()
+                            .map_or(1.0, |ov| ov.window().scale_factor());
+                        let p = |v: i32| (v as f32 * scale).round() as i32;
+                        (p(x), p(y), p(x + w) - p(x), p(y + h) - p(y))
+                    };
+                    let cx = f.origin_x + px + pw / 2;
+                    let cy = f.origin_y + py + ph / 2;
+                    sel_mon = capture::monitor_rect_for_point(cx, cy);
+                    f.crop(px, py, pw.max(1) as u32, ph.max(1) as u32)
+                });
+                if let (Some(ref ov), Some(ref f)) = (rt.overlay.borrow().as_ref(), rt.last_frame.borrow().as_ref()) {
+                    set_overlay_bounds_for_rect(ov, f, sel_mon, Some(ov_w), Some(ov_h));
+                }
                 *rt.last_crop.borrow_mut() = cropped;
             }
         });
@@ -1034,10 +1093,28 @@ fn show_overlay(rt: &Rc<UiRuntime>, frame: CapturedFrame) {
         let rt_weak = Rc::downgrade(rt);
         created.on_action_copy_image(move || {
             if let Some(rt) = rt_weak.upgrade() {
-                if let Some(ref crop) = *rt.last_crop.borrow() {
-                    let _ = capture::copy_image_to_clipboard(crop);
-                }
+                let copy_res = rt
+                    .last_crop
+                    .borrow()
+                    .as_ref()
+                    .map(capture::copy_image_to_clipboard);
                 release_overlay_resources(&rt);
+                match copy_res {
+                    Some(Ok(())) => show_desktop_toast(&rt, "已复制截图到剪贴板", false),
+                    Some(Err(e)) => show_desktop_toast(&rt, &format!("复制截图失败：{e}"), true),
+                    None => {}
+                }
+            }
+        });
+
+        let rt_weak = Rc::downgrade(rt);
+        created.on_action_save_image(move || {
+            if let Some(rt) = rt_weak.upgrade() {
+                let Some(crop) = rt.last_crop.borrow().clone() else {
+                    return;
+                };
+                release_overlay_resources(&rt);
+                spawn_save_screenshot(crop);
             }
         });
 
@@ -1058,6 +1135,16 @@ fn show_overlay(rt: &Rc<UiRuntime>, frame: CapturedFrame) {
             if let Some(rt) = rt_weak.upgrade() {
                 let src_is_zh = ocr::contains_cjk(txt.as_str());
                 *rt.snap_src_is_zh.borrow_mut() = src_is_zh;
+                if let Some(ref ov) = *rt.overlay.borrow() {
+                    ov.set_lang_badge(if src_is_zh { "ZH → EN" } else { "EN → ZH" }.into());
+                    if txt.trim().is_empty() {
+                        ov.set_translated_text("".into());
+                        ov.set_status_text("请输入要翻译的文本".into());
+                        return;
+                    }
+                    ov.set_translated_text("翻译中...".into());
+                    ov.set_status_text("正在重新翻译...".into());
+                }
                 let _ = rt.worker_tx.send(WorkerCommand::Translate {
                     target: "snap".into(),
                     text: txt.to_string(),
@@ -1164,10 +1251,123 @@ fn show_overlay(rt: &Rc<UiRuntime>, frame: CapturedFrame) {
     }
     ov.window().set_position(origin);
     ov.window().set_size(size);
+    if let Some(ref f) = *rt.last_frame.borrow() {
+        set_overlay_bounds_for_rect(&ov, f, capture::monitor_rect_at_cursor(), None, None);
+    }
+    ov.invoke_focus_keys();
+}
+
+fn spawn_save_screenshot(crop: CapturedFrame) {
+    let _ = std::thread::Builder::new()
+        .name("snap-save".into())
+        .spawn(move || {
+            let default_dir = std::env::var_os("USERPROFILE")
+                .map(std::path::PathBuf::from)
+                .map(|p| {
+                    let pics = p.join("Pictures");
+                    if pics.is_dir() {
+                        pics
+                    } else {
+                        p.join("Desktop")
+                    }
+                })
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let default_name = format!("Lumi_Snap_{ts}.png");
+
+            let selected = rfd::FileDialog::new()
+                .set_title("保存截图")
+                .set_file_name(&default_name)
+                .add_filter("PNG 图片", &["png"])
+                .set_directory(&default_dir)
+                .save_file();
+
+            let Some(mut path) = selected else {
+                return;
+            };
+            if path.extension().is_none() {
+                path.set_extension("png");
+            }
+
+            let res = image::save_buffer_with_format(
+                &path,
+                &crop.rgba,
+                crop.width,
+                crop.height,
+                image::ColorType::Rgba8,
+                image::ImageFormat::Png,
+            );
+            let (msg, is_error) = match res {
+                Ok(()) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "PNG".into());
+                    (format!("已保存：{name}"), false)
+                }
+                Err(e) => (format!("保存失败：{e}"), true),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                with_ui_runtime(|rt| show_desktop_toast(rt, &msg, is_error));
+            });
+        });
+}
+
+fn show_desktop_toast(rt: &Rc<UiRuntime>, msg: &str, is_error: bool) {
+    let cached = rt
+        .toast_win
+        .borrow()
+        .as_ref()
+        .map(ComponentHandle::clone_strong);
+    let win = if let Some(existing) = cached {
+        existing
+    } else {
+        let Ok(created) = ToastWindow::new() else {
+            return;
+        };
+        *rt.toast_win.borrow_mut() = Some(created.clone_strong());
+        created
+    };
+
+    win.set_message(msg.into());
+    win.set_is_error(is_error);
+
+    let scale = win.window().scale_factor().max(1.0);
+    let est_logical_w = (msg.chars().count() as f32 * 13.0 + 68.0).clamp(180.0, 420.0);
+    let w_px = (est_logical_w * scale).round() as i32;
+    let h_px = (38.0 * scale).round() as i32;
+
+    if let Some(mon) = capture::monitor_rect_at_cursor() {
+        let x = mon.x + (mon.width - w_px) / 2;
+        let y = mon.y + mon.height - h_px - (72.0 * scale).round() as i32;
+        win.window().set_position(slint::PhysicalPosition::new(x, y));
+    }
+    win.window()
+        .set_size(slint::PhysicalSize::new(w_px as u32, h_px as u32));
+    let _ = win.show();
+
+    let weak = win.as_weak();
+    rt.overlay_toast_timer
+        .start(TimerMode::SingleShot, Duration::from_millis(1800), move || {
+            if let Some(tw) = weak.upgrade() {
+                let _ = tw.hide();
+            }
+        });
 }
 
 fn release_overlay_resources(rt: &UiRuntime) {
+    rt.reply_debounce_timer.stop();
     if let Some(ref ov) = *rt.overlay.borrow() {
+        ov.set_has_selection(false);
+        ov.set_show_toolbar(false);
+        ov.set_show_popup(false);
+        ov.set_show_inplace(false);
+        ov.set_show_ocr_editor(false);
+        ov.set_reply_open(false);
         ov.set_screen_image(Image::default());
         let _ = ov.hide();
     }
@@ -1187,8 +1387,28 @@ fn run_snap_translate(rt: &UiRuntime) {
     };
     let outcome = match ocr::recognize(&crop) {
         Ok(o) => o,
-        Err(_) => return,
+        Err(e) => {
+            if let Some(ref ov) = *rt.overlay.borrow() {
+                ov.set_show_toolbar(false);
+                ov.set_show_inplace(false);
+                ov.set_show_popup(true);
+                ov.set_translated_text("".into());
+                ov.set_status_text(format!("OCR 识别失败：{e}").into());
+            }
+            return;
+        }
     };
+    if outcome.text.trim().is_empty() {
+        if let Some(ref ov) = *rt.overlay.borrow() {
+            ov.set_show_toolbar(false);
+            ov.set_show_inplace(false);
+            ov.set_show_popup(true);
+            ov.set_ocr_text("".into());
+            ov.set_translated_text("".into());
+            ov.set_status_text("未识别到文字，可点击「改原文」手动输入".into());
+        }
+        return;
+    }
     let src_is_zh = ocr::contains_cjk(&outcome.text);
     *rt.snap_src_is_zh.borrow_mut() = src_is_zh;
 
@@ -1227,6 +1447,24 @@ fn open_pinned_window(rt: &Rc<UiRuntime>, crop: CapturedFrame) {
         existing
     } else {
         let created = PinnedWindow::new().expect("create PinnedWindow");
+        if let Ok(guard) = rt.shared.read() {
+            created.invoke_apply_surface(
+                guard.surface.material,
+                guard.surface.tone,
+                guard.surface.dark,
+            );
+        }
+        let weak = created.as_weak();
+        created.on_request_drag(move |dx, dy| {
+            let Some(win) = weak.upgrade() else { return };
+            let window = win.window();
+            let pos = window.position();
+            let scale = window.scale_factor();
+            window.set_position(slint::PhysicalPosition::new(
+                pos.x + (dx * scale).round() as i32,
+                pos.y + (dy * scale).round() as i32,
+            ));
+        });
         let w_weak = created.as_weak();
         created.on_request_close(move || {
             if let Some(w) = w_weak.upgrade() {
@@ -1237,9 +1475,21 @@ fn open_pinned_window(rt: &Rc<UiRuntime>, crop: CapturedFrame) {
         *rt.pinned.borrow_mut() = Some(created.clone_strong());
         created
     };
+    let scale = win.window().scale_factor().max(1.0);
+    let titlebar_px = (28.0 * scale).round() as u32;
+    let win_w = crop.width.max(180);
+    let win_h = crop.height.max(60) + titlebar_px;
     win.set_size_label(format!("{} × {}", crop.width, crop.height).into());
     win.set_pinned_image(img);
+    win.window()
+        .set_position(slint::PhysicalPosition::new(crop.origin_x, crop.origin_y));
+    win.window()
+        .set_size(slint::PhysicalSize::new(win_w, win_h));
     let _ = win.show();
+    win.window()
+        .set_position(slint::PhysicalPosition::new(crop.origin_x, crop.origin_y));
+    win.window()
+        .set_size(slint::PhysicalSize::new(win_w, win_h));
 }
 
 fn schedule_panel_translate(rt: &Rc<UiRuntime>, text: String) {
@@ -1481,7 +1731,7 @@ mod tests {
             let ov = rt.overlay.borrow().as_ref().unwrap().clone_strong();
             assert!(ov.window().is_visible());
             ov.window().dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
-            ov.invoke_selection_finished(10, 20, 80, 40);
+            ov.invoke_selection_finished(10, 20, 80, 40, 400, 267);
             let crop = rt.last_crop.borrow().clone().unwrap();
             assert_eq!((crop.width, crop.height), (120, 60));
             ov.invoke_cancel();

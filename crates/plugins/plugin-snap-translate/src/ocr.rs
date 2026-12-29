@@ -94,8 +94,22 @@ pub fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3000..=0x303F | 0xFF00..=0xFFEF)
 }
 
+/// 仅统计汉字字符，避免 OCR 误识别的单个中文标点（如 `《`）导致整段英文被误判为中文。
+pub fn is_hanzi(c: char) -> bool {
+    matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF)
+}
+
 pub fn contains_cjk(text: &str) -> bool {
-    text.chars().any(is_cjk)
+    let mut hanzi = 0usize;
+    let mut latin = 0usize;
+    for c in text.chars() {
+        if is_hanzi(c) {
+            hanzi += 1;
+        } else if c.is_ascii_alphabetic() {
+            latin += 1;
+        }
+    }
+    hanzi > 0 && (latin == 0 || hanzi * 3 >= latin)
 }
 
 #[cfg(windows)]
@@ -109,4 +123,17 @@ pub fn recognize(_frame: &CapturedFrame) -> io::Result<OcrOutcome> {
         text: String::new(),
         latency_ms: 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contains_cjk_ignores_stray_cjk_punctuation() {
+        assert!(!contains_cjk("《 Increase brother please"));
+        assert!(!contains_cjk("Increase brother please"));
+        assert!(contains_cjk("你好世界"));
+        assert!(contains_cjk("Hello 世界"));
+    }
 }

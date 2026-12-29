@@ -4,6 +4,14 @@
 
 use std::io;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
 #[derive(Debug, Clone)]
 pub struct CapturedFrame {
     pub origin_x: i32,
@@ -46,20 +54,65 @@ impl CapturedFrame {
 mod win_impl {
     use super::*;
     use std::ffi::c_void;
-    use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
+    use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, POINT};
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
-        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-        HBITMAP, HDC, HGDIOBJ, SRCCOPY,
+        GetDIBits, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, SRCCOPY,
     };
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
         SM_YVIRTUALSCREEN,
     };
+
+    /// 在首次截图或创建窗口前启用 Per-Monitor DPI v2，确保冻结全屏帧为真实物理像素。
+    pub fn enable_per_monitor_dpi_awareness() {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+    }
+
+    pub fn monitor_rect_for_point(x: i32, y: i32) -> Option<ScreenRect> {
+        unsafe {
+            let hmon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+            if hmon.is_invalid() {
+                return None;
+            }
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(hmon, &mut info).as_bool() {
+                return None;
+            }
+            let rc = info.rcMonitor;
+            Some(ScreenRect {
+                x: rc.left,
+                y: rc.top,
+                width: rc.right - rc.left,
+                height: rc.bottom - rc.top,
+            })
+        }
+    }
+
+    pub fn monitor_rect_at_cursor() -> Option<ScreenRect> {
+        unsafe {
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_ok() {
+                monitor_rect_for_point(pt.x, pt.y)
+            } else {
+                None
+            }
+        }
+    }
 
     const CF_DIB: u32 = 8;
     const CF_UNICODETEXT: u32 = 13;
@@ -121,6 +174,7 @@ mod win_impl {
     }
 
     pub fn capture_virtual_screen() -> io::Result<CapturedFrame> {
+        enable_per_monitor_dpi_awareness();
         unsafe {
             let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
             let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -147,8 +201,18 @@ mod win_impl {
                 prev: SelectObject(mem_dc.0, HGDIOBJ(bmp.0 .0)),
             };
 
-            BitBlt(mem_dc.0, 0, 0, w, h, screen_dc.0, x, y, SRCCOPY)
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
+            BitBlt(
+                mem_dc.0,
+                0,
+                0,
+                w,
+                h,
+                screen_dc.0,
+                x,
+                y,
+                SRCCOPY | CAPTUREBLT,
+            )
+            .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
 
             // GetDIBits 要求目标位图已从设备上下文中移出。
             drop(_selected);
@@ -268,7 +332,23 @@ mod win_impl {
 }
 
 #[cfg(windows)]
-pub use win_impl::{capture_virtual_screen, copy_image_to_clipboard, copy_text_to_clipboard};
+pub use win_impl::{
+    capture_virtual_screen, copy_image_to_clipboard, copy_text_to_clipboard,
+    enable_per_monitor_dpi_awareness, monitor_rect_at_cursor, monitor_rect_for_point,
+};
+
+#[cfg(not(windows))]
+pub fn enable_per_monitor_dpi_awareness() {}
+
+#[cfg(not(windows))]
+pub fn monitor_rect_for_point(_x: i32, _y: i32) -> Option<ScreenRect> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn monitor_rect_at_cursor() -> Option<ScreenRect> {
+    None
+}
 
 #[cfg(not(windows))]
 pub fn capture_virtual_screen() -> io::Result<CapturedFrame> {

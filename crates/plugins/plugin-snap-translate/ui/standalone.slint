@@ -1,6 +1,6 @@
 import { IconDisplay, IconSet } from "@lucide";
-import { TextEdit, ScrollView } from "std-widgets.slint";
-import { SnapTheme, SoftButton } from "surface_tokens.slint";
+import { ScrollView } from "std-widgets.slint";
+import { SnapTheme, SoftButton, SnapTextArea } from "surface_tokens.slint";
 
 export struct OfflineModelItem {
     id: string,
@@ -360,10 +360,11 @@ export component StandaloneWindow inherits Window {
                     }
                 }
 
-                TextEdit {
+                SnapTextArea {
                     text <=> root.source-text;
                     font-size: 13.5px;
-                    min-height: root.mode-ocr && !root.ocr-expand-trans ? 160px : 68px;
+                    height: root.mode-ocr && !root.ocr-expand-trans ? 160px : 72px;
+                    placeholder-text: root.mode-ocr ? "OCR 提取的原文将显示在这里..." : "输入或粘贴对方消息，自动防抖快译...";
                     edited(val) => { root.source-edited(val); }
                 }
 
@@ -443,10 +444,11 @@ export component StandaloneWindow inherits Window {
                                 clicked => { root.trigger-ai-polish-reply(); }
                             }
                         }
-                        TextEdit {
+                        SnapTextArea {
                             text <=> root.reply-input;
-                            min-height: 46px;
+                            height: 52px;
                             font-size: 13px;
+                            placeholder-text: "输入你的回复，自动回译给对方...";
                             edited(val) => { root.reply-edited(val); }
                         }
                         Text {

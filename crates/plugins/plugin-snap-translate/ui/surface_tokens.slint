@@ -1,4 +1,5 @@
 import { Icon, IconDisplay, IconSet } from "@lucide";
+import { ScrollView } from "std-widgets.slint";
 // Lumi 译影 · theme.surface.v1 材质适配层
 export global SnapTheme {
     in-out property <int> material: 0; // 0:liquid_glass 1:acrylic 2:mica 3:metal 4:paper 5:obsidian 6:borderless
@@ -71,7 +72,7 @@ export component SoftButton inherits Rectangle {
         padding-left: 11px;
         padding-right: 11px;
         alignment: center;
-        spacing: root.show-icon ? 4px : 0px;
+        spacing: (root.show-icon && root.label != "") ? 4px : 0px;
         if root.show-icon : VerticalLayout {
             alignment: center;
             IconDisplay {
@@ -81,6 +82,7 @@ export component SoftButton inherits Rectangle {
             }
         }
         caption := Text {
+            visible: root.label != "";
             text: root.label;
             font-size: 12px;
             font-weight: primary ? 600 : 500;
@@ -97,5 +99,120 @@ export component SoftButton inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: enabled ? pointer : default;
         clicked => { root.clicked(); }
+    }
+}
+
+export component IconCapsuleButton inherits Rectangle {
+    in property <Icon> icon;
+    in property <bool> primary: false;
+    in property <bool> ai: false;
+    in property <bool> success: false;
+    in property <bool> accent-tint: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <length> icon-size: 17px;
+    out property <bool> hovered <=> touch.has-hover;
+    callback clicked();
+    callback pressed-changed(bool);
+
+    width: 34px;
+    height: 32px;
+    border-radius: 16px;
+    background: !enabled ? SnapTheme.disabled-bg :
+                primary ? (touch.has-hover ? SnapTheme.accent.brighter(0.08) : SnapTheme.accent) :
+                ai ? (touch.has-hover ? SnapTheme.ai-bg.brighter(0.1) : SnapTheme.ai-bg) :
+                success ? (touch.has-hover ? SnapTheme.success.brighter(0.08) : SnapTheme.success) :
+                accent-tint ? (touch.has-hover ? SnapTheme.accent-soft : transparent) :
+                danger ? (touch.has-hover ? #f43f5e26 : transparent) :
+                (touch.has-hover ? SnapTheme.pill-bg : transparent);
+    border-width: ai ? 1px : 0px;
+    border-color: ai ? SnapTheme.ai-border : transparent;
+    opacity: enabled ? 1.0 : 0.55;
+
+    IconDisplay {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        icon: root.icon;
+        size: root.icon-size;
+        stroke: !root.enabled ? SnapTheme.text-muted :
+                (root.primary || root.success) ? #ffffff :
+                root.ai ? SnapTheme.ai-text :
+                root.accent-tint ? SnapTheme.accent :
+                root.danger ? SnapTheme.danger :
+                SnapTheme.text-primary;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: enabled ? pointer : default;
+        clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) {
+                root.pressed-changed(true);
+            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                root.pressed-changed(false);
+            }
+        }
+    }
+}
+
+// 自绘多行输入区，避免 std-widgets TextEdit 忽略 SnapTheme 导致浅底白字
+export component SnapTextArea inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder-text: "";
+    in property <length> font-size: 13px;
+    in property <bool> enabled: true;
+    callback edited(string);
+    callback escape-pressed();
+
+    border-radius: 10px;
+    background: SnapTheme.input-bg;
+    border-width: 1px;
+    border-color: input.has-focus ? SnapTheme.accent : SnapTheme.inner-stroke;
+    clip: true;
+
+    key-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                root.escape-pressed();
+                return accept;
+            }
+            return reject;
+        }
+
+        ScrollView {
+            width: 100%;
+            height: 100%;
+            VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+
+                input := TextInput {
+                    enabled: root.enabled;
+                    single-line: false;
+                    wrap: word-wrap;
+                    font-size: root.font-size;
+                    color: root.enabled ? SnapTheme.text-primary : SnapTheme.text-muted;
+                    selection-background-color: SnapTheme.accent;
+                    selection-foreground-color: #ffffff;
+                    edited => { root.edited(self.text); }
+                }
+            }
+        }
+    }
+
+    if root.text == "" && root.placeholder-text != "" : Text {
+        x: 10px;
+        y: 8px;
+        width: parent.width - 20px;
+        text: root.placeholder-text;
+        font-size: root.font-size;
+        color: SnapTheme.text-muted;
+        wrap: word-wrap;
+        accessible-role: none;
     }
 }

@@ -1,7 +1,7 @@
 [package]
 name = "plugin-snap-translate"
-version = "0.2.3"
-metadata.lumi.package-source = "d0f4f941a7f75b2341ab487b1d62dfeb1572c759b34cb0089c49ca3d2a141aef"
+version = "0.3.0"
+metadata.lumi.package-source = "57b4453cd25ec68dcff37aebecc0d261cf3b1c21a8686ff26c30ff6b1c56507f"
 edition = "2021"
 description = "Lumi 译影：快捷截图提字、原位覆盖译文、中英快译与对照回复 Sidecar 插件"
 
@@ -18,6 +18,8 @@ offline-ct2 = ["dep:ct2rs"]
 [dependencies]
 tempfile = "3"
 lumi-sdk = { path = "../../foundation/lumi-sdk" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 slint = "1.9"

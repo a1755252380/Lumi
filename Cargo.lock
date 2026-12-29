@@ -3221,7 +3221,7 @@ checksum = "abda673a589707d580a7d80edb8f932be7daaa2401f296f296860486088a1d42"
 
 [[package]]
 name = "lumi"
-version = "3.2.5"
+version = "3.2.6"
 dependencies = [
  "aether-ui",
  "image",
@@ -4588,7 +4588,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-notify"
-version = "2.0.7"
+version = "2.0.8"
 dependencies = [
  "lumi-sdk",
  "serde",
@@ -4608,13 +4608,15 @@ dependencies = [
 
 [[package]]
 name = "plugin-snap-translate"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "aether-ui",
  "ct2rs",
  "hex",
+ "image",
  "lumi-sdk",
  "reqwest",
+ "rfd",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4643,7 +4645,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-tarot"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
  "aether-ui",
  "image",

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "snap-translate",
   "name": "译影",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "kind": "sidecar",
   "autostart": true,
   "runtime": "Sidecar",

@@ -1,0 +1,46 @@
+import { IconDisplay, IconSet } from "@lucide";
+
+// 桌面轻量提示胶囊（用于复制/保存截图后的短时反馈）
+export component ToastWindow inherits Window {
+    title: "译影 · 提示";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    in-out property <string> message: "";
+    in-out property <bool> is-error: false;
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 19px;
+        background: #0f172ae8;
+        border-width: 1px;
+        border-color: root.is-error ? #f43f5e66 : #10b98166;
+        clip: true;
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 16px;
+            spacing: 7px;
+            alignment: center;
+
+            VerticalLayout {
+                alignment: center;
+                IconDisplay {
+                    icon: root.is-error ? IconSet.X : IconSet.Check;
+                    size: 15px;
+                    stroke: root.is-error ? #f43f5e : #10b981;
+                }
+            }
+            Text {
+                text: root.message;
+                font-size: 12.5px;
+                font-weight: 500;
+                color: #f8fafc;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
