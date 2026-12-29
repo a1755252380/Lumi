@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "notify",
   "name": "消息捕手",
-  "version": "2.0.7",
+  "version": "2.0.8",
   "kind": "data",
   "autostart": true,
   "runtime": "Data",
