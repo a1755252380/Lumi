@@ -129,7 +129,7 @@ fn draw_small(ctx: &WidgetDrawCtx, mail: &MailWidgetSnapshot) -> Result<()> {
     let h = ctx.layout.header;
     let f = ctx.layout.footer;
     let c = ctx.layout.content;
-    let account = safe_account_label(&mail.account_label);
+    let account = "邮件摘要";
     let count_str = format_unread_count(mail.unread_count);
     let subject = single_line_subject(&mail.latest_subject);
 
@@ -155,17 +155,21 @@ fn draw_small(ctx: &WidgetDrawCtx, mail: &MailWidgetSnapshot) -> Result<()> {
         right: c.right - 44.0,
         bottom: f.top - 8.0,
     };
-    ctx.canvas
-        .label_left_bold(&count_str, num_rect, 40.0, ctx.ink(0.96))?;
-    ctx.canvas.label_right(
-        "封",
+    let unit_x = ctx.canvas.with_font_family(Some("display_num"), || {
+        let w = ctx.canvas.label_width(&count_str, 46.0)?.max(1.0);
+        let scale = ((num_rect.right - num_rect.left) / w).min(1.0);
+        ctx.canvas.label_left_regular(&count_str, num_rect, 46.0 * scale, ctx.ink(1.0))?;
+        Ok(num_rect.left + w * scale + 4.0)
+    })?;
+    ctx.canvas.label_left_regular(
+        "封未读",
         D2D_RECT_F {
-            left: c.right - 44.0,
-            top: h.bottom + 26.0,
+            left: unit_x,
+            top: num_rect.top + 11.0,
             right: c.right,
-            bottom: f.top - 10.0,
+            bottom: num_rect.bottom + 11.0,
         },
-        12.5,
+        13.0,
         ctx.muted(),
     )?;
 
@@ -243,8 +247,7 @@ fn draw_medium(ctx: &WidgetDrawCtx, mail: &MailWidgetSnapshot) -> Result<()> {
         ctx.ink(0.90),
     )?;
 
-    ctx.canvas
-        .label_left_regular("仅展示主题 · 不包含邮件正文", f, 11.0, ctx.muted())
+    Ok(())
 }
 
 #[cfg(test)]

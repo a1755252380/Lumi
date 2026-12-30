@@ -15,7 +15,7 @@ use windows::{
 };
 
 use crate::widgets::{
-    Data,
+    Data, rgba,
     icons::{VectorIcon, draw_vector_icon},
     layout::{grid_cells, split_horizontal},
     primitives::{WidgetDrawCtx, draw_arc_gauge, draw_smart_text, draw_sub_card_alpha},
@@ -383,7 +383,7 @@ fn draw_progress_ring(
 
     let cols = split_horizontal(c, &[0.28, 0.72], 12.0);
     let (ring_col, list_col) = (cols[0], cols[1]);
-    draw_sub_card_alpha(ctx, ring_col, ctx.concentric_radius_for(ring_col).min(14.0), 0.72)?;
+
     let radius = ((ring_col.right - ring_col.left).min(ring_col.bottom - ring_col.top) * 0.34)
         .clamp(18.0, 38.0);
     let center = D2D_POINT_2F {
@@ -550,28 +550,18 @@ fn draw_todo_row(
     let hovered = ctx.is_hovered_rect(row_r);
     let radius = ctx.concentric_radius_for(row_r).min(10.0);
 
-    draw_sub_card_alpha(
-        ctx,
-        row_r,
-        radius,
-        if hovered {
-            1.0
-        } else if done {
-            0.55
-        } else {
-            0.78
-        },
-    )?;
+    if hovered {
+        draw_sub_card_alpha(ctx, row_r, radius, 1.0)?;
+    }
 
-    let icon_s = if compact { 12.5 } else { 14.0 };
+    let icon_s = 16.0;
     let icon_l = row_r.left + if compact { 7.0 } else { 9.0 };
     let icon_t = row_r.top + (h - icon_s) * 0.5;
     let icon_color = if done {
-        if ctx.is_monochrome() {
-            ctx.ink(0.75)
-        } else {
-            ctx.accent_ok(1.0)
-        }
+        let center = D2D_POINT_2F { x: icon_l + 8.0, y: icon_t + 8.0 };
+        let fill = if ctx.is_monochrome() { ctx.ink(1.0) } else { ctx.accent_primary(1.0) };
+        ctx.canvas.fill_circle(center, 8.0, fill)?;
+        rgba(if ctx.is_monochrome() && !ctx.light { [0; 3] } else { [255; 3] }, 1.0)
     } else if hovered {
         ctx.ink(0.90)
     } else {
@@ -611,7 +601,7 @@ fn draw_todo_row(
 
     if done && text_r.right > text_r.left + 8.0 {
         let strike_y = (row_r.top + row_r.bottom) * 0.5;
-        let strike_end = (text_r.left + (text_r.right - text_r.left) * 0.72).min(text_r.right - 2.0);
+        let strike_end = (text_r.left + ctx.canvas.label_width(text, font_size)?).min(text_r.right - 2.0);
         ctx.canvas.stroke_line(
             D2D_POINT_2F {
                 x: text_r.left,
@@ -636,7 +626,7 @@ fn draw_empty_state(ctx: &WidgetDrawCtx, rect: D2D_RECT_F, no_items: bool) -> Re
     if h < 20.0 {
         return Ok(());
     }
-    draw_sub_card_alpha(ctx, rect, ctx.concentric_radius_for(rect).min(12.0), 0.48)?;
+
 
     let icon_s = 16.0;
     let cx = (rect.left + rect.right) * 0.5;

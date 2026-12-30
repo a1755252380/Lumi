@@ -2688,14 +2688,16 @@ impl Default for DockBarConfig {
     }
 }
 
-/// 将任意旧版或新版材质名归一化为 7 套物理材质标准 ID（与 widgets-studio 原型 1:1 一致）。
+/// 将历史材质名归一化为标准 ID，保留毛玻璃、实色与兼容亚克力。
 pub fn normalize_surface_material_key(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "glass" | "liquid" | "liquid_glass" | "apple_glass" | "prism_glass" | "multi_grid" => {
+        "glass" => "glass",
+        "solid" => "solid",
+        "liquid" | "liquid_glass" | "apple_glass" | "prism_glass" | "multi_grid" => {
             "liquid_glass"
         }
         "acrylic" | "fluent_acrylic" | "win11_acrylic" => "acrylic",
-        "mica" | "solid" | "frosted_island" | "modular_pills" => "mica",
+        "mica" | "frosted_island" | "modular_pills" => "mica",
         "metal" => "metal",
         "paper" => "paper",
         "obsidian" => "obsidian",
@@ -2742,7 +2744,12 @@ impl DockMaterial {
     pub fn resolve_surface_key(self, unified_material: &str) -> Option<&'static str> {
         match self {
             Self::Transparent => None,
-            Self::Follow => Some(normalize_surface_material_key(unified_material)),
+            // Dock 继续沿用历史别名，独立毛玻璃和实色仅供桌面卡片选择。
+            Self::Follow => Some(match normalize_surface_material_key(unified_material) {
+                "glass" => "liquid_glass",
+                "solid" => "mica",
+                key => key,
+            }),
             Self::LiquidGlass | Self::AppleGlass | Self::PrismGlass | Self::MultiGrid => {
                 Some("liquid_glass")
             }

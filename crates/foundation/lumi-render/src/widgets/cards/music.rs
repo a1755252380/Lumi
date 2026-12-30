@@ -12,6 +12,7 @@ use windows::{
     core::Result,
 };
 
+use super::rect;
 use crate::widgets::{
     Data,
     icons::{VectorIcon, draw_vector_icon},
@@ -46,7 +47,7 @@ fn format_playback_time(seconds: f64) -> String {
     format!("{:02}:{:02}", total / 60, total % 60)
 }
 
-pub fn draw(ctx: &WidgetDrawCtx, _cfg: &DesktopWidgets, data: &Data) -> Result<()> {
+pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, data: &Data) -> Result<()> {
     let media = data.media;
     let has_media = media.is_some_and(|m| !m.title.trim().is_empty());
     let playing = has_media && media.is_some_and(|m| m.is_playing);
@@ -62,11 +63,12 @@ pub fn draw(ctx: &WidgetDrawCtx, _cfg: &DesktopWidgets, data: &Data) -> Result<(
         return draw_empty_state(ctx);
     }
 
+    let quiet = cfg.effective_ambient(1) && ctx.hover < 0.35;
     match resolve_known_style_variant(1, ctx.style_variant) {
         "lyric_focus" => draw_lyric_focus(ctx, data, accent, playing),
         "frosted_album" => draw_album_or_vinyl(ctx, data, accent, playing, ArtworkShape::FrostedRounded),
-        "disc" => draw_album_or_vinyl(ctx, data, accent, playing, ArtworkShape::CircularDisc),
-        _ => draw_album_or_vinyl(ctx, data, accent, playing, ArtworkShape::Vinyl),
+        "disc" => draw_record(ctx, data, accent, playing, ArtworkShape::CircularDisc, quiet),
+        _ => draw_record(ctx, data, accent, playing, ArtworkShape::Vinyl, quiet),
     }
 }
 
@@ -142,6 +144,159 @@ fn draw_empty_state(ctx: &WidgetDrawCtx) -> Result<()> {
         1,
         ctx.muted(),
     )?;
+    Ok(())
+}
+
+// 黑胶和圆形封面共用四档版式。磨砂封面与歌词焦点保留各自的扩展布局。
+fn draw_record(
+    ctx: &WidgetDrawCtx,
+    data: &Data,
+    accent: [u8; 3],
+    playing: bool,
+    shape: ArtworkShape,
+    quiet: bool,
+) -> Result<()> {
+    use WidgetSizeClass::*;
+    let Some(media) = data.media else {
+        return draw_empty_state(ctx);
+    };
+    let canvas = ctx.canvas;
+    let (art, meta, play, meter, font) = match ctx.size_class {
+        Banner => (
+            rect(14., 18., 68., 68.),
+            rect(94., 26., 160., 40.),
+            rect(266., 36., 32., 32.),
+            Some(rect(94., 75., 160., 4.)),
+            14.,
+        ),
+        Small => (
+            rect(42., 14., 84., 84.),
+            rect(14., 113., 102., 41.),
+            rect(122., 117., 32., 32.),
+            None,
+            13.,
+        ),
+        Square => (
+            rect(92., 28., 168., 168.),
+            rect(20., 204., 312., 42.),
+            rect(160., 300., 32., 32.),
+            Some(rect(20., 254., 312., 6.)),
+            16.,
+        ),
+        Medium | Wide => (
+            rect(16., 28., 112., 112.),
+            rect(144., 18., ctx.width - 160., 48.),
+            rect(ctx.width - 78., 118., 32., 32.),
+            Some(rect(144., 104., ctx.width - 160., 4.)),
+            15.,
+        ),
+    };
+    let spin = effective_spin_rad(playing, !quiet && ctx.motion_allowed, data.media_spin_rad);
+    draw_artwork_visual(ctx, art, data.media, accent, spin, playing, shape)?;
+    let title = D2D_RECT_F {
+        bottom: meta.top + font + 6.,
+        ..meta
+    };
+    let byline = D2D_RECT_F {
+        top: title.bottom + 1.,
+        ..meta
+    };
+    let artist = if media.artist.trim().is_empty() {
+        media.album.trim()
+    } else {
+        media.artist.trim()
+    };
+    if ctx.size_class == Square {
+        canvas.label(media.title.trim(), title, font, ctx.ink(1.))?;
+        canvas.label_regular(artist, byline, 12., ctx.muted())?;
+    } else {
+        canvas.label_left(media.title.trim(), title, font, ctx.ink(1.))?;
+        canvas.label_left_regular(artist, byline, 12., ctx.muted())?;
+    }
+    let progress = data
+        .media_progress
+        .filter(|p| p.position_seconds.is_finite() && p.duration_seconds.is_finite() && p.duration_seconds > 0.);
+    // 时间与进度共用一次采样，避免暂停时经 f32 比例反推少一秒。
+    let position = progress.map_or(0., |p| {
+        let elapsed = if playing { p.sampled_at.elapsed().as_secs_f64() } else { 0. };
+        (p.position_seconds + elapsed).clamp(0., p.duration_seconds)
+    });
+    if let Some(bar) = meter {
+        draw_linear_meter(
+            ctx,
+            bar,
+            progress.map_or(0., |p| (position / p.duration_seconds) as f32),
+            ctx.theme.accent.primary,
+        )?;
+    }
+    if matches!(ctx.size_class, Medium | Wide | Square) {
+        let square = ctx.size_class == Square;
+        let dx = if square { 48. } else { 30. };
+        for (offset, icon, action) in [
+            (-dx, VectorIcon::Prev, "music.prev"),
+            (dx, VectorIcon::Next, "music.next"),
+        ] {
+            let size = if square { 28. } else { 22. };
+            draw_control_button(
+                ctx,
+                rect(
+                    play.left + 16. + offset - size / 2.,
+                    play.top + 16. - size / 2.,
+                    size,
+                    size,
+                ),
+                icon,
+                action,
+                false,
+            )?;
+        }
+        if let Some(p) = progress {
+            let pos = format_playback_time(position);
+            let end = format_playback_time(p.duration_seconds);
+            canvas.with_font_family(Some("mono_num"), || {
+                if square {
+                    canvas.label_left_regular(
+                        &pos,
+                        rect(20., 264., 120., 19.),
+                        12.,
+                        ctx.muted(),
+                    )?;
+                    canvas.label_right(&end, rect(212., 264., 120., 19.), 12., ctx.muted())
+                } else {
+                    let label = format!("{pos} / {end}");
+                    let area = rect(144., 118., play.left - 177., 32.);
+                    let size = if canvas.label_width(&label, 12.)? > area.right - area.left {
+                        10.
+                    } else {
+                        12.
+                    };
+                    canvas.label_left_regular(&label, area, size, ctx.muted())
+                }
+            })?;
+        }
+    }
+    // 静默仅暂停视觉旋转，播放按钮始终反映系统媒体会话的实际状态。
+    canvas.fill_circle(
+        D2D_POINT_2F {
+            x: play.left + 16.,
+            y: play.top + 16.,
+        },
+        16.,
+        ctx.accent_primary(if ctx.is_hovered_rect(play) { 0.86 } else { 1. }),
+    )?;
+    draw_vector_icon(
+        canvas,
+        if playing {
+            VectorIcon::Pause
+        } else {
+            VectorIcon::Play
+        },
+        inset(play, 9.5),
+        rgba([255; 3], 1.),
+        None,
+        1.5,
+    )?;
+    ctx.push_action("music.toggle", play);
     Ok(())
 }
 

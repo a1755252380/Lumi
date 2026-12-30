@@ -272,7 +272,7 @@ pub const fn supported_size_classes(kind: usize) -> &'static [WidgetSizeClass] {
         5 => &[Small, Medium, Square],
         6 => &[Small, Medium],
         7 => &[Small, Medium, Square],
-        8 => &[Small, Medium],
+        8 => &[Small, Medium, Square],
         9 => &[Small, Medium, Square, Wide, Banner],
         10 => &[Banner, Small, Medium],
         11 => &[Small, Medium, Square],

@@ -91,10 +91,20 @@ pub(crate) struct PathResources {
     stroke: Option<ID2D1PathGeometry>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum FontChoice {
+    System(Vec<u16>),
+    Sans,
+    Mono,
+    Editorial,
+    Caption,
+    DisplayNum,
+}
+
 /// 按设备限制排版缓存，颜色、位置和进度不参与缓存。
 pub(crate) struct SweptLayout {
     text: String,
-    family: Option<Vec<u16>>,
+    family: Option<FontChoice>,
     dimensions: [f32; 3],
     weight: DWRITE_FONT_WEIGHT,
     alignment: DWRITE_TEXT_ALIGNMENT,
@@ -107,7 +117,7 @@ pub struct Canvas<'a> {
     pub(crate) device: &'a Device,
     pub(crate) context: &'a ID2D1DeviceContext,
     write: &'a IDWriteFactory,
-    font_family: RefCell<Option<Vec<u16>>>,
+    font_family: RefCell<Option<FontChoice>>,
     text_shadow: std::cell::Cell<Option<TextShadow>>,
     color_filter: std::cell::Cell<(f32, f32)>,
 }
@@ -177,7 +187,16 @@ impl<'a> Canvas<'a> {
         family: Option<&str>,
         draw: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        let next = family.and_then(|name| resolve_font_family(self.write, name));
+        // 私有字体只在组件绘制作用域内解析，缓存键也包含角色。
+        let widget = !matches!(*self.font_family.borrow(), None | Some(FontChoice::System(_)));
+        let next = match family {
+            Some("widget_sans") => Some(FontChoice::Sans),
+            Some("mono_num") if widget => Some(FontChoice::Mono),
+            Some("serif_clock" | "editorial_serif") if widget => Some(FontChoice::Editorial),
+            Some("photo_caption") if widget => Some(FontChoice::Caption),
+            Some("display_num") if widget => Some(FontChoice::DisplayNum),
+            _ => family.and_then(|name| resolve_font_family(self.write, name)).map(FontChoice::System),
+        };
         let previous = self.font_family.replace(next);
         let result = draw();
         self.font_family.replace(previous);
@@ -2247,8 +2266,19 @@ impl<'a> Canvas<'a> {
 
     fn text_format(&self, font_size: f32, weight: DWRITE_FONT_WEIGHT) -> Result<IDWriteTextFormat> {
         let custom = self.font_family.borrow();
-        let (family, collection) = if let Some(utf16) = custom.as_ref() {
+        let (family, collection) = if let Some(FontChoice::System(utf16)) = custom.as_ref() {
             (PCWSTR(utf16.as_ptr()), None)
+        } else if let Some(role) = custom.as_ref() {
+            let (name, fallback) = match role {
+                FontChoice::Mono if font_size < 24.0 => (w!("Source Code Pro"), w!("Consolas")),
+                FontChoice::Editorial | FontChoice::Caption => (w!("Playfair Display"), w!("Georgia")),
+                FontChoice::Mono | FontChoice::DisplayNum => (w!("Alata"), w!("Segoe UI")),
+                _ => (w!("Instrument Sans"), w!("Microsoft YaHei UI")),
+            };
+            match widget_fonts(self.write) {
+                Some(fonts) => (name, Some(fonts)),
+                None => (fallback, None),
+            }
         } else if let Some(collection) = bundled_font_collection(self.write) {
             (w!("ChillRoundM"), Some(collection))
         } else {
@@ -2259,7 +2289,11 @@ impl<'a> Canvas<'a> {
                 family,
                 collection.as_ref(),
                 weight,
-                DWRITE_FONT_STYLE_NORMAL,
+                if matches!(*custom, Some(FontChoice::Caption)) {
+                    DWRITE_FONT_STYLE_ITALIC
+                } else {
+                    DWRITE_FONT_STYLE_NORMAL
+                },
                 DWRITE_FONT_STRETCH_NORMAL,
                 font_size,
                 w!("zh-CN"),
@@ -2465,7 +2499,7 @@ fn resolve_font_family(write: &IDWriteFactory, key: &str) -> Option<Vec<u16>> {
             "Segoe UI Variable Display",
             "Consolas",
         ],
-        "serif_clock" => &[
+        "serif_clock" | "editorial_serif" => &[
             "Noto Serif SC",
             "Source Han Serif SC",
             "Songti SC",
@@ -2530,6 +2564,27 @@ fn load_bundled_font_collection(write: &IDWriteFactory) -> Option<IDWriteFontCol
             .ok()?;
         collection1.cast::<IDWriteFontCollection>().ok()
     }
+}
+
+fn widget_fonts(write: &IDWriteFactory) -> Option<IDWriteFontCollection> {
+    thread_local! {
+        static FONTS: std::cell::OnceCell<Option<IDWriteFontCollection>> = const { std::cell::OnceCell::new() };
+    }
+    FONTS.with(|slot| slot.get_or_init(|| {
+        let dir = lumi_core::fonts::widget_font_dir()?;
+        let factory = write.cast::<IDWriteFactory5>().ok()?;
+        // 只加载随包附带的文件，DirectWrite 在集合创建后持有字体引用。
+        unsafe {
+            let builder = factory.CreateFontSetBuilder().ok()?;
+            for file in ["Alata-Regular.ttf", "InstrumentSans-VF.ttf", "SourceCodePro-VF.ttf",
+                         "PlayfairDisplay-VF.ttf", "PlayfairDisplay-Italic-VF.ttf"] {
+                let path = windows::core::HSTRING::from(dir.join(file).as_os_str());
+                let font = factory.CreateFontFileReference(&path, None).ok()?;
+                builder.AddFontFile(&font).ok()?;
+            }
+            factory.CreateFontCollectionFromFontSet(&builder.CreateFontSet().ok()?).ok()?.cast().ok()
+        }
+    }).clone())
 }
 
 fn default_sans_font_family(write: &IDWriteFactory) -> PCWSTR {

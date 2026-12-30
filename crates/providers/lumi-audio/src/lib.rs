@@ -3,6 +3,7 @@ pub mod loopback;
 mod process;
 pub mod preview;
 mod policy_config;
+mod sessions;
 pub mod spectrum;
 
 pub use lumi_core::event::AudioFlow;
@@ -10,6 +11,7 @@ pub use endpoints::{
     AudioEndpoint, AudioNotifier, cycle_default, list_endpoints, set_mute, set_volume,
 };
 pub use policy_config::set_default_endpoint;
+pub use sessions::{AudioSession, list_audio_sessions, set_session_mute, set_session_volume};
 
 use std::{marker::PhantomData, rc::Rc};
 

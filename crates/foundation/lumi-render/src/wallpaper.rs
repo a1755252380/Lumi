@@ -52,13 +52,13 @@ pub(crate) struct BakedWallpaper {
     pub generation: u64,
     pub width: u32,
     pub height: u32,
-    /// `[glass_dark, glass_light, mica_dark, mica_light]` 预乘 BGRA8 像素。
-    pub variants: [Vec<u8>; 4],
+    /// `[liquid_dark, liquid_light, glass_dark, glass_light, mica_dark, mica_light, obsidian]` 预乘 BGRA8 像素。
+    pub variants: [Vec<u8>; 7],
 }
 
 pub(crate) struct DeviceWallpaperCache {
     pub generation: u64,
-    pub bitmaps: [Option<ID2D1Bitmap1>; 4],
+    pub bitmaps: [Option<ID2D1Bitmap1>; 7],
 }
 
 struct GlobalState {
@@ -174,7 +174,7 @@ pub(crate) fn fill_refracted_wallpaper_geometry(
     geo: &windows::Win32::Graphics::Direct2D::ID2D1Geometry,
     viewport: WallpaperViewport,
     light: bool,
-    mica: bool,
+    material: &str,
     alpha: f32,
 ) -> windows::core::Result<bool> {
     if alpha <= 0.001 || viewport.monitor_size[0] <= 1.0 || viewport.monitor_size[1] <= 1.0 {
@@ -183,12 +183,12 @@ pub(crate) fn fill_refracted_wallpaper_geometry(
     let Some(baked) = acquire_baked(viewport.monitor_size) else {
         return Ok(false);
     };
-    let variant = match (mica, light) {
-        (false, false) => 0,
-        (false, true) => 1,
-        (true, false) => 2,
-        (true, true) => 3,
-    };
+    let variant = match material {
+        "mica" | "acrylic" => 4,
+        "glass" => 2,
+        "obsidian" => 6,
+        _ => 0,
+    } + usize::from(light && material != "obsidian");
     let bitmap = canvas.wallpaper_bitmap(&baked, variant)?;
     canvas.draw_wallpaper_brush_geometry(&bitmap, geo, viewport, alpha)?;
     Ok(true)
@@ -376,21 +376,7 @@ fn bake(key: &WallpaperKey, monitor_size: [f32; 2]) -> Option<Arc<BakedWallpaper
     let tex_h = ((tex_w as f32 / aspect).round() as u32).clamp(180, 540);
     let base_rgb = load_scaled_wallpaper_rgb(&key.path, tex_w, tex_h)?;
     let scale_ratio = tex_w as f32 / monitor_size[0].max(640.0);
-    // 严格对齐原型 CSS：
-    // glass: blur(18px) saturate(165% dark / 175% light)
-    // mica:  blur(42px) saturate(125% dark / 120% light)
-    let sigma_glass = (18.0 * scale_ratio).max(1.5);
-    let sigma_mica = (42.0 * scale_ratio).max(3.5);
-
-    let blurred_glass = gaussian_blur_rgb(&base_rgb, tex_w as usize, tex_h as usize, sigma_glass);
-    let blurred_mica = gaussian_blur_rgb(&base_rgb, tex_w as usize, tex_h as usize, sigma_mica);
-
-    let variants = [
-        saturate_to_bgra(&blurred_glass, 1.65),
-        saturate_to_bgra(&blurred_glass, 1.75),
-        saturate_to_bgra(&blurred_mica, 1.25),
-        saturate_to_bgra(&blurred_mica, 1.20),
-    ];
+    let variants = bake_variants(&base_rgb,tex_w,tex_h,scale_ratio);
 
     // 多屏设备纹理与旧全局缓存共用代号空间，避免同版本误命中。
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -602,13 +588,39 @@ fn box_blur_v(src: &[[f32; 3]], dst: &mut [[f32; 3]], w: usize, h: usize, r: usi
 }
 
 /// W3C Filter Effects `<feColorMatrix type="saturate">` 标准矩阵，输出预乘 BGRA8。
+// 仅在壁纸工作线程烘焙。液态玻璃分别校正明暗两档，黑曜只需要深色一档。
+fn bake_variants(base:&[[f32;3]],w:u32,h:u32,scale:f32)->[Vec<u8>;7] {
+    let blur=|sigma:f32| gaussian_blur_rgb(base,w as usize,h as usize,(sigma*scale).max(0.6));
+    let liquid_dark=filtered_bgra(&blur(5.),1.85,1.06,-7.65);
+    let liquid_light=filtered_bgra(&blur(4.),1.95,1.04,0.);
+    let pair=|sigma,dark,light| {
+        let image=blur(sigma);
+        (saturate_to_bgra(&image,dark),saturate_to_bgra(&image,light))
+    };
+    let glass=pair(18.,1.75,1.82);
+    let mica=pair(40.,1.20,1.25);
+    let obsidian=saturate_to_bgra(&blur(24.),1.40);
+    [liquid_dark,liquid_light,glass.0,glass.1,mica.0,mica.1,obsidian]
+}
+
+#[cfg(test)]
+pub(crate) fn test_background(rgb:&[[f32;3]],w:u32,h:u32, generation:u64)->MonitorScope {
+    monitor::test_scope(Arc::new(BakedWallpaper {
+        width:w,height:h,generation,variants:bake_variants(rgb,w,h,1.0),
+    }))
+}
+
 fn saturate_to_bgra(rgb: &[[f32; 3]], sat: f32) -> Vec<u8> {
+    filtered_bgra(rgb,sat,1.,0.)
+}
+
+fn filtered_bgra(rgb:&[[f32;3]],sat:f32,gain:f32,bias:f32)->Vec<u8> {
     let mut out = Vec::with_capacity(rgb.len() * 4);
     for &[r, g, b] in rgb {
         let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        let sr = (luma + (r - luma) * sat).round().clamp(0.0, 255.0) as u8;
-        let sg = (luma + (g - luma) * sat).round().clamp(0.0, 255.0) as u8;
-        let sb = (luma + (b - luma) * sat).round().clamp(0.0, 255.0) as u8;
+        let sr = ((luma + (r - luma) * sat) * gain + bias).round().clamp(0.0, 255.0) as u8;
+        let sg = ((luma + (g - luma) * sat) * gain + bias).round().clamp(0.0, 255.0) as u8;
+        let sb = ((luma + (b - luma) * sat) * gain + bias).round().clamp(0.0, 255.0) as u8;
         out.extend_from_slice(&[sb, sg, sr, 255]);
     }
     out
@@ -673,7 +685,7 @@ mod tests {
 fn widget_wallpaper_uses_local_region(){
  let mut pixels=vec![0;100*40*4];
  for row in pixels.as_chunks_mut::<400>().0{row[200..].fill(255);}
- let image=BakedWallpaper{width:100,height:40,generation:1,variants:[pixels,vec![],vec![],vec![]]};
+ let image=BakedWallpaper{width:100,height:40,generation:1,variants:[pixels,vec![],vec![],vec![],vec![],vec![],vec![]]};
  let mut vp=WallpaperViewport{monitor_size:[1000.,400.],card_origin:[10.,10.],card_scale:1.};
  let dark = sample_local_from_baked(&image,vp,[300.,180.]);
  assert!(!dark.is_light && dark.tint_rgb == [0, 0, 0]);
@@ -702,7 +714,7 @@ fn widget_wallpaper_detects_bimodal_and_high_frequency_clutter() {
         width: w as u32,
         height: h as u32,
         generation: 1,
-        variants: [checker, vec![], vec![], vec![]],
+        variants: [checker, vec![], vec![], vec![], vec![], vec![], vec![]],
     };
     let vp = WallpaperViewport {
         monitor_size: [900.0, 900.0],
@@ -727,7 +739,7 @@ fn widget_wallpaper_detects_bimodal_and_high_frequency_clutter() {
         width: w as u32,
         height: h as u32,
         generation: 2,
-        variants: [split, vec![], vec![], vec![]],
+        variants: [split, vec![], vec![], vec![], vec![], vec![], vec![]],
     };
     let sp = sample_local_from_baked(&split_img, vp, [900.0, 900.0]);
     assert!(sp.luma_p10 < 0.05, "p10={}", sp.luma_p10);

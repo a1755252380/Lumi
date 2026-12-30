@@ -420,12 +420,14 @@ pub(crate) fn effective_shows_glass(card_mat: &str, global_mat: &str) -> bool {
     };
     matches!(
         normalize_surface_material_key(effective),
-        "liquid_glass" | "acrylic"
+        "glass" | "liquid_glass" | "acrylic"
     )
 }
 
 pub(crate) fn material_label_cn(raw: &str) -> &'static str {
     match normalize_surface_material_key(raw) {
+        "glass" => "毛玻璃",
+        "solid" => "实色",
         "liquid_glass" => "液态玻璃",
         "acrylic" => "Win11 亚克力",
         "mica" => "哑光云母",

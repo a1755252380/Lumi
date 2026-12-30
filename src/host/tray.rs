@@ -72,17 +72,25 @@ impl Tray {
 
     pub fn update_theme(&mut self, light_taskbar: bool) -> Result<()> {
         self.0.hIcon = tray_icon(light_taskbar)?;
-        self.modify(&NOTIFYICONDATAW {
+        Self::modify(&NOTIFYICONDATAW {
             uFlags: NIF_ICON,
             ..self.0
         })
     }
 
     pub fn show_toast(&self, title: &str, detail: &str) -> Result<()> {
+        Self::notify_host(self.0.hWnd, title, detail)
+    }
+
+    /// 复用宿主已注册的托盘图标，无需创建新的图标或接管其销毁。
+    pub(crate) fn notify_host(hwnd: HWND, title: &str, detail: &str) -> Result<()> {
         let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
             uFlags: NIF_INFO,
             dwInfoFlags: NIIF_INFO | NIIF_NOSOUND,
-            ..self.0
+            ..Default::default()
         };
         for (slot, unit) in data.szInfoTitle.iter_mut().zip(title.encode_utf16()) {
             *slot = unit;
@@ -90,10 +98,10 @@ impl Tray {
         for (slot, unit) in data.szInfo.iter_mut().zip(detail.encode_utf16()) {
             *slot = unit;
         }
-        self.modify(&data)
+        Self::modify(&data)
     }
 
-    fn modify(&self, data: &NOTIFYICONDATAW) -> Result<()> {
+    fn modify(data: &NOTIFYICONDATAW) -> Result<()> {
         if !unsafe { Shell_NotifyIconW(NIM_MODIFY, data) }.as_bool() {
             return Err(Error::from_win32());
         }

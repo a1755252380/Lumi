@@ -3,6 +3,7 @@ import { IconDisplay, IconSet } from "@lucide";
 import { ScrollView } from "std-widgets.slint";
 
 export struct DesktopTile {
+    radius: float,
     image: image,
     left: float,
     top: float,
@@ -117,6 +118,15 @@ component EditorGlyph inherits Rectangle {
             : root.icon == "battery" ? IconSet.BatteryMedium
             : root.icon == "todo" ? IconSet.SquareCheck
             : root.icon == "companion" ? IconSet.MessageSquare
+            : root.icon == "Mic" ? IconSet.Mic
+            : root.icon == "Timer" ? IconSet.Timer
+            : root.icon == "StickyNote" ? IconSet.StickyNote
+            : root.icon == "Image" ? IconSet.Image
+            : root.icon == "Volume2" ? IconSet.Volume2
+            : root.icon == "ChartPie" ? IconSet.ChartPie
+            : root.icon == "Package" ? IconSet.Package
+            : root.icon == "Droplet" ? IconSet.Droplet
+            : root.icon == "Mail" ? IconSet.Mail
             : root.icon == "material" ? IconSet.Layers
             : root.icon == "ambient" ? IconSet.Moon
             : root.icon == "reset" ? IconSet.RotateCcw
@@ -458,7 +468,7 @@ component HudSegmented inherits Rectangle {
     }
 }
 
-/// 规范 7 套物理材质 + 跟随选择器（索引严格对齐 `lumi_core::desktop_layout::MATERIALS`）
+/// 规范 9 套物理材质 + 跟随选择器（索引严格对齐 `lumi_core::desktop_layout::MATERIALS`）
 component HudMaterialGrid inherits VerticalLayout {
     in property <int> current;
     in property <bool> include-follow: true;
@@ -468,6 +478,7 @@ component HudMaterialGrid inherits VerticalLayout {
         spacing: 6px;
         for item in [
             { name: "跟随", key: 0 },
+            { name: "毛玻璃", key: 3 },
             { name: "液态玻璃", key: 1 },
             { name: "亚克力", key: 2 },
             { name: "云母", key: 7 },
@@ -482,6 +493,7 @@ component HudMaterialGrid inherits VerticalLayout {
     if root.include-follow: HorizontalLayout {
         spacing: 6px;
         for item in [
+            { name: "实色", key: 6 },
             { name: "金属", key: 8 },
             { name: "暖纸", key: 9 },
             { name: "黑曜·深色", key: 10 },
@@ -497,9 +509,11 @@ component HudMaterialGrid inherits VerticalLayout {
     if !root.include-follow: HorizontalLayout {
         spacing: 5px;
         for item in [
+            { name: "毛玻璃", key: 3 },
             { name: "液态玻璃", key: 1 },
             { name: "亚克力", key: 2 },
             { name: "云母", key: 7 },
+            { name: "实色", key: 6 },
             { name: "金属", key: 8 },
             { name: "暖纸", key: 9 },
             { name: "黑曜·深色", key: 10 },
@@ -1181,7 +1195,7 @@ export component WidgetPanelWindow inherits Window {
                         alignment: center;
                         EditorGlyph {
                             width: 15px; height: 15px;
-                            icon: ["clock","music","hardware","countdown","calendar","weather","battery","todo","companion"][clamp(root.selected, 0, 8)];
+                            icon: ["clock","music","hardware","countdown","calendar","weather","battery","todo","companion","Mic","Timer","StickyNote","Image","Volume2","ChartPie","Package","Droplet","Mail"][clamp(root.selected, 0, 17)];
                             tint: Hud.accent;
                         }
                     }
@@ -1387,23 +1401,67 @@ export component DesktopEditor inherits Window {
     in property <int> prompt;
     in property <int> reset-count;
     in property <bool> local-inspector;
-    private property <length> dock-offset-x;
-    private property <length> dock-offset-y;
-    private property <length> dock-x: clamp((root.width - self.dock-w) / 2 + self.dock-offset-x, 4px, max(4px, root.width - self.dock-w - 4px));
+    // 主工具栏跨屏托管状态：允许从主屏拖到任意副屏并在目标屏内钳制。
+    in-out property <bool> dock-hidden: false;
+    in property <bool> dock-on-satellite: false;
+    private property <bool> dock-local: (!root.satellite && !root.dock-hidden) || root.dock-on-satellite;
+    private property <bool> dock-dragging: false;
+    in-out property <length> dock-offset-x;
+    in-out property <length> dock-offset-y;
+    in property <bool> dock-ghost-active: false;
+    in property <length> dock-ghost-x;
+    in property <length> dock-ghost-y;
+    in property <length> dock-ghost-w;
+    in property <length> dock-ghost-h;
+    private property <length> dock-x: root.screens.length > 2 && root.dock-dragging
+        ? (root.width - self.dock-w) / 2 + self.dock-offset-x
+        : clamp((root.width - self.dock-w) / 2 + self.dock-offset-x, 4px, max(4px, root.width - self.dock-w - 4px));
     private property <bool> adding;
     private property <bool> show-materials: false;
+    private property <bool> show-screens: false;
     private property <string> dock-tip: "";
     private property <length> panel-width: 396px;
     in-out property <int> gesture: -1;
     in property <bool> satellite;
     in property <DesktopTile> ghost;
     changed gesture => { if root.gesture < 0 { root.drag-preview(-1, 0, 0, 0, 0); } }
-    private property <bool> panel-left: root.selected >= 0 && root.selected < root.tiles.length && root.tiles[root.selected].left * 1px > root.width / 2;
+    private property <bool> tile-selected: root.selected >= 0 && root.selected < root.tiles.length && root.tiles[root.selected].active && root.tiles[root.selected].wide > 0;
+    private property <length> panel-w: clamp(root.panel-width, 340px, min(540px, root.width - 32px));
+    private property <length> panel-gap: 12px;
+    // 组件专有控制栏：默认优先紧贴选中组件右侧，右侧空间不足时自动切到左侧（允许遮挡其他组件）。
+    private property <bool> panel-left: self.tile-selected
+        && (root.width - (root.tiles[root.selected].left + root.tiles[root.selected].wide) * 1px - self.panel-gap - 12px) < self.panel-w;
     private property <length> dock-w: min(root.width - 28px, 788px);
     private property <length> dock-h: 108px;
-    private property <length> dock-y: clamp(root.height - self.dock-h - 16px + self.dock-offset-y, 4px, max(4px, root.height - self.dock-h - 4px));
-    private property <bool> panel-below: !root.satellite && root.dock-y < (root.height - root.dock-h) / 2;
+    private property <length> dock-y: root.screens.length > 2 && root.dock-dragging
+        ? root.height - self.dock-h - 16px + self.dock-offset-y
+        : clamp(root.height - self.dock-h - 16px + self.dock-offset-y, 4px, max(4px, root.height - self.dock-h - 4px));
+    private property <bool> panel-below: root.dock-local && root.dock-y < (root.height - root.dock-h) / 2;
     private property <length> panel-top: self.panel-below ? root.dock-y + root.dock-h + 12px : 16px;
+    private property <length> panel-desired-h: min(
+        max(120px, root.height - 24px),
+        root.selected == -2 ? 520px
+        : root.selected == -3 ? (300px + root.tiles.length * 42px + root.plans.length * 44px)
+        : (root.selected == 7 ? (720px + root.tasks.length * 38px) : 760px),
+    );
+    private property <length> panel-x: self.tile-selected
+        ? clamp(
+            self.panel-left
+                ? root.tiles[root.selected].left * 1px - self.panel-w - self.panel-gap
+                : (root.tiles[root.selected].left + root.tiles[root.selected].wide) * 1px + self.panel-gap,
+            12px,
+            max(12px, root.width - self.panel-w - 12px),
+        )
+        : (root.panel-left ? 16px : root.width - self.panel-w - 16px);
+    private property <length> panel-y: self.tile-selected
+        ? clamp(root.tiles[root.selected].top * 1px, 12px, max(12px, root.height - self.panel-desired-h - 12px))
+        : self.panel-top;
+    private property <length> panel-h: self.tile-selected
+        ? self.panel-desired-h
+        : min(
+            max(120px, !root.dock-local || root.panel-below ? root.height - self.panel-top - 12px : root.dock-y - 28px),
+            self.panel-desired-h,
+        );
     callback action(string, int);
     callback place(int, float, float, float, float);
     callback drag-preview(int, float, float, float, float);
@@ -1447,6 +1505,7 @@ export component DesktopEditor inherits Window {
             }
             if event.text == Key.Escape && !root.busy {
                 if root.show-materials { root.show-materials = false; }
+                else if root.show-screens { root.show-screens = false; }
                 else if root.clean { root.action("set-clean", 0); }
                 else if root.selected != -1 { root.action("select", -1); }
                 else { root.action("request-close", 0); }
@@ -1501,7 +1560,7 @@ export component DesktopEditor inherits Window {
         Rectangle {
             visible: !root.clean && !root.trial && (drag.has-hover || root.selected == i);
             width: 100%; height: 100%;
-            border-radius: 18px;
+            border-radius: tile.radius * parent.factor * 1px;
             border-color: root.selected == i ? Hud.accent : Hud.accent.with-alpha(0.65);
             border-width: root.selected == i ? 1.5px : 1px;
         }
@@ -1658,8 +1717,64 @@ export component DesktopEditor inherits Window {
         }
     }
 
-    // 底部控制坞上方按需弹出的全局材质条（7 套规范物理材质 + 全部跟随 + 全局色调 + 全局玻璃感）
-    if !root.clean && !root.trial && root.show-materials: HudCard {
+    // 主工具栏跨屏拖动预览幽灵框
+    if root.dock-ghost-active && !root.clean && !root.trial: HudCard {
+        z: 18;
+        radius: 20px;
+        x: root.dock-ghost-x;
+        y: root.dock-ghost-y;
+        width: root.dock-ghost-w;
+        height: root.dock-ghost-h;
+        opacity: 0.72;
+        HudText {
+            text: "松手将工具栏移至此屏";
+            font-size: 12px;
+            font-weight: 500;
+            color: Hud.ink;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // 底部控制坞上方按需弹出的多屏快捷切换菜单（3 屏及以上）
+    if root.dock-local && !root.clean && !root.trial && root.show-screens && root.screens.length > 2: HudCard {
+        z: 20;
+        radius: 14px;
+        x: clamp(root.dock-x + 210px, 8px, max(8px, root.width - self.width - 8px));
+        y: root.panel-below ? root.dock-y + root.dock-h + 10px : root.dock-y - self.height - 10px;
+        width: 248px;
+        height: min(260px, 44px + (root.screens.length - 1) * 36px);
+        VerticalLayout {
+            padding: 10px;
+            spacing: 4px;
+            HudText {
+                text: "切换当前操作屏";
+                color: Hud.secondary;
+                font-size: 11px;
+                font-weight: 600;
+                height: 20px;
+            }
+            for screen[i] in root.screens: Rectangle {
+                visible: i > 0;
+                height: i > 0 ? 32px : 0px;
+                vertical-stretch: 0;
+                HudPillBtn {
+                    width: 100%;
+                    height: 30px;
+                    label: "屏 " + screen;
+                    emphasized: root.view-screen == i;
+                    activated => {
+                        root.show-screens = false;
+                        root.action("view", i);
+                    }
+                }
+            }
+        }
+    }
+
+    // 底部控制坞上方按需弹出的全局材质条（9 套规范物理材质 + 全部跟随 + 全局色调 + 全局玻璃感）
+    if root.dock-local && !root.clean && !root.trial && root.show-materials: HudCard {
+        z: 20;
         radius: 16px;
         x: clamp(root.dock-x + (root.dock-w - self.width) / 2, 0px, max(0px, root.width - self.width));
         y: root.panel-below ? root.dock-y + root.dock-h + 10px : root.dock-y - self.height - 10px;
@@ -1707,7 +1822,7 @@ export component DesktopEditor inherits Window {
     }
 
     // 底部悬停小提示气泡
-    if !root.clean && !root.trial && !root.show-materials && root.error-message == "" && root.dock-tip != "": Rectangle {
+    if root.dock-local && !root.clean && !root.trial && !root.show-materials && !root.show-screens && root.error-message == "" && root.dock-tip != "": Rectangle {
         property <length> bubble-w: max(84px, tip-label.preferred-width + 22px);
         x: clamp(root.dock-x + (root.dock-w - self.bubble-w) / 2, 0px, max(0px, root.width - self.bubble-w));
         y: root.panel-below ? root.dock-y + root.dock-h + 10px : root.dock-y - self.height - 10px;
@@ -1731,7 +1846,7 @@ export component DesktopEditor inherits Window {
     }
 
     // 自动消失的状态/错误提示浮层（位于底坞上方）
-    if root.error-message != "": HudCard {
+    if root.dock-local && root.error-message != "": HudCard {
         radius: 12px;
         x: clamp(root.dock-x + (root.dock-w - self.width) / 2, 0px, max(0px, root.width - self.width));
         y: root.panel-below ? root.dock-y + root.dock-h + 10px : root.dock-y - self.height - 10px;
@@ -1748,7 +1863,8 @@ export component DesktopEditor inherits Window {
     }
 
     // 底部居中统一悬浮控制坞（完全复刻图 1 的双层深色玻璃 HUD 风格）
-    if !root.satellite && !root.clean && !root.trial: HudCard {
+    if root.dock-local && !root.clean && !root.trial: HudCard {
+        z: 15;
         radius: 20px;
         x: root.dock-x;
         y: root.dock-y;
@@ -1765,19 +1881,44 @@ export component DesktopEditor inherits Window {
             private property <length> start-x;
             private property <length> start-y;
             pointer-event(e) => {
-                if e.kind == PointerEventKind.down {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
                     self.start-x = self.mouse-x; self.start-y = self.mouse-y;
+                    root.dock-dragging = true;
                     keys.focus();
+                }
+                if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.dock-dragging {
+                    if root.screens.length > 2 {
+                        root.dock-offset-x = root.dock-offset-x + self.mouse-x - self.start-x;
+                        root.dock-offset-y = root.dock-offset-y + self.mouse-y - self.start-y;
+                        root.place(-10, root.dock-x / 1px, root.dock-y / 1px, self.start-x / 1px, self.start-y / 1px);
+                    }
+                    root.dock-dragging = false;
+                }
+                if e.kind == PointerEventKind.cancel {
+                    if root.screens.length > 2 {
+                        root.drag-preview(-10, -100000, -100000, 0, 0);
+                    }
+                    root.dock-dragging = false;
                 }
             }
             moved => {
                 if self.pressed {
-                    root.dock-offset-x = clamp(root.dock-x + self.mouse-x - self.start-x, 4px, max(4px, root.width - root.dock-w - 4px)) - (root.width - root.dock-w) / 2;
-                    root.dock-offset-y = clamp(root.dock-y + self.mouse-y - self.start-y, 4px, max(4px, root.height - root.dock-h - 4px)) - (root.height - root.dock-h - 16px);
+                    if root.screens.length > 2 {
+                        root.dock-offset-x = root.dock-offset-x + self.mouse-x - self.start-x;
+                        root.dock-offset-y = root.dock-offset-y + self.mouse-y - self.start-y;
+                        root.drag-preview(-10, root.dock-x / 1px, root.dock-y / 1px, self.start-x / 1px, self.start-y / 1px);
+                    } else {
+                        root.dock-offset-x = clamp(root.dock-x + self.mouse-x - self.start-x, 4px, max(4px, root.width - root.dock-w - 4px)) - (root.width - root.dock-w) / 2;
+                        root.dock-offset-y = clamp(root.dock-y + self.mouse-y - self.start-y, 4px, max(4px, root.height - root.dock-h - 4px)) - (root.height - root.dock-h - 16px);
+                    }
                 }
             }
-            double-clicked => { root.dock-offset-x = 0px; root.dock-offset-y = 0px; }
-            changed has-hover => { root.dock-tip = self.has-hover ? "拖动工具栏 · 双击归位" : ""; }
+            double-clicked => {
+                root.dock-offset-x = 0px;
+                root.dock-offset-y = 0px;
+                root.action("dock-reset", 0);
+            }
+            changed has-hover => { root.dock-tip = self.has-hover ? "拖动工具栏（支持跨屏）· 双击归位" : ""; }
         }
 
         VerticalLayout {
@@ -1869,7 +2010,7 @@ export component DesktopEditor inherits Window {
                         selected: root.show-materials;
                         hint: "全局材质与全部跟随";
                         fire => { root.show-materials = !root.show-materials; }
-                        hover-changed(on) => { root.dock-tip = on ? "全局材质（7 套物理材质）" : ""; }
+                        hover-changed(on) => { root.dock-tip = on ? "全局材质（9 套物理材质）" : ""; }
                     }
                     HudIconBtn {
                         x: 34px; y: 8px;
@@ -1928,8 +2069,17 @@ export component DesktopEditor inherits Window {
                 if root.screens.length > 2: Rectangle { width: 1px; height: 16px; y: 7px; horizontal-stretch: 0; background: Hud.line; }
                 if root.screens.length > 2: HudPillBtn {
                     label: "当前屏 " + root.view-screen;
-                    activated => { root.action("view", root.view-screen + 1 >= root.screens.length ? 1 : root.view-screen + 1); }
-                    hover-changed(on) => { root.dock-tip = on ? "切换布局与位置重置的目标屏幕" : ""; }
+                    emphasized: root.show-screens;
+                    activated => {
+                        if root.screens.length > 3 {
+                            root.show-materials = false;
+                            root.show-screens = !root.show-screens;
+                        } else {
+                            root.show-screens = false;
+                            root.action("view", root.view-screen + 1 >= root.screens.length ? 1 : root.view-screen + 1);
+                        }
+                    }
+                    hover-changed(on) => { root.dock-tip = on ? (root.screens.length > 3 ? "展开屏幕列表并快捷切换" : "快捷切换当前操作屏并同步焦点") : ""; }
                 }
                 Rectangle { width: 1px; height: 16px; y: 7px; horizontal-stretch: 0; background: Hud.line; }
                 HudIconBtn {
@@ -1967,18 +2117,14 @@ export component DesktopEditor inherits Window {
         }
     }
 
-    // 侧边属性/布局抽屉（自适应内容高度，图 1 深色玻璃 HUD 风格）
+    // 侧边属性/布局抽屉（紧贴选中组件左/右侧弹出，允许遮挡其他组件，仅做屏幕上下边界钳制）
     if root.local-inspector && root.selected != -1 && !root.clean && !root.trial: HudCard {
+        z: 10;
         radius: 20px;
-        x: root.panel-left ? 16px : root.width - self.width - 16px;
-        width: clamp(root.panel-width, 340px, min(540px, root.width - 32px));
-        y: root.panel-top;
-        height: min(
-            max(120px, root.satellite || root.panel-below ? root.height - self.y - 12px : root.dock-y - 28px),
-            root.selected == -2 ? 520px
-            : root.selected == -3 ? (300px + root.tiles.length * 42px + root.plans.length * 44px)
-            : (root.selected == 7 ? (720px + root.tasks.length * 38px) : 760px),
-        );
+        x: root.panel-x;
+        width: root.panel-w;
+        y: root.panel-y;
+        height: root.panel-h;
 
         VerticalLayout {
             padding: 14px;
@@ -1995,7 +2141,7 @@ export component DesktopEditor inherits Window {
                         width: 15px; height: 15px;
                         icon: root.selected == -3 ? "layout"
                             : root.selected == -2 ? "sliders"
-                            : ["clock","music","hardware","countdown","calendar","weather","battery","todo","companion"][clamp(root.selected < root.tiles.length ? root.tiles[root.selected].kind : 0, 0, 8)];
+                            : ["clock","music","hardware","countdown","calendar","weather","battery","todo","companion","Mic","Timer","StickyNote","Image","Volume2","ChartPie","Package","Droplet","Mail"][clamp(root.selected < root.tiles.length ? root.tiles[root.selected].kind : 0, 0, 17)];
                         tint: Hud.accent;
                     }
                 }
@@ -2142,7 +2288,7 @@ export component DesktopEditor inherits Window {
                                         alignment: center;
                                         EditorGlyph {
                                             width: 14px; height: 14px;
-                                            icon: ["clock","music","hardware","countdown","calendar","weather","battery","todo","companion"][clamp(tile.kind, 0, 8)];
+                                            icon: ["clock","music","hardware","countdown","calendar","weather","battery","todo","companion","Mic","Timer","StickyNote","Image","Volume2","ChartPie","Package","Droplet","Mail"][clamp(tile.kind, 0, 17)];
                                             tint: tile.active ? Hud.accent : Hud.muted;
                                         }
                                     }
@@ -2268,6 +2414,7 @@ export component DesktopEditor inherits Window {
         }
     }
     if root.prompt != 0: Rectangle {
+        z: 30;
         background: Hud.surface.with-alpha(0.48);
         TouchArea {}
         HudCard {
@@ -2298,5 +2445,5 @@ export component DesktopEditor inherits Window {
             }
         }
     }
-    if root.busy: TouchArea {}
+    if root.busy: TouchArea { z: 40; }
 }

@@ -38,7 +38,16 @@ function nativeGroups() {
     assert.equal(await pg.locator("nav a").count(), 4);
     const entries = await pg.locator("a").evaluateAll(links => links.map(a => a.href));
     const files = fs.readdirSync(root, {recursive: true}).filter(f => f.endsWith(".html") && f !== "index.html");
-    assert.deepEqual(entries.map(normUrl).sort(), files.map(f => normUrl(url(f))).sort());
+    const bubblePreview = url("settings/bubble-proactivity-v1.html") + "?switch-top#bubbleToggle";
+    assert.deepEqual(entries.map(normUrl).sort(), [...files.map(url), bubblePreview].map(normUrl).sort());
+    await pg.goto(bubblePreview);
+    const toggle = pg.locator('[aria-labelledby="proactivityHeading"] .card-body > :first-child #bubbleToggle');
+    await toggle.click();
+    await pg.click("#btnSimPet");
+    assert.equal(await pg.isVisible("#bubbleFloat"), false);
+    await toggle.click();
+    await pg.click("#btnSimPet");
+    assert.equal(await pg.isVisible("#bubbleFloat"), true);
     for (const entry of entries) await pg.goto(entry);
     await pg.goto(url("settings/baseline/index.html"));
     assert.equal(await pg.locator("aside nav:first-of-type button").count(), 6);

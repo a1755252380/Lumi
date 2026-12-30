@@ -192,7 +192,7 @@ function island() {
           row("", button("清除全部陪伴偏好并关闭", "clearPref", "danger")),
         ) +
         (currentSettings ? bubblePolicy() : "") +
-        list(39, 40, 41, 42, 43, val(42) && 44, val(42) && 45) +
+        list(!currentSettings && 39, 40, 41, 42, 43, val(42) && 44, val(42) && 45) +
         card(
           row("管理模型和各功能使用的渠道", button("AI 调度", currentSettings ? "nav:5:0" : "nav:4:0")),
           row("后台文案池", bar(button("查看补货文案", "pool"), button("立即补货", "refill"))),

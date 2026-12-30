@@ -21,6 +21,7 @@ struct Entry {
     dpi: [f32; 2],
     light: bool,
     glass_intensity: u32,
+    live_wallpaper: bool,
     motion_allowed: bool,
     generation: u64,
     time: [u16; 6],
@@ -154,7 +155,7 @@ pub(super) fn replay(
         },
     );
     let generation = if cfg.adaptive_ink || cfg.theme_mode == "wallpaper"
-        || matches!(material, "liquid_glass" | "acrylic" | "mica" | "obsidian")
+        || matches!(material, "glass" | "liquid_glass" | "acrylic" | "mica" | "obsidian")
     {
         crate::wallpaper::contrast_generation(view.monitor_size)
     } else {
@@ -168,7 +169,7 @@ pub(super) fn replay(
         cache.slots.clear();
         cache.config = Some(cfg.clone());
     }
-    let time = if matches!(kind, 0 | 3 | 4) {
+    let time = if matches!(kind, 0 | 3 | 4 | 16) {
         // SAFETY: 只读取本机时间，无外部指针。
         let t = unsafe { GetLocalTime() };
         [
@@ -196,6 +197,7 @@ pub(super) fn replay(
     let hit = cache.slots[slot].as_ref().is_some_and(|entry| {
         entry.light == light
             && entry.glass_intensity == state.glass_intensity
+            && entry.live_wallpaper == state.live_wallpaper
             && entry.motion_allowed == state.motion_allowed
             && entry.dpi == dpi
             && entry.generation == generation
@@ -230,6 +232,7 @@ pub(super) fn replay(
             view,
             light,
             glass_intensity: state.glass_intensity,
+            live_wallpaper: state.live_wallpaper,
             motion_allowed: state.motion_allowed,
             generation,
             time,

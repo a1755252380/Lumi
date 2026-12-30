@@ -779,7 +779,19 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                                 redraw = true;
                             }
                         }
-                        LumiEvent::QuotaUpdated(items) => redraw |= scene.state.update_quota(items),
+                        LumiEvent::QuotaUpdated(items) => {
+                            let event = LumiEvent::QuotaUpdated(items);
+                            let mut ctx = RuntimeContext {
+                                host: host.0,
+                                config: &config,
+                                config_path: &path,
+                                events: &events,
+                            };
+                            registry.dispatch_event(&event, &mut ctx);
+                            if let LumiEvent::QuotaUpdated(items) = event {
+                                redraw |= scene.state.update_quota(items);
+                            }
+                        }
                         _ => {}
                     }
                 }

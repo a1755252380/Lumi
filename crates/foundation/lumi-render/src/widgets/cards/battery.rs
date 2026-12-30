@@ -18,6 +18,7 @@ use windows::{
     core::Result,
 };
 
+use super::rect;
 use crate::widgets::{
     Data,
     icons::{VectorIcon, draw_vector_icon},
@@ -66,7 +67,7 @@ pub fn format_earbuds_detail(dev: &WirelessDevice) -> Option<String> {
     }
 }
 
-pub fn draw(ctx: &WidgetDrawCtx, _cfg: &DesktopWidgets, data: &Data) -> Result<()> {
+pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, data: &Data) -> Result<()> {
     let online: Vec<&WirelessDevice> = data.devices.iter().filter(|d| d.online).collect();
     if online.is_empty() {
         return draw_empty_state(ctx);
@@ -77,9 +78,10 @@ pub fn draw(ctx: &WidgetDrawCtx, _cfg: &DesktopWidgets, data: &Data) -> Result<(
         "lowest_bar" => draw_lowest_bar(ctx, &online),
         "power_rings" => draw_power_rings(ctx, &online),
         _ => match ctx.size_class {
-            WidgetSizeClass::Small => draw_small(ctx, &online),
+            WidgetSizeClass::Small | WidgetSizeClass::Medium => {
+                draw_rack(ctx, &online, cfg.effective_ambient(6) && ctx.hover < 0.35)
+            }
             WidgetSizeClass::Banner => draw_banner(ctx, &online),
-            WidgetSizeClass::Medium => draw_list(ctx, &online, 3),
             WidgetSizeClass::Square => draw_list(ctx, &online, 5),
             WidgetSizeClass::Wide => draw_wide(ctx, &online),
         },
@@ -205,7 +207,9 @@ fn draw_lowest_bar(ctx: &WidgetDrawCtx, online: &[&WirelessDevice]) -> Result<()
         right: c.right,
         bottom: (c.bottom - rest_reserve).max(c.top + head_h + 54.0),
     };
-    draw_sub_card_alpha(ctx, hero_r, ctx.concentric_radius_for(hero_r).min(14.0), 0.88)?;
+    if rest_reserve > 0.0 {
+        ctx.canvas.stroke_polyline(&[(c.left, hero_r.bottom), (c.right, hero_r.bottom)], 1.0, ctx.hairline())?;
+    }
 
     let pad = 10.0;
     let icon_s = 18.0;
@@ -346,7 +350,7 @@ fn draw_lowest_bar(ctx: &WidgetDrawCtx, online: &[&WirelessDevice]) -> Result<()
 }
 
 fn draw_compact_row(ctx: &WidgetDrawCtx, dev: &WirelessDevice, rect: D2D_RECT_F) -> Result<()> {
-    draw_sub_card_alpha(ctx, rect, 8.0, 0.56)?;
+
     let pct = dev.lowest_battery().map(|r| r.percent.min(100));
     let charging = dev.is_charging();
     let val = pct.map_or_else(|| "--".to_string(), |p| format!("{p}%"));
@@ -520,8 +524,14 @@ fn draw_power_rings(ctx: &WidgetDrawCtx, online: &[&WirelessDevice]) -> Result<(
         )?;
         let val = pct.map_or_else(|| "--".to_string(), |p| format!("{p}%"));
         let suffix = format_earbuds_detail(dev).unwrap_or_default();
-        let right_txt = if !suffix.is_empty() && legend_r.right - legend_r.left >= 150.0 {
-            format!("{suffix} · {val}")
+        // 优先给设备名与最低电量留足空间，明细只在能完整显示时附加。
+        let detail = format!("{suffix} · {val}");
+        let detail_w = ctx.canvas.with_font_family(Some("mono_num"), || {
+            ctx.canvas.label_width_semibold(&detail, 11.5)
+        })?;
+        let name_w = ctx.canvas.label_width_semibold(&dev.name, 12.0)?;
+        let right_txt = if !suffix.is_empty() && name_w + detail_w + 24.0 <= legend_r.right - legend_r.left {
+            detail
         } else {
             val
         };
@@ -654,199 +664,119 @@ fn draw_empty_state(ctx: &WidgetDrawCtx) -> Result<()> {
     Ok(())
 }
 
-/// `Small (168×168)`：紧凑弧形圆环展示主设备（1 台）或双设备（最多 2 台）。
-fn draw_small(ctx: &WidgetDrawCtx, online: &[&WirelessDevice]) -> Result<()> {
-    let c = ctx.layout.content;
-    let w = c.right - c.left;
-    let h = c.bottom - c.top;
-
-    if online.len() == 1 {
-        let dev = online[0];
-        let pct = dev.lowest_battery().map(|r| r.percent.min(100));
-        let charging = dev.is_charging();
-
-        let radius = (w.min(h) * 0.31).clamp(24.0, 42.0);
-        let thickness = (radius * 0.16).clamp(4.0, 6.0);
-        let center = D2D_POINT_2F {
-            x: (c.left + c.right) * 0.5,
-            y: c.top + radius + 12.0,
-        };
-
-        if let Some(p) = pct {
-            draw_arc_gauge(
-                ctx,
-                center,
-                radius,
-                thickness,
-                f32::from(p) / 100.0,
-                battery_meter_rgb(ctx, p, charging),
-            )?;
+// 小卡最多两行，中卡按实际在线数量等宽分栏。缺失读数保持空轨道。
+fn draw_rack(ctx: &WidgetDrawCtx, devices: &[&WirelessDevice], quiet: bool) -> Result<()> {
+    let c = ctx.canvas;
+    let small = ctx.size_class == WidgetSizeClass::Small;
+    let count = devices.len().min(if small { 2 } else { 3 });
+    let shown = &devices[..count];
+    let pct = |d: &WirelessDevice| {
+        d.battery
+            .or_else(|| d.lowest_battery())
+            .map(|v| v.percent.min(100))
+    };
+    let low = shown.iter().any(|d| pct(d).is_some_and(|v| v <= 15));
+    let title = if small {
+        "外设电量".into()
+    } else {
+        format!("已连接外设 ({count})")
+    };
+    let status = match (small, quiet, low) {
+        (true, true, _) => "静默".to_owned(),
+        (true, false, _) => format!("{count} 台"),
+        (_, true, _) => "静默 · 已连接".into(),
+        (_, _, true) => "部分设备低电量".into(),
+        _ if shown.iter().any(|d| pct(d).is_none()) => "部分电量未知".into(),
+        _ => "状态良好".into(),
+    };
+    let pad = if small { 16. } else { 20. };
+    let header = rect(pad, 16., ctx.width - 2. * pad, 18.);
+    c.label_left(&title, header, 12., ctx.muted())?;
+    c.label_right(&status, header, 12., ctx.muted())?;
+    let width = (312. - 16. * (count - 1) as f32) / count as f32;
+    for (i, d) in shown.iter().enumerate() {
+        let val = pct(d);
+        let charging = d.is_charging() && !quiet;
+        let danger = val.is_some_and(|v| v <= 15) && !quiet;
+        let color = if quiet || val.is_none() {
+            ctx.muted()
+        } else if danger {
+            crate::widgets::rgba(ctx.danger_rgb(), 1.)
+        } else if charging {
+            ctx.accent_ok(1.)
         } else {
-            ctx.canvas
-                .stroke_circle(center, radius, thickness, ctx.hairline())?;
-        }
-
-        let icon_s = (radius * 0.44).clamp(13.0, 18.0);
-        draw_vector_icon(
-            ctx.canvas,
-            VectorIcon::from_device_kind(dev.kind),
-            D2D_RECT_F {
-                left: center.x - icon_s * 0.5,
-                top: center.y - icon_s - 2.0,
-                right: center.x + icon_s * 0.5,
-                bottom: center.y - 2.0,
-            },
-            ctx.muted(),
-            None,
-            1.45,
-        )?;
-
-        let val_text = pct.map_or_else(|| "--".to_string(), |p| format!("{p}%"));
-        let val_r = D2D_RECT_F {
-            left: center.x - radius + 4.0,
-            top: center.y + 1.0,
-            right: center.x + radius - 4.0,
-            bottom: center.y + 21.0,
+            ctx.accent_primary(1.)
         };
-        ctx.canvas.with_font_family(Some("mono_num"), || {
-            ctx.canvas.label_regular(
-                &val_text,
-                val_r,
-                14.5,
-                battery_value_color(ctx, pct, charging),
-            )
-        })?;
-
-        if charging {
+        let icon = VectorIcon::from_device_kind(d.kind);
+        let value = val.map_or_else(|| "--%".into(), |v| format!("{v}%"));
+        let value_color = if danger { color } else { ctx.muted() };
+        if small {
+            let y = if count == 1 {
+                78.
+            } else {
+                58. + i as f32 * 42.
+            };
+            draw_vector_icon(c, icon, rect(16., y + 2., 14., 14.), ctx.muted(), None, 1.5)?;
+            let digits = c.with_font_family(Some("mono_num"), || {
+                c.label_right(&value, rect(106., y, 46., 18.), 12., value_color)?;
+                c.label_width(&value, 12.)
+            })?;
+            let end = 152. - digits - if charging { 14. } else { 0. };
+            if charging {
+                draw_vector_icon(
+                    c,
+                    VectorIcon::Bolt,
+                    rect(end, y + 3., 11., 11.),
+                    ctx.accent_ok(1.),
+                    None,
+                    1.5,
+                )?;
+            }
+            c.label_left_regular(&d.name, rect(36., y, end - 40., 18.), 12., ctx.ink(1.))?;
+            let bar = |w| D2D1_ROUNDED_RECT {
+                rect: rect(16., y + 24., w, 6.),
+                radiusX: 3.,
+                radiusY: 3.,
+            };
+            c.solid_round_rect(bar(136.), ctx.track())?;
+            if let Some(v @ 1..) = val {
+                c.solid_round_rect(bar(1.36 * v as f32), color)?;
+            }
+        } else {
+            let x = 20. + i as f32 * (width + 16.);
+            let center = D2D_POINT_2F {
+                x: x + width / 2.,
+                y: 70.,
+            };
+            c.stroke_circle(center, 20., 4., ctx.track())?;
+            if let Some(v) = val {
+                c.stroke_arc(center, 20., -90., 3.6 * v as f32, 4., color)?;
+            }
             draw_vector_icon(
-                ctx.canvas,
-                VectorIcon::Bolt,
-                D2D_RECT_F {
-                    left: center.x + radius * 0.52,
-                    top: center.y - radius * 0.78,
-                    right: center.x + radius * 0.52 + 12.0,
-                    bottom: center.y - radius * 0.78 + 12.0,
+                c,
+                if charging { VectorIcon::Bolt } else { icon },
+                rect(center.x - 8., 62., 16., 16.),
+                if charging {
+                    ctx.accent_ok(1.)
+                } else {
+                    ctx.muted()
                 },
-                charging_bolt_color(ctx),
                 None,
-                1.3,
+                1.6,
             )?;
+            c.label_regular(&d.name, rect(x, 100., width, 19.), 12., ctx.ink(1.))?;
+            let detail = match (d.left, d.right) {
+                (Some(l), Some(r)) => format!("L{}% R{}%", l.percent.min(100), r.percent.min(100)),
+                _ => value,
+            };
+            c.with_font_family(Some("mono_num"), || {
+                c.label(&detail, rect(x, 124., width, 19.), 12., value_color)
+            })?;
         }
-
-        let name_top = (center.y + radius + 8.0).min(c.bottom - 18.0);
-        let caption = format_earbuds_detail(dev).unwrap_or_else(|| dev.name.clone());
-        ctx.canvas.label_regular(
-            &caption,
-            D2D_RECT_F {
-                left: c.left + 2.0,
-                top: name_top,
-                right: c.right - 2.0,
-                bottom: c.bottom,
-            },
-            11.0,
-            ctx.ink(0.90),
-        )?;
-        return Ok(());
-    }
-
-    let cols = split_horizontal(c, &[1.0, 1.0], 8.0);
-    for (dev, col) in online.iter().take(2).zip(cols) {
-        let cw = col.right - col.left;
-        let ch = col.bottom - col.top;
-        let pct = dev.lowest_battery().map(|r| r.percent.min(100));
-        let charging = dev.is_charging();
-
-        let radius = (cw * 0.39).min(ch * 0.25).clamp(18.0, 28.0);
-        let thickness = (radius * 0.18).clamp(3.2, 4.8);
-        let center = D2D_POINT_2F {
-            x: (col.left + col.right) * 0.5,
-            y: col.top + radius + 24.0,
-        };
-
-        let icon_s = 14.0;
-        let icon_x = if charging {
-            center.x - icon_s * 0.5 - 5.0
-        } else {
-            center.x - icon_s * 0.5
-        };
-        draw_vector_icon(
-            ctx.canvas,
-            VectorIcon::from_device_kind(dev.kind),
-            D2D_RECT_F {
-                left: icon_x,
-                top: col.top + 2.0,
-                right: icon_x + icon_s,
-                bottom: col.top + 2.0 + icon_s,
-            },
-            ctx.muted(),
-            None,
-            1.35,
-        )?;
-        if charging {
-            draw_vector_icon(
-                ctx.canvas,
-                VectorIcon::Bolt,
-                D2D_RECT_F {
-                    left: icon_x + icon_s + 2.0,
-                    top: col.top + 3.0,
-                    right: icon_x + icon_s + 12.0,
-                    bottom: col.top + 13.0,
-                },
-                charging_bolt_color(ctx),
-                None,
-                1.2,
-            )?;
-        }
-
-        if let Some(p) = pct {
-            draw_arc_gauge(
-                ctx,
-                center,
-                radius,
-                thickness,
-                f32::from(p) / 100.0,
-                battery_meter_rgb(ctx, p, charging),
-            )?;
-        } else {
-            ctx.canvas
-                .stroke_circle(center, radius, thickness, ctx.hairline())?;
-        }
-
-        let val_text = pct.map_or_else(|| "--".to_string(), |p| format!("{p}%"));
-        ctx.canvas.with_font_family(Some("mono_num"), || {
-            ctx.canvas.label_regular(
-                &val_text,
-                D2D_RECT_F {
-                    left: center.x - radius + 2.0,
-                    top: center.y - 9.0,
-                    right: center.x + radius - 2.0,
-                    bottom: center.y + 9.0,
-                },
-                11.0,
-                battery_value_color(ctx, pct, charging),
-            )
-        })?;
-
-        let name_top = (center.y + radius + 8.0).min(col.bottom - 16.0);
-        draw_smart_text(
-            ctx,
-            &dev.name,
-            D2D_RECT_F {
-                left: col.left,
-                top: name_top,
-                right: col.right,
-                bottom: col.bottom,
-            },
-            10.5,
-            false,
-            1,
-            ctx.ink(0.86),
-        )?;
     }
     Ok(())
 }
 
-/// `Banner (312×104)`：横向双列紧凑电量条（1 台设备时铺满整行）。
 fn draw_banner(ctx: &WidgetDrawCtx, online: &[&WirelessDevice]) -> Result<()> {
     let c = ctx.layout.content;
     if online.len() == 1 {

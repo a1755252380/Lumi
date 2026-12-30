@@ -2,10 +2,12 @@
 
 用 Edge 打开[原型导航](index.html)。四个常用入口直接可见，专项预览、基线与历史方案按用途折叠。所有数据只用于模拟，请勿填写真实凭据。
 
-## 版本清单 · 2026-12-30
+## 版本清单 · 2026-12-31
 
 | 入口 | 状态与核对范围 | 参考来源 |
 | --- | --- | --- |
+| [主题中心精修 V4](settings/theme-center-v4/index.html) | 待确认 · 8 套主题样张、固定壁纸对照、按范围预览、调整布局、模拟应用和撤销。无系统读写，保留 V3 基线。 | [主题配置](../crates/foundation/lumi-core/src/theme_bundle.rs) · [设计说明与验证](settings/theme-center-v4/README.md) |
+| [气泡开关置顶](settings/bubble-proactivity-v1.html?switch-top#bubbleToggle) | 已同步 · “灵动岛气泡提示”移到“主动打扰程度”上方，仅模拟开关 | [气泡与语言](../crates/apps/lumi-settings/ui/pages/bubble_language.slint) |
 | [初见微光](settings/welcome/index.html) | 已确认 · 从偏好 → 数据与维护重看，四步引导和六项体验 | [正式窗口](../crates/apps/lumi-settings/ui/welcome.slint) 复用原生岛体绘制，HTML 仅示意交互。运行 `node prototype/settings/welcome/check.cjs` 验证 |
 | [插件快捷键](settings/plugin-hotkeys.html) | 已确认 · 双入口同步模拟 | 插件清单与快捷键页 |
 | [默认模型](settings/model-default.html) | 已确认，已同步智脑原型 · 点击整卡切换，再点取消。其他按钮仅模拟反馈，未绑定实际请求路由 | [AI 调度](../crates/apps/lumi-settings/ui/pages/bubble_language.slint) |

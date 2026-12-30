@@ -44,10 +44,8 @@ impl CardLayoutMetrics {
 /// 按尺寸档位返回标准外层 G2 超椭圆圆角半径。
 pub fn card_outer_radius(size_class: WidgetSizeClass, width: f32, height: f32) -> f32 {
     let base: f32 = match size_class {
-        WidgetSizeClass::Banner => 22.0,
-        WidgetSizeClass::Small => 24.0,
-        WidgetSizeClass::Medium | WidgetSizeClass::Square => 26.0,
-        WidgetSizeClass::Wide => 28.0,
+        WidgetSizeClass::Banner => 18.0,
+        _ => 22.0,
     };
     base.min(width.min(height) * 0.45).max(8.0)
 }

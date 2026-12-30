@@ -39,5 +39,7 @@
 ## 构建及发布交接
 
 - 按[总规范第 9 节](../../AGENTS.md)执行构建分工。[构建脚本](../../build/build_release.bat) 双击可选模式，`--fast` 用于日常自测，`--dist` 或 `--full` 用于完整发布。两种模式均尝试强制关闭 Lumi、设置中心和旧版 AetherBar，清理 `target/debug`。先保存进行中的工作。参数见 [Cargo 发布配置](../../Cargo.toml)。
-- 日常功能记录按总规范写入本地 `Releases/CHANGELOG.md`，该目录受 [.gitignore](../../.gitignore) 忽略。准备发布时按版本分别整理[主程序说明](../../RELEASE_NOTES.md)和[插件说明](../../RELEASE_PLUGINS_NOTES.md)，面向用户描述变化和必要操作。
+- 日常记录按[总规范第 9 节](../../AGENTS.md)分开维护。主线 `main` 的主程序、基础陪伴聊天和其他官方插件记入 `Releases/CHANGELOG.md`。轻语助手分支 `codex/assistant-v2` 的专属更新记入 `Releases/CHANGELOG_TALK.md`。跨分支任务按各自交付内容拆分，合入主线更新时不在助手日志重复登记。
+- 两份日志均受 [.gitignore](../../.gitignore) 忽略，切换分支不会替换日志，独立工作树之间也不会自动同步。整理发布说明前核对实际开发工作树里的草稿、上次发布标签和本次交付差异，同日同类条目合并，保留未发布内容和既有版本记录。
+- 按实际发布范围分别整理[主程序说明](../../RELEASE_NOTES.md)和[插件说明](../../RELEASE_PLUGINS_NOTES.md)，面向用户描述变化和必要操作。主线发版不收录或归档助手分支草稿。轻语助手独立发版时只归档本次交付的助手条目，使用助手自己的版本号。
 - 对照[主程序发布流程](../../.github/workflows/release-app.yml)和[插件发布流程](../../.github/workflows/release-plugins.yml)核对标签与正文匹配，确认对应版本的验证范围。

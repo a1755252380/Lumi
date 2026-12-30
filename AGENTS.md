@@ -111,9 +111,10 @@
 1. **检查与构建**。Rust 改动执行相关 `cargo check` 或 `cargo test`。未经用户明确委托，禁止自动构建 Release、release-fast 或运行发布脚本。代码改动交付时提示用户按需运行 [build/build_release.bat](build/build_release.bat)。该脚本会尝试强制结束相关进程并清理调试输出，模式见[贡献流程](docs/development/CONTRIBUTING.md)。
 2. **CodeGraph 查询**。项目根目录有 `.codegraph/` 时，定位符号、理解调用和影响范围前先用 MCP `codegraph_explore` 或 `codegraph explore`，禁止先大范围搜索或遍历。查询无结果、报错、图谱未覆盖（如 Slint、Cargo 清单、Markdown）或已定位具体源码后，可直接读取或搜索。没有索引目录时跳过查询和更新，由用户决定是否初始化。
 3. **索引更新**。已建索引的项目完成任何内容修改后，在根目录运行 `codegraph index`。遇写入锁冲突，自动运行 `.\unlock_codegraph.bat` 检查本仓库残留锁。解锁成功后立即重试索引。仍有写入进程或锁状态无法确认时保留锁并报告。
-4. **功能变更记录（CHANGELOG.md）**。日常记录与发布交接见[贡献流程](docs/development/CONTRIBUTING.md)。
-- 用户可感知的功能新增、修复、优化及删除写入 `Releases\CHANGELOG.md`。新增功能详细说明用途和使用方法。
+4. **按分支记录功能变更**。日常记录与发布交接见[贡献流程](docs/development/CONTRIBUTING.md#构建及发布交接)。
+- 开始记录前核对当前分支和实际交付范围。`main` 的主程序、基础陪伴聊天和其他官方插件写入 `Releases\CHANGELOG.md`。`codex/assistant-v2` 的轻语助手、BGE、助手专属交互和插件化改动写入 `Releases\CHANGELOG_TALK.md`。主线同步到助手分支时不重复抄录。
+- 用户可感知的功能新增、修复、优化及删除写入对应日志的 `## [Unreleased]`。新增功能详细说明用途和使用方法。
 - **无需记录**：微小的视觉/样式调整（如字体、间距、对齐微调）或无感知的内部代码整理。
 - **合并规则**：按日期（`YYYY-MM-DD`）分组记录；同一天内的多次变更必须合并到同一个日期与对应分类下，避免重复出现相同日期或空分类。
 - 按现有模板使用「✨ 新增功能」「🐛 问题修复」「⚡ 优化改进」「🗑️ 功能移除」，说明场景、用户可见变化和必要操作，省略空分类。
-- 版本更新，发布新版本时，在 `## [Unreleased]` 下方新建一个二级标题：`## [版本号] - YYYY-MM-DD`（填入今天日期），将整理好的更新日志写入该标题下。清空 `## [Unreleased]` 下的旧草稿，只保留空的 `## [Unreleased]` 标题留在最顶部，供下个版本使用。严禁修改或删除下方已有的历史版本记录。
+- 发布时仅在对应日志的 `## [Unreleased]` 下方新建 `## [版本号] - YYYY-MM-DD`（填写发布当天日期），将本次实际交付的条目移入该版本。保留未发布条目，全部归档后保留空的 `## [Unreleased]` 标题。不得清空另一分支的草稿或修改、删除已有历史版本记录。

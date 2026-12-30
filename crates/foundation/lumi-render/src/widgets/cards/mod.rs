@@ -26,6 +26,16 @@ pub mod todo;
 pub mod water;
 pub mod weather;
 
+// 原型中的固定尺寸使用卡片局部 DIP，整体缩放由宿主统一处理。
+fn rect(x: f32, y: f32, w: f32, h: f32) -> windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+    windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
+}
+
 /// 按 `kind: 0..=17` 路由到对应独立卡片的绘制入口。
 pub fn draw(kind: usize, ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, data: &Data) -> Result<()> {
     match kind {

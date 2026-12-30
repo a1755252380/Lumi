@@ -151,6 +151,16 @@
       <!-- 配置卡 1：主动打扰程度与免打扰规则 -->
       <section class="card" aria-labelledby="proactivityHeading">
         <div class="card-body">
+          <template id="bubbleSwitchPreview">
+            <div class="toggle-row">
+              <span class="field-label" id="bubbleToggleLabel">灵动岛气泡提示</span>
+              <button type="button" class="switch on" id="bubbleToggle" role="switch"
+                      aria-checked="true" aria-labelledby="bubbleToggleLabel">
+                <span class="thumb"></span>
+              </button>
+            </div>
+            <div class="divider"></div>
+          </template>
           <div class="row-between">
             <h2 id="proactivityHeading">主动打扰程度</h2>
             <span class="summary-inline" id="proactivitySummary">日常开口 · 场景感知 · L3 8次/天</span>

@@ -195,8 +195,16 @@ export component BubbleLanguagePage inherits VerticalLayout {
         }
     }
 
-    // 卡片 2：主动打扰程度与免打扰规则（对齐 bubble-proactivity-v1 定版原型）
+    // 卡片 2：气泡总开关、主动打扰程度与免打扰规则
     FieldCard {
+        if root.base >= 0 && root.base < Settings.fields.length: VerticalLayout {
+            FieldRow { index: root.base; divided: false; }
+            HorizontalLayout {
+                padding-left: Theme.row-inset;
+                padding-right: Theme.row-inset;
+                SectionDivider {}
+            }
+        }
         VerticalLayout {
             padding: Theme.row-inset;
             spacing: 12px;
@@ -403,10 +411,9 @@ export component BubbleLanguagePage inherits VerticalLayout {
         }
     }
 
-    // 基础气泡开关与 AI 引擎策略
+    // 气泡样式与 AI 引擎策略
     if root.base >= 0 && root.base + 6 < Settings.fields.length: FieldCard {
-        FieldRow { index: root.base; divided: false; }
-        FieldRow { index: root.base + 1; divided: true; grid-columns: root.width < 580px ? 3 : 5; }
+        FieldRow { index: root.base + 1; divided: false; grid-columns: root.width < 580px ? 3 : 5; }
         FieldRow { index: root.base + 2; divided: true; }
         FieldRow { index: root.base + 3; divided: true; enabled: Settings.refill-model-ready || root.l2-on; }
         FieldRow { index: root.base + 4; divided: true; enabled: Settings.live-model-ready || root.l3-on; }

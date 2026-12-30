@@ -60,7 +60,7 @@ impl Default for WidgetFrameState {
             hover: 0.0,
             wallpaper: None,
             pointer_local: None,
-            glass_intensity: 65,
+            glass_intensity: 62,
             live_wallpaper: false,
             motion_allowed: false,
         }
@@ -480,8 +480,7 @@ fn draw_card(
     } else {
         mat
     };
-    let surface = Surface {
-        material: surface_material,
+    let opts = crate::surface::SurfaceOptions {
         alpha: card
             .opacity
             .clamp(if enhanced { 68 } else { 10 }, 100) as f32
@@ -490,11 +489,12 @@ fn draw_card(
         wallpaper: state.wallpaper,
         pointer_local: state.pointer_local,
         glass_intensity: card.glass_intensity.unwrap_or(state.glass_intensity).min(100),
-        adaptive_ink: false,
         live_wallpaper: state.live_wallpaper,
+        ..crate::surface::SurfaceOptions::new(surface_material, resolved_light)
     };
-
-    let theme = draw_glass_card(c, layout.outer, layout.outer_radius, resolved_light, surface)?;
+    let theme = crate::surface::draw_surface_impl(
+        c, layout.outer, layout.outer_radius, opts, Some(kind),
+    )?;
     // 对比度只增强文字衬底与透明度下限，不再反向决定整张卡的明暗。
     let shadow = theme
         .text_backdrop
@@ -522,7 +522,9 @@ fn draw_card(
         state.pointer_local,
     )
     .with_motion_allowed(state.motion_allowed);
-    c.with_text_shadow(shadow, || cards::draw(kind, &ctx, cfg, data))?;
+    c.with_font_family(Some("widget_sans"), || {
+        c.with_text_shadow(shadow, || cards::draw(kind, &ctx, cfg, data))
+    })?;
     Ok(ctx.take_actions())
 }
 
@@ -547,6 +549,8 @@ mod clock_tests {
         for light in [false, true] {
             let mut samples = Vec::new();
             for key in [
+                "glass",
+                "solid",
                 "liquid_glass",
                 "acrylic",
                 "mica",
@@ -570,13 +574,16 @@ mod clock_tests {
                         // 取顶栏与仪表之间的卡片底面采样点 (x=240, y=42)
                         let at = (520 * 42 + 240) * 4;
                         samples.push(pixels[at..at + 4].to_vec());
-                        assert_eq!(pixels[at + 3] == 0, key == "borderless");
+                        // 无界仍有柔和的中心衬底，边缘应保持透明。
+                        if key == "borderless" {
+                            assert!(pixels[at + 3] < 80);
+                        }
                     }
                 }
             }
             samples.sort();
             samples.dedup();
-            assert_eq!(samples.len(), 7);
+            assert_eq!(samples.len(), 9);
         }
     }
 
@@ -757,12 +764,13 @@ mod p7_contact_sheet_tests {
                 if sa <= 0.0 {
                     continue;
                 }
+                // 离屏缓冲已经预乘透明度，重复相乘会让玻璃及圆角发黑。
                 let inv = 1.0 - sa;
-                sheet[di] = (card[si] as f32 * sa + sheet[di] as f32 * inv).round() as u8;
+                sheet[di] = (card[si] as f32 + sheet[di] as f32 * inv).round() as u8;
                 sheet[di + 1] =
-                    (card[si + 1] as f32 * sa + sheet[di + 1] as f32 * inv).round() as u8;
+                    (card[si + 1] as f32 + sheet[di + 1] as f32 * inv).round() as u8;
                 sheet[di + 2] =
-                    (card[si + 2] as f32 * sa + sheet[di + 2] as f32 * inv).round() as u8;
+                    (card[si + 2] as f32 + sheet[di + 2] as f32 * inv).round() as u8;
                 sheet[di + 3] = 255;
             }
         }
@@ -774,6 +782,311 @@ mod p7_contact_sheet_tests {
         }
         let img = image::RgbaImage::from_raw(w, h, rgba_buf.to_vec()).unwrap();
         img.save(path).unwrap();
+    }
+
+    fn render_prototype_sizes(
+        out_dir: &std::path::Path,
+        cfg: &DesktopWidgets,
+        data: &Data,
+        weather: &WeatherSnapshot,
+        media: &MediaSessionInfo,
+        devices: &[WirelessDevice],
+    ) {
+        use WidgetSizeClass::*;
+        use lumi_core::event::{
+            ArtworkBitmap, BatteryReading, DeviceKind, WeatherDailySlot, WeatherForecastSlot,
+        };
+        let forecast = WeatherSnapshot {
+            city: "上海市 · 静安区".into(),
+            temp_c: 22.,
+            feels_like_c: 21.,
+            condition: "晴间多云".into(),
+            code: 2,
+            sunrise: "06:51".into(),
+            sunset: "17:04".into(),
+            slots: [20., 24., 23., 18.]
+                .into_iter()
+                .enumerate()
+                .map(|(i, temp_c)| WeatherForecastSlot {
+                    hour: format!("{}时", 11 + i * 2),
+                    temp_c,
+                    code: 1,
+                    precip_prob: 0,
+                    is_night: false,
+                })
+                .collect(),
+            daily: vec![WeatherDailySlot {
+                day: "今天".into(),
+                code: 1,
+                precip_prob: 0,
+                min_c: 14.,
+                max_c: 24.,
+                sunrise: "06:51".into(),
+                sunset: "17:04".into(),
+                uv_max: 3.,
+            }],
+            ..weather.clone()
+        };
+        let mut rack = devices.to_vec();
+        rack.push(WirelessDevice {
+            id: "keys".into(),
+            name: "MX Keys".into(),
+            kind: DeviceKind::Keyboard,
+            battery: Some(BatteryReading {
+                percent: 12,
+                charging: Some(false),
+            }),
+            ..devices[1].clone()
+        });
+        let mut cover = Vec::new();
+        for y in 0..384 {
+            for x in 0..384 {
+                let v = y as f32 / 384.;
+                let u = x as f32 / 384.;
+                let mut color = [
+                    (196. - 90. * v) as u8,
+                    (95. + 125. * v) as u8,
+                    (78. + 177. * v) as u8,
+                    255,
+                ];
+                if (u - 0.59).powi(2) + (v - 0.38).powi(2) < 0.016 {
+                    color = [203, 244, 255, 255];
+                }
+                for j in 0..5 {
+                    let t = j as f32;
+                    if v > 0.46
+                        + 0.09 * t
+                        + 0.065 * (u * 6. + t * 2.).sin()
+                        + 0.03 * (u * 17. + t).cos()
+                    {
+                        color = [155 - j * 20, 115 - j * 21, 106 - j * 19, 255];
+                    }
+                }
+                cover.extend(color);
+            }
+        }
+        let album = MediaSessionInfo {
+            is_playing: true,
+            title: "微光与潮汐".into(),
+            artist: "林深 / Echoes".into(),
+            artwork: Some(std::sync::Arc::new(ArtworkBitmap {
+                width: 384,
+                height: 384,
+                pixels: cover,
+            })),
+            ..media.clone()
+        };
+        let preview = Data {
+            weather: Some(&forecast),
+            media: Some(&album),
+            devices: &rack,
+            ..*data
+        };
+        let mut draft = cfg.clone();
+        draft.material = "glass".into();
+        // 用独立清单验证原型档位，防止移除某档后测试也跟着跳过。
+        let specs: &[(usize, &[WidgetSizeClass], &[&str])] = &[
+            (
+                0,
+                &[Small, Medium, Wide, Banner],
+                &[
+                    "minimal_poster",
+                    "mechanical_flip",
+                    "swiss_analog",
+                    "editorial_serif",
+                    "digital",
+                ],
+            ),
+            (5, &[Small, Medium, Square], &["solar_arc"]),
+            (1, &[Banner, Small, Medium, Square], &["vinyl", "disc"]),
+            (2, &[Small, Medium, Wide], &["sparkline", "precision_gauge"]),
+            (6, &[Small, Medium], &["device_rack"]),
+            (4, &[Small, Square], &["tear_page"]),
+            (3, &[Small, Medium, Square], &["milestone"]),
+            (7, &[Small, Medium, Square], &["clean_list"]),
+            (
+                9,
+                &[Small, Medium, Square, Wide, Banner],
+                &[
+                    "card",
+                    "split",
+                    "vinyl",
+                    "borderless",
+                    "orbit",
+                    "ticket",
+                    "cassette",
+                ],
+            ),
+            (8, &[Small, Medium, Square], &["persona_card"]),
+            (10, &[Banner, Small, Medium], &["ring", "flip"]),
+            (11, &[Small, Medium, Square], &["paper", "minimal"]),
+            (12, &[Small, Medium, Square], &["fullbleed", "polaroid"]),
+            (13, &[Small, Medium], &["bars"]),
+            (14, &[Small, Medium, Square], &["default"]),
+            (15, &[Small, Medium, Square], &["default"]),
+            (16, &[Small, Medium], &["default"]),
+            (17, &[Small, Medium], &["default"]),
+        ];
+        for &(kind, sizes, styles) in specs {
+            for &size in sizes {
+                assert!(lumi_core::desktop_layout::supported_size_classes(kind).contains(&size));
+                draft.cards[kind].size_class = Some(size);
+                let [cw, ch] = size.base_dimensions().map(|n| n as u32);
+                let surface = OffscreenSurface::new(cw, ch).unwrap();
+                let mut pixels = vec![0; (cw * ch * 4) as usize];
+                for &style in styles {
+                    assert_eq!(
+                        lumi_core::desktop_layout::resolve_known_style_variant(kind, style),
+                        style
+                    );
+                    draft.cards[kind].style_variant = Some(style.into());
+                    surface
+                        .draw_rgba(96, &mut pixels, |c| draw(c, &draft, kind, true, &preview))
+                        .unwrap();
+                    assert!(
+                        pixels.chunks_exact(4).any(|p| p[3] > 0),
+                        "{kind} {size:?} {style}"
+                    );
+                }
+            }
+        }
+        let layouts: &[(
+            &str,
+            usize,
+            usize,
+            &[(usize, &str, WidgetSizeClass, usize, usize)],
+        )] = &[
+            (
+                "forecast-devices",
+                968,
+                408,
+                &[
+                    (5, "solar_arc", Small, 32, 28),
+                    (5, "solar_arc", Medium, 224, 28),
+                    (5, "solar_arc", Square, 600, 28),
+                    (6, "device_rack", Small, 32, 212),
+                    (6, "device_rack", Medium, 224, 212),
+                ],
+            ),
+            (
+                "hardware",
+                1152,
+                512,
+                &[
+                    (2, "sparkline", Small, 32, 52),
+                    (2, "sparkline", Medium, 224, 52),
+                    (2, "sparkline", Wide, 600, 28),
+                    (2, "precision_gauge", Small, 32, 292),
+                    (2, "precision_gauge", Medium, 224, 292),
+                    (2, "precision_gauge", Wide, 600, 268),
+                ],
+            ),
+            (
+                "records",
+                1320,
+                784,
+                &[
+                    (1, "vinyl", Small, 32, 120),
+                    (1, "vinyl", Banner, 224, 152),
+                    (1, "vinyl", Medium, 560, 120),
+                    (1, "vinyl", Square, 936, 28),
+                    (1, "disc", Small, 32, 496),
+                    (1, "disc", Banner, 224, 528),
+                    (1, "disc", Medium, 560, 496),
+                    (1, "disc", Square, 936, 404),
+                ],
+            ),
+        ];
+        for &(group, w, h, items) in layouts {
+            for light in [true, false] {
+                let preview = Data {
+                    gpu: if light { None } else { preview.gpu },
+                    media_progress: Some(MediaProgress {
+                        position_seconds: 98.,
+                        duration_seconds: 225.,
+                        sampled_at: std::time::Instant::now(),
+                    }),
+                    ..preview
+                };
+                let mut sheet = vec![0; w * h * 16];
+                for (i, px) in sheet.chunks_exact_mut(4).enumerate() {
+                    let t = (i % (2 * w)) as f32 / (2 * w) as f32;
+                    let v = (i / (2 * w)) as f32 / (2 * h) as f32;
+                    px.copy_from_slice(&if light {
+                        [
+                            (202. + 39. * t) as u8,
+                            (222. - 12. * v) as u8,
+                            (248. - 20. * v) as u8,
+                            255,
+                        ]
+                    } else {
+                        [
+                            (19. + 30. * t) as u8,
+                            (27. + 14. * v) as u8,
+                            (49. + 19. * t) as u8,
+                            255,
+                        ]
+                    });
+                }
+                for &(kind, style, size, x, y) in items {
+                    assert!(lumi_core::desktop_layout::supported_size_classes(kind).contains(&size));
+                    assert_eq!(
+                        lumi_core::desktop_layout::resolve_known_style_variant(kind, style),
+                        style
+                    );
+                    draft.cards[kind].style_variant = Some(style.into());
+                    draft.cards[kind].size_class = Some(size);
+                    let preview = Data {
+                        media_progress: preview.media_progress.map(|mut p| {
+                            p.sampled_at = std::time::Instant::now();
+                            p
+                        }),
+                        ..preview
+                    };
+                    let [cw, ch] = size.base_dimensions().map(|n| n as u32 * 2);
+                    let surface = OffscreenSurface::new(cw, ch).unwrap();
+                    let mut pixels = vec![0; (cw * ch * 4) as usize];
+                    surface
+                        .draw_rgba(192, &mut pixels, |c| {
+                            let actions = draw_with_state_and_actions(
+                                c,
+                                &draft,
+                                kind,
+                                light,
+                                &preview,
+                                WidgetFrameState::default(),
+                            )?;
+                            if kind == 1 {
+                                assert_eq!(
+                                    actions.len(),
+                                    if matches!(size, Small | Banner) { 1 } else { 3 }
+                                );
+                            }
+                            Ok(())
+                        })
+                        .unwrap();
+                    assert!(pixels.chunks_exact(4).any(|p| p[3] > 0));
+                    blit_card(
+                        &mut sheet,
+                        w * 2,
+                        x * 2,
+                        y * 2,
+                        &pixels,
+                        cw as usize,
+                        ch as usize,
+                    );
+                }
+                save_sheet_png(
+                    &out_dir.join(format!(
+                        "desktop-widget-{group}-{}.png",
+                        if light { "light" } else { "dark" }
+                    )),
+                    &sheet,
+                    w as u32 * 2,
+                    h as u32 * 2,
+                );
+            }
+        }
     }
 
     #[test]
@@ -1047,6 +1360,8 @@ mod p7_contact_sheet_tests {
             ..Default::default()
         };
 
+        render_prototype_sizes(&out_dir,&cfg,&data,&weather,&media,&devices);
+
         let surface = OffscreenSurface::new(card_w as u32, card_h as u32).unwrap();
         let groups: &[(&str, &[usize])] = &[
             ("core", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
@@ -1094,6 +1409,55 @@ mod p7_contact_sheet_tests {
                 let path = out_dir.join(format!("{group_name}-{tone}.png"));
                 save_sheet_png(&path, &sheet, sheet_w as u32, sheet_h as u32);
             }
+        }
+
+        // 宣传图使用隔离示例和原生渲染，保留画布边距以完整绘制投影。
+        use windows::Win32::Graphics::Direct2D::{
+            Common::{D2D_POINT_2F, D2D1_GRADIENT_STOP}, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+        };
+        let mut media = media.clone();
+        media.title = "午夜漫游".into();
+        let mut weather = weather.clone();
+        weather.city = "海拉尔".into();
+        weather.feels_like_c = -23.0;
+        let focus = FocusWidgetSnapshot { task: "整理旅行相册".into(), ..focus };
+        let data = Data { media: Some(&media), weather: Some(&weather), focus: Some(&focus), ..data };
+        cfg.todos[0].text = "挑选冬日照片".into();
+        cfg.todos[1].text = "整理旅行手记".into();
+        cfg.material = "glass".into();
+        cfg.cards[0].style_variant = Some("minimal_poster".into());
+        cfg.cards[6].style_variant = Some("power_rings".into());
+        let surface = OffscreenSurface::new(2400, 1350).unwrap();
+        let mut pixels = vec![0; 2400 * 1350 * 4];
+        for light in [true, false] {
+            let colors = if light {
+                [[166, 202, 244], [222, 231, 255], [246, 220, 211]]
+            } else {
+                [[17, 34, 63], [58, 68, 105], [83, 53, 87]]
+            };
+            surface.draw_rgba(192, &mut pixels, |canvas| {
+                canvas.linear_round_rect(
+                    D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F { right: 1200.0, bottom: 675.0, ..Default::default() },
+                        ..Default::default()
+                    },
+                    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: D2D_POINT_2F::default(),
+                        endPoint: D2D_POINT_2F { x: 1200.0, y: 675.0 },
+                    },
+                    &[0, 1, 2].map(|i| D2D1_GRADIENT_STOP {
+                        position: i as f32 * 0.5, color: rgba(colors[i], 1.0),
+                    }),
+                )?;
+                for (i, kind) in [0, 5, 4, 1, 10, 7, 2, 6, 16].into_iter().enumerate() {
+                    let x = 48.0 + (i % 3) as f32 * 376.0;
+                    let y = 61.0 + (i / 3) as f32 * 192.0;
+                    canvas.with_translation(x, y, || draw(canvas, &cfg, kind, light, &data))?;
+                }
+                Ok(())
+            }).unwrap();
+            let tone = if light { "light" } else { "dark" };
+            save_sheet_png(&out_dir.join(format!("widgets-glass-{tone}.png")), &pixels, 2400, 1350);
         }
     }
 }

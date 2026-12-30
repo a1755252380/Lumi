@@ -157,30 +157,6 @@ fn draw_small(ctx: &WidgetDrawCtx, sessions: &[MixerSessionSnapshot]) -> Result<
             bottom: bottom - 2.0,
         };
 
-        let name_col = if is_muted {
-            ctx.ink(0.45)
-        } else {
-            ctx.ink(0.90)
-        };
-        draw_smart_text(
-            ctx,
-            safe_app_name(&session.app_name),
-            name_rect,
-            11.5,
-            !is_muted,
-            1,
-            name_col,
-        )?;
-        ctx.canvas
-            .label_right(&format_volume_pct(ratio), pct_rect, 11.0, ctx.muted())?;
-
-        let bar_rgb = if is_muted {
-            ctx.theme.ink_rgb
-        } else {
-            ctx.theme.accent.primary
-        };
-        draw_linear_meter(ctx, bar_rect, ratio, bar_rgb)?;
-
         // 整行可点击切换静音
         let hit_rect = D2D_RECT_F {
             left: c.left,
@@ -203,6 +179,30 @@ fn draw_small(ctx: &WidgetDrawCtx, sessions: &[MixerSessionSnapshot]) -> Result<
                 ctx.ink(if ctx.light { 0.05 } else { 0.07 }),
             )?;
         }
+        let name_col = if is_muted {
+            ctx.ink(0.45)
+        } else {
+            ctx.ink(0.90)
+        };
+        draw_smart_text(
+            ctx,
+            safe_app_name(&session.app_name),
+            name_rect,
+            12.0,
+            false,
+            1,
+            name_col,
+        )?;
+        ctx.canvas
+            .label_right(&format_volume_pct(ratio), pct_rect, 11.0, ctx.muted())?;
+
+        let bar_rgb = if is_muted {
+            ctx.theme.ink_rgb
+        } else {
+            ctx.theme.accent.primary
+        };
+        draw_linear_meter(ctx, bar_rect, ratio, bar_rgb)?;
+
         ctx.push_action(mute_action_id(session, idx), hit_rect);
     }
     Ok(())

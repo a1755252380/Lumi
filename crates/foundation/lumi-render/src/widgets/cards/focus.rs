@@ -52,7 +52,7 @@ impl FocusView {
             );
             return Self {
                 empty: false,
-                started: true,
+                started: snap.running || elapsed > 0,
                 running: snap.running,
                 is_break: snap.is_break,
                 task,
@@ -124,6 +124,8 @@ impl FocusView {
     fn status_label(&self) -> &'static str {
         if !self.started {
             "未开始"
+        } else if self.remaining_seconds == 0 {
+            "已完成"
         } else if self.is_break {
             if self.running { "休息中" } else { "休息暂停" }
         } else if self.running {
@@ -506,10 +508,12 @@ fn draw_ring_medium(ctx: &WidgetDrawCtx, view: &FocusView, accent_rgb: [u8; 3]) 
 fn draw_flip_tile(ctx: &WidgetDrawCtx, rect: D2D_RECT_F, digits: &str, font_size: f32) -> Result<()> {
     let h = rect.bottom - rect.top;
     let r = (h * 0.2).clamp(7.0, 14.0);
-    draw_sub_card_alpha(ctx, rect, r, if ctx.light { 0.96 } else { 0.92 })?;
+    ctx.flip_panel(rect, r)?;
 
     // 数字主体
-    ctx.canvas.label(digits, rect, font_size, ctx.ink(0.98))?;
+    ctx.canvas.with_font_family(Some("display_num"), || {
+        ctx.canvas.label(digits, rect, font_size, ctx.ink(0.98))
+    })?;
 
     // 翻页机械折痕：中央细横线 + 左右小铰链刻度
     let mid_y = (rect.top + rect.bottom) * 0.5;

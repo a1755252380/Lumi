@@ -120,13 +120,53 @@ impl<'a, 'b> WidgetDrawCtx<'a, 'b> {
     /// 次级说明文字墨色（按当前材质契约 `muted_alpha` 自动适配）。
     #[inline]
     pub fn muted(&self) -> D2D1_COLOR_F {
-        rgba(self.theme.ink_rgb, self.theme.muted_alpha)
+        crate::surface::widget::muted(&self.theme)
     }
 
     /// 细分割线墨色（按当前材质契约 `hairline_alpha` 自动适配）。
     #[inline]
     pub fn hairline(&self) -> D2D1_COLOR_F {
-        rgba(self.theme.ink_rgb, self.theme.hairline_alpha)
+        crate::surface::widget::hairline(&self.theme)
+    }
+
+    pub(crate) fn danger_rgb(&self) -> [u8; 3] {
+        if self.is_monochrome() {
+            self.theme.ink_rgb
+        } else if self.light {
+            [186, 26, 26]
+        } else {
+            [255, 137, 125]
+        }
+    }
+
+    pub(crate) fn track(&self) -> D2D1_COLOR_F {
+        let mut color = self.hairline();
+        color.a = match (self.theme.material, self.light) {
+            ("paper", true) => 0.10,
+            ("paper", false) => 0.12,
+            (_, true) => 0.12,
+            (_, false) => 0.14,
+        };
+        color
+    }
+
+    /// 翻页时钟和专注计时共用同一张圆角面板，中缝两端不另做圆角。
+    pub(crate) fn flip_panel(&self, rect: D2D_RECT_F, radius: f32) -> Result<()> {
+        let (top, bottom) = if self.light {
+            (rgba([255; 3], 0.86), rgba([238, 240, 248], 0.92))
+        } else {
+            (rgba([42, 46, 58], 0.92), rgba([30, 33, 43], 0.96))
+        };
+        self.canvas.linear_round_rect(
+            D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius },
+            crate::surface::css_gradient_axis(rect, 180.0),
+            &[
+                D2D1_GRADIENT_STOP { position: 0.0, color: top },
+                D2D1_GRADIENT_STOP { position: 0.5, color: top },
+                D2D1_GRADIENT_STOP { position: 0.5, color: bottom },
+                D2D1_GRADIENT_STOP { position: 1.0, color: bottom },
+            ],
+        )
     }
 
     /// 材质语义主强调色。
@@ -341,7 +381,7 @@ pub fn draw_arc_gauge(
                 center,
                 radius,
                 thickness,
-                ctx.ink(if ctx.light { 0.10 } else { 0.14 }),
+                ctx.track(),
             )?;
         }
     }
@@ -468,7 +508,7 @@ pub fn draw_linear_meter(
         }
         _ => {
             ctx.canvas
-                .solid_round_rect(track, ctx.ink(if ctx.light { 0.11 } else { 0.14 }))?;
+                .solid_round_rect(track, ctx.track())?;
             let fill_w = (w * ratio).max(if ratio > 0.01 { h } else { 0.0 }).min(w);
             if fill_w > 0.5 {
                 let fill_rect = D2D_RECT_F {

@@ -131,6 +131,7 @@
   };
 
   const state = {
+    bubblesEnabled: true,
     dark: false,
     proactivity: "balanced",
     intervalSecs: 30,
@@ -268,6 +269,7 @@
   }
 
   function displayBubble(payload) {
+    if (!state.bubblesEnabled) return;
     state.activeBubble = payload;
     setRobotMood(payload.mood);
     $("bubbleToneDot").dataset.tone = payload.tone || "accent";
@@ -315,6 +317,7 @@
   }
 
   function triggerScenario(key) {
+    if (!state.bubblesEnabled) return;
     const sc = SCENARIOS[key];
     if (!sc) return;
     if (sc.kind === "system") {
@@ -464,6 +467,22 @@
     renderSettings();
   });
 
+  // 仅专项预览插入开关，原链接保留定版布局。
+  if (new URLSearchParams(location.search).has("switch-top")) {
+    const template = $("bubbleSwitchPreview");
+    template.replaceWith(template.content);
+    $("bubbleToggle").addEventListener("click", () => {
+      state.bubblesEnabled = !state.bubblesEnabled;
+      setSwitch($("bubbleToggle"), state.bubblesEnabled);
+      if (!state.bubblesEnabled) {
+        clearTimeout(bubbleTimer);
+        $("bubbleFloat").hidden = true;
+        state.activeBubble = null;
+        setRobotMood("idle");
+      }
+    });
+  }
+
   $("busyMuteToggle").addEventListener("click", () => {
     state.busyMute = !state.busyMute;
     renderSettings();
@@ -535,6 +554,8 @@
   $("chatForm").addEventListener("submit", handleChatSend);
 
   $("btnResetDemo").addEventListener("click", () => {
+    state.bubblesEnabled = true;
+    if ($("bubbleToggle")) setSwitch($("bubbleToggle"), true);
     state.proactivity = "balanced";
     state.intervalSecs = 30;
     state.busyMute = true;

@@ -305,11 +305,18 @@ pub struct DesktopWidgetsModule {
     ai_quota_platforms: Vec<widgets::AiQuotaPlatformSnapshot>,
     ai_quota_active_idx: [usize; desktop_layout::CAPACITY],
     ai_quota_overview: [bool; desktop_layout::CAPACITY],
+    mixer_sessions: Vec<widgets::MixerSessionSnapshot>,
+    mixer_rx: Option<std::sync::mpsc::Receiver<Vec<widgets::MixerSessionSnapshot>>>,
+    mixer_poll_in_flight: bool,
+    last_mixer_poll: Option<Instant>,
     parcel_items: Vec<widgets::ParcelItemSnapshot>,
     parcel_active_idx: [usize; desktop_layout::CAPACITY],
     parcel_carrier_filter: [String; desktop_layout::CAPACITY],
     parcel_list_mode: [bool; desktop_layout::CAPACITY],
     mail: Option<widgets::MailWidgetSnapshot>,
+    mail_rx: Option<std::sync::mpsc::Receiver<Option<widgets::MailWidgetSnapshot>>>,
+    mail_poll_in_flight: bool,
+    last_mail_poll: Option<Instant>,
     dirty: bool,
 }
 
@@ -497,11 +504,18 @@ impl Default for DesktopWidgetsModule {
             ai_quota_platforms: Vec::new(),
             ai_quota_active_idx: [0; desktop_layout::CAPACITY],
             ai_quota_overview: [false; desktop_layout::CAPACITY],
+            mixer_sessions: Vec::new(),
+            mixer_rx: None,
+            mixer_poll_in_flight: false,
+            last_mixer_poll: None,
             parcel_items: Vec::new(),
             parcel_active_idx: [0; desktop_layout::CAPACITY],
             parcel_carrier_filter: std::array::from_fn(|_| "all".to_string()),
             parcel_list_mode: [false; desktop_layout::CAPACITY],
             mail: None,
+            mail_rx: None,
+            mail_poll_in_flight: false,
+            last_mail_poll: None,
             dirty: false,
         }
     }
@@ -509,6 +523,19 @@ impl Default for DesktopWidgetsModule {
 
 impl DesktopWidgetsModule {
     // 只比较可见的时间精度。保留本地日期，跨日、校时或唤醒后无需补播旧帧。
+    // 以整秒推进锚点，保留帧间余数，避免低刷新率和睡眠造成倒计时漂移。
+    fn advance_focus(&mut self, now: Instant) {
+        let Some(last) = self.focus_last_tick else { return };
+        let seconds = now.saturating_duration_since(last).as_secs();
+        if seconds == 0 { return; }
+        self.focus_remaining_secs = self.focus_remaining_secs.saturating_sub(
+            seconds.min(u64::from(u32::MAX)) as u32,
+        );
+        self.focus_running = self.focus_remaining_secs != 0;
+        self.focus_last_tick = self.focus_running.then(|| last + Duration::from_secs(seconds));
+        self.dirty = true;
+    }
+
     fn time_key(&self, t: SYSTEMTIME) -> [u16; 6] {
         let clock = self.config.shows(0);
         [
@@ -549,6 +576,24 @@ impl DesktopWidgetsModule {
         matches!(self.interaction, Interaction::Dragging { .. })
     }
 
+    fn release_mixer_polling(&mut self, clear_data: bool) {
+        self.mixer_rx = None;
+        self.mixer_poll_in_flight = false;
+        self.last_mixer_poll = None;
+        if clear_data {
+            self.mixer_sessions.clear();
+        }
+    }
+
+    fn release_mail_polling(&mut self, clear_data: bool) {
+        self.mail_rx = None;
+        self.mail_poll_in_flight = false;
+        self.last_mail_poll = None;
+        if clear_data {
+            self.mail = None;
+        }
+    }
+
     fn hide_canvases(&mut self) {
         for canvas in &mut self.canvases {
             canvas.hide();
@@ -557,6 +602,8 @@ impl DesktopWidgetsModule {
         self.lyrics_engines.clear();
         self.lyrics_frame = None;
         self.device = None;
+        self.release_mixer_polling(false);
+        self.release_mail_polling(false);
     }
 
     fn teardown(&mut self) {
@@ -573,6 +620,11 @@ impl DesktopWidgetsModule {
         self.device = None;
         self.particles.clear();
         self.last_particle_frame = None;
+        self.ai_quota_platforms.clear();
+        self.ai_quota_active_idx = [0; desktop_layout::CAPACITY];
+        self.ai_quota_overview = [false; desktop_layout::CAPACITY];
+        self.release_mixer_polling(true);
+        self.release_mail_polling(true);
         self.dirty = false;
     }
 
@@ -927,7 +979,97 @@ impl DesktopWidgetsModule {
         self.dirty = true;
     }
 
-    /// 跨多屏桌面指针检测：支持未锁定卡片整体命中，也支持已锁定卡片右上角胶囊热区唤醒（含静默环境态）。
+    fn poll_mixer_sessions(&mut self, now: Instant) {
+        if !self.config.enabled || !self.config.shows(desktop_layout::MIXER_WIDGET_INDEX) {
+            return;
+        }
+        if let Some(rx) = self.mixer_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(sessions) => {
+                    self.mixer_rx = None;
+                    self.mixer_poll_in_flight = false;
+                    if self.mixer_sessions != sessions {
+                        self.mixer_sessions = sessions;
+                        self.dirty = true;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.mixer_rx = None;
+                    self.mixer_poll_in_flight = false;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.mixer_poll_in_flight {
+            return;
+        }
+        if self
+            .last_mixer_poll
+            .is_some_and(|t| now.duration_since(t) < Duration::from_secs(2))
+        {
+            return;
+        }
+        self.last_mixer_poll = Some(now);
+        self.mixer_poll_in_flight = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.mixer_rx = Some(rx);
+        let _ = std::thread::Builder::new()
+            .name("lumi-widget-mixer".into())
+            .spawn(move || {
+                let sessions = lumi_audio::list_audio_sessions()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|s| widgets::MixerSessionSnapshot {
+                        id: s.id,
+                        app_name: s.app_name,
+                        volume: s.volume,
+                        muted: s.muted,
+                    })
+                    .collect();
+                let _ = tx.send(sessions);
+            });
+    }
+
+    fn poll_mail_summary(&mut self, now: Instant) {
+        if !self.config.enabled || !self.config.shows(desktop_layout::MAIL_WIDGET_INDEX) {
+            return;
+        }
+        if let Some(rx) = self.mail_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(Some(snapshot)) => {
+                    self.mail_rx = None;
+                    self.mail_poll_in_flight = false;
+                    if self.mail.as_ref() != Some(&snapshot) {
+                        self.mail = Some(snapshot);
+                        self.dirty = true;
+                    }
+                }
+                Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.mail_rx = None;
+                    self.mail_poll_in_flight = false;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.mail.is_some() || self.mail_poll_in_flight {
+            return;
+        }
+        if self
+            .last_mail_poll
+            .is_some_and(|t| now.duration_since(t) < Duration::from_secs(30))
+        {
+            return;
+        }
+        self.last_mail_poll = Some(now);
+        self.mail_poll_in_flight = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.mail_rx = Some(rx);
+        let _ = std::thread::Builder::new()
+            .name("lumi-widget-mail-summary".into())
+            .spawn(move || {
+                let _ = tx.send(load_cached_mail_summary());
+            });
+    }
     fn pointer(&self) -> Option<(usize, ChromeHit, bool)> {
         if self.canvases.is_empty() {
             return None;
@@ -1017,7 +1159,13 @@ impl DesktopWidgetsModule {
         None
     }
 
-    fn handle_widget_action(&mut self, slot: usize, action_id: &str, ctx: &mut RuntimeContext<'_>) {
+    fn handle_widget_action(
+        &mut self,
+        slot: usize,
+        action_id: &str,
+        click_ratio_x: Option<f32>,
+        ctx: &mut RuntimeContext<'_>,
+    ) {
         if action_id == "todo.toggle_hide_done" {
             if slot < self.config.slot_count() {
                 let card = self.config.card_mut(slot);
@@ -1104,10 +1252,9 @@ impl DesktopWidgetsModule {
                     && matches!(mins, 15 | 25 | 45)
                 {
                     self.config.focus_minutes = mins;
-                    if !self.focus_running {
-                        self.focus_remaining_secs = mins.saturating_mul(60);
-                        self.focus_is_break = false;
-                    }
+                    self.focus_remaining_secs = mins.saturating_mul(60);
+                    self.focus_is_break = false;
+                    self.focus_last_tick = self.focus_running.then(Instant::now);
                     self.dirty = true;
                     self.render();
                     self.persist_config(ctx);
@@ -1259,6 +1406,55 @@ impl DesktopWidgetsModule {
                     self.parcel_carrier_filter[slot] = short.to_string();
                     self.dirty = true;
                     self.render();
+                }
+            }
+            "mail.open" => {
+                crate::host::panels::open_panel(crate::modules::mail::TITLE, "--mail");
+            }
+            id if id.starts_with("mixer.mute:") => {
+                let key = &id["mixer.mute:".len()..];
+                if let Some(idx) = find_mixer_session_index(&self.mixer_sessions, key) {
+                    let target_id = self.mixer_sessions[idx].id.clone();
+                    let next_muted = !self.mixer_sessions[idx].muted;
+                    self.mixer_sessions[idx].muted = next_muted;
+                    self.dirty = true;
+                    self.render();
+                    if !target_id.trim().is_empty() {
+                        let _ = std::thread::Builder::new()
+                            .name("lumi-mixer-mute".into())
+                            .spawn(move || {
+                                if let Err(error) = lumi_audio::set_session_mute(&target_id, next_muted) {
+                                    eprintln!("Lumi: 切换应用静音失败：{error}");
+                                }
+                            });
+                    }
+                }
+            }
+            id if id.starts_with("mixer.adjust:") => {
+                let key = &id["mixer.adjust:".len()..];
+                if let Some(idx) = find_mixer_session_index(&self.mixer_sessions, key)
+                    && let Some(ratio) = click_ratio_x
+                {
+                    let volume = ratio.clamp(0.0, 1.0);
+                    let target_id = self.mixer_sessions[idx].id.clone();
+                    let unmute = volume > 0.0 && self.mixer_sessions[idx].muted;
+                    self.mixer_sessions[idx].volume = volume;
+                    if unmute {
+                        self.mixer_sessions[idx].muted = false;
+                    }
+                    self.dirty = true;
+                    self.render();
+                    if !target_id.trim().is_empty() {
+                        let _ = std::thread::Builder::new()
+                            .name("lumi-mixer-volume".into())
+                            .spawn(move || {
+                                if let Err(error) = lumi_audio::set_session_volume(&target_id, volume) {
+                                    eprintln!("Lumi: 调节应用音量失败：{error}");
+                                } else if unmute {
+                                    let _ = lumi_audio::set_session_mute(&target_id, false);
+                                }
+                            });
+                    }
                 }
             }
             _ => {}
@@ -1620,6 +1816,7 @@ impl DesktopWidgetsModule {
         let ai_quota_platforms = &self.ai_quota_platforms;
         let ai_quota_active_idx = self.ai_quota_active_idx;
         let ai_quota_overview = self.ai_quota_overview;
+        let mixer_sessions = self.mixer_sessions.as_slice();
         let parcel_items = &self.parcel_items;
         let parcel_active_idx = self.parcel_active_idx;
         let parcel_carrier_filter = &self.parcel_carrier_filter;
@@ -1703,6 +1900,7 @@ impl DesktopWidgetsModule {
                             devices,
                             companion: Some(companion),
                             focus: Some(&focus_snapshot),
+                            mixer_sessions,
                             ai_quota: ai_quota_snap.as_ref(),
                             parcel: parcel_snap.as_ref(),
                             mail: mail_ref,
@@ -1967,6 +2165,13 @@ impl FeatureModule for DesktopWidgetsModule {
             self.chrome_hover = [ChromeHover::default(); desktop_layout::CAPACITY];
             self.motion = [Motion::default(); desktop_layout::CAPACITY];
         }
+        if self.config.focus_minutes != config.widgets.focus_minutes
+            || !config.widgets.enabled || !config.widgets.shows(10)
+        {
+            self.focus_running = false;
+            self.focus_last_tick = None;
+            self.focus_remaining_secs = config.widgets.focus_minutes.max(1).saturating_mul(60);
+        }
         self.config = config.widgets.clone();
         if config.widgets.lyrics_widget_style != "fluid" || !config.widgets.enabled {
             self.lyrics_browse = None;
@@ -1998,6 +2203,17 @@ impl FeatureModule for DesktopWidgetsModule {
         self.time_sample = None;
         self.particles_mode = config.aesthetics.ambient_particles.clone();
         self.last_bounds = None;
+        if !self.config.enabled || !self.config.shows(desktop_layout::AIQUOTA_WIDGET_INDEX) {
+            self.ai_quota_platforms.clear();
+            self.ai_quota_active_idx = [0; desktop_layout::CAPACITY];
+            self.ai_quota_overview = [false; desktop_layout::CAPACITY];
+        }
+        if !self.config.enabled || !self.config.shows(desktop_layout::MIXER_WIDGET_INDEX) {
+            self.release_mixer_polling(true);
+        }
+        if !self.config.enabled || !self.config.shows(desktop_layout::MAIL_WIDGET_INDEX) {
+            self.release_mail_polling(true);
+        }
         if self.needs_window() {
             // 冷启动先让宿主进入消息循环。已有组件定时器会在首帧统一建窗、
             // 采样时间与系统指标，并绘制这期间到达的媒体、天气等最新状态。
@@ -2009,6 +2225,8 @@ impl FeatureModule for DesktopWidgetsModule {
             self.recompute_layouts();
             let now = Instant::now();
             self.poll_system_metrics(now);
+        self.poll_mixer_sessions(now);
+        self.poll_mail_summary(now);
             if self.active_particles() != "off"
                 && let Some(first) = self.canvases.iter().find(|c| c.particle_target)
             {
@@ -2137,10 +2355,11 @@ impl FeatureModule for DesktopWidgetsModule {
                     .get(preview.account_index)
                     .cloned()
                     .unwrap_or_default();
-                let unread_count = preview.entries.len() as u32;
+                let unread_count = preview.entries.iter().filter(|e| e.unread).count() as u32;
                 let latest_subject = preview
                     .entries
-                    .first()
+                    .iter()
+                    .find(|e| e.unread)
                     .map(|e| e.subject.clone())
                     .unwrap_or_default();
                 self.mail = Some(widgets::MailWidgetSnapshot {
@@ -2427,11 +2646,24 @@ impl FeatureModule for DesktopWidgetsModule {
                         }
                     }
                     Interaction::PressedAction { slot, action_id } => {
-                        if self
-                            .action_hit_in_canvas(c_idx, screen_pt)
-                            .is_some_and(|(s, id)| s == slot && id == action_id)
-                        {
-                            self.handle_widget_action(slot, &action_id, ctx);
+                        if let Some(canvas) = self.canvases.get(c_idx) {
+                            let [x, y] = canvas.screen_to_dip(screen_pt);
+                            let matched_hit = canvas.action_hits.iter().rev().find(|hit| {
+                                let area = canvas.positions[hit.slot];
+                                hit.slot == slot
+                                    && hit.action_id == action_id
+                                    && area.w > 0.0
+                                    && area.h > 0.0
+                                    && chrome::point_in_area(hit.area_dip, x, y)
+                            });
+                            if let Some(hit) = matched_hit {
+                                let ratio_x = if hit.area_dip.w > 0.0 {
+                                    Some(((x - hit.area_dip.x) / hit.area_dip.w).clamp(0.0, 1.0))
+                                } else {
+                                    None
+                                };
+                                self.handle_widget_action(slot, &action_id, ratio_x, ctx);
+                            }
                         }
                     }
                     Interaction::Dragging {
@@ -2510,7 +2742,19 @@ impl FeatureModule for DesktopWidgetsModule {
         if self.editing {
             return false;
         }
+        let was_running = self.focus_running;
+        self.advance_focus(now);
+        if was_running && !self.focus_running {
+            // 仅在运行到结束的边沿通知，保持任务名称私密。
+            if let Err(error) = crate::host::Tray::notify_host(
+                ctx.host, "专注计时结束", "休息一下吧。",
+            ) {
+                eprintln!("Lumi: 专注提醒发送失败：{error}");
+            }
+        }
         self.poll_system_metrics(now);
+        self.poll_mixer_sessions(now);
+        self.poll_mail_summary(now);
 
         let mut animating = false;
         let has_any_card = self
@@ -2630,7 +2874,7 @@ impl FeatureModule for DesktopWidgetsModule {
             Duration::from_secs(1)
         };
         if self.config.enabled
-            && (self.config.shows(0) || self.config.shows(4) || self.config.shows(3))
+            && (self.config.shows(0) || self.config.shows(4) || self.config.shows(3) || self.config.shows(16))
             && self
                 .time_sample
                 .is_none_or(|(at, _)| now.duration_since(at) >= min_interval)
@@ -3095,6 +3339,25 @@ mod tests {
     }
 
     #[test]
+    fn focus_preserves_subseconds_and_stops_once_after_sleep() {
+        let mut module = DesktopWidgetsModule::default();
+        let start = Instant::now();
+        module.focus_running = true;
+        module.focus_remaining_secs = 3;
+        module.focus_last_tick = Some(start);
+        module.advance_focus(start + Duration::from_millis(1900));
+        assert_eq!(module.focus_remaining_secs, 2);
+        module.advance_focus(start + Duration::from_millis(2050));
+        assert_eq!(module.focus_remaining_secs, 1);
+        module.advance_focus(start + Duration::from_secs(60));
+        assert_eq!(module.focus_remaining_secs, 0);
+        assert!(!module.focus_running);
+        module.dirty = false;
+        module.advance_focus(start + Duration::from_secs(61));
+        assert!(!module.dirty);
+    }
+
+    #[test]
     fn desktop_widgets_redraw_at_visible_time_precision() {
         let mut module = DesktopWidgetsModule::default();
         let time = SYSTEMTIME {
@@ -3280,6 +3543,74 @@ mod tests {
             _ => panic!("expected balance"),
         }
     }
+
+    #[test]
+    fn mixer_session_index_matches_id_and_fallback_index() {
+        let sessions = vec![
+            widgets::MixerSessionSnapshot {
+                id: "{session-a}".into(),
+                app_name: "Chrome".into(),
+                volume: 0.8,
+                muted: false,
+            },
+            widgets::MixerSessionSnapshot {
+                id: "".into(),
+                app_name: "Music".into(),
+                volume: 0.5,
+                muted: true,
+            },
+        ];
+        assert_eq!(find_mixer_session_index(&sessions, "{session-a}"), Some(0));
+        assert_eq!(find_mixer_session_index(&sessions, "1"), Some(1));
+        assert_eq!(find_mixer_session_index(&sessions, "5"), None);
+        assert_eq!(find_mixer_session_index(&sessions, "missing"), None);
+    }
+
+    #[test]
+    fn teardown_releases_mixer_mail_and_quota_state() {
+        let mut module = DesktopWidgetsModule::default();
+        module.ai_quota_platforms.push(widgets::AiQuotaPlatformSnapshot {
+            label: "Work".into(),
+            status: "ok".into(),
+            kind: widgets::AiQuotaPlatformKind::Rings { rows: Vec::new() },
+        });
+        module.ai_quota_active_idx[0] = 2;
+        module.ai_quota_overview[0] = true;
+        module.mixer_sessions.push(widgets::MixerSessionSnapshot {
+            id: "{s1}".into(),
+            app_name: "App".into(),
+            volume: 0.5,
+            muted: false,
+        });
+        module.mixer_poll_in_flight = true;
+        module.last_mixer_poll = Some(Instant::now());
+        let (_m_tx, m_rx) = std::sync::mpsc::channel();
+        module.mixer_rx = Some(m_rx);
+        module.mail = Some(widgets::MailWidgetSnapshot {
+            account_label: "Inbox".into(),
+            unread_count: 3,
+            latest_subject: "Hello".into(),
+            authorized: true,
+        });
+        module.mail_poll_in_flight = true;
+        module.last_mail_poll = Some(Instant::now());
+        let (_mail_tx, mail_rx) = std::sync::mpsc::channel();
+        module.mail_rx = Some(mail_rx);
+
+        module.teardown();
+
+        assert!(module.ai_quota_platforms.is_empty());
+        assert_eq!(module.ai_quota_active_idx[0], 0);
+        assert!(!module.ai_quota_overview[0]);
+        assert!(module.mixer_sessions.is_empty());
+        assert!(module.mixer_rx.is_none());
+        assert!(!module.mixer_poll_in_flight);
+        assert!(module.last_mixer_poll.is_none());
+        assert!(module.mail.is_none());
+        assert!(module.mail_rx.is_none());
+        assert!(!module.mail_poll_in_flight);
+        assert!(module.last_mail_poll.is_none());
+    }
 }
 
 /// 将宿主 `QuotaSnapshot` 列表按 `(provider, source_account)` 聚合为桌面组件多平台快照。
@@ -3427,4 +3758,37 @@ fn build_ai_quota_platforms(
             }
         })
         .collect()
+}
+
+/// 根据 `mixer.mute:{key}` / `mixer.adjust:{key}` 中的 key 定位会话索引，兼容 ID 与下标回退。
+fn find_mixer_session_index(sessions: &[widgets::MixerSessionSnapshot], key: &str) -> Option<usize> {
+    if let Some(pos) = sessions.iter().position(|s| s.id.trim() == key) {
+        return Some(pos);
+    }
+    key.parse::<usize>().ok().filter(|&idx| idx < sessions.len())
+}
+
+/// 仅从本地邮箱缓存读取摘要信息（严格不拉取正文与凭据）。
+fn load_cached_mail_summary() -> Option<widgets::MailWidgetSnapshot> {
+    let accounts = lumi_mail::inbox::accounts().ok()?;
+    let account = accounts.first()?;
+    let account_label = if account.label.trim().is_empty() {
+        account.username.clone()
+    } else {
+        account.label.clone()
+    };
+    let cached = lumi_mail::inbox::cached_list(account)?;
+    let visible: Vec<_> = cached.entries.iter().filter(|e| !e.trashed).collect();
+    let unread_count = visible.iter().filter(|e| !e.seen).count() as u32;
+    let latest_subject = visible
+        .iter()
+        .find(|e| !e.seen)
+        .map(|e| e.subject.clone())
+        .unwrap_or_default();
+    Some(widgets::MailWidgetSnapshot {
+        account_label,
+        unread_count,
+        latest_subject,
+        authorized: true,
+    })
 }

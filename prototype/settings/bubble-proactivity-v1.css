@@ -483,6 +483,10 @@ body {
   box-shadow: 0 0 0 3px rgba(166, 149, 245, 0.25);
 }
 
+body:has(#bubbleToggle) .bubble-float[hidden] {
+  display: none;
+}
+
 .bubble-float {
   max-width: 90%;
   padding: 7px 12px;

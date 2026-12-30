@@ -33,6 +33,11 @@ impl Drop for MonitorScope {
     }
 }
 
+#[cfg(test)]
+pub(super) fn test_scope(image:Arc<BakedWallpaper>)->MonitorScope {
+    MonitorScope(ACTIVE.with(|v| v.replace(Some(Some(image)))), PhantomData)
+}
+
 fn cache() -> &'static Mutex<HashMap<Key, Entry>> {
     CACHE.get_or_init(Default::default)
 }
@@ -159,7 +164,7 @@ mod tests {
                 generation,
                 width: 4,
                 height: 4,
-                variants: [vec![tone; 64], vec![], vec![], vec![]],
+                variants: [vec![tone; 64], vec![], vec![], vec![], vec![], vec![], vec![]],
             };
             cache().lock().unwrap().insert(
                 key(rect, 96),

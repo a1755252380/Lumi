@@ -14,6 +14,18 @@ const LEGACY_FONT_REL_PATH: &str = "assets/ChillRoundM.otf";
 /// 优先从当前可执行文件目录及其最多 4 层父目录查找（覆盖安装目录、`target/debug`、`target/release` 等），
 /// 再回退到当前工作目录。
 pub fn bundled_font_path() -> Option<PathBuf> {
+    let roots = font_roots();
+    find_in_roots(&roots, BUNDLED_FONT_REL_PATH)
+        .or_else(|| find_in_roots(&roots, LEGACY_FONT_REL_PATH))
+}
+
+/// 组件私有字体与主字体共用安装目录查找顺序。
+pub fn widget_font_dir() -> Option<PathBuf> {
+    find_in_roots(&font_roots(), "assets/fonts/widgets/Alata-Regular.ttf")?
+        .parent().map(Path::to_path_buf)
+}
+
+fn font_roots() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::with_capacity(6);
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -33,8 +45,7 @@ pub fn bundled_font_path() -> Option<PathBuf> {
         roots.push(cwd);
     }
 
-    find_in_roots(&roots, BUNDLED_FONT_REL_PATH)
-        .or_else(|| find_in_roots(&roots, LEGACY_FONT_REL_PATH))
+    roots
 }
 
 fn find_in_roots(roots: &[PathBuf], rel: &str) -> Option<PathBuf> {

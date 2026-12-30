@@ -329,7 +329,7 @@ pub fn resolve_surface_theme(
                 sub_surface_rgb: [255, 255, 255],
                 sub_surface_alpha: if is_light { 0.68 } else { 0.055 },
                 sub_surface_border_rgb: if is_light { [0, 0, 0] } else { [255, 255, 255] },
-                sub_surface_border_alpha: if is_light { 0.075 } else { 0.085 },
+                sub_surface_border_alpha: if is_light { 0.03 } else { 0.04 },
                 chart_mode: ChartMode::FluentAcrylic,
                 allow_neon_gradient: true,
                 use_dwm_blur_on_dock: true,
@@ -366,7 +366,7 @@ pub fn resolve_surface_theme(
                 sub_surface_rgb: ink_rgb,
                 sub_surface_alpha: if is_light { 0.045 } else { 0.055 },
                 sub_surface_border_rgb: ink_rgb,
-                sub_surface_border_alpha: if is_light { 0.12 } else { 0.13 },
+                sub_surface_border_alpha: if is_light { 0.08 } else { 0.09 },
                 chart_mode: ChartMode::MonochromeInk,
                 allow_neon_gradient: false,
                 use_dwm_blur_on_dock: false,
@@ -401,7 +401,7 @@ pub fn resolve_surface_theme(
                 sub_surface_rgb: if is_light { [255, 255, 255] } else { [8, 10, 15] },
                 sub_surface_alpha: if is_light { 0.44 } else { 0.34 },
                 sub_surface_border_rgb: if is_light { [15, 23, 42] } else { [0, 0, 0] },
-                sub_surface_border_alpha: if is_light { 0.14 } else { 0.44 },
+                sub_surface_border_alpha: if is_light { 0.08 } else { 0.24 },
                 chart_mode: ChartMode::CncPrecision,
                 allow_neon_gradient: false,
                 use_dwm_blur_on_dock: false,
@@ -435,7 +435,7 @@ pub fn resolve_surface_theme(
                 sub_surface_rgb: [255, 255, 255],
                 sub_surface_alpha: 0.055,
                 sub_surface_border_rgb: [255, 255, 255],
-                sub_surface_border_alpha: 0.09,
+                sub_surface_border_alpha: 0.04,
                 chart_mode: ChartMode::ObsidianGlow,
                 allow_neon_gradient: true,
                 use_dwm_blur_on_dock: false,
@@ -457,26 +457,33 @@ pub fn resolve_surface_theme(
                 text_backdrop: None,
             }
         }
-        "mica" => {
+        "glass" | "solid" | "mica" => {
             // 哑光云母：90% 高浓哑光雾面陶瓷质感，温和染入 ~10% 局部壁纸环境色温；零镜面高光
             let mica_base = if is_light { [245, 246, 249] } else { [25, 28, 36] };
             let mica_tinted = mix_rgb(mica_base, local.tint_rgb, if is_light { 0.10 } else { 0.12 });
             let mica_alpha = if is_light { 0.92 } else { 0.90 };
+            let (mica_tinted, mica_alpha) = match (material, is_light) {
+                ("solid", true) => ([255; 3], 1.0),
+                ("solid", false) => ([25, 27, 35], 1.0),
+                ("glass", true) => ([255; 3], 0.40 + 0.22 * g_norm),
+                ("glass", false) => ([22, 25, 34], 0.38 + 0.22 * g_norm),
+                _ => (mica_tinted, mica_alpha),
+            };
             let effective_bg_rgb = mix_rgb(local.tint_rgb, mica_tinted, mica_alpha);
             SurfaceTheme {
                 material,
                 is_light,
-                ink_rgb: if is_light { [18, 24, 38] } else { [238, 242, 248] },
-                muted_alpha: 0.66,
+                ink_rgb: if is_light { [20, 22, 29] } else { [240, 241, 248] },
+                muted_alpha: 0.82,
                 hairline_alpha: 0.10,
                 effective_bg_rgb,
                 sub_surface_rgb: if is_light { [15, 23, 42] } else { [255, 255, 255] },
                 sub_surface_alpha: if is_light { 0.045 } else { 0.06 },
                 sub_surface_border_rgb: if is_light { [15, 23, 42] } else { [255, 255, 255] },
-                sub_surface_border_alpha: if is_light { 0.07 } else { 0.08 },
+                sub_surface_border_alpha: 0.0,
                 chart_mode: ChartMode::SoftMica,
                 allow_neon_gradient: true,
-                use_dwm_blur_on_dock: true,
+                use_dwm_blur_on_dock: material != "solid",
                 glossy: false,
                 veil_opacity: mica_alpha,
                 glass_intensity,
@@ -635,7 +642,7 @@ pub fn resolve_surface_theme(
                     lerp_f32(0.11, 0.07, g_norm)
                 },
                 sub_surface_border_rgb: [255, 255, 255],
-                sub_surface_border_alpha: if is_light { 0.80 } else { 0.20 },
+                sub_surface_border_alpha: if is_light { 0.22 } else { 0.08 },
                 chart_mode: ChartMode::LuminousGlass,
                 allow_neon_gradient: true,
                 use_dwm_blur_on_dock: true,

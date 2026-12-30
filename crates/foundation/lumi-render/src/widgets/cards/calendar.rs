@@ -247,8 +247,6 @@ fn draw_week_strip_row(ctx: &WidgetDrawCtx, rect: D2D_RECT_F, now: SYSTEMTIME) -
                 },
                 fill,
             )?;
-        } else {
-            draw_sub_card_alpha(ctx, cell, 7.0, 0.42)?;
         }
 
         let top_h = ((cell.bottom - cell.top) * 0.40).max(14.0);

@@ -296,20 +296,6 @@ fn draw_mechanical_flip(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, now: SYSTEMTI
     };
 
     let font_sz = (tile_h * 0.56).clamp(22.0, 64.0);
-    let upper_shade = if ctx.is_monochrome() {
-        ctx.ink(0.03)
-    } else if ctx.light {
-        rgba([255, 255, 255], 0.16)
-    } else {
-        rgba([255, 255, 255], 0.045)
-    };
-    let lower_shade = if ctx.is_monochrome() {
-        ctx.ink(0.06)
-    } else if ctx.light {
-        rgba([0, 0, 0], 0.045)
-    } else {
-        rgba([0, 0, 0], 0.16)
-    };
     let seam_color = if ctx.light {
         ctx.ink(0.22)
     } else {
@@ -325,28 +311,8 @@ fn draw_mechanical_flip(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, now: SYSTEMTI
             bottom: top_y + tile_h,
         };
         let r = ctx.concentric_radius_for(tile).clamp(6.0, 14.0);
-        draw_sub_card(ctx, tile, r)?;
-
+        ctx.flip_panel(tile, r)?;
         let mid_y = top_y + tile_h * 0.5;
-        // 上下半页微妙明暗差
-        let top_half = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                bottom: mid_y,
-                ..tile
-            },
-            radiusX: r,
-            radiusY: r,
-        };
-        let bot_half = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                top: mid_y,
-                ..tile
-            },
-            radiusX: r,
-            radiusY: r,
-        };
-        ctx.canvas.solid_round_rect(top_half, upper_shade)?;
-        ctx.canvas.solid_round_rect(bot_half, lower_shade)?;
 
         // 数字
         let is_sec = idx == 2;

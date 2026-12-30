@@ -82,7 +82,7 @@ function themeExtras(i) {
 }
 
 function bubblePolicy() {
-  return card(title("主动打扰程度"),
+  return card(field(39), title("主动打扰程度"),
     row("主动气泡", seg("initiative", ["静默", "克制", "适中", "活跃", "粘人"], v.initiative ?? 2)),
     sw("quietFull", "全屏免打扰"), sw("quietFocus", "专注时免打扰"),
     v.quietFocus ? sw("mockFocus", "模拟专注中") : "",

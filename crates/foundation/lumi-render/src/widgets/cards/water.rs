@@ -11,8 +11,7 @@ use windows::{
 
 use crate::widgets::{
     Data,
-    icons::{VectorIcon, draw_vector_icon},
-    primitives::{WidgetDrawCtx, draw_linear_meter, draw_sub_card_alpha},
+    primitives::{WidgetDrawCtx, draw_linear_meter},
     rgba,
 };
 
@@ -64,8 +63,32 @@ impl WaterView {
     }
 }
 
-pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, _data: &Data) -> Result<()> {
-    let view = WaterView::from_cfg(cfg);
+fn volume(ml: u32) -> String {
+    if ml < 1000 { ml.to_string() } else { format!("{},{:03}", ml / 1000, ml % 1000) }
+}
+
+fn draw_volume(ctx: &WidgetDrawCtx, ml: u32, rect: D2D_RECT_F, size: f32, unit: f32) -> Result<()> {
+    let value = volume(ml);
+    ctx.canvas.with_font_family(Some("display_num"), || {
+        let width = ctx.canvas.label_width(&value, size)?.max(1.0);
+        let scale = ((rect.right - rect.left - unit * 1.6) / width).clamp(0.1, 1.0);
+        ctx.canvas.label_left_regular(&value, rect, size * scale, ctx.ink(1.0))?;
+        let dy = (size * scale - unit) * 0.34;
+        ctx.canvas.label_left_regular("ml", D2D_RECT_F {
+            left: rect.left + width * scale + 4.0, top: rect.top + dy,
+            bottom: rect.bottom + dy, ..rect
+        }, unit, ctx.muted())
+    })
+}
+
+pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, data: &Data) -> Result<()> {
+    let mut view = WaterView::from_cfg(cfg);
+    let now = data.now.unwrap_or_else(|| unsafe {
+        windows::Win32::System::SystemInformation::GetLocalTime()
+    });
+    if cfg.water_date != format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay) {
+        view.empty = true;
+    }
     let accent_rgb = if ctx.is_monochrome() {
         ctx.theme.ink_rgb
     } else if view.reached {
@@ -87,29 +110,13 @@ pub fn draw(ctx: &WidgetDrawCtx, cfg: &DesktopWidgets, _data: &Data) -> Result<(
 fn draw_empty(ctx: &WidgetDrawCtx, accent_rgb: [u8; 3]) -> Result<()> {
     let c = ctx.layout.content;
     let cy = (c.top + c.bottom) * 0.5;
-    let icon_s = 20.0;
-    let icon_r = D2D_RECT_F {
-        left: (c.left + c.right - icon_s) * 0.5,
-        top: cy - 34.0,
-        right: (c.left + c.right + icon_s) * 0.5,
-        bottom: cy - 14.0,
-    };
-    draw_vector_icon(
-        ctx.canvas,
-        VectorIcon::Droplet,
-        icon_r,
-        rgba(accent_rgb, 0.85),
-        None,
-        1.6,
-    )?;
-
     ctx.canvas.label(
         "今日尚未记录饮水",
         D2D_RECT_F {
             left: c.left,
             top: cy - 8.0,
             right: c.right,
-            bottom: cy + 11.0,
+            bottom: cy + 7.0,
         },
         12.5,
         ctx.ink(0.92),
@@ -123,9 +130,11 @@ fn draw_empty(ctx: &WidgetDrawCtx, accent_rgb: [u8; 3]) -> Result<()> {
         bottom: cy + 40.0,
     };
     let hovered = ctx.is_hovered_rect(btn_r);
-    draw_sub_card_alpha(ctx, btn_r, 12.0, if hovered { 1.0 } else { 0.82 })?;
+    let x = (btn_r.left + btn_r.right) * 0.5;
+    ctx.canvas.stroke_polyline(&[(x - 47.0, cy + 37.0), (x + 47.0, cy + 37.0)],
+        1.0, rgba(accent_rgb, if hovered { 1.0 } else { 0.55 }))?;
     ctx.canvas.label(
-        "记录第一杯 +250ml",
+        "记录第一杯 (+250ml)",
         btn_r,
         11.0,
         if ctx.is_monochrome() {
@@ -145,14 +154,14 @@ fn draw_add_button(
     accent_rgb: [u8; 3],
 ) -> Result<()> {
     let hovered = ctx.is_hovered_rect(rect);
-    let r = (rect.bottom - rect.top) * 0.5;
-    draw_sub_card_alpha(ctx, rect, r, if hovered { 1.0 } else { 0.78 })?;
     let col = if ctx.is_monochrome() {
         ctx.ink(0.96)
     } else {
         rgba(accent_rgb, 1.0)
     };
-    ctx.canvas.label(label, rect, 11.5, col)?;
+    ctx.canvas.with_font_family(Some("mono_num"), || {
+        ctx.canvas.label(label, rect, if hovered { 12.0 } else { 11.5 }, col)
+    })?;
     ctx.push_action("water.add_250", rect);
     Ok(())
 }
@@ -186,8 +195,7 @@ fn draw_small(ctx: &WidgetDrawCtx, view: &WaterView, accent_rgb: [u8; 3]) -> Res
         right: c.right,
         bottom: cy + 10.0,
     };
-    ctx.canvas
-        .label_left_bold(&format!("{} ml", view.ml), num_r, 26.0, ctx.ink(0.98))?;
+    draw_volume(ctx, view.ml, num_r, 36.0, 14.0)?;
 
     draw_linear_meter(
         ctx,
@@ -208,7 +216,7 @@ fn draw_small(ctx: &WidgetDrawCtx, view: &WaterView, accent_rgb: [u8; 3]) -> Res
         bottom: c.bottom,
     };
     ctx.canvas.label_left_regular(
-        &format!("目标 {}", view.goal_ml),
+        &format!("目标 {}", volume(view.goal_ml)),
         bot_r,
         11.0,
         ctx.muted(),
@@ -246,9 +254,9 @@ fn draw_medium(ctx: &WidgetDrawCtx, view: &WaterView, accent_rgb: [u8; 3]) -> Re
     let goal_text = if view.reached {
         "已达每日目标".to_string()
     } else {
-        format!("目标 {} ml", view.goal_ml)
+        format!("目标 {} ml", volume(view.goal_ml))
     };
-    ctx.canvas.label_right(
+    ctx.canvas.label_left_regular(
         &goal_text,
         D2D_RECT_F {
             left: head_r.left + 74.0,
@@ -273,8 +281,7 @@ fn draw_medium(ctx: &WidgetDrawCtx, view: &WaterView, accent_rgb: [u8; 3]) -> Re
         right: left_r,
         bottom: c.bottom - 30.0,
     };
-    ctx.canvas
-        .label_left_bold(&format!("{} ml", view.ml), num_r, 34.0, ctx.ink(0.98))?;
+    draw_volume(ctx, view.ml, num_r, 46.0, 18.0)?;
 
     let hint_r = D2D_RECT_F {
         left: c.left,
@@ -285,27 +292,15 @@ fn draw_medium(ctx: &WidgetDrawCtx, view: &WaterView, accent_rgb: [u8; 3]) -> Re
     ctx.canvas
         .label_left_regular(&view.status_hint(), hint_r, 11.5, ctx.muted())?;
 
-    draw_linear_meter(
-        ctx,
-        D2D_RECT_F {
-            left: c.left,
-            top: c.bottom - 6.0,
-            right: left_r,
-            bottom: c.bottom - 1.0,
-        },
-        view.ratio,
-        accent_rgb,
-    )?;
-
     // 右下：8 杯水位阶梯柱状刻度
-    let bar_w = 9.0;
+    let bar_w = 10.0;
     let bar_gap = 5.0;
     let base_y = c.bottom - 4.0;
     let start_x = c.right - (8.0 * bar_w + 7.0 * bar_gap);
     let track_col = ctx.ink(if ctx.light { 0.11 } else { 0.14 });
     for i in 0..8 {
         let on = i < view.cups_filled;
-        let bar_h = 22.0 + (i % 2) as f32 * 5.0 + if on { 16.0 } else { 0.0 };
+        let bar_h = 18.0 + (i % 2) as f32 * 4.0 + if on { 10.0 } else { 0.0 };
         let x = start_x + i as f32 * (bar_w + bar_gap);
         let r = D2D_RECT_F {
             left: x,

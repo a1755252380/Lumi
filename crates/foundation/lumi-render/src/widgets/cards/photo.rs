@@ -1,4 +1,4 @@
-//! 12 号组件：照片相框（`fullbleed` 全出血 / `polaroid` 拍立得白底画框；支持 `small` / `medium` / `square`）。
+//! 12 号组件：照片相框（`fullbleed` 全出血 / `polaroid` 拍立得材质画框；支持 `small` / `medium` / `square`）。
 //!
 //! 说明：当前 `PhotoWidgetSnapshot` 仅包含元数据（`title`/`caption`/`exif`/`index`/`total`），
 //! 尚未携带预解码位图字段；本实现绝不在 UI 绘制路径执行磁盘 IO，待宿主提供位图快照后即可无缝替换占位画幅。
@@ -95,7 +95,7 @@ fn draw_photo_matte(
     rect: D2D_RECT_F,
     radius: f32,
     index: usize,
-    total: usize,
+    _total: usize,
 ) -> Result<()> {
     let rr = D2D1_ROUNDED_RECT {
         rect,
@@ -157,32 +157,6 @@ fn draw_photo_matte(
         1.4,
     )?;
 
-    // 右上角照片索引角标
-    if total > 1 {
-        let badge_w = if total >= 10 { 42.0 } else { 34.0 };
-        let badge_r = D2D_RECT_F {
-            left: rect.right - badge_w - 8.0,
-            top: rect.top + 8.0,
-            right: rect.right - 8.0,
-            bottom: rect.top + 26.0,
-        };
-        ctx.canvas.solid_round_rect(
-            D2D1_ROUNDED_RECT {
-                rect: badge_r,
-                radiusX: 9.0,
-                radiusY: 9.0,
-            },
-            rgba([0, 0, 0], 0.36),
-        )?;
-        let display_idx = (index % total) + 1;
-        ctx.canvas.label(
-            &format!("{display_idx}/{total}"),
-            badge_r,
-            10.5,
-            rgba([255, 255, 255], 0.90),
-        )?;
-    }
-
     Ok(())
 }
 
@@ -193,7 +167,7 @@ fn draw_fullbleed(
     index: usize,
     total: usize,
 ) -> Result<()> {
-    let inset = 3.0;
+    let inset = 0.0;
     let frame = D2D_RECT_F {
         left: inset,
         top: inset,
@@ -294,54 +268,26 @@ fn draw_polaroid(
     index: usize,
     total: usize,
 ) -> Result<()> {
-    // 拍立得标志性浅暖白画框（与内容字色成对保证高对比度）
-    let pad = if ctx.size_class == WidgetSizeClass::Small {
-        8.0
-    } else {
-        11.0
-    };
+    // 留白沿用卡片材质，避免深色主题出现白框。
+    let pad = if ctx.size_class == WidgetSizeClass::Small { 10.0 } else { 14.0 };
     let footer_h = if ctx.size_class == WidgetSizeClass::Small {
         28.0
     } else {
         36.0
     };
-    let frame = D2D_RECT_F {
-        left: 3.0,
-        top: 3.0,
-        right: ctx.width - 3.0,
-        bottom: ctx.height - 3.0,
-    };
-    let outer_r = (ctx.outer_radius - 3.0).max(10.0);
-    ctx.canvas.solid_round_rect(
-        D2D1_ROUNDED_RECT {
-            rect: frame,
-            radiusX: outer_r,
-            radiusY: outer_r,
-        },
-        rgba([248, 246, 242], 0.96),
-    )?;
-    ctx.canvas.stroke_round_rect(
-        D2D1_ROUNDED_RECT {
-            rect: frame,
-            radiusX: outer_r,
-            radiusY: outer_r,
-        },
-        rgba([28, 30, 34], 0.12),
-        1.0,
-    )?;
-
+    let frame = ctx.bounds();
     let img_r = D2D_RECT_F {
         left: frame.left + pad,
         top: frame.top + pad,
         right: frame.right - pad,
         bottom: frame.bottom - footer_h,
     };
-    draw_photo_matte(ctx, img_r, (outer_r - pad).max(6.0), index, total)?;
+    draw_photo_matte(ctx, img_r, 12.0, index, total)?;
 
     let cap_t = img_r.bottom + 4.0;
     let cap_b = frame.bottom - 6.0;
-    let dark_ink = rgba([32, 34, 38], 0.92);
-    let muted_ink = rgba([72, 76, 84], 0.72);
+    let dark_ink = ctx.ink(0.96);
+    let muted_ink = ctx.muted();
     let show_exif = ctx.size_class != WidgetSizeClass::Small && !exif.is_empty();
 
     let cap_r = if show_exif {
@@ -367,7 +313,9 @@ fn draw_polaroid(
             bottom: cap_b,
         }
     };
-    draw_smart_text(ctx, caption, cap_r, 12.5, true, 1, dark_ink)?;
+    ctx.canvas.with_font_family(Some("photo_caption"), || {
+        draw_smart_text(ctx, caption, cap_r, 13.0, false, 1, dark_ink)
+    })?;
     ctx.push_action("photo.next", frame);
     Ok(())
 }

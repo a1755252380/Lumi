@@ -32,6 +32,8 @@ const SHADOW_PAD_X: f32 = 28.0;
 const SHADOW_PAD_TOP: f32 = 18.0;
 const SHADOW_PAD_BOTTOM: f32 = 36.0;
 const HISTORY_CAP: usize = 60;
+const DOCK_DRAG_ID: i32 = -10;
+const DOCK_HEIGHT: f32 = 108.0;
 
 #[derive(Default)]
 struct LiveMediaState {
@@ -52,6 +54,8 @@ pub(super) struct Session {
     draft: DesktopWidgets,
     history: History,
     view: Option<String>,
+    dock_monitor: Option<String>,
+    dock_offset: [f32; 2],
     displays: Vec<lumi_core::display::Monitor>,
     original: DesktopWidgets,
     saved_locks: Vec<bool>,
@@ -275,6 +279,14 @@ impl Session {
         {
             self.view = None;
         }
+        if self
+            .dock_monitor
+            .as_ref()
+            .is_some_and(|name| !displays.iter().any(|m| m.matches_name(name)))
+        {
+            self.dock_monitor = None;
+            self.dock_offset = [0.0, 0.0];
+        }
         let Some(m) = displays
             .iter()
             .find(|m| m.primary)
@@ -359,6 +371,154 @@ impl Session {
             self.refresh_inspector(&view);
         }
         self.refresh_inspector(&self.editor);
+        self.sync_dock();
+    }
+
+    fn dock_size(screen: [f32; 2]) -> [f32; 2] {
+        [(screen[0] - 28.0).clamp(0.0, 788.0), DOCK_HEIGHT]
+    }
+
+    fn dock_monitor_index(&self) -> Option<usize> {
+        if let Some(name) = self.dock_monitor.as_deref()
+            && let Some(idx) = self.displays.iter().position(|m| m.matches_name(name))
+        {
+            return Some(idx);
+        }
+        self.displays.iter().position(|m| m.work == self.work)
+    }
+
+    fn sync_dock(&self) {
+        let host_idx = self.dock_monitor_index();
+        let host_is_primary = host_idx
+            .map(|k| self.displays[k].work == self.work)
+            .unwrap_or(true);
+        self.editor.set_dock_hidden(!host_is_primary);
+        self.editor.set_dock_on_satellite(false);
+        self.editor.set_dock_ghost_active(false);
+        if host_is_primary {
+            self.editor.set_dock_offset_x(self.dock_offset[0]);
+            self.editor.set_dock_offset_y(self.dock_offset[1]);
+        }
+        for v in &self.satellites {
+            let canvas = v.canvas();
+            let is_host = host_idx.is_some_and(|k| self.displays[k].work == canvas.work);
+            canvas.editor.set_dock_hidden(false);
+            canvas.editor.set_dock_on_satellite(is_host);
+            canvas.editor.set_dock_ghost_active(false);
+            if is_host {
+                canvas.editor.set_dock_offset_x(self.dock_offset[0]);
+                canvas.editor.set_dock_offset_y(self.dock_offset[1]);
+            }
+        }
+    }
+
+    fn clear_dock_ghost(&self) {
+        self.editor.set_dock_ghost_active(false);
+        for v in &self.satellites {
+            v.editor.set_dock_ghost_active(false);
+        }
+    }
+
+    fn project_point(
+        src: &lumi_core::display::Monitor,
+        dst: &lumi_core::display::Monitor,
+        origin: [f32; 2],
+        grab: [f32; 2],
+    ) -> ([f32; 2], [f32; 2]) {
+        let mut physical = [0.0f32; 2];
+        let mut local = [0.0f32; 2];
+        for (axis, (a, b)) in [(src.work.left, dst.work.left), (src.work.top, dst.work.top)]
+            .into_iter()
+            .enumerate()
+        {
+            physical[axis] = a as f32 + (origin[axis] + grab[axis]) * src.dpi.max(1) as f32 / 96.0;
+            local[axis] = (physical[axis] - b as f32) * 96.0 / dst.dpi.max(1) as f32 - grab[axis];
+        }
+        (physical, local)
+    }
+
+    fn preview_dock_drag(&self, origin: [f32; 2], grab: [f32; 2]) {
+        if origin[0] < -50_000.0 || self.satellites.is_empty() {
+            self.clear_dock_ghost();
+            return;
+        }
+        let Some(src_idx) = self.dock_monitor_index() else {
+            self.clear_dock_ghost();
+            return;
+        };
+        let src = &self.displays[src_idx];
+        let src_screen = screens::size(src.work, src.dpi, self.screen);
+        let [src_w, src_h] = Self::dock_size(src_screen);
+        for dst in &self.displays {
+            if dst.work == src.work {
+                continue;
+            }
+            let Some(ed) = self.window_for(dst) else {
+                continue;
+            };
+            let (_, local) = Self::project_point(src, dst, origin, grab);
+            let dst_screen = screens::size(dst.work, dst.dpi, [1.0; 2]);
+            let [dst_w, dst_h] = Self::dock_size(dst_screen);
+            let overlaps = local[0] < dst_screen[0]
+                && local[1] < dst_screen[1]
+                && local[0] + src_w > 0.0
+                && local[1] + src_h > 0.0;
+            if overlaps {
+                let x = local[0].clamp(4.0, (dst_screen[0] - dst_w - 4.0).max(4.0));
+                let y = local[1].clamp(4.0, (dst_screen[1] - dst_h - 4.0).max(4.0));
+                ed.set_dock_ghost_x(x);
+                ed.set_dock_ghost_y(y);
+                ed.set_dock_ghost_w(dst_w);
+                ed.set_dock_ghost_h(dst_h);
+                ed.set_dock_ghost_active(true);
+            } else if ed.get_dock_ghost_active() {
+                ed.set_dock_ghost_active(false);
+            }
+        }
+    }
+
+    fn place_dock(&mut self, origin: [f32; 2], grab: [f32; 2]) {
+        self.clear_dock_ghost();
+        if self.displays.is_empty() {
+            return;
+        }
+        let Some(src_idx) = self.dock_monitor_index() else {
+            return;
+        };
+        let src = self.displays[src_idx].clone();
+        let ([px, py], _) = Self::project_point(&src, &src, origin, grab);
+        let dst = self
+            .displays
+            .iter()
+            .find(|m| {
+                (m.area.left as f32..m.area.right as f32).contains(&px)
+                    && (m.area.top as f32..m.area.bottom as f32).contains(&py)
+            })
+            .or_else(|| {
+                self.displays.iter().min_by(|a, b| {
+                    let dist = |m: &lumi_core::display::Monitor| {
+                        let cx = px.clamp(m.area.left as f32, m.area.right as f32);
+                        let cy = py.clamp(m.area.top as f32, m.area.bottom as f32);
+                        (px - cx).powi(2) + (py - cy).powi(2)
+                    };
+                    dist(a).total_cmp(&dist(b))
+                })
+            })
+            .cloned();
+        let Some(dst) = dst else {
+            self.sync_dock();
+            return;
+        };
+        let (_, local) = Self::project_point(&src, &dst, origin, grab);
+        let dst_screen = screens::size(dst.work, dst.dpi, self.screen);
+        let [dst_w, dst_h] = Self::dock_size(dst_screen);
+        let clamped_x = local[0].clamp(4.0, (dst_screen[0] - dst_w - 4.0).max(4.0));
+        let clamped_y = local[1].clamp(4.0, (dst_screen[1] - dst_h - 4.0).max(4.0));
+        let default_x = (dst_screen[0] - dst_w) / 2.0;
+        let default_y = dst_screen[1] - dst_h - 16.0;
+        self.dock_monitor = Some(dst.name.clone());
+        self.dock_offset = [clamped_x - default_x, clamped_y - default_y];
+        self.sync_dock();
     }
 
     fn render_canvas(
@@ -456,6 +616,9 @@ impl Session {
             let [fw, fh] = cfg.base_size(i);
             let card_scale = (a.w / fw.max(1.0)).max(0.1);
             let mut item = tile(a);
+            item.radius = lumi_render::widgets::layout::card_outer_radius(
+                cfg.effective_size_class(i), fw, fh,
+            ) * card_scale;
             item.title = cfg.slot_name(i).into();
             item.kind = kind as i32;
             item.active = enabled[i];
@@ -645,12 +808,21 @@ impl Session {
 
     fn refresh_inspector(&self, ui: &DesktopEditor) {
         let cfg = &self.draft;
-        let selected = ui.get_selected() as usize;
-        let target = (selected < cfg.slot_count())
-            .then(|| cfg.card_monitor_index(selected, &self.displays))
-            .flatten()
-            .and_then(|k| self.window_for(&self.displays[k]))
-            .unwrap_or(&self.editor);
+        let selected_raw = ui.get_selected();
+        let selected = selected_raw as usize;
+        let target = if selected_raw >= 0 && selected < cfg.slot_count() {
+            cfg.card_monitor_index(selected, &self.displays)
+                .and_then(|k| self.window_for(&self.displays[k]))
+                .unwrap_or(&self.editor)
+        } else if selected_raw < -1 {
+            self.view
+                .as_deref()
+                .and_then(|name| self.displays.iter().find(|m| m.matches_name(name)))
+                .and_then(|m| self.window_for(m))
+                .unwrap_or(&self.editor)
+        } else {
+            &self.editor
+        };
         let local = std::ptr::eq(target.window(), ui.window());
         ui.set_local_inspector(local);
         if ui.get_satellite() && !local {
@@ -928,8 +1100,26 @@ impl Session {
                 self.refresh(None);
                 return;
             }
+            "dock-reset" => {
+                self.dock_offset = [0.0, 0.0];
+                self.sync_dock();
+                return;
+            }
             "view" if j <= self.displays.len() => {
-                self.view = j.checked_sub(1).map(|k| self.displays[k].name.clone());
+                let target_name = j.checked_sub(1).map(|k| self.displays[k].name.clone());
+                self.view = target_name.clone();
+                self.dock_monitor = target_name;
+                self.dock_offset = [0.0, 0.0];
+                self.sync_dock();
+                if let Some(k) = j.checked_sub(1)
+                    && let Some(target_win) = self.window_for(&self.displays[k])
+                {
+                    let _ = target_win.show();
+                    target_win.window().request_redraw();
+                }
+                if j > 0 {
+                    self.notify(&format!("已切换至屏 {j}"));
+                }
                 redraw = None;
             }
             "screen" if i < cfg.slot_count() && !cfg.card(i).locked && j <= self.displays.len() => {
@@ -974,7 +1164,9 @@ impl Session {
                 let next = match normalize_surface_material_key(raw) {
                     "liquid_glass" => "acrylic",
                     "acrylic" => "mica",
-                    "mica" => "metal",
+                    "mica" => "solid",
+                    "solid" => "metal",
+                    "borderless" => "glass",
                     "metal" => "paper",
                     "paper" => "obsidian",
                     "obsidian" => "borderless",
@@ -1079,9 +1271,14 @@ impl Session {
             }
             "opacity" if i < cfg.slot_count() => cfg.card_mut(i).opacity = n.clamp(10, 100) as u32,
             "toggle" if j < cfg.slot_count() => {
-                cfg.set_slot(j, !cfg.slots()[j]);
-                if i == j {
-                    self.editor.set_selected(-1)
+                let next_on = !cfg.slots()[j];
+                cfg.set_slot(j, next_on);
+                if !next_on {
+                    self.cancel_gesture();
+                    self.history.end_group();
+                    if i == j {
+                        self.editor.set_selected(-1);
+                    }
                 }
                 redraw = Some(j);
             }
@@ -1398,6 +1595,8 @@ impl Controller {
             lock_overridden,
             history,
             view: None,
+            dock_monitor: None,
+            dock_offset: [0.0, 0.0],
             displays: vec![],
             draft,
             persona_name,
@@ -1458,7 +1657,11 @@ impl Controller {
             if let Some(ctl) = ctl.upgrade()
                 && let Some(s) = ctl.desktop.borrow_mut().as_mut()
             {
-                s.place(n as usize, [x, y], [gx, gy]);
+                if n == DOCK_DRAG_ID {
+                    s.place_dock([x, y], [gx, gy]);
+                } else {
+                    s.place(n as usize, [x, y], [gx, gy]);
+                }
             }
         });
         let ctl = Rc::downgrade(self);
@@ -1467,7 +1670,11 @@ impl Controller {
                 && let Ok(active) = ctl.desktop.try_borrow()
                 && let Some(s) = active.as_ref()
             {
-                s.preview_drag(n as usize, [x, y], [gx, gy]);
+                if n == DOCK_DRAG_ID {
+                    s.preview_dock_drag([x, y], [gx, gy]);
+                } else {
+                    s.preview_drag(n as usize, [x, y], [gx, gy]);
+                }
             }
         });
         let ctl = Rc::downgrade(self);
@@ -1937,6 +2144,8 @@ mod tests {
             lock_overridden: vec![],
             history: History::default(),
             view: None,
+            dock_monitor: None,
+            dock_offset: [0.0, 0.0],
             displays: vec![],
             draft,
             persona_name: "微光".into(),
@@ -1984,19 +2193,21 @@ mod tests {
         ed.set_hud_dark(true);
         s.refresh(None);
         for expected in [
+            "liquid_glass",
             "acrylic",
             "mica",
+            "solid",
             "metal",
             "paper",
             "obsidian",
             "borderless",
-            "liquid_glass",
+            "glass",
         ] {
             s.action("cycle", 2);
             assert_eq!(s.draft.card(2).material, expected);
         }
         s.action("global", 9);
-        assert_eq!(s.draft.card(2).material, "liquid_glass");
+        assert_eq!(s.draft.card(2).material, "glass");
         s.action("follow-all", 0);
         assert!(s.draft.cards.iter().all(|c| c.material == "follow"));
         s.action("global", 8);
@@ -2164,6 +2375,64 @@ mod tests {
         assert_eq!(s.draft_extras, previous);
         s.action("redo", 0);
         assert_eq!(s.draft_extras, weather);
+
+        // 验证需求 1（主工具栏跨屏拖动与钳制）、需求 3（快捷切屏同步焦点与工具栏）及需求 4（关闭组件状态同步与撤销）
+        s.displays = vec![display(0, true, "A"), display(-1260, false, "B")];
+        s.work = s.displays[0].work;
+        s.view = None;
+        s.dock_monitor = None;
+        s.dock_offset = [0.0, 0.0];
+        s.sync_satellites(true);
+        s.refresh(None);
+        let other = s.satellites[0].canvas().editor;
+        assert!(!ed.get_dock_hidden() && !other.get_dock_on_satellite());
+
+        // 跨屏拖动主工具栏到负坐标混合 DPI 副屏 B，验证幽灵预览与松手落屏钳制
+        s.preview_dock_drag([-200., 500.], [100., 5.]);
+        assert!(other.get_dock_ghost_active());
+        s.place_dock([-200., 500.], [100., 5.]);
+        assert!(!other.get_dock_ghost_active());
+        assert_eq!(s.dock_monitor.as_deref(), Some("B"));
+        assert!(ed.get_dock_hidden() && other.get_dock_on_satellite());
+
+        // 超出屏幕边界松手应钳制在目标屏可见区域内
+        s.place_dock([-5000., 5000.], [100., 5.]);
+        let dst_b = screens::size(s.displays[1].work, s.displays[1].dpi, [1., 1.]);
+        let [dock_w_b, dock_h_b] = Session::dock_size(dst_b);
+        let final_x = (dst_b[0] - dock_w_b) / 2.0 + s.dock_offset[0];
+        let final_y = dst_b[1] - dock_h_b - 16.0 + s.dock_offset[1];
+        assert!(final_x >= 4.0 && final_x + dock_w_b <= dst_b[0] - 4.0 + 0.01);
+        assert!(final_y >= 4.0 && final_y + dock_h_b <= dst_b[1] - 4.0 + 0.01);
+
+        // 双击归位重置偏移
+        s.action("dock-reset", 0);
+        assert_eq!(s.dock_offset, [0.0, 0.0]);
+
+        // 快捷切屏同步 view_screen、工具栏与布局面板归属（保留 s.work 不变）
+        s.action("select", -3);
+        s.action("view", 2);
+        assert_eq!(s.work, s.displays[0].work);
+        assert_eq!(s.view.as_deref(), Some("B"));
+        assert_eq!(s.dock_monitor.as_deref(), Some("B"));
+        assert_eq!(ed.get_view_screen(), 2);
+        assert!(other.get_local_inspector() && !ed.get_local_inspector());
+
+        // 关闭选中组件：立即移除画布帧、清空选中态并关闭专有工具栏，撤销可恢复
+        s.action("view", 1);
+        s.draft.toggle(0, true);
+        s.refresh(None);
+        s.action("select", 0);
+        assert_eq!(ed.get_selected(), 0);
+        assert!(ed.get_tiles().row_data(0).unwrap().active);
+        s.action("toggle", 0);
+        assert!(!s.draft.slots()[0]);
+        assert_eq!(ed.get_selected(), -1);
+        let closed_tile = ed.get_tiles().row_data(0).unwrap();
+        assert!(!closed_tile.active && closed_tile.wide == 0.0);
+        s.action("undo", 0);
+        assert!(s.draft.slots()[0]);
+        let restored_tile = ed.get_tiles().row_data(0).unwrap();
+        assert!(restored_tile.active && restored_tile.wide > 0.0);
 
         // 显式指定输出目录时才生成展示图。只用测试数据和不折射壁纸的纸张材质。
         if let Some(dir) = std::env::var_os("LUMI_WIDGET_GALLERY") {

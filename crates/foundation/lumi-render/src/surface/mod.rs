@@ -6,6 +6,7 @@
 
 pub mod geometry;
 pub mod theme;
+pub(crate) mod widget;
 
 pub use geometry::{
     DEFAULT_SQUIRCLE_SMOOTHING, SquircleParams, build_squircle_geometry, concentric_inner_radius,
@@ -96,11 +97,18 @@ pub fn draw_surface(
     r: f32,
     opts: SurfaceOptions<'_>,
 ) -> Result<SurfaceTheme> {
+    draw_surface_impl(c, b, r, opts, None)
+}
+
+// Dock、弹层与卡片共享壁纸采样和对比度判断，仅桌面卡片应用原型材质。
+pub(crate) fn draw_surface_impl(
+    c: &Canvas, b: D2D_RECT_F, r: f32, opts: SurfaceOptions<'_>, widget_kind: Option<usize>,
+) -> Result<SurfaceTheme> {
     let w = (b.right - b.left).max(1.0);
     let h = (b.bottom - b.top).max(1.0);
     let raw_key = lumi_core::config::normalize_surface_material_key(opts.material);
     let wants_static_wallpaper =
-        matches!(raw_key, "liquid_glass" | "acrylic" | "mica" | "obsidian")
+        matches!(raw_key, "glass" | "liquid_glass" | "acrylic" | "mica" | "obsidian")
             && !opts.use_live_backdrop;
     let local = opts
         .wallpaper
@@ -136,6 +144,10 @@ pub fn draw_surface(
     let alpha = opts.alpha.clamp(0.0, 1.0);
     if opts.material.eq_ignore_ascii_case("clear") || alpha <= 0.001 {
         return Ok(theme);
+    }
+
+    if let Some(kind) = widget_kind && theme.material != "acrylic" {
+        return widget::paint(c, b, r, opts, theme, kind);
     }
 
     let key = theme.material;
@@ -182,7 +194,7 @@ pub fn draw_surface(
             let rim_geo: ID2D1Geometry = c.squircle_geometry(rim_b, rim_r, smoothing)?.cast()?;
             c.stroke_geometry_solid(
                 &rim_geo,
-                rgba([148, 163, 184], 0.28 * h_val * alpha),
+                rgba([148, 163, 184], 0.18 * h_val * alpha),
                 opts.border,
             )?;
         }
@@ -203,13 +215,12 @@ pub fn draw_surface(
         && !opts.use_live_backdrop
         && let Some(vp) = opts.wallpaper
     {
-        let use_wide_blur = matches!(key, "mica" | "acrylic");
         let _ = fill_refracted_wallpaper_geometry(
             c,
             &main_geo_ref,
             vp,
             light,
-            use_wide_blur,
+            key,
             alpha,
         );
         // 方案 C：仅在高干扰壁纸（clutter_t > 0.01）时跨淡已缓存的 42px 广域模糊图，复用同一超椭圆裁剪区；
@@ -221,7 +232,7 @@ pub fn draw_surface(
                 &main_geo_ref,
                 vp,
                 light,
-                true,
+                "mica",
                 alpha * wide_mix,
             );
         }
@@ -234,6 +245,9 @@ pub fn draw_surface(
     };
 
     match (key, light) {
+        ("glass" | "solid", _) => {
+            c.fill_geometry_solid(&main_geo_ref, rgba(theme.veil_tint_rgb, theme.veil_opacity * alpha))?;
+        }
         ("acrylic", false) => {
             let ac_a = if opts.use_live_backdrop {
                 (theme.veil_opacity * lerp_f32(0.72, 0.90, clutter_t)).clamp(0.42, 0.86)
@@ -736,111 +750,137 @@ fn draw_squircle_rim(
     let g_norm = theme.glass_intensity as f32 / 100.0;
 
     match (theme.material, theme.is_light) {
-        ("paper", false) => {
-            c.stroke_geometry_solid(&outer_geo, rgba([236, 232, 222], 0.15 * alpha), 1.0 * border)
-        }
-        ("paper", true) => {
-            c.stroke_geometry_solid(&outer_geo, rgba([36, 33, 28], 0.16 * alpha), 1.0 * border)
-        }
-        ("mica", false) => {
-            c.stroke_geometry_solid(&outer_geo, rgba(white, 0.09 * alpha), 1.05 * border)
-        }
-        ("mica", true) => {
-            c.stroke_geometry_solid(&outer_geo, rgba(navy, 0.10 * alpha), 1.05 * border)
-        }
-        ("obsidian", _) => {
-            c.stroke_geometry_linear(
-                &inner_geo,
-                vert,
-                &[
-                    stop(0.0, [226, 238, 255], 0.22),
-                    stop(0.20, white, 0.0),
-                    stop(1.0, [0, 0, 0], 0.45),
-                ],
-                border,
-            )?;
-            c.stroke_geometry_solid(&outer_geo, rgba(white, 0.15 * alpha), 1.05 * border)
-        }
-        ("metal", false) => {
-            c.stroke_geometry_linear(
-                &inner_geo,
-                vert,
-                &[
-                    stop(0.0, white, 0.24),
-                    stop(0.18, white, 0.0),
-                    stop(1.0, [0, 0, 0], 0.30),
-                ],
-                border,
-            )?;
-            c.stroke_geometry_solid(&outer_geo, rgba([116, 128, 148], 0.55 * alpha), 1.1 * border)
-        }
-        ("metal", true) => {
-            c.stroke_geometry_linear(
-                &inner_geo,
-                vert,
-                &[
-                    stop(0.0, white, 0.95),
-                    stop(0.22, white, 0.0),
-                    stop(1.0, navy, 0.10),
-                ],
-                border,
-            )?;
-            c.stroke_geometry_solid(&outer_geo, rgba(white, 0.85 * alpha), 1.1 * border)
-        }
+        // 去边框化：仅保留极微弱的顶部高光/发丝反光，依靠轻柔阴影和材质明暗反差建立层次。
+        ("glass", light) => c.stroke_geometry_linear(
+            &outer_geo,
+            vert,
+            &[
+                stop(0.0, white, if light { 0.34 } else { 0.14 }),
+                stop(0.32, white, 0.0),
+                stop(1.0, white, 0.0),
+            ],
+            0.75 * border,
+        ),
+        ("solid", light) => c.stroke_geometry_linear(
+            &outer_geo,
+            vert,
+            &[
+                stop(0.0, if light { white } else { white }, if light { 0.20 } else { 0.06 }),
+                stop(0.35, white, 0.0),
+                stop(1.0, white, 0.0),
+            ],
+            0.75 * border,
+        ),
+        ("paper", false) => c.stroke_geometry_solid(
+            &outer_geo,
+            rgba([236, 232, 222], 0.06 * alpha),
+            0.75 * border,
+        ),
+        ("paper", true) => c.stroke_geometry_solid(
+            &outer_geo,
+            rgba([36, 33, 28], 0.06 * alpha),
+            0.75 * border,
+        ),
+        ("mica", false) => c.stroke_geometry_linear(
+            &outer_geo,
+            vert,
+            &[
+                stop(0.0, white, 0.08),
+                stop(0.35, white, 0.0),
+                stop(1.0, white, 0.0),
+            ],
+            0.75 * border,
+        ),
+        ("mica", true) => c.stroke_geometry_linear(
+            &outer_geo,
+            vert,
+            &[
+                stop(0.0, white, 0.30),
+                stop(0.35, white, 0.0),
+                stop(1.0, white, 0.0),
+            ],
+            0.75 * border,
+        ),
+        ("obsidian", _) => c.stroke_geometry_linear(
+            &inner_geo,
+            vert,
+            &[
+                stop(0.0, [226, 238, 255], 0.14),
+                stop(0.24, white, 0.0),
+                stop(1.0, [0, 0, 0], 0.12),
+            ],
+            0.75 * border,
+        ),
+        ("metal", false) => c.stroke_geometry_linear(
+            &inner_geo,
+            vert,
+            &[
+                stop(0.0, white, 0.16),
+                stop(0.24, white, 0.0),
+                stop(1.0, [0, 0, 0], 0.14),
+            ],
+            0.8 * border,
+        ),
+        ("metal", true) => c.stroke_geometry_linear(
+            &inner_geo,
+            vert,
+            &[
+                stop(0.0, white, 0.45),
+                stop(0.26, white, 0.0),
+                stop(1.0, navy, 0.04),
+            ],
+            0.8 * border,
+        ),
         ("acrylic", false) => {
-            // Fluent 外层暗边 + 内层顶亮底暗渐变描边
-            c.stroke_geometry_solid(&outer_geo, rgba([0, 0, 0], 0.44 * alpha), 0.9 * border)?;
+            // 去外层黑边，仅保留克制的顶亮内高光
             c.stroke_geometry_linear(
                 &inner_geo,
                 diag,
                 &[
-                    stop(0.0, white, 0.18),
-                    stop(0.50, white, 0.08),
-                    stop(1.0, white, 0.05),
+                    stop(0.0, white, 0.12),
+                    stop(0.45, white, 0.03),
+                    stop(1.0, white, 0.0),
                 ],
-                1.35 * border,
+                0.85 * border,
             )
         }
         ("acrylic", true) => {
-            c.stroke_geometry_solid(&outer_geo, rgba([0, 0, 0], 0.09 * alpha), 0.9 * border)?;
             c.stroke_geometry_linear(
                 &inner_geo,
                 diag,
                 &[
-                    stop(0.0, white, 0.72),
-                    stop(0.45, white, 0.25),
-                    stop(1.0, [0, 0, 0], 0.08),
+                    stop(0.0, white, 0.40),
+                    stop(0.40, white, 0.08),
+                    stop(1.0, white, 0.0),
                 ],
-                1.35 * border,
+                0.85 * border,
             )
         }
-        // liquid_glass：外层对比发丝线 + 内层 4 段 Fresnel 色散高光
+        // liquid_glass：去除显式外发丝硬边，仅保留柔和内层 Fresnel 折光高光
         (_, false) => {
-            c.stroke_geometry_solid(&outer_geo, rgba(white, 0.14 * alpha), 0.9 * border)?;
             c.stroke_geometry_linear(
                 &inner_geo,
                 diag,
                 &[
-                    stop(0.0, white, lerp_f32(0.36, 0.88, g_norm)),
-                    stop(0.34, white, lerp_f32(0.08, 0.18, g_norm)),
-                    stop(0.68, [56, 189, 248], lerp_f32(0.14, 0.54, g_norm)),
-                    stop(1.0, white, lerp_f32(0.28, 0.64, g_norm)),
+                    stop(0.0, white, lerp_f32(0.18, 0.46, g_norm)),
+                    stop(0.32, white, lerp_f32(0.02, 0.06, g_norm)),
+                    stop(0.68, [56, 189, 248], lerp_f32(0.05, 0.22, g_norm)),
+                    stop(1.0, white, lerp_f32(0.10, 0.26, g_norm)),
                 ],
-                1.5 * border,
+                1.0 * border,
             )
         }
         (_, true) => {
-            c.stroke_geometry_solid(&outer_geo, rgba(navy, 0.14 * alpha), 0.9 * border)?;
             c.stroke_geometry_linear(
                 &inner_geo,
                 diag,
                 &[
-                    stop(0.0, white, lerp_f32(0.65, 1.0, g_norm)),
-                    stop(0.34, white, lerp_f32(0.18, 0.40, g_norm)),
-                    stop(0.66, [125, 211, 252], lerp_f32(0.14, 0.62, g_norm)),
-                    stop(1.0, white, lerp_f32(0.55, 0.94, g_norm)),
+                    stop(0.0, white, lerp_f32(0.36, 0.65, g_norm)),
+                    stop(0.32, white, lerp_f32(0.06, 0.14, g_norm)),
+                    stop(0.66, [125, 211, 252], lerp_f32(0.06, 0.24, g_norm)),
+                    stop(1.0, white, lerp_f32(0.24, 0.48, g_norm)),
                 ],
-                1.5 * border,
+                1.0 * border,
             )
         }
     }
@@ -861,18 +901,23 @@ fn draw_dual_physical_shadow(
     warm_shadow: [u8; 3],
 ) -> Result<()> {
     // (rgb, contact_alpha, contact_dy, contact_spread, ambient_alpha, ambient_dy, ambient_spread)
+    // 克制、柔和的环境阴影，消除发黑、发脏的厚重感。
     let (rgb, c_a, c_dy, c_sp, a_a, a_dy, a_sp) = match (theme.material, theme.is_light) {
-        ("acrylic", false) => ([0, 0, 0], 0.28, 3.0, 4.5, 0.24, 14.0, 15.0),
-        ("acrylic", true) => ([0, 0, 0], 0.07, 2.0, 3.0, 0.08, 11.0, 13.0),
-        ("mica", false) => ([0, 0, 0], 0.22, 2.5, 4.0, 0.22, 13.0, 14.0),
-        ("mica", true) => (navy, 0.06, 2.0, 3.5, 0.07, 12.0, 13.0),
-        ("metal", false) => ([0, 0, 0], 0.36, 4.0, 5.5, 0.32, 18.0, 18.0),
-        ("metal", true) => (navy, 0.13, 3.5, 4.5, 0.13, 15.0, 15.0),
-        ("paper", false) => ([0, 0, 0], 0.32, 2.5, 4.0, 0.28, 14.0, 14.0),
-        ("paper", true) => (warm_shadow, 0.10, 2.0, 3.5, 0.10, 13.0, 13.0),
-        ("obsidian", _) => ([0, 0, 0], 0.40, 3.5, 5.5, 0.36, 20.0, 20.0),
-        (_, false) => ([0, 0, 0], 0.26, 3.0, 4.5, 0.28, 17.0, 18.0),
-        (_, true) => (navy, 0.09, 2.0, 3.0, 0.11, 15.0, 16.0),
+        ("glass", true) => ([17, 19, 27], 0.0, 0.0, 0.0, 0.045, 6.0, 10.0),
+        ("glass", false) => ([0; 3], 0.0, 0.0, 0.0, 0.12, 8.0, 12.0),
+        ("solid", true) => ([17, 19, 27], 0.0, 0.0, 0.0, 0.04, 6.0, 9.0),
+        ("solid", false) => ([0; 3], 0.0, 0.0, 0.0, 0.11, 7.0, 10.0),
+        ("acrylic", false) => ([0, 0, 0], 0.06, 1.5, 2.5, 0.11, 8.0, 11.0),
+        ("acrylic", true) => ([0, 0, 0], 0.02, 1.0, 2.0, 0.04, 6.0, 9.0),
+        ("mica", false) => ([0, 0, 0], 0.05, 1.5, 2.5, 0.10, 7.0, 10.0),
+        ("mica", true) => (navy, 0.02, 1.0, 2.0, 0.035, 6.0, 9.0),
+        ("metal", false) => ([0, 0, 0], 0.09, 2.0, 3.0, 0.14, 9.0, 12.0),
+        ("metal", true) => (navy, 0.04, 1.5, 2.5, 0.055, 7.0, 10.0),
+        ("paper", false) => ([0, 0, 0], 0.08, 1.5, 2.5, 0.12, 7.0, 10.0),
+        ("paper", true) => (warm_shadow, 0.03, 1.0, 2.0, 0.045, 6.0, 9.0),
+        ("obsidian", _) => ([0, 0, 0], 0.10, 2.0, 3.0, 0.16, 10.0, 13.0),
+        (_, false) => ([0, 0, 0], 0.06, 1.5, 2.5, 0.12, 8.0, 12.0),
+        (_, true) => (navy, 0.025, 1.0, 2.0, 0.05, 7.0, 11.0),
     };
 
     let outer = D2D_RECT_F {
@@ -939,7 +984,7 @@ fn draw_shadow_band(
             bottom: b.bottom + dy + sp * 0.70,
         };
         let layer_r = r + sp * 0.58;
-        let la = (total_alpha * (w / sum) * 1.35).clamp(0.0, 1.0);
+        let la = (total_alpha * (w / sum)).clamp(0.0, 1.0);
         if la > 0.0008 {
             let geo: ID2D1Geometry = c.squircle_geometry(layer_b, layer_r, smoothing)?.cast()?;
             c.fill_geometry_solid(&geo, rgba(rgb, la))?;

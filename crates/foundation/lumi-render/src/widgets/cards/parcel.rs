@@ -229,6 +229,21 @@ fn draw_mini_route(
     Ok(())
 }
 
+// 快递服务可能把取件凭证附在时效说明中，整段隐藏以免泄露。
+fn safe_eta(text: &str) -> &str {
+    if ["取件码", "提货码", "取货码", "验证码"].iter().any(|key| text.contains(key)) {
+        "取件信息已隐藏"
+    } else {
+        text.trim()
+    }
+}
+
+#[test]
+fn pickup_codes_never_appear_in_eta() {
+    assert_eq!(safe_eta("今日 17:00 取件码 3-204"), "取件信息已隐藏");
+    assert_eq!(safe_eta(" 今日 17:00 "), "今日 17:00");
+}
+
 pub fn draw(ctx: &WidgetDrawCtx, _cfg: &DesktopWidgets, data: &Data) -> Result<()> {
     let _style = resolve_known_style_variant(PARCEL_WIDGET_INDEX, ctx.style_variant);
     let Some(snap) = data.parcel else {
@@ -337,8 +352,8 @@ fn draw_small(
         ctx.ink(0.92),
     )?;
 
-    let foot = if !cur.eta_hint.trim().is_empty() {
-        format!("{} · {}", stage_text(cur), cur.eta_hint.trim())
+    let foot = if !safe_eta(&cur.eta_hint).is_empty() {
+        format!("{} · {}", stage_text(cur), safe_eta(&cur.eta_hint))
     } else {
         stage_text(cur).to_string()
     };
@@ -429,7 +444,7 @@ fn draw_parcel_row(
     draw_mini_route(ctx, route_left, cy, route_w, item.progress_pct)?;
 
     ctx.canvas.label_right(
-        item.eta_hint.trim(),
+        safe_eta(&item.eta_hint),
         D2D_RECT_F {
             left: row_rect.right - eta_w,
             top: row_rect.top,
@@ -674,7 +689,7 @@ fn draw_medium(
         )?;
     }
     ctx.canvas.label_right(
-        cur.eta_hint.trim(),
+        safe_eta(&cur.eta_hint),
         D2D_RECT_F {
             left: c.right - eta_w,
             top: r2_top,
@@ -906,7 +921,7 @@ fn draw_square(
         )?;
     }
     ctx.canvas.label_right(
-        cur.eta_hint.trim(),
+        safe_eta(&cur.eta_hint),
         D2D_RECT_F {
             left: c.right - eta_w,
             top: r2_top,
