@@ -1,7 +1,7 @@
 [package]
 name = "plugin-snap-translate"
-version = "0.3.0"
-metadata.lumi.package-source = "57b4453cd25ec68dcff37aebecc0d261cf3b1c21a8686ff26c30ff6b1c56507f"
+version = "0.3.1"
+metadata.lumi.package-source = "f1c0ee1433b5bbbdcb47638251b3ba57e628720f25c3dbb4ce5d20491ab3efeb"
 edition = "2021"
 description = "Lumi 译影：快捷截图提字、原位覆盖译文、中英快译与对照回复 Sidecar 插件"
 

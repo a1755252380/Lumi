@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "netguard",
   "name": "静界",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "kind": "sidecar",
   "autostart": false,
   "runtime": "Sidecar",

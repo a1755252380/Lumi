@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "tarot",
   "name": "星语",
-  "version": "1.1.10",
+  "version": "1.1.11",
   "kind": "sidecar",
   "autostart": false,
   "runtime": "Sidecar",

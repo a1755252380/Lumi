@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "wallpaper",
   "name": "光影随行",
-  "version": "3.0.8",
+  "version": "3.0.9",
   "kind": "sidecar",
   "autostart": false,
   "runtime": "Sidecar",
