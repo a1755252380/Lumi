@@ -1,8 +1,6 @@
 use crate::{ChatState, CompanionChat, Theme, native};
-use lumi_core::{
-    settings_ipc::{
-        CHAT_DOCK, CHAT_DOCK_RELEASE, CHAT_FACE, ChatDockLayout, ChatFaceSync, HOST_CLASS,
-    },
+use lumi_core::settings_ipc::{
+    CHAT_DOCK, CHAT_DOCK_RELEASE, CHAT_FACE, ChatDockLayout, ChatFaceSync, HOST_CLASS,
 };
 use slint::{ComponentHandle, PhysicalPosition, PhysicalSize};
 use std::{
@@ -150,6 +148,7 @@ pub(super) fn bind(ui: &CompanionChat, attempts: u8) {
         return;
     };
     native::apply_rounded_corners(ui.window());
+    watch_display(hwnd);
     // SAFETY: 在窗口所属线程安装，不向系统借出 Rust 指针。
     let msg = unsafe { RegisterWindowMessageW(CHAT_DOCK) };
     let face_msg = unsafe { RegisterWindowMessageW(CHAT_FACE) };
@@ -208,6 +207,112 @@ pub(super) fn bind(ui: &CompanionChat, attempts: u8) {
     }
 }
 
+// 显示拓扑变化后，系统可能留下已断开副屏的旧坐标。只移动越界窗口，绝不抢焦点。
+fn fit_position(
+    pos: PhysicalPosition,
+    size: PhysicalSize,
+    area: windows::Win32::Foundation::RECT,
+) -> PhysicalPosition {
+    PhysicalPosition::new(
+        pos.x
+            .clamp(area.left, area.left.max(area.right - size.width as i32)),
+        pos.y
+            .clamp(area.top, area.top.max(area.bottom - size.height as i32)),
+    )
+}
+pub(super) fn watch_settings(ui: &crate::SettingsCenter, attempts: u8) {
+    // 首次 show 时 Winit 仍可能没有创建 HWND，与独立轻语共用同样的短期重试策略。
+    if let Some(hwnd) = native::hwnd(ui.window()) {
+        watch_display(hwnd);
+    } else if attempts > 0 {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(32), move || {
+            if let Some(ui) = weak.upgrade() {
+                watch_settings(&ui, attempts - 1);
+            }
+        });
+    }
+}
+fn watch_display(hwnd: HWND) {
+    // SAFETY: 仅在窗口所属 UI 线程安装，无外借数据。系统销毁窗口时清除子类。
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(display_message), 1, 0);
+    }
+}
+unsafe extern "system" fn display_message(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    // SAFETY: 先让 Winit 处理 DPI 建议尺寸，之后读取实际物理像素。岛内动画由宿主定位。
+    unsafe {
+        let result = DefSubclassProc(hwnd, msg, wp, lp);
+        if matches!(msg, WM_DISPLAYCHANGE | WM_DPICHANGED)
+            && !ISLAND_FRAME.get()
+            && IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+            && !IsZoomed(hwnd).as_bool()
+        {
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let mut rect = windows::Win32::Foundation::RECT::default();
+            if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info)
+                .as_bool()
+                && GetWindowRect(hwnd, &mut rect).is_ok()
+            {
+                let pos = PhysicalPosition::new(rect.left, rect.top);
+                let size = PhysicalSize::new(
+                    (rect.right - rect.left) as u32,
+                    (rect.bottom - rect.top) as u32,
+                );
+                let target = fit_position(pos, size, info.rcWork);
+                if target != pos {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND::default(),
+                        target.x,
+                        target.y,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                    );
+                }
+            }
+        }
+        result
+    }
+}
+#[cfg(test)]
+#[test]
+fn left_display_and_dpi_bounds() {
+    let area = windows::Win32::Foundation::RECT {
+        left: -1920,
+        top: 9,
+        right: 0,
+        bottom: 1049,
+    };
+    let size = slint::LogicalSize::new(426., 636.).to_physical(1.5);
+    assert_eq!(
+        fit_position(PhysicalPosition::new(-50, 300), size, area),
+        PhysicalPosition::new(-639, 95)
+    );
+    assert_eq!(
+        fit_position(PhysicalPosition::new(-3000, -500), size, area),
+        PhysicalPosition::new(-1920, 9)
+    );
+    assert_eq!(
+        fit_position(PhysicalPosition::new(-900, 50), size, area),
+        PhysicalPosition::new(-900, 50)
+    );
+}
 fn pop_out(ui: &CompanionChat, hwnd: HWND) {
     ui.set_docked(false);
     native::set_topmost(ui.window(), ui.global::<ChatState>().get_pinned());
@@ -226,13 +331,7 @@ fn pop_out(ui: &CompanionChat, hwnd: HWND) {
     if unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) }
         .as_bool()
     {
-        let area = info.rcWork;
-        target.x = target
-            .x
-            .clamp(area.left, area.left.max(area.right - size.width as i32));
-        target.y = target
-            .y
-            .clamp(area.top, area.top.max(area.bottom - size.height as i32));
+        target = fit_position(target, size, info.rcWork);
     }
     ui.window().set_size(size);
     ui.window().set_position(target);

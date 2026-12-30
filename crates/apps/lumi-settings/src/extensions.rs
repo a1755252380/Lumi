@@ -2034,6 +2034,8 @@ fn dispatch_panels(
 pub(crate) fn request(operation: &str, params: Value) -> io::Result<Value> {
     let (method, timeout) = match operation {
         "ai_policy" => ("extensions.ai_policy", Duration::from_secs(6)),
+        "assistant_windows" => ("extensions.assistant_windows", Duration::from_secs(6)),
+        "assistant_open" => ("extensions.assistant_open", Duration::from_secs(6)),
         "list" => ("extensions.list", Duration::from_secs(6)),
         "scan" => ("extensions.scan", Duration::from_secs(6)),
         "reload" => ("extensions.reload", Duration::from_secs(10)),

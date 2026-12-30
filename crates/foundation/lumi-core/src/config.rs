@@ -3462,6 +3462,16 @@ impl AppConfig {
         Ok(true)
     }
 
+    /// 助手仅改主配置。与普通保存共用写锁，在锁内重新校验预览，绝不回写 Dock 子文件。
+    pub fn save_assistant(&self, path: &Path, expected: &Self) -> ConfigResult<()> {
+        let _guard = dock_reset::access(path, true)?;
+        if Self::load_unlocked(path)? != *expected || self.dock.bars != expected.dock.bars {
+            return Err("设置已变化，请重新预览".into());
+        }
+        self.migrate_inline_docks(path)?;
+        self.save_dock_index(path)
+    }
+
     pub fn save(&self, path: &Path) -> ConfigResult<()> {
         let _guard = dock_reset::access(path, true)?;
         self.salary.validate()?;

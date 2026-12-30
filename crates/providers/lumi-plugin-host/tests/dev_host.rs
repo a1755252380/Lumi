@@ -19,6 +19,62 @@ const WAIT: Duration = Duration::from_secs(12);
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
+        Some("--assistant-desktop-test") => {
+            // 仅显式实机验收使用。测试脚本创建独立临时目录，绝不连接已安装宿主。
+            let root = std::path::PathBuf::from(args.next().ok_or("missing test directory")?);
+            if !root.join(".assistant-desktop-test").is_file() {
+                return Err("missing isolated test marker".into());
+            }
+            let endpoint = format!(r"\\.\pipe\lumi-desktop-test-{}", std::process::id());
+            let _host = DevHost::start_at(root, &endpoint)?;
+            for input in io::stdin().lines() {
+                let input = input?;
+                let Some((op, id)) = input.split_once(' ') else {
+                    break;
+                };
+                let discover = || {
+                    call(
+                        &endpoint,
+                        "extensions.assistant_windows",
+                        json!({"name":id}),
+                    )
+                };
+                let result = (|| -> io::Result<Value> {
+                    let preview = discover()?["windows"][0].clone();
+                    if op == "discover" {
+                        return Ok(json!(preview["id"] == id));
+                    }
+                    if preview["id"] != id {
+                        return Err(io::Error::other("plugin unavailable"));
+                    }
+                    let open = || call(&endpoint, "extensions.assistant_open", preview.clone());
+                    match op {
+                        "open" => {
+                            let queued = open()?["queued"] == true;
+                            Ok(json!(queued && open().is_err()))
+                        }
+                        "stop" => {
+                            call(&endpoint, "extensions.stop", json!({"id":id}))?;
+                            let hidden = discover()?["windows"] == json!([]);
+                            call(&endpoint, "extensions.reload", json!({"id":id}))?;
+                            // 不能重新申请票据再测旧票据，否则会掩盖停用时没有撤权的问题。
+                            wait_until(|| {
+                                call(&endpoint, "extensions.list", json!({})).ok().filter(|v| {
+                                    v["entries"].as_array().is_some_and(|entries| {
+                                        entries.iter().any(|e| e["id"] == id && e["state"] == "running")
+                                    })
+                                })
+                            });
+                            let revoked = open().is_err();
+                            call(&endpoint, "extensions.stop", json!({"id":id}))?;
+                            Ok(json!(hidden && revoked))
+                        }
+                        _ => Err(io::Error::other("invalid test operation")),
+                    }
+                })();
+                println!("desktop-test {:?}", result);
+            }
+        }
         Some("--standalone-host") => {
             let root = args.next().unwrap().into();
             let endpoint = args.next().unwrap();
@@ -41,6 +97,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         _ => {
+            assistant_window()?;
             managed_plugins()?;
             if let Some(package) = std::env::var_os("AETHER_TEST_SALARY_PACKAGE") {
                 salary_smoke(Path::new(&package))?;
@@ -334,6 +391,13 @@ fn receive_fixture(client: &mut Client, directory: &Path, tag: &str, timeout: Du
     loop {
         let message = client.receive(timeout)?;
         if let Message::Call(call) = &message {
+            if call.method == rpc::PANEL_OPEN_STANDALONE {
+                assert!(tag.starts_with("fixture-window-"));
+                assert!(call.id.is_none());
+                assert_eq!(call.params, json!({}));
+                fs::write(directory.join(format!("{tag}.window")), "empty")?;
+                continue;
+            }
             if call.method == lumi_sdk::surface::CHANGED {
                 assert!(tag.starts_with("fixture-1-"));
                 assert!(call.id.is_none());
@@ -465,6 +529,41 @@ fn plugin() -> io::Result<()> {
             _ => client.reject(request, -32601, "unknown method")?,
         }
     }
+}
+
+// 真实管道和独立进程，测试插件只写接收标记，不弹窗口。
+fn assistant_window() -> Result<(), Box<dyn std::error::Error>> {
+    let exe = std::env::current_exe()?;
+    let root = tempfile::tempdir_in(exe.parent().unwrap())?;
+    let id = "fixture-window";
+    let directory = root.path().join("plugins").join(id);
+    fs::create_dir_all(&directory)?;
+    let filename = "plugin-fixture-window.exe";
+    fs::hard_link(&exe, directory.join(filename))?;
+    fs::write(directory.join("manifest.json"), serde_json::to_vec(&json!({
+        "manifest_version":1,"id":id,"name":"测试窗口","version":"1.0.0",
+        "kind":"sidecar","autostart":false,"entry":filename,"protocol":{"min":1,"max":1},
+        "capabilities":[rpc::STANDALONE_WINDOW_CAPABILITY],
+        "settings_schema":[{"key":"label","label":"Label","type":"text","default":"first"}],
+        "slots":[{"id":"exclusive","mode":"exclusive","group":"sample","template":"status"}]
+    }))?)?;
+    let endpoint = format!(r"\\.\pipe\lumi-window-test-{}", std::process::id());
+    let _host = DevHost::start_at(root.path().to_owned(), &endpoint)?;
+    let discover = || call(&endpoint, "extensions.assistant_windows", json!({"name":"测试窗口"}));
+    let preview = discover()?["windows"][0].clone();
+    assert_eq!(preview["id"], id);
+    assert!(marker(&directory, id, "ready", "first").is_none());
+    let open = || call(&endpoint, "extensions.assistant_open", preview.clone());
+    assert_eq!(open()?["queued"], true);
+    wait_until(|| marker(&directory, id, "window", "empty"));
+    wait_until(|| marker(&directory, id, "ready", "first"));
+    assert!(open().is_err());
+    let second = discover()?["windows"][0].clone();
+    call(&endpoint, "extensions.stop", json!({"id":id}))?;
+    assert!(call(&endpoint, "extensions.assistant_open", second).is_err());
+    assert_eq!(discover()?["windows"], json!([]));
+    println!("assistant: installed on-demand window, empty payload, replay and revocation passed");
+    Ok(())
 }
 
 fn managed_plugins() -> Result<(), Box<dyn std::error::Error>> {

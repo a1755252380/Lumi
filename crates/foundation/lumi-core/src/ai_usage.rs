@@ -16,10 +16,11 @@ pub enum UsageKind {
     L3,
     Summary,
     ConnectionTest,
+    Assistant,
 }
 
 impl UsageKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Chat,
         Self::ImportAnalysis,
         Self::LineGen,
@@ -27,6 +28,7 @@ impl UsageKind {
         Self::L3,
         Self::Summary,
         Self::ConnectionTest,
+        Self::Assistant,
     ];
 
     pub const fn index(self) -> usize {
@@ -38,6 +40,7 @@ impl UsageKind {
             Self::L3 => 4,
             Self::Summary => 5,
             Self::ConnectionTest => 6,
+            Self::Assistant => 7,
         }
     }
 
@@ -50,6 +53,7 @@ impl UsageKind {
             Self::L3 => "L3 实时",
             Self::Summary => "对话摘要",
             Self::ConnectionTest => "渠道测试",
+            Self::Assistant => "轻语指令解析",
         }
     }
 }

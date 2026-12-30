@@ -89,7 +89,7 @@ struct Route {
 }
 impl Route {
     fn resolve(cfg: &AppConfig) -> Result<Self, String> {
-        let ai = cfg.island.bubble_ai.for_task(AiTask::Persona)?;
+        let ai = cfg.island.bubble_ai.for_task(AiTask::Persona).unwrap_or_default();
         let identity = cfg.chat_identity();
         Ok(Self {
             id: identity.id.into(),
@@ -154,8 +154,11 @@ struct TimelineItem {
     from_bubble: bool,
 }
 
+mod assistant;
+
 #[derive(Default)]
 struct Session {
+    local: assistant::Local,
     route: Option<Route>,
     turns: Vec<(String, String)>,
     times: Vec<i64>,
@@ -189,6 +192,7 @@ impl Session {
         self.next_id
     }
     fn reset(&mut self) {
+        self.local = Default::default();
         self.epoch += 1;
         self.turns.clear();
         self.times.clear();
@@ -365,10 +369,6 @@ struct Profile {
 fn load() -> Result<(AppConfig, Profile), String> {
     let path = AppConfig::path().map_err(|_| "找不到配置文件")?;
     let cfg = AppConfig::load(&path).map_err(|_| "无法读取已保存的设置，请检查配置后重试")?;
-    // 未配置模型或 API Key 时直接拦截，避免进入可输入状态后发送失败影响体验。
-    AiService::for_task(&cfg.island.bubble_ai, AiTask::Persona).map_err(|err| {
-        format!("未配置可用 AI 模型，请先前往「AI 调度」完成配置（{err}）")
-    })?;
     let route = Route::resolve(&cfg)?;
     let dark = match cfg.island.theme_mode.as_str() {
         "light" => false,
@@ -458,6 +458,9 @@ fn request(
             .is_none_or(|r| r.id != profile.route.id)
     {
         return loaded(profile);
+    }
+    if let Err(e) = AiService::for_task(&cfg.island.bubble_ai, AiTask::Persona) {
+        return ResultView::Failed(format!("普通聊天请先在「AI 调度」配置模型（{e}），本机任务仍可用。"));
     }
     let mprof = model_profile(&profile.route.model);
     let system = build_companion_system_prompt(
@@ -665,6 +668,8 @@ fn sync_memory<H: ChatHost>(ui: &H, s: &Session) {
 
 fn restore<H: ChatHost>(ui: &H, s: &mut Session) {
     s.reset();
+    ui.chat().set_assistant(Default::default());
+    assistant::sync_ui(ui, s);
     ui.chat().invoke_reset_plan();
     ui.chat().set_plan_hint(Default::default());
     ui.chat().set_plan_notice(Default::default());
@@ -682,7 +687,7 @@ fn restore<H: ChatHost>(ui: &H, s: &mut Session) {
 }
 
 // 每次只允许一个提交。写入成功后才更新开关与记忆，失败保持原版本和编辑内容。
-fn persist<H: ChatHost>(ui: &H, state: &Shared, v: Vault, op: &'static str) {
+fn persist<H: ChatHost>(ui: &H, state: &Shared, mut v: Vault, op: &'static str) {
     ui.chat().set_saving(true);
     let weak = ui.as_weak();
     let state = state.clone();
@@ -701,6 +706,19 @@ fn persist<H: ChatHost>(ui: &H, state: &Shared, v: Vault, op: &'static str) {
             }
             let mut s = state.lock().unwrap();
             s.vault = v;
+            if op == "assistant-pref" {
+                ui.chat().set_draft(Default::default());
+                assistant::sync_ui(&ui, &s);
+                ui.chat().set_assistant("已更新当前人格的助手偏好。输入「助手设置」可查看。".into());
+            }
+            if op == "assistant-learning" || op == "assistant-tip-shown" || op == "assistant-tip-rejected" {
+                assistant::sync_ui(&ui, &s);
+                return;
+            }
+            if op == "assistant" {
+                ui.chat().set_draft(Default::default());
+                ui.chat().set_assistant("已更新当前人格的加密资料。".into());
+            }
             if op == "plan" {
                 ui.chat().invoke_reset_plan();
                 ui.chat().set_plan_notice(Default::default());
@@ -881,6 +899,7 @@ fn memory_action<H: ChatHost>(ui: &H, state: &Shared, op: &str, index: i32) {
     }
     let mut s = state.lock().unwrap();
     if op == "private" {
+        ui.chat().set_assistant(Default::default());
         s.private = !s.private;
         restore(ui, &mut s);
         ui.chat().set_draft(Default::default());
@@ -1031,13 +1050,16 @@ fn apply<H: ChatHost>(ui: &H, session: &Shared, id: u64, question: String, resul
     ui.chat().set_status_text("随时在呢".into());
     match result {
         ResultView::Loaded(profile, data) => {
+            ui.chat().set_assistant(Default::default());
             let outcome = s.switch(profile.route.clone());
             match outcome {
                 SwitchOutcome::Unchanged | SwitchOutcome::ModelHotSwapped => {
                     // 若独立窗/灵动岛已写入新对话或记忆且当前不在临时模式，静默同步磁盘最新记录，保留草稿。
                     if !s.private
                         && let Ok(disk_vault) = data
-                        && (disk_vault.current.turns != s.vault.current.turns
+                        && (disk_vault.revision != s.vault.revision
+                            || disk_vault.current.turns != s.vault.current.turns
+                            || disk_vault.memos != s.vault.memos
                             || disk_vault.facts.len() != s.vault.facts.len()
                             || disk_vault.agenda.items.len() != s.vault.agenda.items.len()
                             || disk_vault.archive.len() != s.vault.archive.len())
@@ -1068,6 +1090,7 @@ fn apply<H: ChatHost>(ui: &H, session: &Shared, id: u64, question: String, resul
                     }
                 }
             }
+            assistant::refresh_proactive_tip(ui, session, &s);
             drop(s);
             sync_island_bubbles(ui, session);
         }
@@ -1246,6 +1269,24 @@ fn action_with_archive<H: ChatHost>(
     }
     let mut s = state.lock().unwrap();
     match action {
+        "assistant-close" => {
+            ui.chat().set_assistant(Default::default());
+            s.local = Default::default();
+            assistant::sync_ui(ui, &s);
+            return;
+        }
+        "assistant-tip:adopt" => {
+            assistant::handle_tip_action(ui, state, &mut s, "adopt");
+            return;
+        }
+        "assistant-tip:reject" => {
+            assistant::handle_tip_action(ui, state, &mut s, "reject");
+            return;
+        }
+        cmd if cmd.starts_with("assistant:") && ui.chat().get_ready() && !ui.chat().get_pending() => {
+            assistant::dispatch(ui, state, &mut s, &cmd[10..], true);
+            return;
+        }
         "close-archive" => {
             ui.chat().set_archive_body(Default::default());
             ui.chat().set_preview(Default::default());
@@ -1342,6 +1383,7 @@ fn action_with_archive<H: ChatHost>(
         }
         "reset" | "stop" => {
             if action == "reset" {
+                ui.chat().set_assistant(Default::default());
                 s.reset();
                 ui.chat().set_draft(Default::default());
                 ui.chat().set_lines(Default::default());
@@ -1371,6 +1413,9 @@ fn action_with_archive<H: ChatHost>(
     } else {
         String::new()
     };
+    if action == "send" && reviewed.is_none() && assistant::dispatch(ui, state, &mut s, &q, false) {
+        return;
+    }
     let wire_q = if let Some((_, sender, text)) = &s.pending_quote {
         if action == "send" && !q.is_empty() {
             format!("（引用 {sender}：{text}）\n{q}")
@@ -1905,6 +1950,45 @@ fn bind_core<H: ChatHost>(ui: &H, state: &Shared) {
     });
     let weak = ui.as_weak();
     let session = state.clone();
+    ui.chat().on_assistant_plan_submit(move |rem, when, todo| {
+        if let Some(ui) = weak.upgrade() {
+            let mut s = session.lock().unwrap();
+            assistant::handle_plan_submit(
+                &ui,
+                &session,
+                &mut s,
+                rem.as_str(),
+                when.as_str(),
+                todo.as_str(),
+            );
+        }
+    });
+    let weak = ui.as_weak();
+    let session = state.clone();
+    ui.chat().on_assistant_plan_action(move |op| {
+        if let Some(ui) = weak.upgrade() {
+            let mut s = session.lock().unwrap();
+            assistant::handle_plan_action(&ui, &session, &mut s, op.as_str());
+        }
+    });
+    let weak = ui.as_weak();
+    let session = state.clone();
+    ui.chat().on_assistant_pref_save(move |minutes| {
+        if let Some(ui) = weak.upgrade() {
+            let mut s = session.lock().unwrap();
+            assistant::handle_pref_save(&ui, &session, &mut s, minutes.as_str());
+        }
+    });
+    let weak = ui.as_weak();
+    let session = state.clone();
+    ui.chat().on_assistant_pref_action(move |op| {
+        if let Some(ui) = weak.upgrade() {
+            let mut s = session.lock().unwrap();
+            assistant::handle_pref_action(&ui, &session, &mut s, op.as_str());
+        }
+    });
+    let weak = ui.as_weak();
+    let session = state.clone();
     ui.chat().on_memory_action(move |cmd, index| {
         if let Some(ui) = weak.upgrade() {
             memory_action(&ui, &session, cmd.as_str(), index);
@@ -1948,6 +2032,7 @@ fn bind_core<H: ChatHost>(ui: &H, state: &Shared) {
 
 /// 在设置中心进程内绑定内嵌陪伴聊天页，按需在切入「陪伴聊天」页时加载与同步。
 pub(crate) fn bind_embedded(ui: &SettingsCenter) {
+    window::watch_settings(ui, 60);
     let state = Shared::default();
     bind_core(ui, &state);
 }
@@ -2125,6 +2210,19 @@ mod tests {
             ),
         );
         render("chat-empty", 544, 720);
+        ui.chat().set_assistant("#1 关火 · 运行中 14:20 · 剩余 1200 秒\n已存本机 · 仅 Lumi 运行且电脑唤醒时即时提醒。".into());
+        ui.chat().set_assistant_state("运行中".into());
+        render("assistant-receipt", 426, 636);
+        render("assistant-narrow", 340, 460);
+        ui.chat().set_assistant_state(Default::default());
+        ui.chat().set_assistant("任务与提醒 · 选择任务进行管理".into());
+        ui.chat().set_assistant_rows(slint::ModelRc::new(slint::VecModel::from(vec![
+            slint::SharedString::from("#1 关火 · 运行中 14:20 · 剩余 1200 秒"),
+            slint::SharedString::from("#2 取快递 · 待处理 13:20"),
+        ])));
+        render("assistant-list", 426, 636);
+        ui.chat().set_assistant_rows(Default::default());
+        ui.chat().set_assistant(Default::default());
         let closed = std::rc::Rc::new(std::cell::Cell::new(false));
         let clicked = closed.clone();
         ui.chat().on_close_window(move || clicked.set(true));

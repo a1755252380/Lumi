@@ -381,6 +381,9 @@ pub fn map_legacy_clock_style(style: &str) -> (&str, Option<WidgetSizeClass>) {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Todo {
+    /// 列表按只追加的组件槽位区分。旧数据首次关联时分配标识，改名或排序不改变身份。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub text: String,
     pub done: bool,
 }
@@ -1076,6 +1079,7 @@ mod tests {
         c.todos.push(Todo {
             text: "验收".into(),
             done: true,
+            ..Default::default()
         });
         assert_eq!(
             toml::from_str::<DesktopWidgets>(&toml::to_string(&c).unwrap()).unwrap(),

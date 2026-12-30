@@ -453,7 +453,7 @@ mod tests {
         };
         let server = thread::spawn(move || {
             let mut bodies = Vec::new();
-            for index in 0..5 {
+            for index in 0..6 {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -472,7 +472,7 @@ mod tests {
                 let mut body = vec![0; size.unwrap()];
                 reader.read_exact(&mut body).unwrap();
                 bodies.push(serde_json::from_slice::<Value>(&body).unwrap());
-                let reply = if index == 2 {
+                let reply = if index == 2 || index == 5 {
                     r#"{"choices":[{"message":{"content":{"result":42}}}],"usage":{"prompt_tokens":3,"completion_tokens":1}}"#
                 } else {
                     r#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":3,"completion_tokens":1}}"#
@@ -530,9 +530,21 @@ mod tests {
                 .unwrap_err()
                 .contains("频繁")
         );
+        let assistant = UsageKind::Assistant;
+        let previous = global().snapshot().stats(assistant);
+        let parsed = service.generate_json("timer", "one minute", AiOptions::new(assistant, 64, 5000)).unwrap();
+        assert_eq!(parsed, json!({"result":42}));
+        let current = global().snapshot().stats(assistant);
+        assert_eq!(current.requests, previous.requests + 1);
+        assert_eq!(current.counted_tokens(), previous.counted_tokens() + 4);
         let daily = crate::ai_usage::shared::today().unwrap();
+        assert_eq!(daily.sources[assistant.label()].tokens, 4);
         assert_eq!(daily.sources["plugin:example.mock"].tokens, 4);
         let bodies = server.join().unwrap();
+        assert_eq!(
+            bodies[5]["messages"],
+            json!([{"role":"system","content":"timer"},{"role":"user","content":"one minute"}])
+        );
         assert_eq!(
             bodies[4]["messages"],
             json!([{"role":"system","content":"plugin"},{"role":"user","content":"input"}])

@@ -179,6 +179,35 @@ component LumiMascot inherits Rectangle {
 }
 
 export global ChatState {
+    in property <string> assistant;
+    in property <[string]> assistant-rows;
+    in property <string> assistant-state;
+    in property <bool> assistant-confirm;
+    // P15 两步计划（提醒 + 待办）
+    in property <bool> assistant-plan-open;
+    in property <int> assistant-plan-phase;
+    in-out property <string> assistant-plan-reminder;
+    in-out property <string> assistant-plan-when;
+    in property <string> assistant-plan-reminder-status;
+    in-out property <string> assistant-plan-todo;
+    in property <string> assistant-plan-todo-status;
+    in property <string> assistant-plan-receipt;
+    in property <bool> assistant-plan-can-undo-reminder;
+    in property <bool> assistant-plan-can-undo-todo;
+    callback assistant-plan-submit(string, string, string);
+    callback assistant-plan-action(string);
+    // P16 当前人格专注偏好
+    in property <bool> assistant-pref-open;
+    in-out property <string> assistant-pref-minutes;
+    in property <string> assistant-pref-basis;
+    in property <bool> assistant-pref-learn;
+    in property <bool> assistant-pref-suggest;
+    in property <bool> assistant-pref-local;
+    in property <bool> assistant-pref-no-plugins;
+    callback assistant-pref-save(string);
+    callback assistant-pref-action(string);
+    // P17 低打扰本机主动建议
+    in property <string> assistant-tip;
     in-out property <bool> close-after-save;
     in property <string> persona: "Lumi · 微光";
     in property <string> channel: "正在加载已保存的人格和渠道…";
@@ -1399,7 +1428,7 @@ export component CompanionChatView inherits Rectangle {
                 }
             }
 
-            if ChatState.lines.length == 0 && !ChatState.pending && ChatState.ready: VerticalLayout {
+            if ChatState.lines.length == 0 && ChatState.assistant == "" && !ChatState.pending && ChatState.ready: VerticalLayout {
                 padding: 28px;
                 alignment: center;
                 spacing: 10px;
@@ -1747,6 +1776,360 @@ export component CompanionChatView inherits Rectangle {
             QuietButton { width: Theme.row-height * 2.5; label: "查看约定"; activated => { ChatState.managing = true; ChatState.action("close-archive"); } }
             QuietButton { width: Theme.row-height * 1.6; label: "收起"; activated => { ChatState.plan-notice = ""; ChatState.plan-hint = ""; } }
         }
+        if ChatState.ready && !ChatState.managing && !ChatState.temporary && ChatState.assistant-tip != "": Rectangle {
+            background: root.accent-soft-c;
+            border-width: 1px;
+            border-color: root.divider-bg;
+            HorizontalLayout {
+                padding: Theme.item-gap;
+                spacing: Theme.item-gap;
+                alignment: start;
+                Text {
+                    text: ChatState.assistant-tip;
+                    color: root.fg-primary;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.hint-size;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                QuietButton {
+                    height: 28px;
+                    label: "设为默认";
+                    activated => { ChatState.action("assistant-tip:adopt"); }
+                }
+                QuietButton {
+                    height: 28px;
+                    label: "暂时不用";
+                    ghost: true;
+                    activated => { ChatState.action("assistant-tip:reject"); }
+                }
+            }
+        }
+        if ChatState.ready && !ChatState.managing && ChatState.assistant-plan-open: Rectangle {
+            background: root.surface-bg;
+            border-width: 1px;
+            border-color: root.divider-bg;
+            VerticalLayout {
+                padding: Theme.item-gap;
+                spacing: Theme.item-gap;
+                HorizontalLayout {
+                    spacing: Theme.item-gap;
+                    Text {
+                        text: "两步计划 · 提醒与待办";
+                        color: root.fg-primary;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.body-size;
+                        font-weight: 600;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    QuietButton {
+                        height: 26px;
+                        label: "收起";
+                        ghost: true;
+                        activated => { ChatState.assistant-plan-action("cancel"); }
+                    }
+                }
+                Text {
+                    text: "仅本机处理，不产生模型费用。提醒失败时停止，已成功的步骤会保留，可单独撤销。";
+                    color: root.fg-muted;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.hint-size;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: Theme.item-gap;
+                    Text {
+                        width: 44px;
+                        text: "01 提醒";
+                        color: root.fg-secondary;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.hint-size;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 28px;
+                        border-radius: 7px;
+                        border-width: 1px;
+                        border-color: root.divider-bg;
+                        background: root.accent-soft-c;
+                        TextInput {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.hint-size;
+                            color: ChatState.assistant-plan-phase >= 1 ? root.fg-muted : root.fg-primary;
+                            enabled: ChatState.assistant-plan-phase < 1 && !ChatState.pending;
+                            text <=> ChatState.assistant-plan-reminder;
+                        }
+                    }
+                    Rectangle {
+                        width: 112px;
+                        height: 28px;
+                        border-radius: 7px;
+                        border-width: 1px;
+                        border-color: root.divider-bg;
+                        background: root.accent-soft-c;
+                        TextInput {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.hint-size;
+                            color: ChatState.assistant-plan-phase >= 1 ? root.fg-muted : root.fg-primary;
+                            enabled: ChatState.assistant-plan-phase < 1 && !ChatState.pending;
+                            text <=> ChatState.assistant-plan-when;
+                        }
+                    }
+                    Text {
+                        width: 44px;
+                        text: ChatState.assistant-plan-reminder-status;
+                        color: root.fg-secondary;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.hint-size;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.item-gap;
+                    Text {
+                        width: 44px;
+                        text: "02 待办";
+                        color: root.fg-secondary;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.hint-size;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 28px;
+                        border-radius: 7px;
+                        border-width: 1px;
+                        border-color: root.divider-bg;
+                        background: root.accent-soft-c;
+                        TextInput {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.hint-size;
+                            color: ChatState.assistant-plan-phase >= 2 ? root.fg-muted : root.fg-primary;
+                            enabled: ChatState.assistant-plan-phase < 2 && !ChatState.pending;
+                            text <=> ChatState.assistant-plan-todo;
+                        }
+                    }
+                    Text {
+                        width: 44px;
+                        text: ChatState.assistant-plan-todo-status;
+                        color: root.fg-secondary;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.hint-size;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+                if ChatState.assistant-plan-receipt != "": Text {
+                    text: ChatState.assistant-plan-receipt;
+                    color: root.fg-secondary;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.hint-size;
+                    wrap: word-wrap;
+                }
+                if !ChatState.pending: HorizontalLayout {
+                    height: 28px;
+                    spacing: Theme.item-gap;
+                    if ChatState.assistant-plan-phase < 2: QuietButton {
+                        label: ChatState.assistant-plan-phase == 1 ? "只重试待办" : "确认两步";
+                        activated => {
+                            ChatState.assistant-plan-submit(
+                                ChatState.assistant-plan-reminder,
+                                ChatState.assistant-plan-when,
+                                ChatState.assistant-plan-todo
+                            );
+                        }
+                    }
+                    if ChatState.assistant-plan-can-undo-reminder: QuietButton {
+                        label: "撤销提醒";
+                        activated => { ChatState.assistant-plan-action("undo-reminder"); }
+                    }
+                    if ChatState.assistant-plan-can-undo-todo: QuietButton {
+                        label: "撤销待办";
+                        activated => { ChatState.assistant-plan-action("undo-todo"); }
+                    }
+                }
+            }
+        }
+        if ChatState.ready && !ChatState.managing && !ChatState.temporary && ChatState.assistant-pref-open: Rectangle {
+            background: root.surface-bg;
+            border-width: 1px;
+            border-color: root.divider-bg;
+            VerticalLayout {
+                padding: Theme.item-gap;
+                spacing: Theme.item-gap;
+                HorizontalLayout {
+                    spacing: Theme.item-gap;
+                    Text {
+                        text: "当前人格 · 专注偏好";
+                        color: root.fg-primary;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.body-size;
+                        font-weight: 600;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    QuietButton {
+                        height: 26px;
+                        label: "收起";
+                        ghost: true;
+                        activated => { ChatState.assistant-pref-action("close"); }
+                    }
+                }
+                Text {
+                    text: ChatState.assistant-pref-basis;
+                    color: root.fg-secondary;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.hint-size;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: Theme.item-gap;
+                    Text {
+                        text: "默认时长";
+                        color: root.fg-secondary;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.hint-size;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 68px;
+                        height: 28px;
+                        border-radius: 7px;
+                        border-width: 1px;
+                        border-color: root.divider-bg;
+                        background: root.accent-soft-c;
+                        TextInput {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.hint-size;
+                            color: root.fg-primary;
+                            enabled: !ChatState.saving;
+                            text <=> ChatState.assistant-pref-minutes;
+                        }
+                    }
+                    Text {
+                        text: "分钟";
+                        color: root.fg-secondary;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.hint-size;
+                        vertical-alignment: center;
+                    }
+                    QuietButton {
+                        height: 28px;
+                        label: "保存";
+                        activated => { ChatState.assistant-pref-save(ChatState.assistant-pref-minutes); }
+                    }
+                    QuietButton {
+                        height: 28px;
+                        label: "清除偏好";
+                        ghost: true;
+                        activated => { ChatState.assistant-pref-action("clear"); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.item-gap;
+                    height: 28px;
+                    QuietButton {
+                        label: ChatState.assistant-pref-learn ? "学习时长：开" : "学习时长：关";
+                        ghost: !ChatState.assistant-pref-learn;
+                        activated => { ChatState.assistant-pref-action("toggle-learn"); }
+                    }
+                    QuietButton {
+                        label: ChatState.assistant-pref-suggest ? "主动建议：开" : "主动建议：关";
+                        ghost: !ChatState.assistant-pref-suggest;
+                        activated => { ChatState.assistant-pref-action("toggle-suggest"); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.item-gap;
+                    height: 28px;
+                    QuietButton {
+                        label: ChatState.assistant-pref-local ? "仅本机：开" : "仅本机：关";
+                        ghost: !ChatState.assistant-pref-local;
+                        activated => { ChatState.assistant-pref-action("toggle-local"); }
+                    }
+                    QuietButton {
+                        label: ChatState.assistant-pref-no-plugins ? "打开插件：关" : "打开插件：开";
+                        ghost: ChatState.assistant-pref-no-plugins;
+                        activated => { ChatState.assistant-pref-action("toggle-plugins"); }
+                    }
+                }
+                Text {
+                    text: "关闭学习会清除统计，保留手动设置。主动建议每天最多一次，拒绝后七天内不再提示。";
+                    color: root.fg-muted;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.hint-size;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if ChatState.ready && !ChatState.managing && ChatState.assistant != "": Rectangle {
+            background: root.accent-soft-c;
+            VerticalLayout {
+                padding: Theme.item-gap;
+                spacing: Theme.item-gap;
+                ScrollView {
+                    height: min(Theme.row-height * 3, receipt-stack.preferred-height + Theme.item-gap);
+                    content-width: self.visible-width;
+                    content-height: receipt-stack.preferred-height + Theme.item-gap;
+                    receipt-stack := VerticalLayout {
+                        width: parent.visible-width;
+                        height: self.preferred-height;
+                        spacing: Theme.item-gap;
+                        Text {
+                            text: ChatState.assistant;
+                            color: root.fg-secondary;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.hint-size;
+                            wrap: word-wrap;
+                        }
+                        for row in ChatState.assistant-rows: QuietButton {
+                            height: Theme.row-height;
+                            label: row;
+                            activated => { ChatState.action("assistant:" + row); }
+                        }
+                    }
+                }
+                if !ChatState.pending && !ChatState.temporary && ChatState.assistant-state != "": HorizontalLayout {
+                    height: 28px;
+                    spacing: Theme.item-gap;
+                    if ChatState.assistant-state == "运行中": QuietButton { label: "放岛上"; activated => { ChatState.action("assistant:放岛上"); } }
+                    if ChatState.assistant-state == "待处理": QuietButton { label: "延后5分钟"; activated => { ChatState.action("assistant:五分钟后再叫我"); } }
+                    if ChatState.assistant-state == "运行中" || ChatState.assistant-state == "暂停" || ChatState.assistant-state == "待启动": QuietButton { label: "取消"; activated => { ChatState.action("assistant:取消"); } }
+                    QuietButton { label: "删除"; ghost: true; activated => { ChatState.action("assistant:删除任务"); } }
+                }
+                if !ChatState.pending: HorizontalLayout {
+                    height: 28px;
+                    spacing: Theme.item-gap;
+                    if ChatState.assistant-confirm: QuietButton { label: "确认执行"; activated => { ChatState.action("assistant:确认执行"); } }
+                    if !ChatState.temporary && ChatState.assistant-state == "运行中": QuietButton { label: "暂停"; activated => { ChatState.action("assistant:暂停"); } }
+                    if !ChatState.temporary && ChatState.assistant-state == "暂停": QuietButton { label: "继续"; activated => { ChatState.action("assistant:继续"); } }
+                    if !ChatState.temporary && ChatState.assistant-state == "待处理": QuietButton { label: "完成"; activated => { ChatState.action("assistant:完成"); } }
+                    QuietButton { label: "任务与提醒"; activated => { ChatState.action("assistant:任务与提醒"); } }
+                    if !ChatState.temporary: QuietButton { label: "记录"; activated => { ChatState.action("assistant:操作记录"); } }
+                    QuietButton { label: "收起"; ghost: true; activated => { ChatState.action("assistant-close"); } }
+                }
+            }
+        }
         if ChatState.ready && ChatState.problem != "": Rectangle {
             background: root.surface-bg;
             HorizontalLayout {
@@ -1861,6 +2244,8 @@ export component CompanionChatView inherits Rectangle {
                             clicked => { ChatState.action("pat"); }
                             Text { text: "👋"; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
                         }
+                        QuietButton { label: "任务与提醒"; ghost: true; activated => { ChatState.action("assistant:任务与提醒"); } }
+                        if !ChatState.temporary: QuietButton { label: "助手偏好"; ghost: true; activated => { ChatState.assistant-pref-action("open"); } }
                         if ChatState.lines.length > 0 || ChatState.draft != "": IconButton {
                             width: 28px; height: 26px;
                             label: "新会话";

@@ -1140,7 +1140,7 @@ impl Session {
                     self.notify("待办限 1–100 字，最多 100 项。");
                     return;
                 }
-                cfg.todos.push(layout::Todo { text, done: false });
+                cfg.todos.push(layout::Todo { text, done: false, ..Default::default() });
                 self.editor.set_task_text(Default::default());
             }
             "done" if j < cfg.todos.len() => cfg.todos[j].done = !cfg.todos[j].done,
@@ -2188,6 +2188,7 @@ mod tests {
                 .map(|(i, text)| layout::Todo {
                     text: text.into(),
                     done: i == 0,
+                    ..Default::default()
                 })
                 .collect(),
                 ..Default::default()

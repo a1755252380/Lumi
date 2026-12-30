@@ -90,6 +90,8 @@ fn default_true() -> bool {
 #[serde(deny_unknown_fields)]
 pub struct Vault {
     version: u8,
+    #[serde(default)]
+    pub revision: u64,
     owner: String,
     pub history: bool,
     pub enabled: bool,
@@ -112,6 +114,23 @@ pub struct Vault {
     #[serde(default)]
     pub agenda: crate::appointments::Agenda,
     pub facts: Vec<Fact>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memos: Vec<String>,
+    // 仅本地使用的助手偏好，不参与人格提示、日记、摘要或插件同步。
+    #[serde(default)]
+    pub assistant_local: bool,
+    #[serde(default)]
+    pub assistant_no_plugins: bool,
+    #[serde(default)]
+    pub assistant_learn: bool,
+    #[serde(default)]
+    pub assistant_focus: Option<u16>,
+    #[serde(default)]
+    pub assistant_recent: Option<(u16,u8)>,
+    #[serde(default)]
+    pub assistant_suggest: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_suggest_next_day: Option<String>,
     #[serde(default)]
     pub diaries: Vec<DiaryEntry>,
     #[serde(default)]
@@ -281,6 +300,11 @@ impl Vault {
         if v.version != 1
             || v.owner != id
             || v.agenda.items.len()>32
+            || v.memos.len() > 128 || v.memos.iter().any(|m| m.chars().count() > 1000)
+            || v.assistant_focus.is_some_and(|n| !(1..=240).contains(&n))
+            || v.assistant_suggest_next_day.as_deref().is_some_and(|s| {
+                chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_err()
+            })
             || v.facts.len() > 128
             || v.archive.len() > 12
             || v.diaries.len() > 60
@@ -298,7 +322,24 @@ impl Vault {
         }
         Ok(v)
     }
-    pub fn write(&self, root: &Path) -> Result<(), String> {
+    pub fn write(&mut self, root: &Path) -> Result<(), String> {
+        // 独立轻语和嵌入页可能同时拥有旧副本。写锁与密文分离，避免原子替换导致锁失效。
+        let target = path(root, &self.owner)?;
+        std::fs::create_dir_all(root.join("companion")).map_err(|_| "无法创建记忆目录")?;
+        let guard = std::fs::File::options().write(true).create(true).truncate(false)
+            .open(target.with_extension("lock")).map_err(|_| "无法打开记忆写锁")?;
+        guard.try_lock().map_err(|_| "记忆正在保存，请稍后重试")?;
+        if Self::read(root, &self.owner)?.revision != self.revision {
+            return Err("另一窗口已更新资料，请重新加载后再操作".into());
+        }
+        let old = self.revision;
+        self.revision = old.checked_add(1).ok_or("资料版本异常")?;
+        let result = self.write_locked(root);
+        if result.is_err() { self.revision = old; }
+        result
+    }
+
+    fn write_locked(&self, root: &Path) -> Result<(), String> {
         if !self.pending_shards.is_empty() {
             append_monthly_shards(root, &self.owner, &self.pending_shards)?;
         }
@@ -830,8 +871,13 @@ mod tests {
         v.change("share", 0, "").unwrap();
         v.agenda.items.push(crate::appointments::Appointment::new(
             "明天面试","2030-02-01 12:00","","2030-02-01 18:00",0).unwrap());
+        let mut stale = v.clone();
+        v.memos.push("私人备忘".into());
         v.current.push("我".into(), "栗子".into());
         v.write(&dir).unwrap();
+        assert!(stale.write(&dir).is_err());
+        assert!(Vault::read(&dir, "person-b").unwrap().memos.is_empty());
+        assert_eq!(Vault::read(&dir, "person-a").unwrap().memos, ["私人备忘"]);
         let mut v = Vault::read(&dir, "person-a").unwrap();
         let file = path(&dir, "person-a").unwrap();
         assert!(!String::from_utf8_lossy(&std::fs::read(&file).unwrap()).contains("栗子"));
@@ -953,5 +999,26 @@ mod tests {
         assert!(hits[0].1.contains("歇会儿"));
         v.change("voice-clear", 0, "").unwrap();
         assert!(v.voice_samples.is_empty());
+    }
+
+    #[test]
+    fn assistant_suggest_fields_round_trip_and_default() {
+        let mut v = Vault::empty("person-p17");
+        assert!(!v.assistant_suggest);
+        assert!(v.assistant_suggest_next_day.is_none());
+        let mut legacy_json = serde_json::to_value(&v).unwrap();
+        let obj = legacy_json.as_object_mut().unwrap();
+        obj.remove("assistant_suggest");
+        obj.remove("assistant_suggest_next_day");
+        let legacy: Vault = serde_json::from_value(legacy_json).unwrap();
+        assert!(!legacy.assistant_suggest);
+        assert!(legacy.assistant_suggest_next_day.is_none());
+
+        v.assistant_suggest = true;
+        v.assistant_suggest_next_day = Some("2027-01-06".into());
+        let encoded = serde_json::to_value(&v).unwrap();
+        let decoded: Vault = serde_json::from_value(encoded).unwrap();
+        assert!(decoded.assistant_suggest);
+        assert_eq!(decoded.assistant_suggest_next_day.as_deref(), Some("2027-01-06"));
     }
 }

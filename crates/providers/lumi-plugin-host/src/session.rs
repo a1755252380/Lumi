@@ -58,6 +58,9 @@ fn try_acquire_inflight(counter: &Arc<AtomicUsize>) -> Option<InflightGuard> {
 
 #[derive(Clone, Serialize)]
 pub(crate) struct Status {
+    /// 每次崩溃重连递增。仅宿主内部使用，防止旧窗口请求在新进程上重放。
+    #[serde(skip)]
+    pub attempt: u64,
     pub state: &'static str,
     pub detail: String,
     #[serde(skip)]
@@ -103,6 +106,7 @@ impl Worker {
         let stop = Arc::new(AtomicBool::new(false));
         let ai = Gate::load(root, &candidate, stop.clone())?;
         let status = Arc::new(Mutex::new(Status {
+            attempt: 1,
             state: "starting",
             detail: String::new(),
             overlay: None,
@@ -150,6 +154,13 @@ impl Worker {
 
     pub fn apply(&self, config: PluginConfig) {
         *self.config.lock().unwrap() = Some(config);
+    }
+
+    pub(crate) fn assistant_open(&self, attempt: u64) -> bool {
+        let mut queue = self.notifications.lock().unwrap();
+        if queue.len() >= 32 { return false; }
+        queue.push_back(("internal.assistant_window".into(), serde_json::json!(attempt)));
+        true
     }
 
     pub fn notify(&self, method: &str, params: Value) {
@@ -304,6 +315,7 @@ fn supervise(
         if started.elapsed() >= Duration::from_secs(60) {
             failures = 0;
         }
+        status.lock().unwrap().attempt += 1;
         failures += 1;
         let detail = result
             .err()
@@ -470,6 +482,13 @@ fn serve(
             pipe.send(&update, WRITE)?;
         }
         while let Some((method, params)) = notifications.lock().unwrap().pop_front() {
+            if method == "internal.assistant_window" {
+                // 内部队列标记不能下发。插件只收到标准空参数开窗通知。
+                if params == status.lock().unwrap().attempt && !stop.load(Relaxed) {
+                    pipe.send(&Message::call(None, rpc::PANEL_OPEN_STANDALONE, serde_json::json!({})), WRITE)?;
+                }
+                continue;
+            }
             pipe.send(&Message::call(None, method, params), WRITE)?;
         }
         if let Some(update) = persona.changed(&candidate.manifest.id, &slots.persona) {
@@ -951,6 +970,7 @@ fn overlay_answers_are_scoped_and_consumed_once() {
         stop: Arc::new(AtomicBool::new(false)),
         thread: thread::spawn(|| false),
         status: Arc::new(Mutex::new(Status {
+            attempt: 1,
             state: "running",
             detail: String::new(),
             overlay: Some((overlay.clone(), Instant::now())),
@@ -981,6 +1001,7 @@ fn panel_view_skips_unchanged_revision_and_clears_when_stopped() {
         ..Default::default()
     };
     let status = Arc::new(Mutex::new(Status {
+            attempt: 1,
         state: "running",
         detail: String::new(),
         overlay: None,

@@ -17,7 +17,7 @@ try {
 }
 
 // 顺序运行，避免并发启动多个 Edge 实例造成点击超时。源码变化时仍执行其余回归。
-for (const suite of ["sources", "inventory", "navigation", "integration", "states"]) {
+for (const suite of ["sources", "inventory", "navigation", "integration", "assistant-p15", "states"]) {
   console.log("\n" + suite);
   const result = spawnSync(process.execPath, [path.join(__dirname, suite + ".cjs")], {stdio:"inherit", env});
   if (result.error) throw result.error;

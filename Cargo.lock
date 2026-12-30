@@ -3224,6 +3224,7 @@ name = "lumi"
 version = "3.2.6"
 dependencies = [
  "aether-ui",
+ "chrono",
  "image",
  "lumi-audio",
  "lumi-core",
@@ -3240,6 +3241,7 @@ dependencies = [
  "lumi-visualizer",
  "lumi-weather",
  "raw-window-handle",
+ "regex",
  "serde",
  "serde_json",
  "slint",

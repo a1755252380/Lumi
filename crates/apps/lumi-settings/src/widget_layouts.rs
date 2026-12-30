@@ -193,6 +193,7 @@ mod tests {
         cfg.todos.push(Todo {
             text: "保留".into(),
             done: false,
+            ..Default::default()
         });
         let local = (1..COUNT).collect::<Vec<_>>();
         let plan = capture(&cfg, "screen", "日常".into(), &local);

@@ -1,4 +1,5 @@
 pub(crate) mod ai_policy;
+mod assistant;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io,
@@ -270,6 +271,7 @@ struct Manager {
 }
 
 struct Entry {
+    assistant_preview: Option<(String, Instant, Option<u64>)>,
     candidate: Candidate,
     worker: Option<Worker>,
     error: Option<String>,
@@ -283,6 +285,7 @@ impl Entry {
     fn new(candidate: Candidate) -> Self {
         Self {
             candidate,
+            assistant_preview: None,
             worker: None,
             error: None,
             idle_deadline: None,
@@ -323,6 +326,7 @@ impl Entry {
     }
 
     fn stop(&mut self) -> io::Result<String> {
+        self.assistant_preview = None;
         self.idle_deadline = None;
         self.panel_embedded = false;
         self.native_mounted = false;
@@ -551,6 +555,8 @@ impl Manager {
     fn request(&mut self, method: &str, params: Value) -> io::Result<Value> {
         match method {
             "extensions.ai_policy" => self.ai_policy(&params),
+            "extensions.assistant_windows" => self.assistant_windows(&params),
+            "extensions.assistant_open" => self.assistant_open(&params),
             "extensions.list" => Ok(self.list()),
             "extensions.scan" => {
                 let reloaded = self.reload(None)?;
@@ -1107,6 +1113,7 @@ impl Manager {
                     }
                 } else {
                     // 未运行的插件（用户手动停止或按需待命）仅同步新版元数据与路径，不擅自拉起进程。
+                    entry.assistant_preview = None;
                     entry.candidate = candidate;
                     entry.error = None;
                     reloaded += 1;

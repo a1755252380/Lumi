@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>轻语 · 计划与偏好</title>
+<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="assistant-p0.css">
+<style>
+body{margin:0;overflow:auto;color:var(--ink);font-size:14px;height:auto;min-height:100vh}
+main{width:min(680px,94vw);margin:4vh auto;display:grid;gap:16px}
+section,header,footer,div{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,footer{justify-content:space-between}
+section{padding:20px;background:var(--glass);border:1px solid var(--rim);border-radius:18px}
+h2,p,form{width:100%;margin:0}h2{font-size:17px}p,small,footer{color:var(--sub);line-height:1.65}
+button,input,select{border:1px solid var(--rim);border-radius:9px;padding:8px;background:var(--glass);max-width:100%}
+button{cursor:pointer}button:disabled{opacity:.6;cursor:default}input[type=text]{flex:1;min-width:90px}
+form{display:grid;gap:14px}output{color:var(--active)}[hidden]{display:none!important}
+</style>
+<body><main>
+<header><strong>轻语　/　计划与偏好</strong><button id="theme">切换明暗</button></header>
+<section><h2>明早带伞，顺便买电池</h2>
+<p>明天 · 2026 年 12 月 31 日 · 北京时间　仅本机处理，不产生模型费用。</p>
+<form id="plan">
+<div><label for="reminder">01　提醒</label><input id="reminder" type="text" required value="带伞" maxlength="80"><input id="time" type="time" required value="09:00" aria-label="提醒时间"><output id="one">待确认</output></div>
+<div><label for="todo">02　待办</label><input id="todo" type="text" required value="买电池" maxlength="80"><output id="two">待确认</output></div>
+<p>待办会显示在桌面。提醒失败时停止，已成功的步骤会保留。可单独撤销。</p>
+<div><button class="primary" id="execute">确认两步</button><button type="reset">重新模拟</button></div>
+</form><div id="receipt" role="status"></div></section>
+<section><h2>当前人格 · 专注偏好</h2>
+<label>默认时长 <input type="number" min="1" max="240" id="minutes" placeholder="未设置"> 分钟</label>
+<button id="save">保存</button><button id="clear">清除偏好</button>
+<p id="basis" role="status"></p>
+<label><input type="checkbox" id="learn"> 学习专注时长</label>
+<label><input type="checkbox" id="suggest"> 允许主动建议</label>
+<p>关闭学习会清除统计，保留手动设置。主动建议每天最多一次，拒绝后七天内不再提示。</p>
+<div id="tip" hidden>最近三次都选了 45 分钟，设成默认值吗？<button id="adopt">设为默认</button><button id="reject">暂时不用</button></div>
+</section>
+<section><h2>隔离模拟</h2>
+<label><input type="checkbox" id="fail" checked> 首次待办保存冲突</label>
+<select id="mode" aria-label="模拟状态"><option>正常</option><option>全屏</option><option>临时聊天</option><option>专注中</option><option>静默时段</option><option>状态未知</option></select>
+<button id="sample">模拟成功专注 45 分钟</button><button id="next">下一天</button>
+<p>仅演示内存中的模拟数据。刷新即重置，不读取任务或设置。</p></section>
+<footer>轻语 P15–P17 · 原型已确认<a href="assistant-p0.html">返回任务与提醒</a></footer>
+</main><script src="assistant-p15.js"></script></body></html>

@@ -1293,6 +1293,13 @@ fn draw_compact_content(
     strip_progress: f32,
 ) -> Result<()> {
     let ear = notch_ear(width, height, state);
+    if let Some(text) = &state.assistant_timer
+        && state.otp.is_none() && state.toast.is_none()
+        && matches!(state.compact_source, IslandMode::Idle | IslandMode::Peek)
+    {
+        return canvas.label(text, rect(ear, 0., width - ear, height.min(IDLE_SIZE.1)),
+            config.compact_font_size_f32(), palette.ink);
+    }
     match state.compact_source {
         IslandMode::Idle => draw_standby(
             canvas,

@@ -103,6 +103,7 @@ pub(crate) struct PluginTab {
 
 pub struct IslandState {
     mode: IslandMode,
+    pub assistant_timer: Option<String>,
     pub(crate) compact_source: IslandMode,
     width: SpringSolver,
     height: SpringSolver,
@@ -269,6 +270,7 @@ impl IslandState {
         let devices = Devices::default();
         let mut state = Self {
             mode: IslandMode::Idle,
+            assistant_timer: None,
             compact_source: IslandMode::Idle,
             width: SpringSolver::new(width, 23.0, 8.0),
             height: SpringSolver::new(height, 23.0, 8.0),

@@ -649,7 +649,7 @@ impl PanelState {
                     self.notify(ui, "待办限 1–100 字，最多 100 项。");
                     return;
                 }
-                cfg.todos.push(layout::Todo { text, done: false });
+                cfg.todos.push(layout::Todo { text, done: false, ..Default::default() });
                 ui.set_task_text(Default::default());
             }
             "done" if j < cfg.todos.len() => cfg.todos[j].done = !cfg.todos[j].done,

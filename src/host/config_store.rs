@@ -101,10 +101,23 @@ fn save_widget_geometry(
     guard.lock()?;
     let mut disk = AppConfig::load(path)?;
     let widgets = &mut disk.widgets;
-    // 宿主只写几何变化。副本按稳定槽位合并，避免覆盖浮窗里更新的内容。
+    // 勾选与几何变化分别合并，旧列表变化时拒绝按过期下标写入。
     for i in 0..old.slot_count() {
         if i >= next.slot_count() || i >= widgets.slot_count() || old.kind(i) != widgets.kind(i) {
             return Err("组件列表已变化，请重新操作".into());
+        }
+        if old.kind(i) == 7 && next.kind(i) == 7 {
+            let before = old.projected(i);
+            let after = next.projected(i);
+            if before.todos != after.todos {
+                let current = if i == 7 { &mut widgets.todos } else {
+                    &mut widgets.instances[i - lumi_core::desktop_layout::COUNT].todos
+                };
+                if *current != before.todos && *current != after.todos {
+                    return Err("待办已在其他窗口修改".into());
+                }
+                current.clone_from(&after.todos);
+            }
         }
         let (a, b) = (old.card(i), next.card(i));
         let c = widgets.card_mut(i);
@@ -220,6 +233,7 @@ mod tests {
         config.widgets.todos = vec![lumi_core::desktop_layout::Todo {
             text: "交稿".into(),
             done: false,
+            ..Default::default()
         }];
         let copy = config.widgets.duplicate(7).unwrap();
         config.save(&path).unwrap();
@@ -228,7 +242,7 @@ mod tests {
         next.todos[0].done = true;
         assert!(!next.projected(copy).todos[0].done);
         save_widget_geometry(&path, &old, &next).unwrap();
-        assert!(!AppConfig::load(&path).unwrap().widgets.todos[0].done);
+        assert!(AppConfig::load(&path).unwrap().widgets.todos[0].done);
 
         let mut both = next.clone();
         both.instances[copy - lumi_core::desktop_layout::COUNT].todos[0].done = true;
@@ -236,8 +250,8 @@ mod tests {
         assert!(both.projected(7).todos[0].done);
         save_widget_geometry(&path, &next, &both).unwrap();
         let reopened = AppConfig::load(&path).unwrap().widgets;
-        assert_eq!(reopened.todos, old.todos);
-        assert_eq!(reopened.projected(copy).todos, old.todos);
+        assert_eq!(reopened.todos, both.todos);
+        assert_eq!(reopened.projected(copy).todos, both.todos);
         // 目录由本用例独占创建，配置保存还会生成 Dock 子目录和锁文件。
         std::fs::remove_dir_all(dir).unwrap();
     }

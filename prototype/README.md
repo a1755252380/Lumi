@@ -11,6 +11,8 @@
 | [默认模型](settings/model-default.html) | 已确认，已同步智脑原型 · 点击整卡切换，再点取消。其他按钮仅模拟反馈，未绑定实际请求路由 | [AI 调度](../crates/apps/lumi-settings/ui/pages/bubble_language.slint) |
 | [渠道与额度 · 纯 Logo](settings/provider-logo.html) | 正式界面已接入。渠道切换与紧凑弹窗，模拟数据 | [AI 调度](../crates/apps/lumi-settings/ui/pages/bubble_language.slint)、[额度](../crates/apps/lumi-settings/ui/pages/quota.slint) |
 | [Gemini 网页订阅](settings/gemini-connect.html) | 手动连接。模拟默认账号、序号、邮箱选择及失败重试，禁止输入凭据 | [额度](../crates/apps/lumi-settings/ui/pages/quota.slint) |
+| [轻语 · 计划与偏好](settings/assistant-p15.html) | P15–P17 原型已确认，正式接入另行推进 | 两步计划、失败重试、学习与建议分开授权 |
+| [轻语 · 任务与提醒](settings/assistant-p0.html) | 初版已确认，模拟时钟与断连；原生回执和任务列表已接入，实机对照待验收 | [聊天界面](../crates/apps/lumi-settings/ui/chat.slint) · `node prototype/settings/tests/assistant-p0.cjs` |
 | [轻语 · 记忆设置](settings/chat-memory.html) | 已确认 420ms 展开动效。高级设置使用 Collapse，模拟开关与摘要，工作台「浮层与弹窗」可单独试用 | [聊天界面](../crates/apps/lumi-settings/ui/chat.slint) |
 | [轻语 · 信息与微信表情](settings/chat-v2.html) | 已确认。记忆旁的信息入口、双头像、灵动岛模拟与微信组件 110 个表情 | [聊天界面](../crates/apps/lumi-settings/ui/chat.slint) |
 | [设置中心](settings/index.html) | P1 主原型。核对七组导航、标题栏、页码与分区，增加轻语、桌面歌词、插件快捷键示例 | [导航](../crates/apps/lumi-settings/ui/main.slint)、[字段](../crates/apps/lumi-settings/src/pages.rs)、[初始页](../crates/apps/lumi-settings/src/controller.rs) |

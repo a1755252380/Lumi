@@ -994,10 +994,12 @@ mod p7_contact_sheet_tests {
                 Todo {
                     text: "核对多屏 DPI 与明暗跟随规则".into(),
                     done: false,
+                    ..Default::default()
                 },
                 Todo {
                     text: "完成 18 类组件原生截图自检".into(),
                     done: true,
+                    ..Default::default()
                 },
             ],
             note_text: "灵感记录\n1. 先精修默认体验，再开放自由创作。\n2. 动效默认关闭并遵循系统减少动画。".into(),

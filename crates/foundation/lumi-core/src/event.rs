@@ -345,6 +345,8 @@ pub enum MediaControlCommand {
 #[derive(Debug)]
 pub enum LumiEvent {
     ConfigChanged,
+    AssistantUpdate,
+    AssistantTimer(Option<String>),
     ConfigReloaded(Box<AppConfig>),
     FullscreenStateChanged(bool),
     AudioEndpointsChanged,

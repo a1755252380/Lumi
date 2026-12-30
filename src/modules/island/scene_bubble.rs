@@ -5,6 +5,7 @@ use super::*;
 pub(crate) struct BubbleClickOutcome {
     pub copy_text: Option<String>,
     pub open_chat: bool,
+    pub assistant: Option<(u64, u64)>,
 }
 
 fn bubble_chat_owner_id(config: &Island) -> String {
@@ -219,6 +220,7 @@ impl Scene {
         if !self.bubble_state.show(request) {
             return Ok(false);
         }
+        self.assistant_action = None;
         self.active_bubble_meta = None;
         // 系统反馈或主动互动替换气泡后，右键不应算作拒绝陪伴。
         self.companion.shown(config, None, Instant::now());
@@ -253,6 +255,24 @@ impl Scene {
         self.show_toast(host, config, title, detail)
     }
 
+    pub(crate) fn assistant_feedback(
+        &mut self,
+        host: HWND,
+        config: &Island,
+        text: &str,
+        target: Option<(u64, u64)>,
+    ) -> WinResult<()> {
+        if let Some(action) = target {
+            let request = BubbleRequest::system("计时结束 · 点击完成")
+                .with_priority(lumi_island::ReactionPriority::Event);
+            if self.emit_bubble(host, config, request)? {
+                self.assistant_action = Some(action);
+                return Ok(());
+            }
+        }
+        self.show_system_feedback(host, config, text, "轻语 · 任务与提醒".into(), BubbleTone::Success)
+    }
+
     pub(crate) fn on_bubble_hover(
         &mut self,
         host: HWND,
@@ -280,7 +300,9 @@ impl Scene {
         let copied = self.bubble_state.active_copy_text().map(str::to_owned);
         let meta = self.active_bubble_meta.take();
         let mut open_chat = false;
+        let mut assistant = None;
         if self.bubble_state.dismiss(false) {
+            assistant = self.assistant_action.take();
             self.companion.noticed();
             self.companion.clear_temp_mute();
             let _ = unsafe { KillTimer(host, BUBBLE_TIMER) };
@@ -307,6 +329,7 @@ impl Scene {
             }
         }
         Ok(BubbleClickOutcome {
+            assistant,
             copy_text: copied,
             open_chat,
         })

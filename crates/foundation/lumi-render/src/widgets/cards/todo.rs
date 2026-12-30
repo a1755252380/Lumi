@@ -727,6 +727,7 @@ mod tests {
         Todo {
             text: text.into(),
             done,
+            ..Default::default()
         }
     }
 

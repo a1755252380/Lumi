@@ -2778,7 +2778,7 @@ impl Controller {
                 settings.set_daily_todo_error("待办限 1–100 字，最多 100 项。".into());
                 return;
             }
-            todos.push(lumi_core::desktop_layout::Todo { text, done: false });
+            todos.push(lumi_core::desktop_layout::Todo { text, done: false, ..Default::default() });
             settings.set_daily_todo_error(Default::default());
             ctl.apply(&ui, Change::DailyTodos { todos, hide_done });
             ctl.status(&ui, "已添加待办");

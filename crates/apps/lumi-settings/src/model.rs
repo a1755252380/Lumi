@@ -626,6 +626,7 @@ mod tests {
         let todos = vec![lumi_core::desktop_layout::Todo {
             text: "测试待办".into(),
             done: true,
+            ..Default::default()
         }];
         Edit::new(&config, 0, Change::DailyTodos { todos, hide_done: true }).apply(&mut config);
         assert_eq!(config.widgets.todos.len(), 1);

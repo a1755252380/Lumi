@@ -369,6 +369,33 @@ crates/plugins/plugin-<id>/
 
 `settings-sidebar` 仅提供配置导航与受控内容区呈现，不授予额外系统权限；插件不能指定宿主路由或任意执行宿主命令。`settings-sidebar`、`native-panel`、`standalone-window`、`sidecar-anchor` 与灵动岛 `panel_tab` 可按需独立组合。
 
+#### 轻语调用独立窗口
+
+用户说「打开星语」或「打开 tarot」，轻语显示安装名称、标识和版本，确认后请求独立窗口。用户说「有哪些插件」可查看符合条件的窗口。重名时按标识排序列出候选。输入精确匹配已安装标识时，优先按标识选择。该目标不可用时不回退到另一插件的同名展示名。名称和版本不得为空白或包含控制字符、双向文本控制符。开窗须说「确认」或点「确认执行」，「好」不会发起请求。用户可在轻语说「禁止打开插件」并确认，权限按当前人格保存。
+
+| 接入条件 | 行为 |
+| --- | --- |
+| 正式安装、已启用的 Sidecar，清单声明 `standalone-window` | 沿用 SDK v1，按需待命或已连接运行时可以发现。仅发现和预览不会启动进程 |
+| 开发映射、停用、启动中、失败、未确认退出、不支持独立窗口 | 不提供轻语开窗。原设置中心手动管理仍按已有流程运行 |
+| 插件已更新、被替换、断开重连，或同一目标再次预览 | 旧确认作废。重新按当前状态生成预览，不自动重放 |
+| 旧版宿主不识别内部方法 | 提示核对版本，禁止回退到可能重新启用插件的通用管理操作 |
+
+插件继续处理以下 JSON-RPC 通知，参数必须为空对象。调用方不会传入用户原话、历史、任务标题、密钥、人格资料或内部确认凭据。独立的主题、锚点与人格绑定仍遵循各自既有授权。
+
+```json
+{"jsonrpc":"2.0","method":"panel.open_standalone","params":{}}
+```
+
+收到通知时显示独立窗，已有窗口则激活，关闭后按原流程报告 `panel.standalone_closed`。不得把开窗当作扫码、抽牌、在线解读、截图、读写账户数据或其他业务动作的许可。需要调用 AI 时另走 `ai-generate` 及宿主授权流程。
+
+**宿主内部调用示例**。以下两个方法只存在于校验身份的第一方管理管道。插件不调用、不实现、不转发它们。
+
+1. `extensions.assistant_windows` 接收 `{"name":"星语"}`。空名称只列目录。唯一匹配才在 `windows` 元素中返回 `id`、`name`、`version` 与一次性 `ticket`。有效期 120 秒。
+2. 用户确认后，`extensions.assistant_open` 仅接收原 `id`、`version` 和 `ticket`。宿主复核安装来源、清单、可执行文件状态、启用状态和连接代次。成功回执 `{"queued":true}` 表示进入通知队列。轻语显示「已请求打开」，窗口是否真正可见需要插件自身或实机验收。断连后先核对窗口，不自动重试。
+3. 阅读数据、修改状态和插件主动发起联动均未开放。增加能力前按[扩展安全规范](EXTENSIONS.md)逐项评审参数、授权和撤权，不将方法名或插件说明直接交给模型执行。
+
+**验收**。运行 `cargo test -p lumi-plugin-host --lib` 与 `cargo test -p lumi-plugin-host --test dev_host`。覆盖按需待命、空参数开窗、二次提交、停用、包替换、开发映射。新增窗口还需实测打开、重复激活、关闭收回、禁用和升级。参考[星语](../../crates/plugins/plugin-tarot/src/ipc.rs)与[管理入口](../../crates/providers/lumi-plugin-host/src/supervisor/assistant.rs)。
+
 ### 3.5 桌面小组件声明（`desktop_widgets`，可选）
 
 轻量数据插件与 Sidecar 均可在 `capabilities` 中追加 `"desktop-widget"`，并在 `manifest.json` 顶层声明 `desktop_widgets`（最多 8 项，`id` 在插件内唯一）：

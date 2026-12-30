@@ -663,6 +663,7 @@ fn theme_preview_computed_flags_reset_keeps_scope_invalid_import_and_undo_preser
         st.file.config.widgets.todos.push(lumi_core::desktop_layout::Todo {
             text: "保留的待办".into(),
             done: false,
+            ..Default::default()
         });
         st.file.config.save(&path).unwrap();
     }

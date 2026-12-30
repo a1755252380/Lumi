@@ -51,6 +51,8 @@ windows = "0.58"
 windows-core = "0.58"
 
 [dependencies]
+chrono = "0.4"
+regex = "1"
 # Foundation
 lumi-core = { path = "crates/foundation/lumi-core" }
 lumi-render = { path = "crates/foundation/lumi-render" }

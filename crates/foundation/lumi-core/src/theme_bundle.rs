@@ -1703,6 +1703,7 @@ mod tests {
         config.widgets.todos = vec![Todo {
             text: "买牛奶".into(),
             done: false,
+            ..Default::default()
         }];
         config.taskbar.layout = "native".into();
         config.taskbar.floating = false;
@@ -1741,6 +1742,7 @@ mod tests {
         config.widgets.todos = vec![Todo {
             text: "机密待办".into(),
             done: false,
+            ..Default::default()
         }];
         let scope = ThemeApplyScope {
             apply_layout: true,
@@ -1898,6 +1900,7 @@ mod tests {
         config.widgets.todos.push(crate::desktop_layout::Todo {
             text: "私密待办".into(),
             done: false,
+            ..Default::default()
         });
         config.widgets.countdown_title = "私人纪念日".into();
         config.widgets.countdown_target_date = "2027-05-01".into();

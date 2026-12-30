@@ -154,6 +154,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let events = EventSink::new(unsafe { GetCurrentThreadId() });
     #[cfg(debug_assertions)]
     let _resource_monitor = crate::host::resources::start(&events);
+    crate::assistant::start(events.clone());
     let mut services = Services::default();
     // 登录时让插件宿主与任务栏、音频及场景初始化并行，避免序控等待所有桌面服务。
     // configure 会复用已启动的宿主，启动失败时仍可重试。
@@ -452,6 +453,19 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         registry.dispatch_event(&event, &mut ctx);
                     }
                     match event {
+                        LumiEvent::AssistantTimer(text) => {
+                            scene.state.assistant_timer = text;
+                            redraw = true;
+                        }
+                        LumiEvent::AssistantUpdate => {
+                            if let Some((text, target)) = crate::assistant::notice()
+                                && scene.island_allowed && scene.visible && scene.overlays_allowed
+                                && !foreground.fullscreen_on(scene.monitor)
+                            {
+                                let _ = scene.assistant_feedback(host.0, &config.island, &text, target);
+                                redraw = true;
+                            }
+                        }
                         LumiEvent::ConfigChanged => set_timer(
                             host.0,
                             RELOAD_TIMER,
@@ -1200,6 +1214,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL | PBT_APMRESUMESUSPEND
                 ) {
                     taskbar.shell_changed();
+                    crate::assistant::resumed();
                     scene.on_session_resumed_from_sleep();
                 }
                 scene.set_visibility(host.0, &config, show_windows, foreground)?;
@@ -1324,7 +1339,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
             OVERLAY_MOUSE_CLICK if scene.matches_bubble_window(message.wParam) => {
                 let outcome = scene.on_bubble_click(host.0, &config.island)?;
-                if let Some(text) = outcome.copy_text {
+                if let Some((id, rev)) = outcome.assistant {
+                    crate::assistant::finish(id, rev, events.clone());
+                } else if let Some(text) = outcome.copy_text {
                     let _ = copy_code(host.0, &text);
                 } else if outcome.open_chat {
                     let _ = crate::modules::chat::dock(&mut scene, host.0, &config.island, true);
@@ -1948,6 +1965,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     scene.sync_plugin_timer(host.0, None)?;
                 }
                 scene.audio_endpoints_refreshed |= audio_changed;
+                if config.widgets.weather_enabled != updated.widgets.weather_enabled
+                    || config.widgets.card(5).locked != updated.widgets.card(5).locked {
+                    crate::assistant::weather_changed();
+                }
                 config = *updated;
                 services.sync_media_source(&mut scene, &config, false, false);
                 if config.island.enabled {

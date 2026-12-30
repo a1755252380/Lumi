@@ -741,7 +741,11 @@ impl DesktopWidgetsModule {
         if monitors.is_empty() {
             return;
         }
-        let switches = self.config.slots();
+        let mut switches = self.config.slots();
+        // 专注只影响绘制，不把临时隐藏写回用户配置。
+        if crate::assistant::hiding() && !self.config.card(5).locked {
+            switches[5] = false;
+        }
         let dragging_idx = match &self.interaction {
             Interaction::Dragging { index, .. } => Some(*index),
             _ => None,
@@ -2030,6 +2034,10 @@ impl FeatureModule for DesktopWidgetsModule {
 
     fn on_event(&mut self, event: &LumiEvent, _ctx: &mut RuntimeContext<'_>) {
         match event {
+            LumiEvent::AssistantUpdate => {
+                self.last_bounds = None;
+                self.dirty = true;
+            }
             LumiEvent::FullscreenStateChanged(full) => {
                 self.fullscreen = *full;
                 if self.config.fullscreen_pause {

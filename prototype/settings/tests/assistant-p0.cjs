@@ -33,7 +33,7 @@ fs.mkdirSync(out, { recursive: true });
       await p.press("#prompt", "Enter");
     };
     const count = async (n) => assert.equal(await p.locator("[data-task]").count(), n);
-    await open("index");
+    await open("baseline/index");
     await p.locator('[data-action="chat"]').first().click();
     await p.locator(".chatWindow").waitFor();
     await shot("baseline-chat");

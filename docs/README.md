@@ -22,6 +22,7 @@
 ## 功能说明与规范
 
 - [Lumi（微光）灵动岛 L1 气泡文案 JSON 规范（v1.1）](features/BUBBLE_COPY_SPEC.md)
+- [轻语助手](features/ASSISTANT.md)
 - [Lumi 人格分析流程](features/PERSONA_ANALYSIS.md)
 - [补充人格材料与共同记忆](features/PERSONA_ARCHIVE.md)
 - [灵动岛小表情状态变化与时间线全览](features/ROBOT_EXPRESSION_TIMELINE.md)
