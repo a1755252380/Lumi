@@ -20,6 +20,8 @@ export component Collapse inherits Rectangle {
     forward-focus: keyboard;
 
     header := Rectangle {
+        x: 0px;
+        y: 0px;
         height: Theme.row-height + Theme.item-gap / 2;
         width: parent.width;
         border-radius: root.border-radius;
@@ -79,12 +81,15 @@ export component Collapse inherits Rectangle {
         }
     }
     viewport := Rectangle {
+        x: 0px;
         y: header.height;
         width: parent.width;
         height: content.preferred-height * root.reveal;
         visible: root.reveal > 0;
         clip: true;
         content := VerticalLayout {
+            x: 0px;
+            y: 0px;
             width: parent.width;
             height: self.preferred-height;
             padding-left: Theme.row-inset;

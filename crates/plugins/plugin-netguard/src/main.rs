@@ -72,6 +72,12 @@ enum UiLaunch {
 
 type UiSlot = Arc<Mutex<Option<slint::Weak<NetGuardWindow>>>>;
 
+// Rust 2021 的 if let 会让临时锁跨越整个分支。同步列表会再次读取同一个槽，
+// 因此必须在刷新和调度 UI 前释放锁，尤其是关闭后复用现有窗口时。
+fn current_window(slot: &UiSlot) -> Option<slint::Weak<NetGuardWindow>> {
+    slot.lock().unwrap().clone()
+}
+
 struct SharedState {
     data_dir: Option<PathBuf>,
     config: NetGuardConfig,
@@ -860,7 +866,7 @@ fn main() -> io::Result<()> {
                         let _ = client.reply(id, Value::Null);
                     }
                     let _ = launch_tx_ipc.send(UiLaunch::Shutdown);
-                    if let Some(ui_w) = ui_slot_ipc.lock().unwrap().clone() {
+                    if let Some(ui_w) = current_window(&ui_slot_ipc) {
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(win) = ui_w.upgrade() {
                                 EMBED_CTRL.with(|c| c.borrow().detach(&win));
@@ -970,7 +976,7 @@ fn main() -> io::Result<()> {
                 }
                 rpc::PANEL_OPEN_STANDALONE => {
                     let anchor = shared_ipc.lock().ok().and_then(|g| g.anchor.clone());
-                    if let Some(ui_w) = ui_slot_ipc.lock().unwrap().clone() {
+                    if let Some(ui_w) = current_window(&ui_slot_ipc) {
                         sync_ipc();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(win) = ui_w.upgrade() {
@@ -989,7 +995,7 @@ fn main() -> io::Result<()> {
                 }
                 rpc::PANEL_EMBED => {
                     if let Ok(req) = serde_json::from_value::<rpc::PanelEmbed>(msg.params) {
-                        if let Some(ui_w) = ui_slot_ipc.lock().unwrap().clone() {
+                        if let Some(ui_w) = current_window(&ui_slot_ipc) {
                             sync_ipc();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(win) = ui_w.upgrade() {
@@ -1018,7 +1024,7 @@ fn main() -> io::Result<()> {
                         g.anchor = anchor.clone();
                     }
                     if let Some(a) = anchor {
-                        if let Some(ui_w) = ui_slot_ipc.lock().unwrap().clone() {
+                        if let Some(ui_w) = current_window(&ui_slot_ipc) {
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(win) = ui_w.upgrade() {
                                     let is_emb = EMBED_CTRL.with(|c| c.borrow().is_embedded());
@@ -1032,7 +1038,7 @@ fn main() -> io::Result<()> {
                 }
                 lumi_sdk::surface::CHANGED => {
                     let changes = lumi_sdk::surface::CURRENT.accept(msg.params);
-                    if let Some(weak) = ui_slot_ipc.lock().unwrap().clone() {
+                    if let Some(weak) = current_window(&ui_slot_ipc) {
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(win) = weak.upgrade().filter(|w| changes.affects(w.get_embedded())) {
                                 lumi_sdk::apply_panel_surface!(win, win.get_embedded());
@@ -1043,7 +1049,7 @@ fn main() -> io::Result<()> {
                 rpc::THEME_CHANGED => {
                     if let Ok(theme) = serde_json::from_value::<ThemeChangedPayload>(msg.params) {
                         *latest_dark_ipc.lock().unwrap() = Some(!theme.light);
-                        if let Some(ui_w) = ui_slot_ipc.lock().unwrap().clone() {
+                        if let Some(ui_w) = current_window(&ui_slot_ipc) {
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(win) = ui_w.upgrade() {
                                     win.set_dark_mode(!theme.light);
@@ -1058,7 +1064,7 @@ fn main() -> io::Result<()> {
                         Ok(action) => match action.action.as_str() {
                             "open_panel" => {
                                 let anchor = shared_ipc.lock().ok().and_then(|g| g.anchor.clone());
-                                if let Some(ui_w) = ui_slot_ipc.lock().unwrap().clone() {
+                                if let Some(ui_w) = current_window(&ui_slot_ipc) {
                                     sync_ipc();
                                     let _ = slint::invoke_from_event_loop(move || {
                                         if let Some(win) = ui_w.upgrade() {
@@ -1629,6 +1635,16 @@ fn open_url_in_browser(url: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_snapshot_releases_slot_before_refresh() {
+        let slot: UiSlot = Arc::new(Mutex::new(Some(slint::Weak::default())));
+        if let Some(_window) = current_window(&slot) {
+            assert!(slot.try_lock().is_ok(), "刷新列表前必须释放窗口槽");
+        } else {
+            panic!("窗口槽未返回已有句柄");
+        }
+    }
 
     #[test]
     fn manifest_is_valid_and_parses_default_config() {
