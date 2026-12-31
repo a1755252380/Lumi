@@ -2,7 +2,7 @@
 ; 可通过 build/build_installer.bat 一键编译打包
 
 #ifndef AppVersion
-  #define AppVersion "3.2.7"
+  #define AppVersion "3.2.8"
 #endif
 
 #define MyAppName "Lumi"
