@@ -37,11 +37,11 @@ pub(crate) fn format_volume_pct(ratio: f32) -> String {
     format!("{pct}%")
 }
 
-/// 归一化应用显示名（空白时回退为 `"未知应用"`）。
+/// 归一化设备显示名（空白时回退为 `"未知设备"`）。
 pub(crate) fn safe_app_name(raw: &str) -> &str {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        "未知应用"
+        "未知设备"
     } else {
         trimmed
     }
@@ -103,9 +103,9 @@ fn draw_empty(ctx: &WidgetDrawCtx) -> Result<()> {
         right: c.right,
         bottom: mid_y + 22.0,
     };
-    ctx.canvas.label("无活动音频会话", title_rect, 13.0, ctx.ink(0.88))?;
+    ctx.canvas.label("无可用音频设备", title_rect, 13.0, ctx.ink(0.88))?;
     ctx.canvas
-        .label_regular("播放媒体或通话后自动显示通道", sub_rect, 11.0, ctx.muted())
+        .label_regular("连接播放设备或麦克风后自动显示", sub_rect, 11.0, ctx.muted())
 }
 
 fn draw_small(ctx: &WidgetDrawCtx, sessions: &[MixerSessionSnapshot]) -> Result<()> {
@@ -371,7 +371,7 @@ mod tests {
             muted: false,
         };
         assert_eq!(effective_volume(&s_nan), 0.0);
-        assert_eq!(safe_app_name(&s_nan.app_name), "未知应用");
+        assert_eq!(safe_app_name(&s_nan.app_name), "未知设备");
         assert_eq!(mute_action_id(&s_nan, 2), "mixer.mute:2");
         assert_eq!(adjust_action_id(&s_full, 0), "mixer.adjust:sys");
     }

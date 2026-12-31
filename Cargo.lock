@@ -3221,7 +3221,7 @@ checksum = "abda673a589707d580a7d80edb8f932be7daaa2401f296f296860486088a1d42"
 
 [[package]]
 name = "lumi"
-version = "3.2.7"
+version = "3.2.8"
 dependencies = [
  "aether-ui",
  "image",
@@ -4596,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-notify"
-version = "2.0.9"
+version = "2.0.10"
 dependencies = [
  "lumi-sdk",
  "serde",
@@ -4616,7 +4616,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-snap-translate"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aether-ui",
  "ct2rs",

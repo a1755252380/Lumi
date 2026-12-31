@@ -23,3 +23,9 @@ opt-level = 2
 
 [profile.dev.package.lumipet]
 opt-level = 1
+
+[dev-dependencies]
+gif = "=0.14.2"
+
+[build-dependencies]
+tiny-skia = "0.11.4"

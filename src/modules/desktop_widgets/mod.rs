@@ -309,6 +309,7 @@ pub struct DesktopWidgetsModule {
     mixer_rx: Option<std::sync::mpsc::Receiver<Vec<widgets::MixerSessionSnapshot>>>,
     mixer_poll_in_flight: bool,
     last_mixer_poll: Option<Instant>,
+    audio_config: lumi_core::config::Audio,
     parcel_items: Vec<widgets::ParcelItemSnapshot>,
     parcel_active_idx: [usize; desktop_layout::CAPACITY],
     parcel_carrier_filter: [String; desktop_layout::CAPACITY],
@@ -508,6 +509,7 @@ impl Default for DesktopWidgetsModule {
             mixer_rx: None,
             mixer_poll_in_flight: false,
             last_mixer_poll: None,
+            audio_config: lumi_core::config::Audio::default(),
             parcel_items: Vec::new(),
             parcel_active_idx: [0; desktop_layout::CAPACITY],
             parcel_carrier_filter: std::array::from_fn(|_| "all".to_string()),
@@ -1013,19 +1015,17 @@ impl DesktopWidgetsModule {
         self.mixer_poll_in_flight = true;
         let (tx, rx) = std::sync::mpsc::channel();
         self.mixer_rx = Some(rx);
+        let audio_config = self.audio_config.clone();
         let _ = std::thread::Builder::new()
             .name("lumi-widget-mixer".into())
             .spawn(move || {
-                let sessions = lumi_audio::list_audio_sessions()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|s| widgets::MixerSessionSnapshot {
-                        id: s.id,
-                        app_name: s.app_name,
-                        volume: s.volume,
-                        muted: s.muted,
-                    })
-                    .collect();
+                let render =
+                    lumi_audio::list_endpoints(lumi_audio::AudioFlow::Render, &audio_config)
+                        .unwrap_or_default();
+                let capture =
+                    lumi_audio::list_endpoints(lumi_audio::AudioFlow::Capture, &audio_config)
+                        .unwrap_or_default();
+                let sessions = build_audio_endpoint_snapshots(render, capture);
                 let _ = tx.send(sessions);
             });
     }
@@ -1423,8 +1423,8 @@ impl DesktopWidgetsModule {
                         let _ = std::thread::Builder::new()
                             .name("lumi-mixer-mute".into())
                             .spawn(move || {
-                                if let Err(error) = lumi_audio::set_session_mute(&target_id, next_muted) {
-                                    eprintln!("Lumi: 切换应用静音失败：{error}");
+                                if let Err(error) = lumi_audio::set_mute(&target_id, next_muted) {
+                                    eprintln!("Lumi: 切换音频设备静音失败：{error}");
                                 }
                             });
                     }
@@ -1448,10 +1448,10 @@ impl DesktopWidgetsModule {
                         let _ = std::thread::Builder::new()
                             .name("lumi-mixer-volume".into())
                             .spawn(move || {
-                                if let Err(error) = lumi_audio::set_session_volume(&target_id, volume) {
-                                    eprintln!("Lumi: 调节应用音量失败：{error}");
+                                if let Err(error) = lumi_audio::set_volume(&target_id, volume) {
+                                    eprintln!("Lumi: 调节音频设备音量失败：{error}");
                                 } else if unmute {
-                                    let _ = lumi_audio::set_session_mute(&target_id, false);
+                                    let _ = lumi_audio::set_mute(&target_id, false);
                                 }
                             });
                     }
@@ -2190,6 +2190,10 @@ impl FeatureModule for DesktopWidgetsModule {
             self.lyrics_browse = None;
         }
         self.lyrics_prefs = config.lyrics.clone();
+        if self.audio_config != config.audio {
+            self.audio_config = config.audio.clone();
+            self.last_mixer_poll = None;
+        }
         self.glass_intensity = config.aesthetics.glass_blur_strength;
         for c in &mut self.canvases {
             c.layout_size = None;
@@ -2376,6 +2380,9 @@ impl FeatureModule for DesktopWidgetsModule {
                     self.app_light = theme::is_apps_light_theme();
                 }
                 self.dirty = true;
+            }
+            LumiEvent::AudioEndpointsChanged | LumiEvent::AudioDefaultChanged { .. } => {
+                self.last_mixer_poll = None;
             }
             LumiEvent::CompanionStatus {
                 persona,
@@ -3545,6 +3552,40 @@ mod tests {
     }
 
     #[test]
+    fn audio_endpoint_snapshots_prioritize_default_render_and_capture() {
+        let ep = |id: &str, name: &str, flow: lumi_audio::AudioFlow, is_default: bool, volume: f32| {
+            lumi_audio::AudioEndpoint {
+                id: id.into(),
+                raw_name: name.into(),
+                display_name: name.into(),
+                icon: None,
+                flow,
+                is_default,
+                volume,
+                muted: false,
+            }
+        };
+        let render = vec![
+            ep("r1", "Studio Display", lumi_audio::AudioFlow::Render, false, 0.4),
+            ep("r2", "扬声器 (Realtek)", lumi_audio::AudioFlow::Render, true, 0.8),
+        ];
+        let capture = vec![
+            ep("c1", "Blue Yeti", lumi_audio::AudioFlow::Capture, true, 0.65),
+            ep("c2", "麦克风 (USB)", lumi_audio::AudioFlow::Capture, false, 0.5),
+        ];
+        let snaps = build_audio_endpoint_snapshots(render, capture);
+        assert_eq!(snaps.len(), 4);
+        assert_eq!(snaps[0].id, "r2");
+        assert_eq!(snaps[0].app_name, "扬声器 (Realtek)");
+        assert_eq!(snaps[1].id, "c1");
+        assert_eq!(snaps[1].app_name, "麦克风 · Blue Yeti");
+        assert_eq!(snaps[2].id, "r1");
+        assert_eq!(snaps[2].app_name, "播放 · Studio Display");
+        assert_eq!(snaps[3].id, "c2");
+        assert_eq!(snaps[3].app_name, "麦克风 (USB)");
+    }
+
+    #[test]
     fn mixer_session_index_matches_id_and_fallback_index() {
         let sessions = vec![
             widgets::MixerSessionSnapshot {
@@ -3758,6 +3799,77 @@ fn build_ai_quota_platforms(
             }
         })
         .collect()
+}
+
+/// 将系统播放设备与麦克风列表整理为桌面组件音频通道快照：
+/// 优先展示默认播放设备与默认麦克风，随后按播放、麦克风顺序展示其余活动设备。
+fn build_audio_endpoint_snapshots(
+    mut render: Vec<lumi_audio::AudioEndpoint>,
+    mut capture: Vec<lumi_audio::AudioEndpoint>,
+) -> Vec<widgets::MixerSessionSnapshot> {
+    let take_primary = |list: &mut Vec<lumi_audio::AudioEndpoint>| {
+        let idx = list.iter().position(|e| e.is_default).or_else(|| (!list.is_empty()).then_some(0))?;
+        Some(list.remove(idx))
+    };
+    let mut ordered = Vec::with_capacity(render.len() + capture.len());
+    if let Some(primary_render) = take_primary(&mut render) {
+        ordered.push(primary_render);
+    }
+    if let Some(primary_capture) = take_primary(&mut capture) {
+        ordered.push(primary_capture);
+    }
+    ordered.extend(render);
+    ordered.extend(capture);
+    ordered
+        .into_iter()
+        .map(|ep| widgets::MixerSessionSnapshot {
+            id: ep.id,
+            app_name: format_audio_endpoint_label(&ep.display_name, ep.flow),
+            volume: ep.volume,
+            muted: ep.muted,
+        })
+        .collect()
+}
+
+fn format_audio_endpoint_label(raw: &str, flow: lumi_audio::AudioFlow) -> String {
+    let name = raw.trim();
+    if name.is_empty() {
+        return match flow {
+            lumi_audio::AudioFlow::Render => "播放设备".into(),
+            lumi_audio::AudioFlow::Capture => "麦克风".into(),
+        };
+    }
+    let lower = name.to_ascii_lowercase();
+    match flow {
+        lumi_audio::AudioFlow::Render => {
+            let has_hint = name.contains("扬声器")
+                || name.contains("耳机")
+                || name.contains("音箱")
+                || name.contains("播放")
+                || name.contains("输出")
+                || lower.contains("speaker")
+                || lower.contains("headphone")
+                || lower.contains("headset");
+            if has_hint {
+                name.to_string()
+            } else {
+                format!("播放 · {name}")
+            }
+        }
+        lumi_audio::AudioFlow::Capture => {
+            let has_hint = name.contains("麦克风")
+                || name.contains("话筒")
+                || name.contains("录音")
+                || name.contains("输入")
+                || lower.contains("mic")
+                || lower.contains("input");
+            if has_hint {
+                name.to_string()
+            } else {
+                format!("麦克风 · {name}")
+            }
+        }
+    }
 }
 
 /// 根据 `mixer.mute:{key}` / `mixer.adjust:{key}` 中的 key 定位会话索引，兼容 ID 与下标回退。

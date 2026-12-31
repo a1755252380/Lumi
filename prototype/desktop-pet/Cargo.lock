@@ -2225,6 +2225,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "lumipet"
 version = "0.1.0"
 dependencies = [
+ "gif",
  "slint",
  "tiny-skia 0.11.4",
  "windows-sys 0.61.2",

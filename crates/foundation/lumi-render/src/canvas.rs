@@ -2266,23 +2266,26 @@ impl<'a> Canvas<'a> {
 
     fn text_format(&self, font_size: f32, weight: DWRITE_FONT_WEIGHT) -> Result<IDWriteTextFormat> {
         let custom = self.font_family.borrow();
-        let (family, collection) = if let Some(FontChoice::System(utf16)) = custom.as_ref() {
-            (PCWSTR(utf16.as_ptr()), None)
-        } else if let Some(role) = custom.as_ref() {
-            let (name, fallback) = match role {
-                FontChoice::Mono if font_size < 24.0 => (w!("Source Code Pro"), w!("Consolas")),
-                FontChoice::Editorial | FontChoice::Caption => (w!("Playfair Display"), w!("Georgia")),
-                FontChoice::Mono | FontChoice::DisplayNum => (w!("Alata"), w!("Segoe UI")),
-                _ => (w!("Instrument Sans"), w!("Microsoft YaHei UI")),
-            };
-            match widget_fonts(self.write) {
-                Some(fonts) => (name, Some(fonts)),
-                None => (fallback, None),
+        let (family, collection) = match custom.as_ref() {
+            Some(FontChoice::System(utf16)) => (PCWSTR(utf16.as_ptr()), None),
+            Some(FontChoice::Editorial) => match widget_fonts(self.write) {
+                Some(fonts) => (w!("Playfair Display"), Some(fonts)),
+                None => (w!("Georgia"), None),
+            },
+            // 桌面组件正文、数字与题注统一使用 Lumi 内置寒蝉半圆体（ChillRoundM），保持一致字重与观感。
+            None
+            | Some(
+                FontChoice::Sans
+                | FontChoice::Mono
+                | FontChoice::Caption
+                | FontChoice::DisplayNum,
+            ) => {
+                if let Some(collection) = bundled_font_collection(self.write) {
+                    (w!("ChillRoundM"), Some(collection))
+                } else {
+                    (default_sans_font_family(self.write), None)
+                }
             }
-        } else if let Some(collection) = bundled_font_collection(self.write) {
-            (w!("ChillRoundM"), Some(collection))
-        } else {
-            (default_sans_font_family(self.write), None)
         };
         unsafe {
             let format = self.write.CreateTextFormat(
