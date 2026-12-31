@@ -169,6 +169,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
     let mut frame = 0u64;
     let epoch = Instant::now();
     let mut phase = 0;
+    let mut idle_key = None;
     let mut desktop = Desktop::default();
     let mut scenes = scenes::Scenes::default();
     let mut seq = 0;
@@ -286,7 +287,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
                         dirty = Some(last)
                     }
                     Event::Action(i) => {
-                        if matches!(i,2|10..=17|23|40..=49|56|57|60|61) {
+                        if matches!(i, 2 | 10..=17 | 23 | 40..=49 | 56 | 57 | 60 | 61) {
                             scenes.active = None;
                         }
                         match i {
@@ -397,7 +398,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             let linked = scenes.holds(&mut s.b, life.quiet);
-            if !s.b.paused && !hidden {
+            if !s.b.paused && (!hidden || s.b.preview) {
                 let before = s.b.pose;
                 if !linked {
                     life.update(&mut s.b, elapsed.min(1.), idle);
@@ -410,7 +411,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
 
                 redraw |= before != s.b.pose
                     || match s.b.pose {
-                        Pose::Idle if s.b.walk == 0. => !s.b.reduced && frame.is_multiple_of(3),
+                        Pose::Idle if s.b.walk == 0. => idle_key != Some(art::idle_key(&s.b, s.n)),
                         Pose::Sleep => !s.b.reduced && frame.is_multiple_of(5),
                         _ => true,
                     };
@@ -423,6 +424,11 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
             if !hidden {
                 redraw |= desktop.tick(&mut s, dt, life.busy() || linked);
             }
+            idle_key = if s.b.pose == Pose::Idle && s.b.walk == 0. {
+                Some(art::idle_key(&s.b, s.n))
+            } else {
+                None
+            };
             if dirty.is_some_and(|t: Instant| t.elapsed() > Duration::from_millis(400))
                 && !s.b.dragging
                 && s.b.pose != Pose::Fall

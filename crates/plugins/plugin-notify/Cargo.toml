@@ -1,7 +1,7 @@
 [package]
 name = "plugin-notify"
-version = "2.0.9"
-metadata.lumi.package-source = "cc45c5c864b0ddf16ccdd924736283ed8cfefebd39596433ce7d88177b0a69ba"
+version = "2.0.10"
+metadata.lumi.package-source = "76daf4639bf47e17544e59182e61da566cfbb233fc1ae43e3d0779e70bb430a0"
 edition = "2021"
 publish = false
 

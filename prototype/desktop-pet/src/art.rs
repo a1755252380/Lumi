@@ -136,6 +136,10 @@ fn anchor(b: &Body) -> (f32, f32) {
         54. + dy - b.walk.abs() * 3. * (t * 7.).sin().abs(),
     )
 }
+// 待机只在整像素位置或眨眼帧变化时提交分层窗口。
+pub fn idle_key(b: &Body, n: i32) -> (usize, i32) {
+    (frame(b), (anchor(b).1 * n as f32 / 160.).round() as i32)
+}
 pub fn head_center(b: &Body) -> (f32, f32) {
     let (x, y) = anchor(b);
     match frame(b) {
@@ -157,7 +161,10 @@ pub fn draw(b: &Body, size: u32, accent: u32) -> Option<Pixmap> {
     let sprite = &SPRITE.get()?[index];
     let mut out = Pixmap::new(size, size)?;
     let sc = size as f32 / 160.;
-    let (cx, cy) = anchor(b);
+    let (cx, mut cy) = anchor(b);
+    if b.pose == Idle && b.walk == 0. {
+        cy = idle_key(b, size as i32).1 as f32 / sc;
+    }
     let flip = (10..=12).contains(&index) && b.walk < 0.;
     // 以每个姿势最后一行鞋底像素为基准，坐姿适当降低头顶。
     let foot = [

@@ -249,7 +249,7 @@ impl Body {
             self.enter(next, "动作收尾");
             return;
         }
-        if matches!(self.pose, Idle | Watch | Work | Wave) || self.pose.activity() {
+        if matches!(self.pose, Idle | Watch | Work | Wave | Music | Think) || self.pose.activity() {
             if head {
                 if self.hover < 0. {
                     return;
