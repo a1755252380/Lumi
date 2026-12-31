@@ -13,7 +13,24 @@ echo 当前项目根目录: %ROOT_DIR%
 echo.
 
 set "SKIP_BUILD=0"
-if /I "%~1"=="--skip-build" set "SKIP_BUILD=1"
+set "PROFILE=release"
+set "BUILD_ARGS=--release"
+set "ISCC_MODE="
+set "SUFFIX="
+for %%A in (%*) do (
+    if /I "%%~A"=="--skip-build" (
+        set "SKIP_BUILD=1"
+    ) else if /I "%%~A"=="--fast" (
+        set "PROFILE=release-fast"
+        set "BUILD_ARGS=--profile release-fast"
+        set "ISCC_MODE=/DFastTest=1"
+        set "SUFFIX=-test"
+    ) else (
+        echo [错误] 仅支持 --fast 和 --skip-build
+        exit /b 1
+    )
+)
+set "ARTIFACTS=%ROOT_DIR%\target\!PROFILE!"
 
 :: 1. 读取 Cargo.toml 中的版本号
 set "APP_VERSION=0.1.0"
@@ -29,6 +46,8 @@ for /f "tokens=1,* delims==" %%A in ('findstr /R /C:"^version[ ]*=" Cargo.toml')
 :version_done
 echo [信息] 当前版本: %APP_VERSION%
 
+if defined ISCC_MODE goto keep_version
+if "!SKIP_BUILD!"=="1" goto keep_version
 :: 1.5 交互式选择版本号更新（Major.Minor.Patch）
 for /f "tokens=1,2,3 delims=." %%A in ("%APP_VERSION%") do (
     set "VER_MAJOR=%%A"
@@ -76,6 +95,8 @@ if not "!NEW_VERSION!"=="%APP_VERSION%" (
 )
 echo.
 
+:keep_version
+echo 构建目录：!ARTIFACTS!
 :: 2. 检测并关闭正在运行的 lumi.exe / lumi-settings.exe / 旧版 aetherbar.exe，避免编译或打包时文件被占用
 set "STOPPED_ANY=0"
 for %%P in (lumi.exe lumi-settings.exe aetherbar.exe) do (
@@ -102,6 +123,7 @@ echo.
 if "%SKIP_BUILD%"=="1" (
     echo [2/4] 已指定 --skip-build，跳过 cargo 编译步骤。
 ) else (
+    echo [计时] 开始清理 !time!
     if exist "%ROOT_DIR%\target\debug" (
         echo [2/4] 正在清理 target\debug 缓存...
         rd /s /q "%ROOT_DIR%\target\debug" 2>nul
@@ -111,34 +133,43 @@ if "%SKIP_BUILD%"=="1" (
             echo [完成] 已清理 target\debug。
         )
     )
-    echo [2/4] 正在编译主程序、设置中心与任务栏组件...
+    echo [2/4] 正在编译 !PROFILE! 主程序、设置中心与任务栏组件...
     echo.
-    cargo build --release -p lumi -p lumi-settings -p lumi-taskbar-tap
+    echo [计时] 开始编译 !time!
+    cargo build !BUILD_ARGS! --timings -p lumi -p lumi-settings -p lumi-taskbar-tap
     if !errorlevel! neq 0 (
         echo.
         echo [失败] Release 编译出错，请检查上方错误信息。
         pause
         exit /b 1
     )
+    echo [计时] 完成编译 !time!
 )
 
-if not exist "%ROOT_DIR%\target\release\lumi.exe" (
-    echo [错误] 未找到编译产物: %ROOT_DIR%\target\release\lumi.exe
+if not exist "!ARTIFACTS!\lumi.exe" (
+    echo [错误] 未找到编译产物: !ARTIFACTS!\lumi.exe
     pause
     exit /b 1
 )
-if not exist "%ROOT_DIR%\target\release\lumi-settings.exe" (
-    echo [错误] 未找到编译产物: %ROOT_DIR%\target\release\lumi-settings.exe
+if not exist "!ARTIFACTS!\lumi-settings.exe" (
+    echo [错误] 未找到编译产物: !ARTIFACTS!\lumi-settings.exe
     pause
     exit /b 1
 )
-if not exist "%ROOT_DIR%\target\release\lumi_taskbar_tap.dll" (
-    echo [错误] 未找到编译产物: %ROOT_DIR%\target\release\lumi_taskbar_tap.dll
+if not exist "!ARTIFACTS!\lumi_taskbar_tap.dll" (
+    echo [错误] 未找到编译产物: !ARTIFACTS!\lumi_taskbar_tap.dll
     pause
     exit /b 1
 )
 echo.
 
+:: 跳过编译时也检查版本，避免把上个版本的程序装进新版本安装包。
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; foreach ($name in 'lumi.exe','lumi-settings.exe') { $v=(Get-Item -LiteralPath (Join-Path $env:ARTIFACTS $name)).VersionInfo.ProductVersion; if ($v -ne $env:APP_VERSION) { throw ($name+' version '+$v+' != '+$env:APP_VERSION) } }"
+if errorlevel 1 (
+    echo [错误] 请重新编译对应模式的产物后再打包。
+    pause
+    exit /b 1
+)
 :: 4. 查找 Inno Setup 编译器 (ISCC.exe)
 echo [3/4] 正在查找 Inno Setup 编译器 (ISCC.exe)...
 call :find_iscc
@@ -178,7 +209,8 @@ if exist "%ISCC_DIR%Languages\ChineseSimplified.isl" (
 :: 5. 调用 ISCC 生成单文件安装程序
 echo [4/4] 正在打包安装程序...
 echo.
-"%ISCC%" /DAppVersion=%APP_VERSION% %ISCC_EXTRA% "%ROOT_DIR%\installer\Lumi.iss"
+echo [计时] 开始压缩 !time!
+"%ISCC%" !ISCC_MODE! /DAppVersion=%APP_VERSION% %ISCC_EXTRA% "%ROOT_DIR%\installer\Lumi.iss"
 if !errorlevel! neq 0 (
     echo.
     echo [失败] 安装程序打包失败，请检查上方 Inno Setup 输出。
@@ -188,8 +220,9 @@ if !errorlevel! neq 0 (
 
 echo.
 echo ============================================
+echo [计时] 完成压缩 !time!
 echo   打包成功！安装包输出路径：
-echo   %ROOT_DIR%\dist\Lumi-Setup-%APP_VERSION%.exe
+echo   %ROOT_DIR%\dist\Lumi-Setup-%APP_VERSION%!SUFFIX!.exe
 echo ============================================
 echo.
 

@@ -29,15 +29,26 @@ DirExistsWarning=auto
 
 ; 安装程序输出配置
 OutputDir=..\dist
+#ifdef FastTest
+#define BuildDir "release-fast"
+OutputBaseFilename=Lumi-Setup-{#AppVersion}-test
+#else
+#define BuildDir "release"
 OutputBaseFilename=Lumi-Setup-{#AppVersion}
+#endif
 SetupIconFile=..\assets\Lumi_Glass_Icons\01_windows_app_icon\lumi.ico
 WizardSmallImageFile=..\assets\Lumi_Glass_Icons\inno_setup\wizard_small_55x55.bmp,..\assets\Lumi_Glass_Icons\inno_setup\wizard_small_110x110.bmp,..\assets\Lumi_Glass_Icons\inno_setup\wizard_small_138x138.bmp
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppDisplayName}
 
 ; 压缩与外观
+#ifdef FastTest
+Compression=zip/1
+SolidCompression=no
+#else
 Compression=lzma2/ultra64
 SolidCompression=yes
+#endif
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -71,9 +82,9 @@ Name: "autostart"; Description: "{cm:AutoStartTask}"; GroupDescription: "{cm:Add
 Name: "{app}\config"
 
 [Files]
-Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\lumi-settings.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\lumi_taskbar_tap.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\{#BuildDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\{#BuildDir}\lumi-settings.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\{#BuildDir}\lumi_taskbar_tap.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\assets\themes\*"; DestDir: "{app}\assets\themes"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "..\assets\protocols\*"; DestDir: "{app}\assets\protocols"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist

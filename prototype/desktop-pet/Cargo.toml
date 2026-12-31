@@ -1,0 +1,25 @@
+[package]
+name = "lumipet"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "LumiPet"
+path = "src/main.rs"
+
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std","compat-1-2","backend-winit","renderer-software"] }
+tiny-skia = "0.11.4"
+windows-sys = {version="0.61.2",features=["Win32_Foundation","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_UI_Input_KeyboardAndMouse","Win32_UI_HiDpi","Win32_System_SystemInformation","Win32_System_LibraryLoader","Win32_System_Threading","Win32_Security","Win32_Storage_FileSystem"]}
+[profile.dev]
+debug = 0
+
+# 独立样机每帧的缩放、透明混合与像素通道转换需要优化。
+[profile.dev.package.tiny-skia]
+opt-level = 2
+
+[profile.dev.package.lumipet]
+opt-level = 1

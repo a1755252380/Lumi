@@ -87,8 +87,8 @@ impl TranslationRouter {
         }
     }
 
-    pub fn reap_offline_if_idle(&mut self, idle_secs: u64) -> bool {
-        self.offline.reap_if_idle(idle_secs)
+    pub fn offline_idle_remaining(&self, limit: Duration) -> Option<Duration> {
+        self.offline.idle_remaining(limit)
     }
 
     pub fn unload_offline_now(&mut self) {

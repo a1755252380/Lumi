@@ -33,6 +33,7 @@ members = [
     # Apps
     "crates/apps/aether-gallery",
     "crates/apps/lumi-settings",
+    "crates/apps/lumi-settings/ui-build",
     "crates/apps/lumi-taskbar-tap",
     # Executable plugins
     "crates/plugins/plugin-salary",
@@ -105,6 +106,9 @@ strip = true
 [profile.release.package.lumi-settings]
 opt-level = 1
 
+[profile.release.package.lumi-settings-ui]
+opt-level = 1
+
 # 本地日常快速发布/自测配置：关闭跨包 LTO、开启增量编译，产物位于 target/release-fast/
 [profile.release-fast]
 inherits = "release"
@@ -114,4 +118,7 @@ codegen-units = 16
 incremental = true
 
 [profile.release-fast.package.lumi-settings]
+opt-level = 1
+
+[profile.release-fast.package.lumi-settings-ui]
 opt-level = 1

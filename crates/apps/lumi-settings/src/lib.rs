@@ -42,7 +42,8 @@ use windows::{
 
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 
-slint::include_modules!();
+// 保留原来的类型导出路径，让业务代码与 Slint 生成代码分别缓存。
+pub use lumi_settings_ui::*;
 
 struct UiComApartment(bool);
 

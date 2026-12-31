@@ -3221,7 +3221,7 @@ checksum = "abda673a589707d580a7d80edb8f932be7daaa2401f296f296860486088a1d42"
 
 [[package]]
 name = "lumi"
-version = "3.2.6"
+version = "3.2.7"
 dependencies = [
  "aether-ui",
  "image",
@@ -3400,7 +3400,6 @@ dependencies = [
 name = "lumi-settings"
 version = "0.1.0"
 dependencies = [
- "aether-ui",
  "chrono",
  "image",
  "lumi-audio",
@@ -3413,6 +3412,7 @@ dependencies = [
  "lumi-quota",
  "lumi-render",
  "lumi-sdk",
+ "lumi-settings-ui",
  "lumi-visualizer",
  "lumi-weather",
  "raw-window-handle",
@@ -3421,9 +3421,17 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "slint",
- "slint-build",
  "windows 0.58.0",
  "wry",
+]
+
+[[package]]
+name = "lumi-settings-ui"
+version = "0.1.0"
+dependencies = [
+ "aether-ui",
+ "slint",
+ "slint-build",
 ]
 
 [[package]]
@@ -4557,7 +4565,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plugin-moyu-buddy"
-version = "1.2.8"
+version = "1.2.9"
 dependencies = [
  "aether-ui",
  "lumi-core",
@@ -4573,7 +4581,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-netguard"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "aether-ui",
  "lumi-sdk",
@@ -4588,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-notify"
-version = "2.0.8"
+version = "2.0.9"
 dependencies = [
  "lumi-sdk",
  "serde",
@@ -4598,7 +4606,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-salary"
-version = "2.2.6"
+version = "2.2.7"
 dependencies = [
  "chrono",
  "lumi-sdk",
@@ -4608,7 +4616,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-snap-translate"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aether-ui",
  "ct2rs",
@@ -4632,7 +4640,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-startup"
-version = "2.1.11"
+version = "2.1.12"
 dependencies = [
  "aether-ui",
  "chrono",
@@ -4647,7 +4655,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-tarot"
-version = "1.1.10"
+version = "1.1.11"
 dependencies = [
  "aether-ui",
  "image",
@@ -4661,7 +4669,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-wallpaper"
-version = "3.0.8"
+version = "3.0.9"
 dependencies = [
  "aether-ui",
  "image",

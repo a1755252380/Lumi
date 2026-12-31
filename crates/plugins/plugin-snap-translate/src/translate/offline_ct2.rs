@@ -44,18 +44,10 @@ impl OfflineTranslatorManager {
         self.slot = None;
     }
 
-    pub fn reap_if_idle(&mut self, idle_secs: u64) -> bool {
-        let should_drop = self
-            .slot
+    pub fn idle_remaining(&self, limit: Duration) -> Option<Duration> {
+        self.slot
             .as_ref()
-            .map(|s| s.last_used.elapsed() >= Duration::from_secs(idle_secs))
-            .unwrap_or(false);
-        if should_drop {
-            self.slot = None;
-            true
-        } else {
-            false
-        }
+            .map(|slot| limit.saturating_sub(slot.last_used.elapsed()))
     }
 
     pub fn translate(
@@ -103,13 +95,12 @@ impl OfflineTranslatorManager {
             }
 
             let slot = self.slot.as_mut().unwrap();
-            slot.last_used = Instant::now();
 
             let res = match chosen {
                 OfflineModelId::OpusMtInt8 => slot
                     .translator
                     .translate_batch(&[text], &ct2rs::TranslationOptions::default(), None)
-                    .map_err(|e| TranslateError::Other(format!("Opus-MT 推理失败: {e}")))?,
+                    .map_err(|e| TranslateError::Other(format!("Opus-MT 推理失败: {e}"))),
                 OfflineModelId::Nllb200600mInt8 => {
                     let src_lang = if src_is_zh { "zho_Hans" } else { "eng_Latn" };
                     let tgt_lang = if src_is_zh { "eng_Latn" } else { "zho_Hans" };
@@ -121,12 +112,13 @@ impl OfflineTranslatorManager {
                             &ct2rs::TranslationOptions::default(),
                             None,
                         )
-                        .map_err(|e| TranslateError::Other(format!("NLLB-200 推理失败: {e}")))?
+                        .map_err(|e| TranslateError::Other(format!("NLLB-200 推理失败: {e}")))
                 }
                 OfflineModelId::None => unreachable!(),
             };
 
-            let translated = res
+            slot.last_used = Instant::now();
+            let translated = res?
                 .into_iter()
                 .next()
                 .map(|(s, _)| s.trim().to_string())
@@ -156,4 +148,23 @@ impl OfflineTranslatorManager {
         }
         None
     }
+}
+
+// 默认构建用无推理资源的槽位验证超时行为，不下载模型。
+#[cfg(all(test, not(feature = "offline-ct2")))]
+#[test]
+fn idle_deadline_tracks_last_inference_not_panel_refresh() {
+    let mut manager = OfflineTranslatorManager::new();
+    let limit = Duration::from_secs(90);
+    assert_eq!(manager.idle_remaining(limit), None);
+    manager.slot = Some(EngineSlot {
+        last_used: Instant::now() - Duration::from_secs(75),
+    });
+    for _ in 0..20 {
+        assert!(manager.idle_remaining(limit).unwrap() <= Duration::from_secs(15));
+    }
+    assert_eq!(manager.idle_remaining(Duration::from_secs(60)), Some(Duration::ZERO));
+    manager.unload_now();
+    assert!(!manager.is_loaded());
+    assert_eq!(manager.idle_remaining(limit), None);
 }

@@ -61,6 +61,7 @@ enum WorkerCommand {
     },
     ToggleRapidOcr(bool),
     UnloadOfflineNow,
+    OcrFinished,
     NativeMount(bool),
     RefreshNativePanel,
     Shutdown,
@@ -122,6 +123,7 @@ struct UiRuntime {
     ai_stream_bufs: RefCell<HashMap<String, String>>,
     toast_timer: Timer,
     overlay_toast_timer: Timer,
+    panel_revision: std::cell::Cell<u64>,
     debounce_timer: Timer,
     reply_debounce_timer: Timer,
     shared: Arc<RwLock<SharedHostState>>,
@@ -157,6 +159,7 @@ fn create_runtime(
         ai_stream_bufs: RefCell::new(HashMap::new()),
         toast_timer: Timer::default(),
         overlay_toast_timer: Timer::default(),
+        panel_revision: Default::default(),
         debounce_timer: Timer::default(),
         reply_debounce_timer: Timer::default(),
         shared: shared.clone(),
@@ -322,6 +325,11 @@ fn notify_ui_models_changed(ui_started: &Arc<AtomicBool>, toast: Option<String>)
     });
 }
 
+// 零表示已回收，不能用零超时反复唤醒。
+fn next_model_wakeup(trans: Option<Duration>, ocr: Option<Duration>) -> Option<Duration> {
+    trans.into_iter().chain(ocr).filter(|d| !d.is_zero()).min()
+}
+
 fn run_worker_loop(
     shared: Arc<RwLock<SharedHostState>>,
     rx: Receiver<WorkerCommand>,
@@ -358,36 +366,60 @@ fn run_worker_loop(
     let mut router = TranslationRouter::new(dirs.as_ref());
 
     loop {
-        let cmd = match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(c) => c,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let idle_secs = shared
-                    .read()
-                    .map(|g| g.config.offline_idle_secs)
-                    .unwrap_or(90);
-                let reaped_trans = router.reap_offline_if_idle(idle_secs);
-                let reaped_ocr = rapid_ocr
-                    .lock()
-                    .map(|mut m| m.reap_if_idle(idle_secs))
-                    .unwrap_or(false);
-                if reaped_trans || reaped_ocr {
-                    if let Ok(mut c) = coord.lock() {
-                        if reaped_trans {
-                            c.snapshot.offline_loaded = false;
-                        }
-                        if reaped_ocr {
-                            c.snapshot.rapid_ocr_loaded = false;
-                        }
-                        c.push_if_mounted(&shared, &ipc_tx, None);
-                    }
-                    notify_ui_models_changed(&ui_started, None);
-                }
-                continue;
+        // 每条命令前核对真实闲置时间。面板刷新不能延长模型寿命，空载时无限等待。
+        let limit = Duration::from_secs(
+            shared.read().map(|g| g.config.offline_idle_secs).unwrap_or(90),
+        );
+        let trans = router.offline_idle_remaining(limit);
+        if trans == Some(Duration::ZERO) {
+            router.unload_offline_now();
+        }
+        // 识别线程持锁期间不阻塞翻译。识别结束后由 OcrFinished 唤醒并重新计算。
+        let ocr = rapid_ocr.try_lock().ok().and_then(|mut manager| {
+            let remaining = manager.idle_remaining(limit);
+            if remaining == Some(Duration::ZERO) {
+                manager.unload_now();
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            remaining
+        });
+        if trans == Some(Duration::ZERO) || ocr == Some(Duration::ZERO) {
+            if let Ok(mut c) = coord.lock() {
+                if trans == Some(Duration::ZERO) {
+                    c.snapshot.offline_loaded = false;
+                }
+                if ocr == Some(Duration::ZERO) {
+                    c.snapshot.rapid_ocr_loaded = false;
+                }
+                c.push_if_mounted(&shared, &ipc_tx, None);
+            }
+            notify_ui_models_changed(&ui_started, None);
+        }
+
+        let cmd = match next_model_wakeup(trans, ocr) {
+            Some(wait) => match rx.recv_timeout(wait) {
+                Ok(cmd) => cmd,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(cmd) => cmd,
+                Err(_) => break,
+            },
         };
 
         match cmd {
+            WorkerCommand::OcrFinished => {
+                let loaded = rapid_ocr.try_lock().ok().map(|m| m.is_loaded());
+                if let Some(loaded) = loaded {
+                    if let Ok(mut c) = coord.lock() {
+                        if c.snapshot.rapid_ocr_loaded != loaded {
+                            c.snapshot.rapid_ocr_loaded = loaded;
+                            c.push_if_mounted(&shared, &ipc_tx, None);
+                            notify_ui_models_changed(&ui_started, None);
+                        }
+                    }
+                }
+            }
             WorkerCommand::Shutdown => {
                 if let Ok(c) = coord.lock() {
                     if let Some(ref flag) = c.active_cancel {
@@ -788,6 +820,9 @@ fn handle_host_event(rt: &Rc<UiRuntime>, ev: HostEvent) {
             open_screenshot_overlay(rt);
         }
         HostEvent::AiDelta { target_tag, text } => {
+            if current_target(&target_tag, rt.panel_revision.get()).is_none() {
+                return;
+            }
             let mut bufs = rt.ai_stream_bufs.borrow_mut();
             let entry = bufs.entry(target_tag.clone()).or_default();
             entry.push_str(&text);
@@ -808,7 +843,14 @@ fn handle_host_event(rt: &Rc<UiRuntime>, ev: HostEvent) {
             message,
         } => {
             rt.ai_stream_bufs.borrow_mut().remove(&target_tag);
+            let Some(target) = current_target(&target_tag, rt.panel_revision.get()) else {
+                return;
+            };
             if let Some(ref win) = *rt.standalone.borrow() {
+                if target == "panel" {
+                    win.set_translating(false);
+                    win.set_target_text("".into());
+                }
                 if unauthorized {
                     win.set_ai_unauth_banner(true);
                 }
@@ -841,6 +883,26 @@ fn ensure_standalone(rt: &Rc<UiRuntime>) -> StandaloneWindow {
         return existing.clone_strong();
     }
     let win = StandaloneWindow::new().expect("create StandaloneWindow");
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
+        };
+        let mut enabled = 1i32;
+        // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL into this local.
+        if unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some((&mut enabled as *mut i32).cast()),
+                Default::default(),
+            )
+        }
+        .is_ok()
+        {
+            win.set_motion(enabled != 0);
+        }
+    }
     if let Ok(guard) = rt.shared.read() {
         win.invoke_apply_surface(guard.surface.material, guard.surface.tone, guard.surface.dark);
         win.set_engine_chip(guard.config.default_engine.display_label().into());
@@ -926,16 +988,21 @@ fn ensure_standalone(rt: &Rc<UiRuntime>) -> StandaloneWindow {
                 if src.trim().is_empty() {
                     return;
                 }
-                w.set_status_text("✨ ai.stream 精译流式输出中...".into());
+                let target_tag = reset_panel_request(&rt, w);
+                w.set_translating(true);
+                w.set_status_text("AI 精译".into());
                 w.set_status_level(2);
-                rt.ai_stream_bufs.borrow_mut().remove("panel");
-                let _ = rt.ipc_tx.send(IpcCommand::StartAiStream {
-                    target_tag: "panel".into(),
+                if rt.ipc_tx.send(IpcCommand::StartAiStream {
+                    target_tag,
                     kind: AiTaskKind::RefineTranslation,
                     source_text: src,
                     src_is_zh: w.get_zh_to_en(),
                     context_text: None,
-                });
+                }).is_err() {
+                    w.set_translating(false);
+                    w.set_status_level(1);
+                    w.set_status_text("AI 服务不可用".into());
+                }
             }
         }
     });
@@ -1093,6 +1160,7 @@ fn open_standalone(rt: &Rc<UiRuntime>, mode_ocr: bool, initial_text: Option<Stri
         if !mode_ocr {
             schedule_panel_translate(rt, txt);
         } else {
+            reset_panel_request(rt, &win);
             win.set_status_text("OCR 提取完成 · 可直接复制或按需翻译".into());
             win.set_status_level(0);
         }
@@ -1281,6 +1349,7 @@ fn show_overlay(rt: &Rc<UiRuntime>, frame: CapturedFrame) {
                 let win = ensure_standalone(&rt);
                 win.set_mode_ocr(true);
                 win.set_ocr_expand_trans(false);
+                reset_panel_request(&rt, &win);
                 win.set_source_text("".into());
                 win.set_status_text("正在识别文字...".into());
                 win.set_status_level(2);
@@ -1293,10 +1362,14 @@ fn show_overlay(rt: &Rc<UiRuntime>, frame: CapturedFrame) {
                     .map(|g| (g.dirs.clone(), g.rapid_ocr_enabled))
                     .unwrap_or((None, false));
                 let rapid_ocr = rt.rapid_ocr.clone();
+                let worker = rt.worker_tx.clone();
                 let _ = std::thread::Builder::new()
                     .name("snap-ocr".into())
                     .spawn(move || {
                         let res = ocr::recognize_auto(&crop, dirs.as_ref(), rapid_enabled, &rapid_ocr);
+                        if rapid_enabled {
+                            let _ = worker.send(WorkerCommand::OcrFinished);
+                        }
                         let _ = slint::invoke_from_event_loop(move || {
                             with_ui_runtime(|rt| {
                                 let Some(ref w) = *rt.standalone.borrow() else {
@@ -1675,10 +1748,14 @@ fn run_snap_translate(rt: &UiRuntime) {
         .map(|g| (g.dirs.clone(), g.rapid_ocr_enabled))
         .unwrap_or((None, false));
     let rapid_ocr = rt.rapid_ocr.clone();
+    let worker = rt.worker_tx.clone();
     let _ = std::thread::Builder::new()
         .name("snap-ocr-translate".into())
         .spawn(move || {
             let res = ocr::recognize_auto(&crop, dirs.as_ref(), rapid_enabled, &rapid_ocr);
+            if rapid_enabled {
+                let _ = worker.send(WorkerCommand::OcrFinished);
+            }
             let _ = slint::invoke_from_event_loop(move || {
                 with_ui_runtime(|rt| {
                     let is_visible = rt
@@ -1788,35 +1865,68 @@ fn open_pinned_window(rt: &Rc<UiRuntime>, crop: CapturedFrame) {
         .set_size(slint::PhysicalSize::new(win_w, win_h));
 }
 
+// The tag stays inside the plugin and follows both the router and any AI fallback.
+fn reset_panel_request(rt: &UiRuntime, w: &StandaloneWindow) -> String {
+    rt.debounce_timer.stop();
+    let revision = rt.panel_revision.get().wrapping_add(1);
+    rt.panel_revision.set(revision);
+    rt.ai_stream_bufs
+        .borrow_mut()
+        .retain(|tag, _| !tag.starts_with("panel:"));
+    w.set_pending(false);
+    w.set_translating(false);
+    w.set_target_text("".into());
+    w.set_status_level(0);
+    format!("panel:{revision}")
+}
+
+fn current_target(tag: &str, revision: u64) -> Option<&str> {
+    match tag.strip_prefix("panel:") {
+        Some(id) => (id.parse::<u64>().ok() == Some(revision)).then_some("panel"),
+        None => Some(tag),
+    }
+}
+
 fn schedule_panel_translate(rt: &Rc<UiRuntime>, text: String) {
     let delay = rt
         .shared
         .read()
         .map(|g| g.config.debounce_ms)
         .unwrap_or(350);
-    if let Some(ref w) = *rt.standalone.borrow() {
-        if text.trim().is_empty() {
-            w.set_target_text("".into());
-            w.set_status_text("等待输入...".into());
-            return;
-        }
-        let is_zh = ocr::contains_cjk(&text);
-        w.set_zh_to_en(is_zh);
-        w.set_translating(true);
-        w.set_status_text(format!("输入防抖 ({delay}ms)...").into());
+    let panel = rt.standalone.borrow();
+    let Some(w) = panel.as_ref() else { return };
+    let target = reset_panel_request(rt, w);
+    if text.trim().is_empty() {
+        w.set_status_text("输入后自动翻译".into());
+        return;
     }
 
+    let is_zh = ocr::contains_cjk(&text);
+    w.set_zh_to_en(is_zh);
+    w.set_pending(true);
+    w.set_status_text("等待输入完成".into());
+    let weak = w.as_weak();
     let worker_tx = rt.worker_tx.clone();
     let engine = *rt.active_engine.borrow();
-    let is_zh = ocr::contains_cjk(&text);
     rt.debounce_timer
         .start(TimerMode::SingleShot, Duration::from_millis(delay), move || {
-            let _ = worker_tx.send(WorkerCommand::Translate {
-                target: "panel".into(),
-                text: text.clone(),
-                src_is_zh: is_zh,
-                engine,
-            });
+            let Some(w) = weak.upgrade() else { return };
+            w.set_pending(false);
+            w.set_translating(true);
+            w.set_status_text(engine.display_label().into());
+            if worker_tx
+                .send(WorkerCommand::Translate {
+                    target: target.clone(),
+                    text: text.clone(),
+                    src_is_zh: is_zh,
+                    engine,
+                })
+                .is_err()
+            {
+                w.set_translating(false);
+                w.set_status_level(1);
+                w.set_status_text("翻译服务不可用".into());
+            }
         });
 }
 
@@ -1851,9 +1961,21 @@ fn schedule_reply_translate(rt: &Rc<UiRuntime>, target: &'static str, text: Stri
 }
 
 fn apply_route_result(rt: &UiRuntime, target: &str, res: translate::RouteResult) {
-    match target {
+    let Some(current) = current_target(target, rt.panel_revision.get()) else {
+        return;
+    };
+    match current {
         "panel" => {
             if let Some(ref w) = *rt.standalone.borrow() {
+                if res.need_ai_fallback {
+                    // The host may already have delivered the first chunk or an error.
+                    if !w.get_translating() || !w.get_target_text().is_empty() {
+                        return;
+                    }
+                    w.set_status_level(2);
+                    w.set_status_text("已切换至 AI 翻译".into());
+                    return;
+                }
                 w.set_translating(false);
                 if !res.text.is_empty() {
                     w.set_target_text(res.text.into());
@@ -1895,14 +2017,17 @@ fn apply_route_result(rt: &UiRuntime, target: &str, res: translate::RouteResult)
 
 fn apply_ai_text(rt: &UiRuntime, target: &str, text: &str, finished: bool) {
     let status = if finished {
-        "✨ 宿主 AI (ai.stream) · 完成"
+        "AI 翻译完成"
     } else {
-        "✨ ai.stream 流式输出中..."
+        "AI 正在生成译文"
     };
-    match target {
+    let Some(current) = current_target(target, rt.panel_revision.get()) else {
+        return;
+    };
+    match current {
         "panel" => {
             if let Some(ref w) = *rt.standalone.borrow() {
-                w.set_translating(false);
+                w.set_translating(!finished);
                 w.set_target_text(text.into());
                 w.set_status_text(status.into());
                 w.set_status_level(if finished { 0 } else { 2 });
@@ -2021,6 +2146,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn idle_worker_only_waits_for_resident_models() {
+        let short = Duration::from_secs(3);
+        let long = Duration::from_secs(90);
+        assert_eq!(next_model_wakeup(None, None), None);
+        assert_eq!(next_model_wakeup(Some(Duration::ZERO), None), None);
+        assert_eq!(next_model_wakeup(Some(long), Some(short)), Some(short));
+        assert_eq!(next_model_wakeup(Some(short), Some(long)), Some(short));
+        assert_eq!(next_model_wakeup(Some(Duration::ZERO), Some(long)), Some(long));
+        assert_eq!(next_model_wakeup(Some(long), None), Some(long));
+    }
+
+    #[test]
+    fn unloaded_worker_handles_ocr_completion_panel_and_shutdown() {
+        let temp = tempfile::tempdir().unwrap();
+        let shared = SharedHostState {
+            dirs: Some(storage_paths::PluginDirs {
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                models_dir: temp.path().join("models"),
+            }),
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        let (ipc_tx, ipc_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            run_worker_loop(
+                Arc::new(RwLock::new(shared)),
+                rx,
+                ipc_tx,
+                Arc::new(Mutex::new(NativeCoordinator::new(OfflineModelId::None))),
+                Arc::new(Mutex::new(ocr_rapid::RapidOcrManager::new())),
+                Arc::new(AtomicBool::new(false)),
+            );
+        });
+        // 即使 OCR 未加载或回退至系统识别，工作线程仍可处理下一条消息。
+        tx.send(WorkerCommand::OcrFinished).unwrap();
+        tx.send(WorkerCommand::NativeMount(true)).unwrap();
+        assert!(matches!(
+            ipc_rx.recv_timeout(Duration::from_secs(3)),
+            Ok(IpcCommand::RenderNativePanel(_))
+        ));
+        tx.send(WorkerCommand::Shutdown).unwrap();
+        assert!(matches!(
+            ipc_rx.recv_timeout(Duration::from_secs(3)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn overlay_can_reopen_and_crop_scaled_selection() {
         use slint::platform::{
             software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -2089,6 +2264,14 @@ mod tests {
         window.dispatch_event(WindowEvent::PointerReleased { position, button });
         assert!(clicked.get());
         assert!(!win.get_mode_ocr());
+    }
+
+    #[test]
+    fn panel_revision_rejects_stale_results_without_affecting_other_views() {
+        assert_eq!(current_target("panel:7", 7), Some("panel"));
+        assert_eq!(current_target("panel:7", 8), None);
+        assert_eq!(current_target("panel_reply", 8), Some("panel_reply"));
+        assert_eq!(current_target("snap", 8), Some("snap"));
     }
 
     #[test]

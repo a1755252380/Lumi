@@ -66,7 +66,7 @@ export component SoftButton inherits Rectangle {
                 (touch.has-hover ? SnapTheme.pill-bg.brighter(0.08) : SnapTheme.pill-bg);
     border-width: ai ? 1px : 0px;
     border-color: ai ? SnapTheme.ai-border : transparent;
-    opacity: enabled ? 1.0 : 0.55;
+    opacity: enabled ? 1.0 : 0.85;
 
     HorizontalLayout {
         padding-left: 11px;
@@ -86,7 +86,7 @@ export component SoftButton inherits Rectangle {
             text: root.label;
             font-size: 12px;
             font-weight: primary ? 600 : 500;
-            color: !enabled ? SnapTheme.text-muted :
+            color: !enabled ? SnapTheme.text-secondary :
                    primary ? #ffffff :
                    ai ? SnapTheme.ai-text :
                    danger ? SnapTheme.danger :
@@ -168,6 +168,8 @@ export component SnapTextArea inherits Rectangle {
     border-radius: 10px;
     background: SnapTheme.input-bg;
     border-width: 1px;
+    in property <bool> motion: false;
+    animate border-color { duration: root.motion ? 140ms : 0ms; }
     border-color: input.has-focus ? SnapTheme.accent : SnapTheme.inner-stroke;
     clip: true;
 
@@ -205,13 +207,13 @@ export component SnapTextArea inherits Rectangle {
         }
     }
 
-    if root.text == "" && root.placeholder-text != "" : Text {
+    if !input.has-focus && root.text == "" && root.placeholder-text != "" : Text {
         x: 10px;
         y: 8px;
         width: parent.width - 20px;
         text: root.placeholder-text;
         font-size: root.font-size;
-        color: SnapTheme.text-muted;
+        color: SnapTheme.text-secondary;
         wrap: word-wrap;
         accessible-role: none;
     }

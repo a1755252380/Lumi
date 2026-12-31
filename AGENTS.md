@@ -1,120 +1,32 @@
-# Lumi（微光）项目开发总规范
+# Lumi（微光）开发规范
 
-## 1. 项目定位
+## 全局红线
 
-面向 Windows 的轻量、现代、可扩展原生桌面工具。优先保证正确性、安全性、原生体验、视觉一致性和可维护性。
+- 开工先查分支、工作区和相关差异，保留已有改动。禁止提交密钥、令牌、个人数据或无关修改。
+- 轻语助手 V2、BGE、助手专属交互与插件化只在 `codex/assistant-v2` 开发。其他工作在 `main` 开发，包括基础陪伴聊天和通用 SDK。分开提交，禁止将助手分支整体合回主线。
+- 第一方 UI 用 Slint，共用控件归 Aether UI。业务、系统调用和 I/O 用 Rust，禁止阻塞 UI 线程。
+- 未经确认不得改变设计与交互、配置格式、公共接口、扩展协议或架构，不得引入第二套 UI 框架或 Web 运行环境。禁止静默覆盖用户数据。
+- 有 `.codegraph/` 时，查代码先用 `codegraph_explore` 或 `codegraph explore`。已定位文件、图谱未覆盖或查询失败时可直接读取或搜索。仅在 Rust 或核心源码改动后运行 `codegraph index`。无索引目录则跳过两步。
+- Rust 改动运行相关 `cargo check` 或 `cargo test`。未经明确委托，禁止自动构建 Release、release-fast 或运行发布脚本。
 
-### 1.1 长期产品原则｜先精修，再开放创作
+## 按任务查阅
 
-**先让默认桌面开箱即用，让常用调整简单可靠，再逐步把官方方案使用的能力开放给用户创作。**
-
-1. **现有体验优先。** 默认按现有模块精修、全局体验统一、官方精品方案、高自由度 DIY 四阶段推进。先解决真实使用中的缺陷、打扰和恢复问题。安全、数据丢失、系统恢复及严重回归随时优先处理。保留已有自定义能力和用户选择。
-2. **每次精修有明确终点。** 围绕一个用户场景，记录当前表现、期望结果、影响范围和验收证据。从视觉、交互、动效、功能、性能、稳定性、一致性、可扩展性八个维度审查。通过适用验收并取得用户体验确认后，模块转入维护。局部修复只回归受影响范围。
-3. **官方方案先验证扩展能力。** 在模块设计记录中预留将来的入口位置，写清可调项的归属、默认值、边界、覆盖顺序、兼容与恢复方式。优先复用现有组件和配置。只有实际方案需要时才抽取共用能力，禁止为预留提前改变配置格式、公共接口或插件协议。
-4. **成熟后逐项开放。** 高级编辑器、自由布局和创作分享留到收尾阶段。正式界面只展示可用操作，不放空入口或“敬请期待”。新视觉与交互仍执行第 3 节，设置中心仍须先做隔离原型并经用户确认。
-
-各模块顺序、验收方法和记录模板见本地计划 `docs/plans/project/2026-12-21-lumi-refinement.md`（如有）。计划中的待办不代表已获准修改设计、架构或协议。
-
-## 2. 强制约束
-
-- 第一方 UI 使用 Slint，业务逻辑使用 Rust，共用控件统一归入 Aether UI。
-- 禁止未经批准引入第二套 UI 框架或 Web 运行环境；现有 WebView2 在迁移完成前可保留，不得擅自删除功能。
-- 优先复用现有组件、服务、配置和依赖；禁止重复造轮子。
-- 页面通过语义化 Design Tokens 获取颜色、字号、间距、圆角及动效，不得随意硬编码。
-- 禁止在 UI 线程执行阻塞 IO；系统调用、持久化、网络请求由 Rust 处理。
-- 复杂逻辑、公共接口和安全边界使用中文注释，解释原因及约束。
-- 不得擅自改变用户配置格式、公共接口、扩展协议或项目架构。
-- 不得提交密钥、令牌、个人数据或无关改动。
-- 按第 9 节使用 CodeGraph，按[贡献流程](docs/development/CONTRIBUTING.md)保护工作区已有修改。
-- 保存、迁移、重置、导入和卸载须明确作用范围、提交点和失败恢复路径。遵循 [Rust 编码规范](docs/development/RUST_GUIDELINES.md)，不得静默覆盖用户数据。
-
-### 2.1 AI 服务复用与上下文隔离
-
-1. 新增 AI 功能必须优先复用统一服务。第一方 Rust 模块在工作线程使用 `lumi_core::ai::AiService::for_task` 选择渠道，单轮文本使用 `generate`，指定温度使用 `generate_with`，JSON 对象使用 `generate_json`。示例见 [AiService](crates/foundation/lumi-core/src/ai/service.rs) 的可编译文档测试。禁止在业务模块重复实现模型请求、密钥读取、路由或额度管理。现有能力不足时优先扩展统一服务，保持向后兼容，公共接口和插件协议变更仍须先确认。
-2. 每次请求仅携带当前任务所需的 Prompt、输入、历史和参数。不得跨模块复用会话或写入其他模块的记忆。人格风格共享必须单独授权，不包含聊天历史和长期记忆。
-3. 用 `AiTask` 选择渠道，用 `UsageKind` 标明用量来源。新功能使用默认渠道时可用 `AiService::from_selected`，缺少对应来源时在账本中登记分类并测试，不借用聊天或气泡分类。每次实际调用只预留和结算一次用量。仅已在外层处理额度的流程使用 `send_reserved`，重试须重新预留。验证独立请求、路由、失败释放和用量归属，测试不得使用真实凭据。
-4. 外部插件只能通过宿主已开放且经授权的 SDK 能力调用 AI。不得向插件传递密钥或允许插件指定宿主请求地址。当前 `ai.generate`、`ai.chat`、`ai.stream` 仅向通过身份与授权校验、声明 `ai-generate` 的正式安装 Sidecar 开放。能力、撤权和计费细节见[插件开发指南](docs/plugins/PLUGIN_DEVELOPMENT_GUIDE.md)。
-5. 敏感材料按用途最小化，明确发送范围和接收方。人格绑定、风格共享和私人记忆分别核对授权，禁止由一项推定其余权限。模型输出须校验，执行系统动作须经过原有权限与确认流程。取消、断流和重试须处理旧结果、费用及重复执行风险。
-
-## 3. UI 设计与实现约束
-
-- 视觉设计以用户最新确认的设计稿、设计规范及已确认的实现为准，本工程规范不指定视觉风格或参数。
-- 禁止擅自修改配色、字体、圆角、布局、图标风格及交互方式；非 UI 任务默认保持外观不变。
-- 新增页面优先复用 Aether UI 和现有 Design Tokens，延续已确认的设计语言。
-- UI 图标优先使用 `lucide-slint`（通过 `@lucide` 或 `@aether-ui` 导入 `IconDisplay` 与 `IconSet`），避免手写通用 SVG `Path`；品牌 Logo、定制插画及数据可视化图形除外。
-- 设计资料缺失或冲突时，先核对现有实现；涉及新的视觉决策时征求确认，不自行套用其他设计体系。
-- Slint 实现受限时说明限制、影响及替代方案，获得确认后再调整设计。
-- 工程重构与视觉重构分离，未经批准不得扩大改动范围。
-
-### 3.1 Windows 任务栏增强原则
-
-1. **原生优先**。用户只开启外观美化时，必须保留系统布局、图标、交互、自动隐藏及多屏设置。新增布局和交互增强默认关闭，升级保留已有选择。
-2. **按需增强**。外观、智能场景、布局、隐藏、交互和信息组件独立控制。预设只是一组可修改的选择，必要依赖须明确说明，禁止静默开启无关能力。
-3. **最小侵入**。只修改已启用功能需要的系统属性。兼容性不足时保留原生功能，禁止为实现美化擅自替换系统任务栏。
-4. **随时可逆**。支持单项关闭和一键恢复原生任务栏。关闭、退出和卸载时撤销 Lumi 的修改，保留用户在运行期间变更的系统设置。异常中断须有恢复路径。
-5. **按需加载**。未启用的能力不得启动专属钩子、定时器、渲染或采集任务。关闭后释放对应资源，共享服务按实际使用情况保留。
-
-### 3.2 设置中心先做交互原型
-
-1. 在独立目录 `prototype/settings/` 维护 HTML、CSS、JavaScript 交互原型。首次复刻按当前正式界面逐页还原布局、控件、状态和操作，保留基线，设计调整另做版本。
-2. 设置中心的视觉、布局、组件和交互调整先在原型中预览。系统、网络、账户和持久化操作只用隔离的模拟数据，禁止接触真实密钥或改变系统设置。原型不进入正式运行时。
-3. 设计时核对 Aether UI、Slint 布局及 Rust 回调和状态模型，标明模拟边界。发现实现限制时说明影响和可行替代方案，征得确认后再调整。
-4. 用户确认最终方案前，不得为该设计调整正式 Rust 或 Slint 实现。确认后按定版原型实现，使用相同窗口尺寸、缩放、主题及数据状态逐页对照截图和交互，验收后同步基线。
-5. 原型入口和状态统一登记在 [原型导航](prototype/index.html) 与[版本清单](prototype/README.md)。定版交互合回主原型，历史方案折叠归档。设置界面更新后运行 `node prototype/settings/tests/check.cjs`，逐项核对变更提示，按清单更新已复核的源码记录。
-
-## 4. AI 开发流程
-
-**分支分工**　动手前先检查当前分支和工作区。轻语助手 V2、BGE、助手专属交互和插件化只在 `codex/assistant-v2` 开发。其他功能、基础陪伴聊天及独立可用的通用 SDK 改进在 `main` 开发。跨范围任务分开提交。按[分支与同步流程](docs/development/CONTRIBUTING.md#分支与同步)将 `main` 的更新合入助手分支，禁止把助手开发分支整体合回主线。保护未提交改动，避免跨分支携带。
-
-1. 先检查工作区及相关文件已有差异，按任务查阅专项规范和现有实现。保留用户及其他会话的改动，出现并发修改时重新读取并合并。
-2. 明确任务范围、验收条件、影响模块；重大架构变更先征得确认。
-3. 优先最小可维护改动；先查找可复用组件，再决定是否新增。
-4. 实现完整状态及错误处理，不以假数据或空回调冒充已完成功能。
-5. 按[测试规范](docs/development/TESTING.md)选择受影响的验证范围，复核本次差异。区分已实现、编译通过、自动化验证、实机验证和用户体验确认。
-6. 汇报改动文件、验证结果、未验证事项及剩余风险，不虚构测试结果。
-
-## 5. 专项规范索引
-
-### 文档归档规则
-
-- 开发、架构、测试和贡献规范放在 `docs/development/`，设计系统、表单与通用组件放在 `docs/components/`，具体功能说明与行为规范放在 `docs/features/`，插件与扩展规范放在 `docs/plugins/`。跨范围文档按主要用途归档，其他入口使用相对链接。
-- 计划书、路线图、阶段设计稿、审计报告及验收附件统一放在 `docs/plans/<功能名>/`。优先复用已有功能目录，新目录用小写英文和短横线，计划文件建议命名为 `YYYY-MM-DD-主题.md`。全项目计划归入 `project/`。
-- `docs/plans/` 仅保留在本地，禁止强制添加或提交。长期有效的规范单独整理到对应分类，提交的文档应能独立阅读。保留旧目录 `docs/plan/`，不在其中新增计划。
-- 移动文档时同步更新索引、正文引用和附件路径。分类入口见[文档目录](docs/README.md)。
-
-### 按任务查阅
-
-- 需求和归属见[架构](docs/development/ARCHITECTURE.md)、[项目结构](docs/development/PROJECT_STRUCTURE.md)和[技术栈](docs/development/TECH_STACK.md)。
-- UI 见[设计系统](docs/components/DESIGN_SYSTEM.md)、[组件选型](docs/components/COMPONENTS.md)、[表单](docs/components/FORM_GUIDELINES.md)和[桌面面板](docs/components/DESKTOP_PANELS.md)。
-- 编码与资源见 [Rust](docs/development/RUST_GUIDELINES.md)、[Slint](docs/development/SLINT_GUIDELINES.md) 和[性能](docs/development/PERFORMANCE.md)。
-- 插件见[扩展安全](docs/plugins/EXTENSIONS.md)和[开发指南](docs/plugins/PLUGIN_DEVELOPMENT_GUIDE.md)。
-- 交付见[测试与验收](docs/development/TESTING.md)和[贡献流程](docs/development/CONTRIBUTING.md)。任务栏另查第 3.1 节及本地 `docs/plan/TASKBAR_ROADMAP.md`（如有）。
-
-## 6. 规范维护
-
-根规范维护全局约束、审批边界和交付责任。专项文档维护各自的操作步骤和验收条件，其他入口引用主文档。描述当前行为时核对源码、清单和工作流，涉及变更目标时以用户最新确认的要求为准。历史方案和待办仅供追溯。遇到冲突先报告差异与影响，需用户决定的变更经确认后执行。建议值须经实测确认。
-
-## 7. 功能归属与接入
-
-1. 新需求或外来源码先检查现有职责归属。已有功能优先沿用原模块的状态、设置和生命周期。按[架构选型](docs/development/ARCHITECTURE.md)判断数据归属、启停责任、独立发布需求和 SDK 能力。禁止向 `src/main.rs` 或 `src/runtime/app.rs` 堆砌业务逻辑。
-2. 新增宿主注册模块走[项目结构与接入步骤](docs/development/PROJECT_STRUCTURE.md)。独立插件走[清单、SDK 与打包流程](docs/plugins/PLUGIN_DEVELOPMENT_GUIDE.md)。配置格式、公共接口、架构和协议调整仍须先确认。
-3. 每个新业务模块须提供从设置中心可达的页面或明确命名的管理分区，接通配置、账户或管理操作。插件优先复用扩展中心的表单或面板。验证入口、保存后实际生效和重启恢复。托盘和手动编辑配置只能作为补充。
-
-## 8. UI 交互规范
-
-轻量反馈（含设置中心状态气泡和灵动岛提示）必须短时自动消失。新消息停止并重置单次定时器，窗口隐藏、关闭或模块销毁时清理。需处理的错误在对应页面保留可重试信息。控件和时长见[组件使用指南](docs/components/AETHER_UI.md)及[设计系统](docs/components/DESIGN_SYSTEM.md)。
-
-## 9. 代码更新后的校验、构建分工与 CodeGraph 图谱维护
-
-每当对本项目进行任何代码修改或内容更新（包括新增、修改、重构或删除源码/配置）后，**必须遵循以下收尾流程**，无需等待用户再次提醒：
-
-1. **检查与构建**。Rust 改动执行相关 `cargo check` 或 `cargo test`。未经用户明确委托，禁止自动构建 Release、release-fast 或运行发布脚本。代码改动交付时提示用户按需运行 [build/build_release.bat](build/build_release.bat)。该脚本会尝试强制结束相关进程并清理调试输出，模式见[贡献流程](docs/development/CONTRIBUTING.md)。
-2. **CodeGraph 查询**。项目根目录有 `.codegraph/` 时，定位符号、理解调用和影响范围前先用 MCP `codegraph_explore` 或 `codegraph explore`，禁止先大范围搜索或遍历。查询无结果、报错、图谱未覆盖（如 Slint、Cargo 清单、Markdown）或已定位具体源码后，可直接读取或搜索。没有索引目录时跳过查询和更新，由用户决定是否初始化。
-3. **索引更新**。已建索引的项目完成任何内容修改后，在根目录运行 `codegraph index`。遇写入锁冲突，自动运行 `.\unlock_codegraph.bat` 检查本仓库残留锁。解锁成功后立即重试索引。仍有写入进程或锁状态无法确认时保留锁并报告。
-4. **按分支记录功能变更**。日常记录与发布交接见[贡献流程](docs/development/CONTRIBUTING.md#构建及发布交接)。
-- 开始记录前核对当前分支和实际交付范围。`main` 的主程序、基础陪伴聊天和其他官方插件写入 `Releases\CHANGELOG.md`。`codex/assistant-v2` 的轻语助手、BGE、助手专属交互和插件化改动写入 `Releases\CHANGELOG_TALK.md`。主线同步到助手分支时不重复抄录。
-- 用户可感知的功能新增、修复、优化及删除写入对应日志的 `## [Unreleased]`。新增功能详细说明用途和使用方法。
-- **无需记录**：微小的视觉/样式调整（如字体、间距、对齐微调）或无感知的内部代码整理。
-- **合并规则**：按日期（`YYYY-MM-DD`）分组记录；同一天内的多次变更必须合并到同一个日期与对应分类下，避免重复出现相同日期或空分类。
-- 按现有模板使用「✨ 新增功能」「🐛 问题修复」「⚡ 优化改进」「🗑️ 功能移除」，说明场景、用户可见变化和必要操作，省略空分类。
-- 发布时仅在对应日志的 `## [Unreleased]` 下方新建 `## [版本号] - YYYY-MM-DD`（填写发布当天日期），将本次实际交付的条目移入该版本。保留未发布条目，全部归档后保留空的 `## [Unreleased]` 标题。不得清空另一分支的草稿或修改、删除已有历史版本记录。
+| 触发条件 | 触发时必读 |
+|---|---|
+| 产品精修与创作规划 | [先精修，再开放创作](README.md#先精修再开放创作) |
+| 新功能、外来源码、依赖选型 | [架构与归属](docs/development/ARCHITECTURE.md) · [项目接入](docs/development/PROJECT_STRUCTURE.md) · [技术栈](docs/development/TECH_STACK.md) |
+| Rust、配置或数据恢复 | [Rust 规范](docs/development/RUST_GUIDELINES.md) |
+| AI 调用 | [AI 服务与上下文隔离](docs/development/AI_SERVICE.md) |
+| 界面设计与 Slint 实现 | [设计系统](docs/components/DESIGN_SYSTEM.md) · [Slint](docs/development/SLINT_GUIDELINES.md) |
+| 共用控件与轻量反馈 | [组件选型](docs/components/COMPONENTS.md) · [Aether UI](docs/components/AETHER_UI.md) |
+| 表单或桌面面板 | [表单](docs/components/FORM_GUIDELINES.md) · [桌面面板](docs/components/DESKTOP_PANELS.md) |
+| 设置中心界面与交互 | [隔离原型与用户确认](prototype/settings/README.md#设计与确认流程) |
+| Windows 任务栏 | [任务栏增强原则](docs/features/TASKBAR.md) |
+| 插件、SDK 或权限 | [扩展安全](docs/plugins/EXTENSIONS.md) · [插件开发指南](docs/plugins/PLUGIN_DEVELOPMENT_GUIDE.md) |
+| 性能与资源 | [性能规范](docs/development/PERFORMANCE.md) |
+| 文档与计划 | [文档归档](docs/README.md#文档归档) |
+| 分支同步 | [分支与同步](docs/development/CONTRIBUTING.md#分支与同步) |
+| 索引锁冲突 | [索引锁](docs/development/CONTRIBUTING.md#codegraph-索引锁) |
+| 验证与交付 | [测试与验收](docs/development/TESTING.md) · [工作区与交付](docs/development/CONTRIBUTING.md#工作区与交付) |
+| 代码交付或构建 | [构建交接](docs/development/CONTRIBUTING.md#构建及发布交接) |
+| 用户可感知的功能变更或发布 | [按分支更新变更日志](docs/development/CONTRIBUTING.md#变更日志) |

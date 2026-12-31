@@ -5,7 +5,7 @@
 | 任务 | 先查 | 再核对 |
 |---|---|---|
 | 新功能或外来源码 | [全局约束与确认边界](../AGENTS.md) · [功能归属](development/ARCHITECTURE.md) | [宿主接入](development/PROJECT_STRUCTURE.md) 或 [插件接入](plugins/PLUGIN_DEVELOPMENT_GUIDE.md) |
-| 设置中心与桌面 UI | [设计依据与原型确认](../AGENTS.md) · [设计系统](components/DESIGN_SYSTEM.md) | [组件选型](components/COMPONENTS.md) · [控件 API](components/AETHER_UI.md) · [表单](components/FORM_GUIDELINES.md) |
+| 设置中心与桌面 UI | [设置中心原型确认](../prototype/settings/README.md#设计与确认流程) · [设计系统](components/DESIGN_SYSTEM.md) | [组件选型](components/COMPONENTS.md) · [控件 API](components/AETHER_UI.md) · [表单](components/FORM_GUIDELINES.md) |
 | 配置、权限与数据 | [写入和恢复](development/RUST_GUIDELINES.md) · [扩展安全](plugins/EXTENSIONS.md) | 相关功能的输入范围、失败处理与兼容性 |
 | 验证、发布 | [按影响面选择验收](development/TESTING.md) | [性能测量](development/PERFORMANCE.md) · [交付与发布](development/CONTRIBUTING.md) |
 
@@ -21,6 +21,7 @@
 
 ## 功能说明与规范
 
+- [Windows 任务栏增强原则](features/TASKBAR.md)
 - [Lumi（微光）灵动岛 L1 气泡文案 JSON 规范（v1.1）](features/BUBBLE_COPY_SPEC.md)
 - [Lumi 人格分析流程](features/PERSONA_ANALYSIS.md)
 - [补充人格材料与共同记忆](features/PERSONA_ARCHIVE.md)
@@ -29,6 +30,7 @@
 
 ## 开发与工程
 
+- [AI 服务复用与上下文隔离](development/AI_SERVICE.md)
 - [架构规范](development/ARCHITECTURE.md)
 - [开发与提交规范](development/CONTRIBUTING.md)
 - [性能规范](development/PERFORMANCE.md)
@@ -44,4 +46,8 @@
 - [Lumi（微光）插件架构](plugins/PLUGIN_ARCHITECTURE.md)
 - [Lumi（微光）插件开发教程与接口规范](plugins/PLUGIN_DEVELOPMENT_GUIDE.md)
 
-计划书按功能保存在本地 `docs/plans/`，归档规则见[项目规范](../AGENTS.md)。
+## 文档归档
+
+- 按主要用途归档。架构、工程、测试与贡献规范放在 `development/`，设计系统、表单与通用组件放在 `components/`，功能说明与行为规范放在 `features/`，插件与扩展放在 `plugins/`。移动文档时同步更新索引、正文引用和附件路径。
+- 计划书、路线图、阶段设计稿、审计报告和验收附件放在 `docs/plans/<功能名>/`。优先复用已有目录，新目录用小写英文和短横线，文件建议命名为 `YYYY-MM-DD-主题.md`。全项目计划放在 `project/`，如本地的 `2026-12-21-lumi-refinement.md`。
+- `docs/plans/` 仅供本地使用，禁止强制添加或提交。长期规范归入上述正式分类。保留旧目录 `docs/plan/`，不在其中新增计划。

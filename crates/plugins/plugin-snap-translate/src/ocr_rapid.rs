@@ -393,25 +393,20 @@ impl RapidOcrManager {
         self.last_used = None;
     }
 
-    pub fn reap_if_idle(&mut self, idle_secs: u64) -> bool {
-        if let Some(last) = self.last_used {
-            if self.session.is_some() && last.elapsed() >= Duration::from_secs(idle_secs) {
-                self.unload_now();
-                return true;
-            }
-        }
-        false
+    pub fn idle_remaining(&self, limit: Duration) -> Option<Duration> {
+        self.last_used.map(|last| limit.saturating_sub(last.elapsed()))
     }
 
     pub fn recognize(&mut self, model_dir: &Path, frame: &CapturedFrame) -> io::Result<OcrOutcome> {
         if self.session.is_none() {
             self.session = Some(LoadedRapidOcr::load(model_dir)?);
         }
-        self.last_used = Some(Instant::now());
-        self.session
+        let outcome = self.session
             .as_mut()
             .expect("rapid ocr loaded")
-            .recognize_frame(frame)
+            .recognize_frame(frame);
+        self.last_used = Some(Instant::now());
+        outcome
     }
 }
 

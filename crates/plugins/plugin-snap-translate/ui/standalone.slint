@@ -36,7 +36,18 @@ export component StandaloneWindow inherits Window {
     in-out property <string> source-text: "";
     in-out property <string> target-text: "";
     in-out property <bool> translating: false;
-    in-out property <string> status-text: "就绪 · 0 Token";
+    in-out property <bool> pending: false;
+    in-out property <bool> motion: true;
+    private property <bool> loading: false;
+    changed translating => { if !root.translating { root.loading = false; } }
+    Timer {
+        interval: 180ms;
+        running: root.translating && !root.loading && root.target-text == "";
+        triggered => { root.loading = root.translating; }
+    }
+    private property <bool> busy: pending || translating;
+    private property <bool> failed: !busy && status-level == 1 && target-text == "" && source-text != "";
+    in-out property <string> status-text: "输入后自动翻译";
     in-out property <int> status-level: 0;
     in-out property <bool> ai-unauth-banner: false;
     in-out property <bool> reply-open: false;
@@ -102,13 +113,23 @@ export component StandaloneWindow inherits Window {
                         height: 32px;
                         border-radius: 12px;
                         background: SnapTheme.pill-bg;
+                        width: 160px;
+                        Rectangle {
+                            x: root.mode-ocr ? 81px : 3px;
+                            y: 3px;
+                            width: 76px;
+                            height: 26px;
+                            border-radius: 9px;
+                            background: SnapTheme.surface-elevated;
+                            animate x { duration: root.motion ? 180ms : 0ms; easing: ease-out; }
+                        }
                         HorizontalLayout {
                             padding: 3px;
                             spacing: 2px;
                             Rectangle {
                                 width: 76px;
                                 border-radius: 9px;
-                                background: !root.mode-ocr ? SnapTheme.surface-elevated : transparent;
+                                background: transparent;
                                 Text {
                                     text: "输入快译";
                                     font-size: 12px;
@@ -125,7 +146,7 @@ export component StandaloneWindow inherits Window {
                             Rectangle {
                                 width: 76px;
                                 border-radius: 9px;
-                                background: root.mode-ocr ? SnapTheme.surface-elevated : transparent;
+                                background: transparent;
                                 Text {
                                     text: "截图提字";
                                     font-size: 12px;
@@ -344,7 +365,14 @@ export component StandaloneWindow inherits Window {
                 HorizontalLayout {
                     alignment: space-between;
                     Text {
-                        text: root.mode-ocr ? "OCR 提取原文（可直接编辑修正）" : (root.zh-to-en ? "中文 (自动检测)" : "英文 (自动检测)");
+                        text: root.mode-ocr ? "截图原文 · 可编辑" : (root.source-text == "" ? "原文" : (root.zh-to-en ? "中文" : "英文"));
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: SnapTheme.text-primary;
+                        vertical-alignment: center;
+                    }
+                    if !root.mode-ocr : Text {
+                        text: root.source-text == "" ? "自动检测语言" : "已自动识别";
                         font-size: 11.5px;
                         font-weight: 500;
                         color: SnapTheme.text-secondary;
@@ -362,9 +390,10 @@ export component StandaloneWindow inherits Window {
 
                 SnapTextArea {
                     text <=> root.source-text;
-                    font-size: 13.5px;
+                    font-size: 15px;
+                    motion: root.motion;
                     height: root.mode-ocr && !root.ocr-expand-trans ? 160px : 72px;
-                    placeholder-text: root.mode-ocr ? "OCR 提取的原文将显示在这里..." : "输入或粘贴对方消息，自动防抖快译...";
+                    placeholder-text: root.mode-ocr ? "OCR 提取的原文将显示在这里..." : "输入或粘贴要翻译的内容";
                     edited(val) => { root.source-edited(val); }
                 }
 
@@ -376,14 +405,15 @@ export component StandaloneWindow inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             Text {
-                                text: root.zh-to-en ? "英文 (ZH → EN)" : "中文 (EN → ZH)";
-                                font-size: 11.5px;
+                                text: root.source-text == "" ? "译文" : (root.zh-to-en ? "英文译文" : "中文译文");
+                                font-size: 13px;
                                 font-weight: 600;
                                 color: SnapTheme.accent;
                                 vertical-alignment: center;
                             }
                             SoftButton {
                                 label: "互换";
+                                enabled: !root.busy && root.target-text != "";
                                 show-icon: true;
                                 icon: IconSet.ArrowUpDown;
                                 clicked => { root.swap-languages(); }
@@ -391,6 +421,7 @@ export component StandaloneWindow inherits Window {
                         }
                         SoftButton {
                             label: "AI 精译";
+                            enabled: root.source-text != "" && !(root.translating && root.status-level == 2);
                             show-icon: true;
                             icon: IconSet.Sparkles;
                             ai: true;
@@ -400,19 +431,49 @@ export component StandaloneWindow inherits Window {
 
                     Rectangle {
                         min-height: 74px;
-                        border-radius: 12px;
-                        background: SnapTheme.input-bg;
+                        border-radius: 14px;
+                        background: SnapTheme.accent.with-alpha(SnapTheme.eff-dark ? 0.10 : 0.055);
                         border-width: 1px;
-                        border-color: SnapTheme.inner-stroke;
+                        border-color: root.loading ? SnapTheme.accent.with-alpha(0.42) : SnapTheme.accent-soft;
+                        animate border-color { duration: root.motion ? 140ms : 0ms; }
+                        if root.target-text == "" : HorizontalLayout {
+                            padding-left: 14px;
+                            spacing: 9px;
+                            alignment: start;
+                            if !root.busy && !root.failed : VerticalLayout {
+                                alignment: center;
+                                IconDisplay { icon: IconSet.Languages; size: 18px; stroke: SnapTheme.accent; }
+                            }
+                            if root.loading : HorizontalLayout {
+                                spacing: 3px;
+                                for i in 4 : Rectangle {
+                                    width: 3px;
+                                    height: 10px + (root.motion ? 5px * Math.sin(360deg * (mod(animation-tick(), 900ms) / 900ms) - i * 55deg) : 0px);
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 1.5px;
+                                    background: SnapTheme.accent;
+                                }
+                            }
+                            Text {
+                                text: root.loading ? (root.status-level == 2 ? "AI 正在精译" : "正在翻译")
+                                    : root.failed ? "翻译失败，请切换引擎重试"
+                                    : root.busy ? "" : "译文将在这里显示";
+                                color: root.loading ? SnapTheme.accent : SnapTheme.text-secondary;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+                        }
                         ScrollView {
+                            opacity: root.target-text == "" ? 0 : 1;
+                            animate opacity { duration: root.motion && root.target-text != "" ? 160ms : 0ms; easing: ease-out; }
                             VerticalLayout {
-                                padding: 10px;
+                                padding: 13px;
                                 Text {
-                                    text: root.translating ? "翻译中..." : (root.target-text == "" ? "等待译文输出..." : root.target-text);
-                                    font-size: 14px;
+                                    text: root.target-text;
+                                    font-size: 15px;
                                     font-weight: 500;
                                     wrap: word-wrap;
-                                    color: root.target-text == "" ? SnapTheme.text-muted : SnapTheme.text-primary;
+                                    color: SnapTheme.text-primary;
                                 }
                             }
                         }
@@ -446,6 +507,7 @@ export component StandaloneWindow inherits Window {
                         }
                         SnapTextArea {
                             text <=> root.reply-input;
+                            motion: root.motion;
                             height: 52px;
                             font-size: 13px;
                             placeholder-text: "输入你的回复，自动回译给对方...";
@@ -481,7 +543,10 @@ export component StandaloneWindow inherits Window {
                             height: 7px;
                             y: 12px;
                             border-radius: 4px;
-                            background: root.status-level == 0 ? SnapTheme.success :
+                            background: root.pending ? SnapTheme.text-muted :
+                                    root.translating ? SnapTheme.accent :
+                                    root.source-text == "" && root.status-level == 0 ? SnapTheme.text-muted :
+                                    root.status-level == 0 ? SnapTheme.success :
                                         root.status-level == 1 ? SnapTheme.warn :
                                         root.status-level == 2 ? SnapTheme.ai-text : SnapTheme.accent;
                         }
@@ -502,10 +567,15 @@ export component StandaloneWindow inherits Window {
                         }
                         SoftButton {
                             label: "复制原文";
+                            enabled: root.source-text != "";
                             clicked => { root.copy-source(); }
                         }
                         SoftButton {
+                            enabled: root.mode-ocr && !root.ocr-expand-trans ? root.source-text != ""
+                                : root.reply-open ? root.reply-output != "" : !root.busy && root.target-text != "";
                             label: root.mode-ocr && !root.ocr-expand-trans ? "复制文字" : (root.reply-open ? "复制回复" : "复制译文");
+                            show-icon: true;
+                            icon: IconSet.Copy;
                             primary: true;
                             clicked => { root.copy-primary(); }
                         }

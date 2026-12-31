@@ -147,7 +147,7 @@ crates/
 1. 按需扩展 [AppConfig](../../crates/foundation/lumi-core/src/config.rs)。获准新增配置结构时使用 `#[serde(default, deny_unknown_fields)]` 并实现合理的 `Default`，按[Rust 规范](RUST_GUIDELINES.md)验证兼容性。
 2. 跨模块通信优先复用 [LumiEvent](../../crates/foundation/lumi-core/src/event.rs)，按需增加事件，通过 [RuntimeContext::emit](../../src/runtime/context.rs) 发送。
 3. 在 `src/providers/<name>/mod.rs` 或 `src/modules/<name>/mod.rs` 实现对应的 [ProviderModule 或 FeatureModule](../../src/runtime/traits.rs)，在上一级 `mod.rs` 导出。
-4. 在 [ModuleRegistry::build_default](../../src/runtime/registry.rs) 调用 `add_provider` 或 `add_feature`。需要托盘入口时接入 [tray.rs](../../src/host/tray.rs)。设置入口按[总规范第 7 节](../../AGENTS.md)交付。
+4. 在 [ModuleRegistry::build_default](../../src/runtime/registry.rs) 调用 `add_provider` 或 `add_feature`。需要托盘入口时接入 [tray.rs](../../src/host/tray.rs)。设置入口按[模块接入与管理入口](ARCHITECTURE.md#模块接入与管理入口)交付。
 
 新子包在 [Cargo.toml](../../Cargo.toml) 的 Workspace 按组登记。业务包沿用 `lumi-*` 命名，独立插件用 `plugin-<id>`。跨层相对依赖使用 `../../<layer>/<crate-name>`，同层使用 `../<crate-name>`。资源和构建脚本路径按引用文件位置计算。
 

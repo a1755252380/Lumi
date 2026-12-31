@@ -8,16 +8,13 @@ use std::{
 };
 
 fn main() {
-    println!("cargo:rerun-if-changed=ui");
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../../../scripts/windows/build_rc.rs");
     println!("cargo:rerun-if-changed=../../../Cargo.toml");
     let version = read_root_version("../../../Cargo.toml")
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
     println!("cargo:rustc-env=LUMI_APP_VERSION={version}");
     embed_windows_resources(&version);
-    let config = slint_build::CompilerConfiguration::new()
-        .with_library_paths(aether_ui::library_paths());
-    slint_build::compile_with_config("ui/main.slint", config)
-        .expect("compile the Settings Center UI");
 }
 
 /// 为独立进程 `lumi-settings.exe` 嵌入与主程序一致的图标、DPI 清单及版本信息。

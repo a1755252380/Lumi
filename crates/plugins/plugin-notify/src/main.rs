@@ -42,24 +42,27 @@ use windows::{
         },
         UI::{
             Accessibility::{
-                CUIAutomation, HWINEVENTHOOK, IUIAutomation, SetWinEventHook,
-                TreeScope_Descendants, UIA_TextControlTypeId, UnhookWinEvent,
+                CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, SetWinEventHook,
+                TreeScope_Descendants, UIA_InvokePatternId, UIA_TextControlTypeId, UnhookWinEvent,
+                HWINEVENTHOOK,
             },
             Shell::{
-                QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
-                SHQueryUserNotificationState, ShellExecuteW,
+                SHQueryUserNotificationState, ShellExecuteW, QUNS_BUSY, QUNS_PRESENTATION_MODE,
+                QUNS_RUNNING_D3D_FULL_SCREEN,
             },
             WindowsAndMessaging::{
-                ASFW_ANY, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW,
-                DeregisterShellHookWindow, DestroyWindow, DispatchMessageW, EVENT_OBJECT_SHOW,
-                EVENT_SYSTEM_FOREGROUND, EnumWindows, FLASHW_STOP, FLASHWINFO, FlashWindowEx,
-                GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindow,
-                GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-                IsIconic, IsWindow, IsWindowVisible, MSG, OBJID_WINDOW, PostThreadMessageW,
-                RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW, SW_RESTORE,
-                SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync, TranslateMessage,
-                WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-                WM_QUIT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW,
+                DeregisterShellHookWindow, DestroyWindow, DispatchMessageW, EnumWindows,
+                FindWindowW, FlashWindowEx, GetClassNameW, GetForegroundWindow, GetMessageW,
+                GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+                GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+                PostThreadMessageW, RegisterClassW, RegisterShellHookWindow,
+                RegisterWindowMessageW, SetForegroundWindow, ShowWindowAsync, TranslateMessage,
+                ASFW_ANY, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, FLASHWINFO, FLASHW_STOP,
+                GWL_EXSTYLE, GWL_STYLE, GW_OWNER, MSG, OBJID_WINDOW, SC_RESTORE, SW_RESTORE,
+                SW_SHOWNORMAL, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT,
+                WINEVENT_SKIPOWNPROCESS, WM_QUIT, WM_SYSCOMMAND, WNDCLASSW, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_THICKFRAME,
             },
         },
     },
@@ -1250,7 +1253,36 @@ fn format_local_hm() -> String {
     format!("{hours:02}:{minutes:02}")
 }
 
+#[derive(Default)]
+struct WechatWindows {
+    cached: Option<HWND>,
+    path: Option<String>,
+    versions: u8,
+    best: Option<((bool, bool, bool, i64), HWND, u32)>,
+}
+
+impl WechatWindows {
+    fn consider(&mut self, hwnd: HWND, pid: u32, path: &str, visible: bool, area: i64) {
+        let same_path = self
+            .path
+            .as_ref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(path));
+        let exact = self.cached == Some(hwnd) && (same_path || self.path.is_none());
+        let rank = (exact, same_path, visible, area);
+        if self.best.is_none_or(|(old, _, _)| rank > old) {
+            self.best = Some((rank, hwnd, pid));
+        }
+    }
+}
+
+fn wechat_main_class(cls: &str, style: u32) -> bool {
+    // 4.x 登录窗也用 Qt 类名，仅接受具备可调整尺寸边框的主窗。
+    cls == "WeChatMainWndForPC"
+        || (ImSource::WeChat.matches_preferred_class(cls) && style & WS_THICKFRAME.0 != 0)
+}
+
 struct EnumContext {
+    wechat: WechatWindows,
     source: ImSource,
     visible_preferred: Option<(HWND, i64)>,
     visible_fallback: Option<(HWND, i64)>,
@@ -1325,6 +1357,33 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
         return TRUE;
     };
     if ImSource::from_process_name(file_name) != Some(ctx.source) {
+        return TRUE;
+    }
+
+    if ctx.source == ImSource::WeChat {
+        ctx.wechat.versions |= if file_name.eq_ignore_ascii_case("weixin.exe") {
+            2
+        } else {
+            1
+        };
+        if !wechat_main_class(
+            &get_window_class(hwnd),
+            GetWindowLongPtrW(hwnd, GWL_STYLE) as u32,
+        ) {
+            return TRUE;
+        }
+        if let Some(area) = direct_activatable_area(hwnd) {
+            ctx.wechat.consider(hwnd, pid, &full_path, true, area);
+        } else if !IsWindowVisible(hwnd).as_bool()
+            && is_activatable_app_window_style(
+                GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32,
+                GetWindow(hwnd, GW_OWNER).is_ok(),
+            )
+        {
+            if let Some(area) = window_area_if_normal(hwnd) {
+                ctx.wechat.consider(hwnd, pid, &full_path, false, area);
+            }
+        }
         return TRUE;
     }
 
@@ -1407,9 +1466,86 @@ fn launch_single_instance_fallback(exe_path: &str) -> bool {
     }
 }
 
+fn wechat_tray_name(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "微信" | "wechat" | "weixin"
+    )
+}
+
+// 在点击工作线程内调用系统托盘的默认操作，让微信自行恢复 Qt 状态。
+// 多个同名图标无法确认所属进程，交由指定 HWND 处理。
+fn wechat_tray_action() -> Option<IUIAutomationInvokePattern> {
+    // SAFETY: 调用方已初始化 COM，所有接口均在此线程释放。
+    unsafe {
+        let uia: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let cond = uia.CreateTrueCondition().ok()?;
+        let mut button = None;
+        for cls in [
+            w!("Shell_TrayWnd"),
+            w!("TopLevelWindowForOverflowXamlIsland"),
+            w!("NotifyIconOverflowWindow"),
+        ] {
+            let Ok(shell) = FindWindowW(cls, PCWSTR::null()) else {
+                continue;
+            };
+            let root = uia.ElementFromHandle(shell).ok()?;
+            let elements = root.FindAll(TreeScope_Descendants, &cond).ok()?;
+            for i in 0..elements.Length().ok()? {
+                let Ok(el) = elements.GetElement(i) else {
+                    continue;
+                };
+                if !el
+                    .CurrentClassName()
+                    .is_ok_and(|c| c.to_string() == "SystemTray.NormalButton")
+                    || !el
+                        .CurrentName()
+                        .is_ok_and(|n| wechat_tray_name(&n.to_string()))
+                {
+                    continue;
+                }
+                if button.replace(el).is_some() {
+                    return None;
+                }
+            }
+        }
+        let invoke: IUIAutomationInvokePattern =
+            button?.GetCurrentPatternAs(UIA_InvokePatternId).ok()?;
+        Some(invoke)
+    }
+}
+
+fn focus_wechat(windows: WechatWindows) {
+    let Some((_, hwnd, pid)) = windows.best else {
+        return;
+    };
+    // SAFETY: 重查窗口进程，避免枚举结束后句柄被复用。不强显隐藏窗口，也不启动新实例。
+    unsafe {
+        let mut current = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut current));
+        if current != pid || activate_visible_window(hwnd) || IsWindowVisible(hwnd).as_bool() {
+            return;
+        }
+        let _ = AllowSetForegroundWindow(pid);
+        if windows.versions.count_ones() == 1 && CoInitializeEx(None, COINIT_MULTITHREADED).is_ok()
+        {
+            let invoked = wechat_tray_action().is_some_and(|action| action.Invoke().is_ok());
+            CoUninitialize();
+            if invoked {
+                return;
+            }
+        }
+        GetWindowThreadProcessId(hwnd, Some(&mut current));
+        if current == pid && !IsWindowVisible(hwnd).as_bool() {
+            let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
+        }
+    }
+}
+
 fn focus_im_window(source: ImSource, cached_hwnd: Option<isize>, cached_exe_path: Option<&str>) {
     // 1. 仅当缓存句柄仍归属该来源且是可见/最小化主窗时，直接异步激活并返回
-    if let Some(raw) = cached_hwnd {
+    if let Some(raw) = cached_hwnd.filter(|_| source != ImSource::WeChat) {
         if raw != 0 {
             let hwnd = HWND(raw as *mut core::ffi::c_void);
             if hwnd_to_im_source(hwnd) == Some(source) && activate_visible_window(hwnd) {
@@ -1421,6 +1557,11 @@ fn focus_im_window(source: ImSource, cached_hwnd: Option<isize>, cached_exe_path
     // 2. 枚举当前可见/最小化主窗，同时记录运行中的 exe 路径
     let mut ctx = EnumContext {
         source,
+        wechat: WechatWindows {
+            cached: cached_hwnd.map(|raw| HWND(raw as *mut core::ffi::c_void)),
+            path: cached_exe_path.map(str::to_owned),
+            ..Default::default()
+        },
         visible_preferred: None,
         visible_fallback: None,
         exe_path: None,
@@ -1430,6 +1571,10 @@ fn focus_im_window(source: ImSource, cached_hwnd: Option<isize>, cached_exe_path
             Some(enum_windows_proc),
             LPARAM(&mut ctx as *mut EnumContext as isize),
         );
+    }
+
+    if source == ImSource::WeChat {
+        return focus_wechat(ctx.wechat);
     }
 
     if let Some((hwnd, _)) = ctx.visible_preferred.or(ctx.visible_fallback) {
@@ -1635,6 +1780,56 @@ mod tests {
                 .unwrap();
         assert_eq!(wecom.0, ImSource::WeCom);
         assert_eq!(wecom.1, "运维通知");
+    }
+
+    #[test]
+    fn wechat_flash_prefers_its_own_hidden_version_in_either_order() {
+        for reverse in [false, true] {
+            let mut candidates = WechatWindows {
+                path: Some("WEIXIN.exe".into()),
+                ..Default::default()
+            };
+            let mut items = [("WeChat.exe", true, 1), ("Weixin.exe", false, 2)];
+            if reverse {
+                items.reverse();
+            }
+            for (path, visible, pid) in items {
+                candidates.consider(HWND::default(), pid, path, visible, 500000);
+            }
+            assert_eq!(candidates.best.unwrap().2, 2);
+        }
+    }
+
+    #[test]
+    fn wechat_excludes_login_and_unrelated_tray_buttons() {
+        assert!(!wechat_main_class("WeChatLoginWndForPC", WS_THICKFRAME.0));
+        assert!(!wechat_main_class("Qt51514QWindowIcon", 0x86c30000));
+        assert!(wechat_main_class("Qt51514QWindowIcon", 0x86c70000));
+        assert!(wechat_main_class("WeChatMainWndForPC", 0));
+        assert!(wechat_tray_name(" 微信"));
+        assert!(!wechat_tray_name("企业微信"));
+        assert!(!wechat_tray_name("微信文件传输助手"));
+    }
+
+    #[test]
+    #[ignore = "需要本机运行微信并显示唯一微信托盘图标，仅探测，不执行点击"]
+    fn probe_wechat_target() {
+        let mut ctx = EnumContext {
+            source: ImSource::WeChat,
+            wechat: WechatWindows::default(),
+            visible_preferred: None,
+            visible_fallback: None,
+            exe_path: None,
+        };
+        unsafe {
+            EnumWindows(Some(enum_windows_proc), LPARAM(&mut ctx as *mut EnumContext as isize)).unwrap();
+            assert!(ctx.wechat.best.is_some());
+            assert!(ctx.exe_path.is_none());
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+            let found = wechat_tray_action().is_some();
+            CoUninitialize();
+            assert!(found);
+        }
     }
 
     #[test]

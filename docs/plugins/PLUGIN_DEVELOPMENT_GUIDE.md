@@ -778,7 +778,7 @@ fn manifest_is_valid_and_parses_default_config() {
   - 后台常驻型插件静置内存 `< 5 MB`（纯计算 `data` 插件目标 `< 2 MB`），空闲 CPU、GPU 按[性能预算与采样要求](../development/PERFORMANCE.md)实测；
   - 带 UI 的按需插件打开后静置无动画时 CPU `< 1%`；无可见窗口且无有效保活任务时检查 **15 秒**闲置回收及实际退出时间；
   - 连续开关面板 5 次后，句柄数、GDI 对象数与线程数无持续增长。
-- [ ] 按[项目规范第 9 节](../../AGENTS.md)在已建索引的仓库同步 CodeGraph。
+- [ ] 仅在 Rust 或核心源码改动后，按[项目规范](../../AGENTS.md)更新已有 CodeGraph 索引。
 
 ## 面板浮层协议
 
